@@ -160,7 +160,7 @@ describe("the wire build graph's edges, in the order the plan writes them", () =
          const graphs = (outcome.plan?.graphs ?? []).map((graph) =>
             graph.nodes.flatMap((level) =>
                level.map((node) =>
-                  `${stableNameOf(node.sourceID)} <- ${node.dependsOn.map(stableNameOf).join(", ")}`.trimEnd(),
+                  `${stableNameOf(node.sourceID)} <- ${(node.dependsOn ?? []).map(stableNameOf).join(", ")}`.trimEnd(),
                ),
             ),
          );
