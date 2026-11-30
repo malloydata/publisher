@@ -21,7 +21,7 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
-## [Unreleased] — (BREAKING) wrong-answer fixes: `inline=` refuses a join whose uniqueness check could pass while its table stored a row twice
+## [Unreleased] — wrong-answer fixes: `inline=` refuses a join whose uniqueness check could pass while its table stored a row twice
 
 Both are **wrong-answer fixes**. An inlined join_one is stored as columns of its source's table, one row per source row, which holds only if each source row matches at most one joined row. The build checks that first: it groups the joined source's key column, read from the joined source's declaration, and refuses to build if a value repeats. Two kinds of join could pass that check while the live join matched a source row twice. The table then stored that row twice, and its counts and sums were wrong. Each kind is now refused with a `materialize-not-built` package warning (refused `inline_unsupported`). Its source is served live, so it gives the live answer, and no table is built for it.
 
