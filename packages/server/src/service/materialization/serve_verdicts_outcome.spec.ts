@@ -99,6 +99,7 @@ source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
       sourceID: string,
       gateDeclined: ReadonlySet<string>,
       gateDeclinesSource?: (name: string) => boolean,
+      chainDeclined?: ReadonlySet<string>,
    ) {
       const modelDef = await mz.compile(model, { root: ROOT });
       return readThroughBaseIn(
@@ -111,6 +112,7 @@ source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
                throughBase: new Set(),
                gateDeclined,
                ...(gateDeclinesSource ? { gateDeclinesSource } : {}),
+               ...(chainDeclined ? { chainDeclined } : {}),
                problems: [],
             },
          ],
@@ -153,6 +155,31 @@ source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
             id("refined"),
             new Set(),
             (name) => name === "other",
+         ),
+      ).toMatchObject({ sourceName: "base" });
+   });
+
+   it("names none when a source on its chain makes the copy decline every query through it", async () => {
+      // `checkOptOut`: opted out of persist, or exposing an uncarried field,
+      // on the refinement itself or on a source it derives from.
+      for (const declined of [id("refined"), id("base"), id("raw")]) {
+         expect(
+            await readThrough(
+               MODEL,
+               id("refined"),
+               new Set(),
+               undefined,
+               new Set([declined]),
+            ),
+         ).toBeUndefined();
+      }
+      expect(
+         await readThrough(
+            MODEL,
+            id("refined"),
+            new Set(),
+            undefined,
+            new Set([id("elsewhere")]),
          ),
       ).toMatchObject({ sourceName: "base" });
    });

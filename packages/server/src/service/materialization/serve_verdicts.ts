@@ -733,6 +733,7 @@ export class ServeVerdicts {
                throughBase: preview.throughBase,
                gateDeclined: preview.gateDeclined,
                gateDeclinesSource: preview.gateDeclinesSource,
+               chainDeclined: preview.chainDeclined,
                problems: preview.problems,
             });
          }
@@ -990,6 +991,7 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
          gateDeclined,
          gateDeclinesSource: (name) =>
             model.servedCopyGateDeclinesSource?.(name) ?? false,
+         chainDeclined: model.servedCopyChainDeclinedIDs?.() ?? new Set(),
          problems,
       });
       parts.push(
@@ -1070,6 +1072,12 @@ interface CompiledServedCopy {
     * Absent: never.
     */
    gateDeclinesSource?(name: string): boolean;
+   /**
+    * The sources whose presence on a query's chain makes it decline the
+    * query (opted out of persist, or exposing an uncarried field), as
+    * `checkOptOut` reads them. Absent: none.
+    */
+   chainDeclined?: ReadonlySet<string>;
    /** What its `served-copy-not-served` warnings are read from. */
    problems: readonly ServedCopyProblem[];
 }
@@ -1169,6 +1177,12 @@ export function readThroughBaseIn(
          (node.name !== undefined &&
             copy.gateDeclinesSource?.(node.name) === true)
       ) {
+         continue;
+      }
+      // Nor is one whose chain holds a source the copy declines every query
+      // through (opted out of persist, or exposing an uncarried field), as
+      // `checkOptOut` declines it.
+      if (map.chainOf(node.def).some((id) => copy.chainDeclined?.has(id))) {
          continue;
       }
       for (let hops = 0; node && hops < 64; hops++) {

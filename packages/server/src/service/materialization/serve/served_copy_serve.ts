@@ -804,6 +804,20 @@ export class ServedCopyServe {
       return this.gateCannotGraft(compiled, name);
    }
 
+   /**
+    * The author `sourceID`s a query is declined for when any source on its
+    * chain is one (`checkOptOut`): each that opts out of persist, and each
+    * whose served copy exposes a field the compile of record does not
+    * classify or carry. Empty before the first compile.
+    */
+   chainDeclinedSourceIDs(): ReadonlySet<string> {
+      const compiled = this.lanes.kept(0);
+      return new Set([
+         ...(compiled?.optOutIDs ?? []),
+         ...(compiled?.unsafeIDs ?? []),
+      ]);
+   }
+
    /** Whether the author's model names a row-level gate at all; read once. */
    private mayHaveRowLevelGates(compiled: Compiled): boolean {
       compiled.hasRowLevelGates ??= JSON.stringify(

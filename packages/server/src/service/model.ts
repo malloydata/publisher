@@ -3312,6 +3312,16 @@ export class Model {
    }
 
    /**
+    * The sources whose presence on a query's chain makes this model's served
+    * copy decline it (opted out of persist, or exposing an uncarried field),
+    * by author `sourceID` (empty when off or not yet compiled).
+    */
+   public servedCopyChainDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.chainDeclinedSourceIDs();
+   }
+
+   /**
     * Whether this model's served copy would decline a query on the source of
     * this name for a row-level gate it cannot graft (false when off or not
     * yet compiled).
@@ -3476,6 +3486,7 @@ export class Model {
            throughBase: ReadonlySet<string>;
            gateDeclined: ReadonlySet<string>;
            gateDeclinesSource: (name: string) => boolean;
+           chainDeclined: ReadonlySet<string>;
            problems: readonly ServedCopyProblem[];
         }
       | undefined
@@ -3512,6 +3523,7 @@ export class Model {
          throughBase: copy.servedThroughBaseSourceIDs(),
          gateDeclined: copy.gateDeclinedSourceIDs(),
          gateDeclinesSource: (name: string) => copy.gateDeclinesSource(name),
+         chainDeclined: copy.chainDeclinedSourceIDs(),
          problems: copy.problems(),
       };
    }
