@@ -51,7 +51,7 @@ describe("settings at startup", () => {
       const flagPort = await getFreePort();
       const flagMcpPort = await getFreePort();
       server = await spawnServer({
-         args: ["--port", String(flagPort), "--mcp_port", String(flagMcpPort)],
+         args: ["--port", String(flagPort), "--mcp-port", String(flagMcpPort)],
          // "Settings given" is info, whatever LOG_LEVEL the shell exports.
          env: { LOG_LEVEL: "info" },
       });
@@ -65,7 +65,7 @@ describe("settings at startup", () => {
       expect(server.output()).toContain("Settings given: ");
       expect(server.output()).toContain(`port=${flagPort} from --port`);
       expect(server.output()).toContain(
-         `mcp.port=${flagMcpPort} from --mcp_port`,
+         `mcp.port=${flagMcpPort} from --mcp-port`,
       );
    });
 
@@ -88,16 +88,16 @@ describe("settings at startup", () => {
 
    it("fails startup on bad values, naming every one, before anything binds", async () => {
       server = await spawnServer({
-         env: { MCP_PORT: "40a0", PUBLISHER_MAX_QUERY_ROWS: "-1" },
+         env: { PUBLISHER_MCP_PORT: "40a0", PUBLISHER_QUERY_MAX_ROWS: "-1" },
       });
 
       expect(await server.waitForExit()).not.toBe(0);
       const stderr = server.stderr();
       expect(stderr).toContain(
-         'mcp.port from MCP_PORT: expected an integer from 0 to 65535, got "40a0"',
+         'mcp.port from PUBLISHER_MCP_PORT: expected an integer from 0 to 65535, got "40a0"',
       );
       expect(stderr).toContain(
-         'query.maxRows from PUBLISHER_MAX_QUERY_ROWS: expected an integer of at least 0, got "-1"',
+         'query.maxRows from PUBLISHER_QUERY_MAX_ROWS: expected an integer of at least 0, got "-1"',
       );
       expect(stderr).toContain("PUBLISHER_INIT_FAILED");
       expect(stderr).not.toContain("PUBLISHER_READY");

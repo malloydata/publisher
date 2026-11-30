@@ -509,7 +509,7 @@ export const getEmbeddingConfig = (
       new URL(baseUrl);
    } catch {
       throw new Error(
-         `Invalid value for EMBEDDING_API_BASE: expected a URL, got "${rawBase}"`,
+         `Invalid value for PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL: expected a URL, got "${rawBase}"`,
       );
    }
 
@@ -628,8 +628,8 @@ export function embeddingStartupNotices(
       notices.push({
          level: "warn",
          message:
-            `retrieval.embedding names provider "${provider}" but EMBEDDING_API_KEY is not set, so semantic search is off and get_context ranks lexically. ` +
-            `Fix: set EMBEDDING_API_KEY in the server's environment.`,
+            `retrieval.embedding names provider "${provider}" but PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is not set, so semantic search is off and get_context ranks lexically. ` +
+            `Fix: set PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment.`,
       });
    }
    const reembeds =
