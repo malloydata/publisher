@@ -2637,8 +2637,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * {@link replanWhereRunPlans}. Resolves true when it re-derived the plan.
     *
     * `reuse: "pending"` reuses only a check still in flight, never a
-    * finished one: a bind must not admit against a "not found" read from
-    * before the container was created, since nothing rebinds it after.
+    * finished one, so a bind does not admit against a finished "not found"
+    * read from before the container was created, since nothing rebinds it
+    * after. A check in flight may itself have started just before; a bind
+    * that joins it narrows that window rather than closing it.
     * `waitMs` bounds the wait (a request's): past it the call rejects with
     * BuildPlanRefreshingError, a 503 with Retry-After, and the check and
     * any re-derivation carry on.

@@ -3208,7 +3208,8 @@ paths:
         BUILD_PLAN_UNAVAILABLE; reloading the package derives it again, and
         retrying the read does not. After an edit to a connection the
         package's persisted sources build on, the plan is re-derived (a
-        content address folds in its connection's digest) and the read waits
+        content address folds in its connection's digest), or once a
+        container it refused sources for now exists, and the read waits
         for it; past 10 seconds it answers 503 with `reason`
         BUILD_PLAN_REFRESHING and a `Retry-After` header. A failed
         re-derivation answers 409 BUILD_PLAN_UNAVAILABLE, as at load, and run

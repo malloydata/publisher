@@ -4859,8 +4859,9 @@ export class Environment {
     * reload refused its files keeps the plan it has. Before a bind of
     * entries a run elsewhere built (a host's manifest, the store), and before
     * a host reads or is checked against the plan. `bind` reuses only a
-    * check in flight, never a finished one, so a bind never admits against
-    * a read from before the container was created. `bounded` (a request's)
+    * check in flight, never a finished one, so a bind does not admit against
+    * a stale finished read (a check in flight may still have started just
+    * before the container was created). `bounded` (a request's)
     * waits at most BUILD_PLAN_REFRESH_WAIT_MS, then rejects with
     * BuildPlanRefreshingError (a 503 with Retry-After); nothing else throws.
     */

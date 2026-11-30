@@ -29,6 +29,7 @@ import { serviceOverEnvironment } from "../../../test_helpers/materialization_se
 import { unrecordedAudit } from "../../access_record";
 import { BuildPlanRefreshingError } from "../../../errors";
 import { Environment } from "../../environment";
+import { BUILD_PLAN_REFRESH_WAIT_MS } from "../plan_lifecycle";
 import { parsePackageName } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
 import type { Package } from "../../package";
@@ -264,5 +265,25 @@ describe("F-03: a package load refuses a table whose container does not exist", 
       await env!.rebindPackageFromStore(PKG, async () => ({ database: {} }));
       expect(derivations.count).toBe(1);
       expect(refusedNames(pkg)).toEqual([]);
+   });
+   it("bounds a request's wait at BUILD_PLAN_REFRESH_WAIT_MS and passes its 503 through", async () => {
+      const pkg = await loaded();
+      let seen: { waitMs?: number } | undefined;
+      pkg.replanIfContainersAppeared = async (options) => {
+         seen = options;
+         throw new BuildPlanRefreshingError("being re-derived");
+      };
+      const err = await env!
+         .replanIfContainersAppeared(pkg, { bounded: true })
+         .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(BuildPlanRefreshingError);
+      expect(seen?.waitMs).toBe(BUILD_PLAN_REFRESH_WAIT_MS);
+      // Any other failure never fails the caller: it reads as no re-derivation.
+      pkg.replanIfContainersAppeared = async () => {
+         throw new Error("catalog unreachable");
+      };
+      expect(
+         await env!.replanIfContainersAppeared(pkg, { bounded: true }),
+      ).toBe(false);
    });
 });
