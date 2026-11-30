@@ -36,6 +36,7 @@ import {
    ServiceUnavailableError,
    ConnectionPoolExhaustedError,
    DuckDBInstanceReplacingError,
+   DuckLakeCatalogUnavailableError,
    DuckDBInstanceUnrecoverableError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -210,7 +211,15 @@ describe("classifyToolError", () => {
       expect(JSON.stringify(unrecoverable.suggestions)).toContain(
          "retry it in a loop",
       );
-      for (const details of [draining, unrecoverable]) {
+      const lost = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckLakeCatalogUnavailableError("lake"),
+      );
+      expect(lost.reason).toBe("DUCKDB_INSTANCE_REPLACING");
+      expect(lost.message).toContain("is not attached on its DuckDB instance");
+      expect(JSON.stringify(lost.suggestions)).toContain("Retry in a few");
+      for (const details of [draining, unrecoverable, lost]) {
          expect(details.message).not.toContain("unexpected internal error");
          expect(JSON.stringify(details.suggestions)).not.toContain(
             "Malloy file",

@@ -36,6 +36,7 @@ import {
    DryRunCapacityError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    SimulationActiveError,
@@ -617,6 +618,10 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   [
+      "DuckLakeCatalogUnavailableError",
+      () => new DuckLakeCatalogUnavailableError("lake"),
+   ],
    [
       "DryRunCapacityError",
       () => new DryRunCapacityError("dry-run capacity reached"),

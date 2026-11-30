@@ -928,6 +928,16 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
    }
 }
 
+/** The fixed words of {@link DuckDBInstanceUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
+const DUCKDB_UNRECOVERABLE_MESSAGE =
+   "This connection's DuckDB instance was invalidated by an internal " +
+   "error and cannot be recovered without a server restart.";
+
+/** The fixed words of {@link DuckDBInstanceReplacingError}. */
+const DUCKDB_REPLACING_MESSAGE =
+   "This connection's DuckDB instance is temporarily unavailable: it " +
+   "is being replaced after an internal error. Retry shortly.";
+
 /**
  * A file's DuckDB instance was invalidated by an internal error and cannot be
  * closed safely (a transaction may be open on a catalog it attached, or a call
@@ -943,11 +953,7 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
    readonly retryAfterSeconds = 30;
 
    constructor() {
-      super(
-         "This connection's DuckDB instance was invalidated by an internal " +
-            "error and cannot be recovered without a server restart.",
-         { callerSafe: true },
-      );
+      super(DUCKDB_UNRECOVERABLE_MESSAGE, { callerSafe: true });
       this.name = "DuckDBInstanceUnrecoverableError";
    }
 }
@@ -1927,12 +1933,77 @@ export class DuckDBInstanceReplacingError extends ServiceUnavailableError {
    readonly retryAfterSeconds = 5;
 
    constructor(options?: ErrorOptions) {
+      super(DUCKDB_REPLACING_MESSAGE, options);
+      this.name = "DuckDBInstanceReplacingError";
+   }
+}
+
+/**
+ * What a package load settles with when the database, or a DuckDB instance
+ * being replaced, refused one of its reads: a 503 to retry or restart, never
+ * a compile error, since the package itself may be fine.
+ */
+export type LoadRefusal =
+   | ServiceUnavailableError
+   | DuckDBInstanceUnrecoverableError;
+
+export function isLoadRefusal(error: unknown): error is LoadRefusal {
+   return (
+      error instanceof ServiceUnavailableError ||
+      error instanceof DuckDBInstanceUnrecoverableError
+   );
+}
+
+/**
+ * The DuckDB refusal whose own message `message` starts with, for a read that
+ * reports a failure only as text (Malloy returns a table's error message).
+ * Anchored on the fixed words, so a message quoting them mid-sentence (a table
+ * named after one) never matches.
+ */
+export function duckDBRefusalOfMessage(
+   message: string | undefined,
+): DuckDBInstanceReplacingError | DuckDBInstanceUnrecoverableError | undefined {
+   if (!message) return undefined;
+   const driverMessage = driverMessageOf(message);
+   if (driverMessage.startsWith(DUCKDB_REPLACING_MESSAGE)) {
+      return new DuckDBInstanceReplacingError();
+   }
+   if (driverMessage.startsWith(DUCKDB_UNRECOVERABLE_MESSAGE)) {
+      return new DuckDBInstanceUnrecoverableError();
+   }
+   return undefined;
+}
+
+/** The log and error code for {@link DuckLakeCatalogUnavailableError}, and its kind. */
+export const DUCKLAKE_CATALOG_UNAVAILABLE = "ducklake_catalog_unavailable";
+
+/**
+ * A DuckLake catalog is missing from the locked DuckDB instance that should
+ * hold it. A locked instance cannot ATTACH again, so the lookup that finds it
+ * missing closes that connection and the next lookup opens a fresh instance
+ * (connection.ts). A 503 to retry, like a DuckDB instance being replaced,
+ * which it is raised beside for the same state. A query routed to a storage
+ * destination that hits this answers live (materialization/serve/leg.ts),
+ * which reads `code` and the message.
+ */
+export class DuckLakeCatalogUnavailableError extends ServiceUnavailableError {
+   override get kind(): typeof DUCKLAKE_CATALOG_UNAVAILABLE {
+      return DUCKLAKE_CATALOG_UNAVAILABLE;
+   }
+
+   readonly code = DUCKLAKE_CATALOG_UNAVAILABLE;
+   readonly retryAfterSeconds = 5;
+
+   constructor(
+      readonly connectionName: string,
+      options?: { cause?: unknown },
+   ) {
       super(
-         "This connection's DuckDB instance is temporarily unavailable: it " +
-            "is being replaced after an internal error. Retry shortly.",
+         `DuckLake catalog "${connectionName}" is not attached on its DuckDB instance; ` +
+            `the connection is reopened on the next lookup`,
          options,
       );
-      this.name = "DuckDBInstanceReplacingError";
+      this.name = "DuckLakeCatalogUnavailableError";
    }
 }
 
@@ -2165,6 +2236,7 @@ type ServiceUnavailableKind =
    | "service_unavailable"
    | "database_busy"
    | "duckdb_instance_replacing"
+   | "ducklake_catalog_unavailable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -2240,6 +2312,7 @@ interface ErrorByKind {
    service_unavailable: ServiceUnavailableError;
    database_busy: DatabaseBusyError;
    duckdb_instance_replacing: DuckDBInstanceReplacingError;
+   ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2340,6 +2413,7 @@ const ERROR_CLASSES: {
    service_unavailable: ServiceUnavailableError,
    database_busy: DatabaseBusyError,
    duckdb_instance_replacing: DuckDBInstanceReplacingError,
+   ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -2919,6 +2993,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   // The same state and the same client action as an instance being replaced: retry.
+   ducklake_catalog_unavailable: {
+      status: 503,
+      reason: "DUCKDB_INSTANCE_REPLACING",
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one.",
          ],
       },
       mcpSetup: "resource",

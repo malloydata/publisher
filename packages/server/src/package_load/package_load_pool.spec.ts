@@ -44,7 +44,13 @@ import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import { observeUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { PackageLoadProtocolError } from "./protocol_decode";
 import { failsFirstStartMarker } from "./test_fixtures/fails_first_start_marker";
-import { DatabaseBusyError, internalErrorToHttpError } from "../errors";
+import {
+   DatabaseBusyError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   internalErrorToHttpError,
+} from "../errors";
+import { packageLoadFailureStatus } from "../service/package";
 import { loadOutcomeOrThrow } from "../service/package_load_gates";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
@@ -609,7 +615,7 @@ describe("PackageLoadPool (work for the main thread)", () => {
          await pool.shutdown();
          await duckdb.close();
       };
-      return { duckdb, tableFetches, load, tearDown };
+      return { duckdb, malloyConfig, tableFetches, load, tearDown };
    }
 
    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -1080,6 +1086,136 @@ source: orders is duckdb.table('shared_t') extend {
       );
       expect(Math.max(...reads.values())).toBe(1);
    }, 30_000);
+
+   describe("a refusal of the DuckDB instance", () => {
+      const refusals: Array<
+         [string, () => Error, string, "pool_unavailable" | "error"]
+      > = [
+         [
+            "being replaced",
+            () => new DuckDBInstanceReplacingError(),
+            "DUCKDB_INSTANCE_REPLACING",
+            "pool_unavailable",
+         ],
+         [
+            "lost until a restart",
+            () => new DuckDBInstanceUnrecoverableError(),
+            "DUCKDB_INSTANCE_UNRECOVERABLE",
+            "error",
+         ],
+      ];
+
+      /** The 503 `error` answers with, and the status label its load metric carries. */
+      const answered = (error: unknown) => {
+         const http = internalErrorToHttpError(error as Error, { log: false });
+         return {
+            status: http.status,
+            reason: (http.json as { reason?: string }).reason,
+            label: packageLoadFailureStatus(error),
+         };
+      };
+
+      it.each(refusals)(
+         "stops a load whose schema read reports it only as text, %s, with the typed refusal and not a compile error",
+         async (_name, make, reason, label) => {
+            const { outcome, reads } = await loadRefused(
+               make().message,
+               Infinity,
+            );
+            const err = (outcome as { err?: unknown }).err;
+            expect(err).toBeInstanceOf(make().constructor);
+            expect(answered(err)).toEqual({ status: 503, reason, label });
+            // Not read again: nothing here clears within a retry's wait.
+            expect(Math.max(...reads.values())).toBe(1);
+         },
+         30_000,
+      );
+
+      it.each(refusals)(
+         "stops a load whose schema read throws it, %s, with the typed refusal",
+         async (_name, make, reason, label) => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               `source: s is duckdb.table('refused_t')\n`,
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            duckdb.fetchSchemaForTables = async () => {
+               throw make();
+            };
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(make().constructor);
+               expect(answered(err)).toEqual({ status: 503, reason, label });
+            } finally {
+               await tearDown();
+            }
+         },
+         30_000,
+      );
+
+      it.each(refusals)(
+         "stops a load whose connection lookup is refused, %s, with the typed refusal",
+         async (_name, make, reason, label) => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               `source: s is duckdb.table('refused_t')\n`,
+            );
+            const { malloyConfig, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            const connections = malloyConfig.connections as unknown as {
+               lookupConnection(name: string): Promise<unknown>;
+            };
+            connections.lookupConnection = async () => {
+               throw make();
+            };
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(make().constructor);
+               expect(answered(err)).toEqual({ status: 503, reason, label });
+            } finally {
+               await tearDown();
+            }
+         },
+         30_000,
+      );
+
+      it("stops a load whose .sql() read reports it only as text", async () => {
+         fs.writeFileSync(
+            path.join(tempDir, "m.malloy"),
+            `source: q is duckdb.sql("select 4 as a")\n`,
+         );
+         const { duckdb, load, tearDown } = await setUp(() =>
+            Promise.resolve(),
+         );
+         duckdb.fetchSchemaForSQLStruct = async () => ({
+            error: new DuckDBInstanceReplacingError().message,
+         });
+         try {
+            const err = await loadOutcomeOrThrow(load(false)).then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+            expect(err).toBeInstanceOf(DuckDBInstanceReplacingError);
+         } finally {
+            await tearDown();
+         }
+      });
+
+      it("keeps a table that merely quotes a refusal's words a compile error", async () => {
+         const quoted = `Catalog Error: Table with name "${new DuckDBInstanceReplacingError().message}" does not exist`;
+         const { outcome } = await loadRefused(quoted, Infinity);
+         expect("ok" in outcome).toBe(true);
+      }, 30_000);
+   });
 
    it("fails a dropped session as before once its retries are spent, not as busy", async () => {
       const { outcome, reads } = await loadRefused(

@@ -20,6 +20,7 @@ import {
    ConnectionPoolExhaustedError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    internalErrorToHttpError,
    InvalidArgumentError,
    PackageNotFoundError,
@@ -1864,6 +1865,10 @@ describe("ConnectionController table and SQL-source routes pass a refusal throug
       [
          "DuckDBInstanceUnrecoverableError",
          () => new DuckDBInstanceUnrecoverableError(),
+      ],
+      [
+         "DuckLakeCatalogUnavailableError",
+         () => new DuckLakeCatalogUnavailableError("lake"),
       ],
       [
          "ConnectionPoolExhaustedError",

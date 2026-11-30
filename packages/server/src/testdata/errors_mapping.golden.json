@@ -3739,6 +3739,43 @@
       ]
     }
   },
+  "DuckLakeCatalogUnavailableError": {
+    "class": "DuckLakeCatalogUnavailableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "DuckLake catalog \"lake\" is not attached on its DuckDB instance; the connection is reopened on the next lookup",
+        "reason": "DUCKDB_INSTANCE_REPLACING"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "DuckLake catalog \"lake\" is not attached on its DuckDB instance; the connection is reopened on the next lookup",
+      "suggestions": [
+        "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one."
+      ],
+      "reason": "DUCKDB_INSTANCE_REPLACING",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "DuckLake catalog \"lake\" is not attached on its DuckDB instance; the connection is reopened on the next lookup",
+      "suggestions": [
+        "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one."
+      ],
+      "reason": "DUCKDB_INSTANCE_REPLACING",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "DryRunCapacityError": {
     "class": "DryRunCapacityError",
     "http": {

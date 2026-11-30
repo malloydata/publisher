@@ -15,6 +15,7 @@ import { logger } from "../logger";
 import {
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    errorReason,
    internalErrorToHttpError,
    ServiceUnavailableError,
@@ -22,6 +23,7 @@ import {
 import { rawSQL } from "../test_helpers/ducklake_fake";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
+import { isDuckLakeCatalogUnavailable } from "./ducklake_catalog_unavailable";
 import * as hardClose from "./duckdb_hard_close";
 import * as lockdown from "./duckdb_lockdown";
 import {
@@ -83,6 +85,11 @@ describe("the status a query answers for a DuckDB instance's death", () => {
       for (const [error, reason, retryAfter] of [
          [new DuckDBInstanceReplacingError(), "DUCKDB_INSTANCE_REPLACING", "5"],
          [
+            new DuckLakeCatalogUnavailableError("lake"),
+            "DUCKDB_INSTANCE_REPLACING",
+            "5",
+         ],
+         [
             new DuckDBInstanceUnrecoverableError(),
             "DUCKDB_INSTANCE_UNRECOVERABLE",
             "30",
@@ -118,6 +125,41 @@ describe("the status a query answers for a DuckDB instance's death", () => {
       expect(new DuckDBInstanceUnrecoverableError()).not.toBeInstanceOf(
          ServiceUnavailableError,
       );
+   });
+
+   it("is transient in this process for a lost DuckLake catalog too, by its type", () => {
+      expect(new DuckLakeCatalogUnavailableError("lake")).toBeInstanceOf(
+         ServiceUnavailableError,
+      );
+   });
+
+   it("keeps a lost DuckLake catalog's code, message and build classification, which its readers key on", () => {
+      const lost = new DuckLakeCatalogUnavailableError("lake");
+      expect(lost.code).toBe("ducklake_catalog_unavailable");
+      expect(lost.kind).toBe("ducklake_catalog_unavailable");
+      expect(lost.message).toBe(
+         'DuckLake catalog "lake" is not attached on its DuckDB instance; the connection is reopened on the next lookup',
+      );
+      // Unclassified, as it was before it became a ServiceUnavailableError.
+      expect(classifyBuildError(lost)).toBeUndefined();
+      expect(isDuckLakeCatalogUnavailable(lost)).toBe(true);
+      expect(
+         isDuckLakeCatalogUnavailable({
+            problems: [
+               { code: "failed-to-fetch-table-schema", message: lost.message },
+            ],
+         }),
+      ).toBe(true);
+      expect(
+         isDuckLakeCatalogUnavailable({
+            problems: [
+               {
+                  code: "failed-to-fetch-table-schema",
+                  message: `Catalog Error: Table "${lost.message}" does not exist`,
+               },
+            ],
+         }),
+      ).toBe(false);
    });
 
    it("is read as a retryable build failure, by the words of its message", () => {
