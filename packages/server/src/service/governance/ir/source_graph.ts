@@ -726,6 +726,45 @@ export function structsReachedFrom(
    return worklist;
 }
 
+/**
+ * The parameters an invocation binds to other than `declared`'s defaults:
+ * `args` is the compiler's record of the call (a join's or an extension's
+ * `arguments`, every parameter with its default filled in), `declared` the
+ * parameterized source's own definition. A build, or a check, that reads
+ * the source by its name reads it at those defaults, so with any other
+ * argument it reads other rows than the invocation. Fail closed: an
+ * argument whose value, or whose default, cannot be read counts as bound.
+ */
+export function argumentsOtherThanDefaults(
+   args: unknown,
+   declared: unknown,
+): string[] {
+   if (args === null || typeof args !== "object") return [];
+   const parameters = (
+      declared as
+         | { parameters?: Record<string, { value?: unknown } | undefined> }
+         | undefined
+   )?.parameters;
+   return Object.entries(args as Record<string, unknown>)
+      .filter(([param, argument]) => {
+         const fallback = parameters?.[param]?.value;
+         const value = (argument as { value?: unknown } | undefined)?.value;
+         return (
+            fallback === undefined ||
+            value === undefined ||
+            irText(value) !== irText(fallback)
+         );
+      })
+      .map(([param]) => param);
+}
+
+/** An IR node as text, its source locations left out: equal when the nodes are. */
+function irText(node: unknown): string {
+   return JSON.stringify(node, (key, value) =>
+      key === "at" || key === "location" ? undefined : value,
+   );
+}
+
 /** A join a source declares, as its compiled field records it. */
 export interface SourceJoin {
    /** The join's name on the source (`carriers` in `join_one: carriers …`). */

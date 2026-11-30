@@ -725,6 +725,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                name: node.name,
                connectionName: "duckdb",
                reads: () => [sourceID],
+               declaration: node.def,
                compile: parentKeyCheckCompiler(materializer),
             };
          },

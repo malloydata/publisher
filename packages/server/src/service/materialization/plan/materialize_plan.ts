@@ -70,7 +70,10 @@ import {
    type KeySide,
    type KeyType,
 } from "../../governance/ir/key_type";
-import { keyColumnsOf } from "../../governance/ir/source_graph";
+import {
+   argumentsOtherThanDefaults,
+   keyColumnsOf,
+} from "../../governance/ir/source_graph";
 import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
@@ -1242,22 +1245,10 @@ function boundArgumentsRefusal(
    join: SourceJoin,
    map: SourceMap,
 ): string | undefined {
-   const declared = join.sourceID
-      ? (map.node(join.sourceID)?.def as
-           | { parameters?: Record<string, { value?: unknown }> }
-           | undefined)
-      : undefined;
-   const bound = Object.entries(join.arguments)
-      .filter(([param, argument]) => {
-         const fallback = declared?.parameters?.[param]?.value;
-         const value = (argument as { value?: unknown } | undefined)?.value;
-         return (
-            fallback === undefined ||
-            value === undefined ||
-            irText(value) !== irText(fallback)
-         );
-      })
-      .map(([param]) => param);
+   const bound = argumentsOtherThanDefaults(
+      join.arguments,
+      join.sourceID ? map.node(join.sourceID)?.def : undefined,
+   );
    if (bound.length === 0) return undefined;
    const source = quotedName(
       splitSourceID(join.sourceID ?? "")?.name ?? join.name,
@@ -1269,13 +1260,6 @@ function boundArgumentsRefusal(
       "default arguments, so the check could pass while the rows the join " +
       "reads repeat a key; the join answers live. Remove the arguments to " +
       "inline it"
-   );
-}
-
-/** An IR node as text, its source locations left out: equal when the nodes are. */
-function irText(node: unknown): string {
-   return JSON.stringify(node, (key, value) =>
-      key === "at" || key === "location" ? undefined : value,
    );
 }
 
