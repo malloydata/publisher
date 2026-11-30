@@ -7825,7 +7825,7 @@ components:
         description:
           type: string
           description: One line saying when to read this skill.
-        path:
+        relative_filepath:
           type: string
           description: The file's path relative to the skill's root, always `SKILL.md`.
         content:
@@ -7855,7 +7855,7 @@ components:
           description: Where this skill came from. See SkillSummary.origin.
       required:
         - name
-        - path
+        - relative_filepath
         - origin
 
     PackageEmbeddingIndex:

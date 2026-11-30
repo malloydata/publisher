@@ -145,7 +145,7 @@ describe("Package skills and workflows (E2E)", () => {
          expect(status).toBe(200);
          expect(body).toMatchObject({
             name: "malloy-analysis",
-            path: "SKILL.md",
+            relative_filepath: "SKILL.md",
             origin: "package",
             frontmatter: {
                name: "malloy-analysis",
@@ -176,7 +176,7 @@ describe("Package skills and workflows (E2E)", () => {
          const { status, body } = await get("/skills/malloy-getting-started");
          expect(status).toBe(200);
          expect(body.origin).toBe("bundled");
-         expect(body.path).toBe("SKILL.md");
+         expect(body.relative_filepath).toBe("SKILL.md");
       });
 
       it("answers 404 for a name nothing defines, a skill only another set holds, and an unknown package", async () => {

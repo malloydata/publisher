@@ -256,7 +256,7 @@ export function namedSkillFiles(skill: ServedSkill): string {
 
 /**
  * One read of `relative` as it is answered: `content` when there is text, its
- * `size` when there is none, and for a SKILL.md the frontmatter and the files
+ * `bytes` when there is none, and for a SKILL.md the frontmatter and the files
  * (`entries`, every one unless the caller trims them; the frontmatter unless
  * `withFrontmatter` is false).
  */
@@ -269,9 +269,9 @@ export function skillFileView(
 ) {
    return {
       name: skill.name,
-      path: relative,
+      relative_filepath: relative,
       ...(content === undefined
-         ? { size: skill.catalog.files[relative]!.size }
+         ? { bytes: skill.catalog.files[relative]!.size }
          : { content }),
       origin: skill.origin,
       ...(relative === SKILL_MD

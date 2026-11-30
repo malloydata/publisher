@@ -191,7 +191,7 @@ describe("get_skill tool", () => {
       const out = body(await handler({ scopes, skill_name: "malloy-review" }));
       expect(out.skill).toEqual({
          name: "malloy-review",
-         path: "SKILL.md",
+         relative_filepath: "SKILL.md",
          content: "OURS",
          origin: "package",
          frontmatter: {
@@ -223,7 +223,7 @@ describe("get_skill tool", () => {
       );
       expect(out.skill).toEqual({
          name: "malloy-analysis",
-         path: "SKILL.md",
+         relative_filepath: "SKILL.md",
          content: "BUNDLED",
          origin: "bundled",
          frontmatter: { name: "malloy-analysis", description: "bundled" },
@@ -248,7 +248,7 @@ describe("get_skill tool", () => {
       expect(script).toEqual({
          skill: {
             name: "house",
-            path: "scripts/run.py",
+            relative_filepath: "scripts/run.py",
             content: "print('run')\n",
             origin: "package",
          },
@@ -261,7 +261,7 @@ describe("get_skill tool", () => {
       );
       expect(bundledRef.skill).toEqual({
          name: "malloy-analysis",
-         path: "references/joins.md",
+         relative_filepath: "references/joins.md",
          content: "JOINS",
          origin: "bundled",
       });
@@ -276,7 +276,7 @@ describe("get_skill tool", () => {
             path: "./references/a.md",
          }),
       );
-      expect(out.skill.path).toBe("references/a.md");
+      expect(out.skill.relative_filepath).toBe("references/a.md");
       expect(out.skill.content).toBeDefined();
    });
 
@@ -284,7 +284,7 @@ describe("get_skill tool", () => {
       const { handler } = register([]);
       for (const path of ["./SKILL.md", "", " "]) {
          const out = body(await handler({ skill_name: "malloy-review", path }));
-         expect(out.skill.path).toBe("SKILL.md");
+         expect(out.skill.relative_filepath).toBe("SKILL.md");
          expect(out.skill.content).toBe("BUNDLED REVIEW");
       }
    });
@@ -316,8 +316,8 @@ describe("get_skill tool", () => {
       expect(out).toEqual({
          skill: {
             name: "house",
-            path: "assets/logo.png",
-            size: 68,
+            relative_filepath: "assets/logo.png",
+            bytes: 68,
             origin: "package",
          },
          message:
@@ -350,8 +350,8 @@ describe("get_skill tool", () => {
       );
       expect(out.skill).toEqual({
          name: "malloy-analysis",
-         path: "scripts/check.py",
-         size: 120,
+         relative_filepath: "scripts/check.py",
+         bytes: 120,
          origin: "bundled",
       });
       expect(out.message).toContain("`@malloy-publisher/skills`");
@@ -429,8 +429,8 @@ describe("get_skill tool: a reply always fits the tool-result limit", () => {
       const out = body(result);
       expect(out.skill).toEqual({
          name: "big",
-         path: "references/big.md",
-         size: big.length,
+         relative_filepath: "references/big.md",
+         bytes: big.length,
          origin: "package",
       });
       expect(out.message).toContain("over the limit of");
@@ -475,7 +475,7 @@ describe("get_skill tool: a reply always fits the tool-result limit", () => {
       const result = await handler({ scopes, skill_name: "many" });
       const out = body(result);
       expect(out.skill.content).toBe(text);
-      expect(out.skill.size).toBeUndefined();
+      expect(out.skill.bytes).toBeUndefined();
       const listed = out.skill.files.length;
       expect(listed).toBeGreaterThan(0);
       expect(listed).toBeLessThan(1501);
@@ -519,7 +519,7 @@ describe("get_skill tool: a reply always fits the tool-result limit", () => {
       const result = await handler({ scopes, skill_name: "huge" });
       const out = body(result);
       expect(out.skill.content).toBeUndefined();
-      expect(out.skill.size).toBe(text.length);
+      expect(out.skill.bytes).toBe(text.length);
       expect(out.skill.frontmatter).toMatchObject({ name: "huge" });
       expect(out.skill.files).toHaveLength(4);
       expect(out.message).toContain("over the limit of");

@@ -109,7 +109,7 @@ describe("SkillController skills", () => {
       });
       expect(await controller.getSkill("env", "pkg", bundled.name)).toEqual({
          name: bundled.name,
-         path: "SKILL.md",
+         relative_filepath: "SKILL.md",
          description: "ours",
          content: "OUR BODY",
          origin: "package",
@@ -122,7 +122,7 @@ describe("SkillController skills", () => {
       const controller = new SkillController(storeWith([]));
       const skill = await controller.getSkill("env", "pkg", bundled.name);
       expect(skill.content).toBe(bundled.bodies["SKILL.md"]);
-      expect(skill.path).toBe("SKILL.md");
+      expect(skill.relative_filepath).toBe("SKILL.md");
       expect(skill.origin).toBe("bundled");
       expect(skill.frontmatter).toEqual(bundled.frontmatter);
       expect(skill.files!.map((f) => f.relative_filepath)).toEqual(
@@ -143,7 +143,7 @@ describe("SkillController skills", () => {
       );
       expect(await controller.getSkill("env", "pkg", "house")).toEqual({
          name: "house",
-         path: "SKILL.md",
+         relative_filepath: "SKILL.md",
          description: "d",
          content: "S",
          origin: "package",

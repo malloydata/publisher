@@ -235,7 +235,7 @@ describe("MCP server over the MCP protocol (in-memory)", () => {
             .text,
       );
       expect(out.skill.content).toBe(skill.bodies["SKILL.md"]!);
-      expect(out.skill.path).toBe("SKILL.md");
+      expect(out.skill.relative_filepath).toBe("SKILL.md");
       expect(out.skill.frontmatter).toEqual(skill.frontmatter);
       expect(
          out.skill.files.map(
@@ -254,7 +254,7 @@ describe("MCP server over the MCP protocol (in-memory)", () => {
       );
       expect(read.skill).toEqual({
          name: skill.name,
-         path: other,
+         relative_filepath: other,
          content: skill.bodies[other!]!,
          origin: "bundled",
       });

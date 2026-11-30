@@ -406,8 +406,8 @@ describe("cross-skill references", () => {
 });
 
 describe("reading a skill's file with get_skill", () => {
-   it("comes with a check that the reply's skill.path is the path asked for", () => {
-      // A server older than `path` ignores it and answers with SKILL.md; the echoed path is the only sign the file was not read.
+   it("comes with a check that the reply's skill.relative_filepath is the path asked for", () => {
+      // A server older than `path` ignores it and answers with SKILL.md; the echoed path is the only sign the file was not read (an older reply names it `path`, so it never matches).
       const texts = [
          ...shipped.flatMap(markdownFiles),
          path.join(sourceSkillsDir, "README.md"),
@@ -416,7 +416,10 @@ describe("reading a skill's file with get_skill", () => {
       const unchecked = texts
          .filter((file) => {
             const body = fs.readFileSync(file, "utf8");
-            return GET_SKILL_PATH.test(body) && !body.includes("skill.path");
+            return (
+               GET_SKILL_PATH.test(body) &&
+               !body.includes("skill.relative_filepath")
+            );
          })
          .map((file) => path.relative(repoRoot, file));
       expect(unchecked).toEqual([]);
