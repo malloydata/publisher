@@ -36,6 +36,7 @@ import type { FreshnessManifest } from "../domain/types";
 import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
+import { splitSourceID } from "../domain/table_plans";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -82,7 +83,7 @@ export interface PlannedTable {
  * freshness window it reads now).
  */
 export interface LiveTableVerdict {
-   /** The verdict's reason: `storage_mode`, `unreachable`, `row_level_gate`, `refused`, `shadowed`. Open. */
+   /** The verdict's reason: `unreachable`, `row_level_gate`, `refused`, `shadowed`. Open. */
    reason: string;
    /** The source a query names to reach it: a rollup's base, else its own. */
    sourceName: string;
@@ -112,6 +113,12 @@ export interface MaterializedTableCatalog {
     * Absent when the verdicts are not known.
     */
    sourceVerdicts?: ReadonlyMap<string, LiveTableVerdict>;
+   /**
+    * The `sourceID`s of the declarations the plan refused to build
+    * (`BuildPlan.refusedSources`), for the index query guard's
+    * `unbuiltReason`. Absent when the plan is not known.
+    */
+   refused?: ReadonlySet<string>;
 }
 
 /** The key of {@link MaterializedTableCatalog.liveVerdicts}. */
@@ -168,11 +175,6 @@ interface TableState {
    stale: boolean;
    /** Not bound to the package at all. */
    unbuilt: boolean;
-   /**
-    * A `storage=` table the serve path is not routing to: the storage tier is
-    * off or write-only, which the package reports as a warning.
-    */
-   warned?: boolean;
    dataAsOf?: string;
    /** For a database table: the name the SQL substitutes. */
    tableName?: string;
@@ -203,12 +205,6 @@ export interface QueryPathInput {
    freshDatabase?: ReadonlySet<string>;
    /** This model's `storage=` bindings, and the fresh subset of them. */
    storage: { all: readonly StorageTable[]; fresh: readonly StorageTable[] };
-   /**
-    * The storage tier is not routed (`PERSIST_STORAGE_MODE` off or write-only),
-    * and the package warns about every `storage=` source for it. Its tables are
-    * then reported `NOT_SERVED`.
-    */
-   storageWarned?: boolean;
    rollups: readonly ModelRollup[];
    /**
     * The bases of the rollups the query could read through one of its
@@ -267,7 +263,7 @@ export interface QueryPathInput {
       tier: "storage" | "database";
       built: boolean;
       stale: boolean;
-      /** A storage table the storage mode does not read (`storage_mode`). */
+      /** A storage table no configured destination lets a query read (`destination_missing`). */
       storageNotServed?: true;
       /** A database table read in place of a storage one the mode does not read. */
       storageTwinNotServed?: true;
@@ -379,15 +375,17 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
             skip(t, "ROW_LEVEL_GATE");
             gateNamed = true;
          } else if (
-            (storageDecision?.code === "served_copy_column_left_out" ||
-               storageDecision?.code === "served_copy_not_served") &&
+            storageDecision !== undefined &&
+            (storageDecision.code === "served_copy_column_left_out" ||
+               declineOfCode(storageDecision.code)?.code === "served_copy") &&
             storageDecision.outcome !== "used" &&
             t.tableId !== undefined &&
             storageDecision.tableIds?.includes(t.tableId)
          ) {
             // The served copy read this table and declined the query for it
-            // (a stored column its type leaves out, or a scope the table does
-            // not compare as its source does): that is why it was not read.
+            // (a stored column its type leaves out, or a read admission
+            // declined: a scope, a filter or the result the table does not
+            // compare as its source does): that is why it was not read.
             skip(
                t,
                skipReasonOf(storageDecision),
@@ -520,13 +518,13 @@ function viewTableDecision(
          ...(input.view.dataAsOf ? { dataAsOf: input.view.dataAsOf } : {}),
       };
       if (input.view.storageTwinNotServed) {
-         // Its storage twin, which the storage mode does not read: named as
+         // Its storage twin, which no configured destination reads: named as
          // a rollup's is, before the database table that answered.
          skip(
             { ...t, key: `${t.key}/storage`, tier: "storage", stale: false },
             "NOT_SERVED",
             undefined,
-            "storage_mode",
+            "destination_missing",
          );
       }
       if (viewDecision?.outcome === "used") {
@@ -549,8 +547,8 @@ function viewTableDecision(
       } else if (!input.view.built) {
          skip(t, "NOT_BUILT");
       } else if (input.view.storageNotServed) {
-         // The storage mode reads no destination; the serve verdict names it.
-         skip(t, "NOT_SERVED", undefined, "storage_mode");
+         // No configured destination reads the storage table.
+         skip(t, "NOT_SERVED", undefined, "destination_missing");
       } else if (input.view.stale) {
          skip(t, "STALE");
       } else if (viewDecision?.reason === "row_level_gate") {
@@ -563,8 +561,8 @@ function viewTableDecision(
 }
 
 /**
- * `storage=`: tried only when the tier was a candidate at all (mode on,
- * bindings and a destination present).
+ * `storage=`: tried only when the tier was a candidate at all (bindings
+ * and a destination present).
  * A database `#(materialize)` table is the served copy's, decided here
  * with the storage tier's tables. Returns whether a stored table answered.
  */
@@ -666,13 +664,6 @@ function storageTableDecisions(
                storageAnswered = true;
             }
          }
-      }
-   } else {
-      // Not routed at all (the tier is off or write-only): every storage table
-      // carries the package's warning, and the query reads its own warehouse.
-      // The storage mode is the reason, whichever tier the verdict judged.
-      for (const t of storageTables) {
-         if (t.warned) skip(t, "NOT_SERVED", undefined, "storage_mode");
       }
    }
    return storageAnswered;
@@ -926,8 +917,6 @@ function ownVerdictExplains(
  */
 function verdictWarningMessage(reason: string): string {
    switch (reason) {
-      case "storage_mode":
-         return "Built into storage, but the server's storage mode routes no query to it, so its queries are answered live.";
       case "unreachable":
          return "No source the package publishes reaches this table, so no query is answered from it.";
       case "row_level_gate":
@@ -939,7 +928,7 @@ function verdictWarningMessage(reason: string): string {
       case "served_copy":
          return "Only the served copy reads this table, and it does not answer from it here, so its queries are answered live.";
       case "materialization_off":
-         return "Only the served copy reads this table, and the served copy is off on this server, so its queries are answered live.";
+         return "Only the served copy reads this table, and no model file of the package has a served copy, so its queries are answered live.";
       case "stale":
          return "This table is past its freshness window, so its queries are answered live until a build refreshes it.";
       case "destination_missing":
@@ -1007,25 +996,18 @@ function tablesFor(
          ...(rollupName ? { rollupName } : {}),
          ...(variant ? { variant } : {}),
       };
-      // A `#(rollup)` table is the rollup leg's on either tier.
+      // A `#(rollup)` table is the rollup leg's on either tier. A stale
+      // storage table gives way to a fresh database twin, which the leg reads.
       if (variant && binding) {
-         const database =
-            plan && input.storageWarned && !binding.database
-               ? { ...databaseState(plan, kind, input), ...named }
-               : undefined;
-         if (database && !database.unbuilt) {
-            // The storage mode reads no destination, so the leg reads the
-            // database table bound beside it: the storage one is the tier's,
-            // never the leg's, and is reported as not served.
-            add({
-               ...storageState(binding, plan, kind, fresh),
-               ...(rollupName ? { rollupName } : {}),
-               warned: true,
-            });
-            add(database);
-            return;
+         const stored = {
+            ...storageState(binding, plan, kind, fresh),
+            ...named,
+         };
+         add(stored);
+         if (stored.stale && plan) {
+            const database = { ...databaseState(plan, kind, input), ...named };
+            if (!database.unbuilt && !database.stale) add(database);
          }
-         add({ ...storageState(binding, plan, kind, fresh), ...named });
          return;
       }
       if (binding) {
@@ -1034,14 +1016,7 @@ function tablesFor(
             return;
          }
          // A database `#(materialize)` table the served copy was not tried
-         // for: reported as its database twin below, never warned.
-         if (input.storageWarned && !binding.database) {
-            add({
-               ...storageState(binding, plan, kind, fresh),
-               ...named,
-               warned: true,
-            });
-         }
+         // for: reported as its database twin below.
       }
       if (!plan) return;
       const database = { ...databaseState(plan, kind, input), ...named };
@@ -1276,8 +1251,7 @@ function nearestFirst(
 
 /** A `sourceID`'s declared name (`name@<url>`). */
 function nameOf(sourceID: string): string {
-   const at = sourceID.lastIndexOf("@");
-   return at > 0 ? sourceID.slice(0, at) : sourceID;
+   return splitSourceID(sourceID)?.name ?? sourceID;
 }
 
 // --- Reading the compiled IR ---------------------------------------------

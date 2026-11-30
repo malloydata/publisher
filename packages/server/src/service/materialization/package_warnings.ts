@@ -9,7 +9,6 @@
 
 import {
    findingSeverity,
-   MATERIALIZATION_STORAGE_MODE_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
@@ -25,11 +24,7 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
-import {
-   loadGateText,
-   preaggregateGateLines,
-   refusalCodeOf,
-} from "./plan/load_gate_text";
+import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
@@ -139,7 +134,7 @@ export function loadVerdictOfPlan(
       | "modelGateLines"
       | "persistedViews"
    >,
-   judgement: { enforceCollisions: boolean; versionScoped: boolean },
+   judgement: { versionScoped: boolean },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
    const refusals = loadGateText(outcome, judgement)
       .split("\n")
@@ -281,6 +276,32 @@ export function unprovenGenerationWarnings(
             `it by delta again.`,
       };
    });
+}
+
+/** The warning on a package whose manifest simulated materialization left unbound. */
+const SIMULATION_MANIFEST_BOUND_CODE = "simulation-manifest-bound";
+
+/**
+ * The one warning on a package or version whose `manifestLocation` simulated
+ * materialization left unbound and unfetched (`skipped`): it serves live
+ * here, whatever the host's manifest binds. The location is not quoted: it
+ * can carry a signed URL's secrets.
+ */
+export function simulationManifestWarnings(
+   skipped: boolean,
+): ApiPackageWarning[] {
+   if (!skipped) return [];
+   return [
+      {
+         code: SIMULATION_MANIFEST_BOUND_CODE,
+         severity: "warn",
+         message:
+            `This package names a manifestLocation, which binds a host's build manifest, ` +
+            `but simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), so the manifest is ` +
+            `neither fetched nor bound and the package serves live. Restart without simulation ` +
+            `(--no-materialize-simulate) to serve from the host's tables.`,
+      },
+   ];
 }
 
 /**
@@ -649,68 +670,6 @@ export function asOfBuildWarnings(
 }
 
 /**
- * Warnings for `storage=` sources the serve path is not honoring, per
- * PERSIST_STORAGE_MODE: `off` ignores the annotation, `write-only` builds but
- * does not route. `on` warns nothing. A source whose table is also bound,
- * and fresh, in its own database is answered from that table, and the
- * warning says so.
- */
-export function storageWarnings(
-   plan: BuildPlan | null,
-   mode: string,
-   /** Whether a table of this content address is bound and fresh in its own database. */
-   databaseFresh: (sourceEntityId: string) => boolean = () => false,
-): ApiPackageWarning[] {
-   if (mode === "on" || !plan?.sources) return [];
-   const warnings: ApiPackageWarning[] = [];
-   for (const source of Object.values(plan.sources)) {
-      const storage = source.annotationFields?.storage?.trim();
-      if (!storage) continue;
-      // A rollup is named by its base source and grain (what the author
-      // typed), never its generated name; the grain is a SET, sorted on the
-      // wire. In the default `off` mode this is the only signal.
-      const rollup = source.preaggregate;
-      const at = rollup
-         ? `Measures of \`${rollup.baseSourceName}\` pre-aggregated at grain ` +
-           `(${rollup.grainDimensions.join(", ")}) declare `
-         : "";
-      const fromDatabase =
-         !!source.sourceEntityId && databaseFresh(source.sourceEntityId);
-      const message = fromDatabase
-         ? `${rollup ? at : "declares "}storage="${storage}", but ` +
-           `PERSIST_STORAGE_MODE is ${mode}, so no query reads the storage ` +
-           `table. Queries are answered from its table in the source's own ` +
-           `database, which is bound and fresh.`
-         : rollup
-           ? mode === "off"
-              ? `${at}storage="${storage}", but PERSIST_STORAGE_MODE is off, so ` +
-                `the rollup is not built. Queries that would have used it are ` +
-                `answered from \`${rollup.baseSourceName}\` instead — correct, ` +
-                `but unaccelerated.`
-              : `${at}storage="${storage}", and the rollup is built, but ` +
-                `PERSIST_STORAGE_MODE is write-only, so the serve path does not ` +
-                `route to it. Queries are answered from ` +
-                `\`${rollup.baseSourceName}\` — correct, but unaccelerated.`
-           : mode === "off"
-             ? `declares storage="${storage}" but PERSIST_STORAGE_MODE is off; ` +
-               `the annotation is ignored and the source is served live from ` +
-               `its own warehouse.`
-             : `is materialized into storage "${storage}" but ` +
-               `PERSIST_STORAGE_MODE is write-only; the serve path is not ` +
-               `routed to the materialized table (served live).`;
-      warnings.push({
-         model: source.modelPath ?? "",
-         subject: rollup ? rollup.baseSourceName : source.name,
-         message,
-         code: MATERIALIZATION_STORAGE_MODE_CODE,
-         reason: "storage_mode",
-         severity: "warn",
-      });
-   }
-   return warnings;
-}
-
-/**
  * Warnings for a model whose served copy leaves sources unserved: it did not
  * compile, a join it moved across connections reads a source that is not
  * stored, or a source could not be re-rooted. Those sources answer live.
@@ -742,6 +701,9 @@ export function servedCopyWarnings(
       );
       for (const p of problems) {
          const subject = p.sourceName ? { subject: p.sourceName } : {};
+         // A left-out source keys on `sourceID`; a cross-connection join's
+         // stored side, which still serves, on `storedSourceID`.
+         const stored = p.sourceID ?? p.storedSourceID;
          warnings.push({
             model: modelPath,
             ...subject,
@@ -751,9 +713,9 @@ export function servedCopyWarnings(
             message: servedCopyProblemMessage(
                p,
                keptInline.has(`${p.sourceName}\u0000${p.join}`),
-               p.sourceID === undefined || !takesInline
+               takesInline === undefined || stored === undefined
                   ? true
-                  : takesInline(p.sourceID),
+                  : takesInline(stored),
                writesStorage ? writesStorage(p, modelPath) : true,
             ),
          });
@@ -957,20 +919,6 @@ export function persistencePolicyWarnings(
    }
 
    return warnings;
-}
-
-/**
- * REJECTION lines for invalid `#@ preaggregate` declarations, each with its
- * code, strict at publish AND load: an ignored declaration would show correct
- * numbers and no acceleration, with no one told. A valid declaration Publisher
- * cannot build is refused alone (`rollup-not-built`).
- */
-export function formatInvalidPreaggregatePolicy(models: Models): string {
-   return [...models]
-      .flatMap(([modelPath, model]) =>
-         preaggregateGateLines(modelPath, model.preaggregateViolations()),
-      )
-      .join("\n");
 }
 
 /**

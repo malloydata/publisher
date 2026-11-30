@@ -14,14 +14,15 @@
  * | Package warnings and publish rejections | `package_warnings.ts` |
  * | Bind a manifest, swap the snapshot, push it to the models | this facade |
  *
- * Its public surface is wide, not narrow: sixty-two members, most of
- * them one accessor or one warning list each, in these groups: the package's
+ * Its public surface is wide, not narrow, and it has grown: most members are
+ * one accessor or one warning list each, in these groups: the package's
  * identity and files; the plan's lifecycle; the binding (bind, mark bound,
  * live, failed or host-owned, the manifest it holds); what it pushes to the
  * models (serving context, destinations, deployment facts); the serve
  * verdicts; and one method per package-warning family plus the load gate's
  * text, which `Package` composes in its own order. `facade_surface.spec.ts`
- * lists every public name, so the surface only shrinks.
+ * lists every public name, so a member added is a reviewed change and one
+ * removed must be struck from the list; nothing stops the list growing.
  *
  * Effects: logs, and the bind metrics.
  */
@@ -35,8 +36,11 @@ import {
    parseContract,
 } from "./domain/column_contract";
 import { splitManifestEntries } from "./run/manifest_loader";
+import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import {
+   CapabilityReadRound,
+   type CapabilityUnread,
    refreshStringCapabilities,
    stringCapabilitiesOf,
 } from "./serve/source_capability";
@@ -53,13 +57,10 @@ import { recordScopeFacts } from "./serve/scope_facts";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { components } from "../../api";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
-import {
-   getMaterializeEnabled,
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
-} from "../../config";
 import { logger } from "../../logger";
+import { callerVisibleText } from "../../package_relative_text";
 import {
+   recordBindRenamedEntries,
    recordIncompatibleDetected,
    recordSourceBound,
    recordSourceDeclined,
@@ -67,6 +68,14 @@ import {
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
+import {
+   materializationDigest,
+   materializationSummary,
+   type MaterializationDigest,
+   type MaterializationItem,
+   type MaterializationSummary,
+   type MaterializationSummaryInput,
+} from "./materialization_summary";
 import type { Model } from "../model";
 import type { PackageModelPolicy } from "../model_policy";
 import type { BuildPlanPackage } from "./plan/build_plan";
@@ -76,7 +85,6 @@ import {
    loadGateText,
    nearMissGateLines,
    planCollisions,
-   preaggregateGateLines,
 } from "./plan/load_gate_text";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
@@ -110,7 +118,7 @@ import {
    type IncompatibleTable,
    type UnreadTable,
    kindFromPlan,
-   v1StoredColumnsOf,
+   persistStoredColumnsOf,
 } from "./serve/bind";
 import {
    type ContractVerdict,
@@ -129,6 +137,7 @@ import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
+import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import type { KeptTable } from "./domain/types";
 import type { LateRows } from "./domain/types";
 import type { LedgerParent } from "./run/incremental_apply";
@@ -205,6 +214,8 @@ interface CarriedHold {
 /** What a {@link PackageMaterialization} reads of the package that holds it. */
 export interface PackageMaterializationOwner {
    packageName(): string;
+   /** The environment that holds the package, for the logs. */
+   environmentName?(): string | undefined;
    versionId(): string | undefined;
    metadata(): ApiPackage;
    /** The models in service now; replaced wholesale on a reload. */
@@ -227,6 +238,9 @@ export interface PackageMaterializationOwner {
 }
 
 /** The facade as `Package.materialization()` hands it out: without the plan's state. */
+/** How long a `/status` digest is reused while what it reads stands. */
+const DIGEST_TTL_MS = 5_000;
+
 export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
 
 export class PackageMaterialization {
@@ -238,7 +252,7 @@ export class PackageMaterialization {
    readonly plan: PlanLifecycle;
    /** The serve verdicts over the plan and the bindings here. */
    readonly verdicts: ServeVerdicts;
-   /** The environment's storage destinations for a serve-shape compile. */
+   /** The environment's storage destinations, for the served copy's compile. */
    private serveDestinationConfig?: () => MalloyConfig;
    /** The environment's deployment facts, read live. */
    private deploymentFacts?: DeploymentFacts;
@@ -280,6 +294,8 @@ export class PackageMaterialization {
    /** The pending re-read of the tables the last read left unread. */
    /** Set by {@link dispose}: the package is released. */
    private disposed = false;
+   /** The capability reads still running, stopped by {@link dispose}. */
+   private readonly capabilityRounds = new Set<CapabilityReadRound>();
    private unreadRetry:
       | { timer: ReturnType<typeof setTimeout>; attempt: number }
       | undefined;
@@ -326,6 +342,19 @@ export class PackageMaterialization {
    /** The snapshot from before a bind that is compiling ({@link servedSnapshot}). */
    private committing: Snapshot | undefined;
    /**
+    * What the serve verdicts read of the bound state, as it stood before the
+    * commit that is compiling: the verdicts describe the tables queries read,
+    * judged by the served copies compiled over them, never new tables against
+    * copies that have not compiled for them yet.
+    */
+   private committingFacts:
+      | {
+           storageBindings: readonly Binding[];
+           databaseEntries: FreshnessManifest | undefined;
+           contractVerdicts: ReadonlyMap<string, ContractVerdict>;
+        }
+      | undefined;
+   /**
     * The commit at the next freshness edge ({@link scheduleLapse}): when a
     * bound table's window lapses, the tables a query reads change with no
     * bind, so the served copy is compiled over them then.
@@ -368,6 +397,35 @@ export class PackageMaterialization {
     */
    private hostOwned = false;
    /**
+    * Simulated materialization serves this package: its tables are
+    * predicted, never built ({@link markSimulated}).
+    */
+   private simulated = false;
+   /**
+    * The simulated build bound now ({@link applySimulation}): what the
+    * bind's reads answer for its tables, which do not exist.
+    */
+   private simulation: SimulatedBuild | undefined;
+   /**
+    * Simulated materialization left this package's `manifestLocation`
+    * unbound and unfetched, so it serves live
+    * ({@link markManifestSkippedUnderSimulation}).
+    */
+   private manifestSkippedUnderSimulation = false;
+   /**
+    * The sources this server's builds last failed, by sourceEntityId, with
+    * why: each run adds its failures and clears the addresses it built.
+    */
+   private buildFailures: Record<string, { reason: string }> = {};
+   /** {@link materializationDigest}, briefly kept for `/status` polls. */
+   private digestMemo:
+      | {
+           key: readonly unknown[];
+           at: number;
+           digest: MaterializationDigest | undefined;
+        }
+      | undefined;
+   /**
     * The declined bindings already warned of under the plan they were
     * judged by ({@link logDecline}); a new plan warns afresh.
     */
@@ -390,12 +448,18 @@ export class PackageMaterialization {
       this.verdicts = new ServeVerdicts({
          plan: this.plan,
          packageName: () => owner.packageName(),
+         environmentName: () => owner.environmentName?.(),
          models: () => owner.models(),
          publishedSurface: () => owner.publishedSurface(),
-         snapshot: () => this.snapshot(),
-         storageBindings: () => this.storageBindings,
-         databaseEntries: () => this.databaseEntries,
-         contractVerdicts: () => this.contractVerdicts(),
+         snapshot: () => this.servedSnapshot(),
+         storageBindings: () =>
+            this.committingFacts?.storageBindings ?? this.storageBindings,
+         databaseEntries: () =>
+            this.committingFacts
+               ? this.committingFacts.databaseEntries
+               : this.databaseEntries,
+         contractVerdicts: () =>
+            this.committingFacts?.contractVerdicts ?? this.contractVerdicts(),
          deploymentFacts: () => this.deploymentFacts,
          destinationSchema: (name) => this.serveDestinationSchema?.(name),
          declarationOf: this.declarationLookup,
@@ -756,7 +820,7 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.owner.models(),
-         getMaterializeEnabled(),
+         this.snapshotMode(),
       ];
       const memo = this.snapshotMemo;
       if (memo && memo.key.every((part, i) => part === key[i])) {
@@ -835,6 +899,7 @@ export class PackageMaterialization {
          plan.withdrawn,
          plan.compilerKeys,
          this.servedContracts(bindings, entries),
+         this.snapshotMode(),
       );
       this.snapshotMemo = { key, snapshot, signature };
       return snapshot;
@@ -906,10 +971,8 @@ export class PackageMaterialization {
     * own file first. Declines when no model of the package declares it.
     */
    chainBuildText(request: ChainBuildRequest): ChainBuildText {
-      const declaringURL = request.downstream.sourceID
-         .split("@")
-         .slice(1)
-         .join("@");
+      const declaringURL =
+         splitSourceID(request.downstream.sourceID)?.url ?? "";
       const models = [...this.owner.models()].sort(
          ([a], [b]) =>
             Number(declaringURL.endsWith(`/${b}`)) -
@@ -950,6 +1013,23 @@ export class PackageMaterialization {
    markManifestBound(uri: string): void {
       this.boundManifestUri = uri;
       this.manifestBindingStatus = "bound";
+      this.clearFailuresOfBoundTables();
+   }
+
+   /**
+    * Forget the recorded build failure of each address a host's manifest
+    * just bound a table for: that table is newer than the failed build.
+    */
+   private clearFailuresOfBoundTables(): void {
+      const bound = new Set(Object.keys(this.databaseEntries ?? {}));
+      const sources = this.plan.buildPlan?.sources ?? {};
+      for (const binding of this.storageBindings) {
+         for (const sourceID of binding.sourceIDs ?? []) {
+            const address = sources[sourceID]?.sourceEntityId;
+            if (address) bound.add(address);
+         }
+      }
+      this.noteRunOutcome(bound, {});
    }
 
    /**
@@ -962,6 +1042,71 @@ export class PackageMaterialization {
    markServingLive(): void {
       this.boundManifestUri = null;
       this.manifestBindingStatus = "unbound";
+   }
+
+   /**
+    * Record that simulated materialization serves this package, so its
+    * summary, digest and `/status` entry say `simulated` rather than
+    * `local`. A published version or a host-owned one stays `published`.
+    */
+   markSimulated(): void {
+      this.simulated = true;
+   }
+
+   /**
+    * Take `build` as this package's simulated build: from now on the bind's
+    * reads ({@link readDatabaseColumns}, {@link readStorageColumns}) answer
+    * its predicted columns for every table, for the bind, the rebind from
+    * the catalog and the retries alike, and the package's mode is
+    * `simulated`. The caller binds `build`'s entries after.
+    */
+   applySimulation(build: SimulatedBuild): void {
+      this.simulation = build;
+      this.markSimulated();
+   }
+
+   /** Each simulated table's facts, by its content address. */
+   private simulatedFacts(
+      build: SimulatedBuild,
+   ): ReadonlyMap<string, MaterializationSummary["items"][number]["facts"]> {
+      return new Map(
+         [...build.tables].map(([address, table]) => [
+            address,
+            [...table.facts],
+         ]),
+      );
+   }
+
+   /** The simulated build bound now, when simulation serves this package. */
+   simulatedBuild(): SimulatedBuild | undefined {
+      return this.simulation;
+   }
+
+   /**
+    * What a bind's read would observe of each of `ids`' simulated tables:
+    * their predicted columns. An address the simulated build did not
+    * predict reads `not_found`, so it answers live.
+    */
+   private simulatedObserved(
+      build: SimulatedBuild,
+      ids: Iterable<string>,
+   ): ReadonlyMap<string, ObservedColumns> {
+      const out = new Map<string, ObservedColumns>();
+      for (const id of ids) {
+         const table = build.tables.get(id);
+         out.set(id, table ? table.observed : { unread: "not_found" });
+      }
+      return out;
+   }
+
+   /**
+    * Record that simulated materialization left this package's
+    * `manifestLocation` unbound, its manifest never fetched: it serves live,
+    * and says why in a `simulation-manifest-bound` warning.
+    */
+   markManifestSkippedUnderSimulation(): void {
+      this.manifestSkippedUnderSimulation = true;
+      this.markServingLive();
    }
 
    /** Record that a host owns this version's binding ({@link hostOwned}). */
@@ -1026,6 +1171,11 @@ export class PackageMaterialization {
 
    private async commitNow(change: () => void, models?: "installed") {
       const before = this.snapshot();
+      this.committingFacts = {
+         storageBindings: this.storageBindings,
+         databaseEntries: this.databaseEntries,
+         contractVerdicts: this.contractVerdicts(),
+      };
       this.committing = before;
       try {
          change();
@@ -1041,13 +1191,14 @@ export class PackageMaterialization {
             next.bindings.length > 0 ||
             Object.keys(next.entries).length > 0
          ) {
-            const reads: Promise<void>[] = [];
-            for (const model of this.owner.models().values()) {
-               model.setStringCapabilityReader(refreshStringCapabilities);
+            const loaded = [...this.owner.models().values()];
+            for (const model of loaded) {
+               model.setStringCapabilityReader(readStringCapabilitiesLogged);
                model.setScopeFactsRecorder(recordScopeFacts);
-               reads.push(model.refreshStringCapabilities());
             }
-            void Promise.all(reads).then(() => this.capabilitiesRead());
+            void this.readCapabilities(loaded).then(() =>
+               this.capabilitiesRead(),
+            );
          }
          if (next.bindings !== this.publishedBindings || models) {
             this.publishedBindings = next.bindings;
@@ -1069,6 +1220,7 @@ export class PackageMaterialization {
          }
       } finally {
          this.committing = undefined;
+         this.committingFacts = undefined;
          this.scheduleLapse();
       }
    }
@@ -1117,9 +1269,11 @@ export class PackageMaterialization {
    private async commitLapse(): Promise<void> {
       if (this.disposed) return;
       try {
-         await Promise.all(
-            [...this.owner.models().values()].map((model) =>
-               model.prepareServedCopy(),
+         await this.inCapabilityRound((round) =>
+            Promise.all(
+               [...this.owner.models().values()].map((model) =>
+                  model.prepareServedCopy(round),
+               ),
             ),
          );
       } finally {
@@ -1325,6 +1479,8 @@ export class PackageMaterialization {
     */
    dispose(): void {
       this.disposed = true;
+      for (const round of this.capabilityRounds) round.stop();
+      this.capabilityRounds.clear();
       if (this.lapseTimer) clearTimeout(this.lapseTimer);
       this.lapseTimer = undefined;
       this.cancelUnreadRetry();
@@ -1456,6 +1612,10 @@ export class PackageMaterialization {
    async readDatabaseColumns(
       entries: FreshnessManifest,
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
+      // Simulated tables do not exist: the read answers their prediction.
+      if (this.simulation) {
+         return this.simulatedObserved(this.simulation, Object.keys(entries));
+      }
       const planConnections = new Map<string, string>();
       for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
          if (source.sourceEntityId && source.connectionName) {
@@ -1691,6 +1851,10 @@ export class PackageMaterialization {
        */
       site?: StoredTableSite,
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
+      // Simulated tables do not exist: the read answers their prediction.
+      if (this.simulation) {
+         return this.simulatedObserved(this.simulation, Object.keys(entries));
+      }
       if (site) return readStoredEntries(site, entries);
       const config = this.serveDestinationConfig?.();
       const tables = Object.entries(entries).flatMap(([id, entry]) =>
@@ -1901,6 +2065,7 @@ export class PackageMaterialization {
          admitted.bindings.map((b) => b.virtualHandle),
       ))
          recordSourceBound();
+      recordBindRenamedEntries(admitted.renamed);
       for (const sourceName of admitted.otherDefinition) {
          // Its own table is missing: the one there is another definition's.
          recordSourceDeclined("missing_table");
@@ -1990,9 +2155,9 @@ export class PackageMaterialization {
          materializePlans: this.plan.materializePlans,
          eligible: (sourceID) =>
             !!eligible?.has(sources[sourceID]?.sourceEntityId ?? ""),
-         v1Schema: (sourceID) =>
-            v1StoredColumnsOf(this.declarationLookup(sourceID)),
-         notV1: (sourceID) => viewBuilds.has(sourceID),
+         persistSchema: (sourceID) =>
+            persistStoredColumnsOf(this.declarationLookup(sourceID)),
+         notPersist: (sourceID) => viewBuilds.has(sourceID),
       });
    }
 
@@ -2027,7 +2192,9 @@ export class PackageMaterialization {
       // commit's bind (`servedSnapshot`), and could land after the commit's.
       const run = this.commitChain.then(async () => {
          if (this.disposed) return;
-         await Promise.all(targets.map((model) => model.prepareServedCopy()));
+         await this.inCapabilityRound((round) =>
+            Promise.all(targets.map((model) => model.prepareServedCopy(round))),
+         );
       });
       this.commitChain = run.catch(() => undefined);
       this.bindTypeFindings(bindings);
@@ -2091,12 +2258,44 @@ export class PackageMaterialization {
     * again. Never throws.
     */
    async recordStringCapabilitiesAtLoad(): Promise<void> {
-      await Promise.all(
-         [...this.owner.models().values()].map((model) =>
-            model.refreshStringCapabilities(),
+      await this.readCapabilities([...this.owner.models().values()]);
+      await this.capabilitiesRead();
+   }
+
+   /**
+    * Read every model's string capabilities in one round, so the models
+    * share each connection's session and a statement two of them send
+    * reaches the database once. Never throws.
+    */
+   private async readCapabilities(models: readonly Model[]): Promise<void> {
+      await this.inCapabilityRound((round) =>
+         Promise.all(
+            models.map((model) => model.refreshStringCapabilities(round)),
          ),
       );
-      await this.capabilitiesRead();
+   }
+
+   /**
+    * Run `reads` in one {@link CapabilityReadRound}, stopped if the package
+    * is released first, and log what failed in it.
+    */
+   private async inCapabilityRound(
+      reads: (round: CapabilityReadRound) => Promise<unknown>,
+   ): Promise<void> {
+      if (this.disposed) return;
+      const round = new CapabilityReadRound();
+      this.capabilityRounds.add(round);
+      try {
+         await reads(round);
+      } finally {
+         this.capabilityRounds.delete(round);
+         for (const failures of round.end()) {
+            logger.warn(
+               "Could not read how some sources compare strings; comparisons over them answer live",
+               { packageName: this.owner.packageName(), ...failures },
+            );
+         }
+      }
    }
 
    /**
@@ -2184,7 +2383,7 @@ export class PackageMaterialization {
    }
 
    private setServedCopyContextOn(model: Model): void {
-      model.setStringCapabilityReader(refreshStringCapabilities);
+      model.setStringCapabilityReader(readStringCapabilitiesLogged);
       model.setScopeFactsRecorder(recordScopeFacts);
       model.setServedCopyContext(
          this.owner.packagePath(),
@@ -2244,6 +2443,231 @@ export class PackageMaterialization {
       views?: ReadonlyMap<string, ViewServeVerdict[]>,
    ): ServeVerdict[] {
       return this.withAsOfBuild(this.verdicts.verdicts(views));
+   }
+
+   // ---- The materialization summary ---------------------------------------
+
+   /**
+    * Record a run's outcome for the summary: the addresses it built clear
+    * any failure recorded for them, and its failures are recorded.
+    */
+   noteRunOutcome(
+      built: Iterable<string>,
+      failures: Readonly<Record<string, { reason: string }>>,
+   ): void {
+      const next = { ...this.buildFailures };
+      for (const sourceEntityId of built) delete next[sourceEntityId];
+      for (const [sourceEntityId, failure] of Object.entries(failures)) {
+         next[sourceEntityId] = { reason: failure.reason };
+      }
+      this.buildFailures = next;
+   }
+
+   /**
+    * How this package's tables came to be: `published` for a published
+    * version or one a host owns, `simulated` for a package simulated
+    * materialization serves ({@link markSimulated}), `local` for a package
+    * this server builds in place.
+    */
+   materializationMode(): MaterializationSummary["mode"] {
+      if (this.owner.versionId() !== undefined || this.hostOwned) {
+         return "published";
+      }
+      return this.simulated ? "simulated" : "local";
+   }
+
+   /**
+    * The mode the snapshot carries for every query that pins it: `simulated`
+    * whenever simulation serves this package, so a routed answer's SQL never
+    * runs, else {@link materializationMode}. A test's owner that names no
+    * version leaves the mode unknown, never simulated.
+    */
+   private snapshotMode(): MaterializationSummary["mode"] | undefined {
+      if (this.simulated) return "simulated";
+      return typeof this.owner.versionId === "function"
+         ? this.materializationMode()
+         : undefined;
+   }
+
+   /**
+    * One row per materialized item; undefined when it materializes nothing.
+    * With `draft`, a plan a compile derived from files not yet served: its
+    * items are judged against the tables bound here and this server's build
+    * failures, by the same addresses, and serving is not judged.
+    */
+   materializationSummary(
+      draft?: MaterializationSummaryInput["plan"],
+      verdicts?: ServeVerdict[],
+   ): MaterializationSummary | undefined {
+      const storage = new Map<
+         string,
+         { destinationName: string; tablePath?: string }
+      >();
+      for (const binding of this.storageBindings) {
+         for (const sourceID of binding.sourceIDs ?? []) {
+            storage.set(sourceID, {
+               destinationName: binding.destinationName,
+               tablePath: binding.tablePath,
+            });
+         }
+      }
+      const summary = materializationSummary({
+         plan: draft ?? {
+            plan: this.plan.buildPlan,
+            persistedViews: this.plan.persistedViews,
+            refusedRollups: this.plan.refusedRollups,
+         },
+         mode: this.materializationMode(),
+         ...(draft === undefined && {
+            verdicts: verdicts ?? this.serveVerdicts(),
+         }),
+         bound: { database: this.databaseEntries ?? {}, storage },
+         failures: this.buildFailures,
+         ...(draft === undefined && this.simulation
+            ? { simulatedFacts: this.simulatedFacts(this.simulation) }
+            : {}),
+      });
+      return summary && this.callerVisible(summary);
+   }
+
+   /**
+    * {@link materializationSummary} as a package's serving state carries it,
+    * over `verdicts` the caller already computed: only the items `/status`
+    * may name (on the package's published surface), with the rest counted
+    * in `hiddenItems`, as the `/status` digest counts them.
+    */
+   servingSummary(
+      verdicts: ServeVerdict[],
+   ): MaterializationSummary | undefined {
+      const summary = this.materializationSummary(undefined, verdicts);
+      if (!summary) return undefined;
+      const items = summary.items.filter(this.onPublishedSurface());
+      return {
+         ...summary,
+         items,
+         hiddenItems: summary.items.length - items.length,
+      };
+   }
+
+   /**
+    * `summary` as a caller may read it, on every surface: each `sourceID`
+    * package-relative, and every message, fix and fact naming the package's
+    * files package-relative and no other place the server keeps anything (a
+    * build failure's text can quote either).
+    */
+   private callerVisible(
+      summary: MaterializationSummary,
+   ): MaterializationSummary {
+      const packagePath = this.owner.packagePath();
+      const visible = (text: string) => callerVisibleText(text, packagePath);
+      return {
+         ...summary,
+         items: summary.items.map((item) => ({
+            ...item,
+            sourceID: visible(
+               packageRelativeSourceID(packagePath, item.sourceID),
+            ),
+            ...(item.message !== undefined && {
+               message: visible(item.message),
+            }),
+            ...(item.fixes && { fixes: item.fixes.map(visible) }),
+            ...(item.facts && {
+               facts: item.facts.map((f) => ({
+                  ...f,
+                  value: visible(f.value),
+               })),
+            }),
+         })),
+      };
+   }
+
+   /**
+    * Whether an item may be named to an unauthenticated `/status` poll: it is
+    * reached by a name on the package's published surface (a source, a
+    * view's source, a rollup's base, a named query). Everything is, when the
+    * package curates nothing.
+    */
+   private onPublishedSurface(): (item: MaterializationItem) => boolean {
+      const surface = this.owner.publishedSurface();
+      // No surface: the package curates nothing, or declares
+      // `queryableSources: "all"`. Every source is then queryable by name,
+      // so naming every item tells a poll nothing it could not query.
+      if (surface === undefined) return () => true;
+      const exported = this.exportedDeclarations(surface);
+      return (item) => {
+         const root =
+            item.kind === "view" || item.kind === "rollup"
+               ? item.source
+               : item.name;
+         return (
+            root !== undefined &&
+            item.modelPath !== undefined &&
+            exported.has(`${root}@${item.modelPath}`)
+         );
+      };
+   }
+
+   /**
+    * Each name the published surface exports, as `name@file` with the file
+    * that declares it: a hidden source that shares an exported source's name
+    * in another file is not on the surface.
+    */
+   private exportedDeclarations(
+      surface: { modelPath: string; names: string[]; queries?: string[] }[],
+   ): Set<string> {
+      const root = this.owner.packagePath();
+      const models = this.owner.models();
+      const exported = new Set<string>();
+      for (const { modelPath, names, queries } of surface) {
+         const contents = models.get(modelPath)?.getModelDef()?.contents;
+         for (const name of [...names, ...(queries ?? [])]) {
+            const url = (
+               contents?.[name] as { location?: { url?: string } } | undefined
+            )?.location?.url;
+            let file = modelPath;
+            if (url?.startsWith("file:")) {
+               try {
+                  file = path
+                     .relative(root, fileURLToPath(url))
+                     .split(path.sep)
+                     .join("/");
+               } catch {
+                  // Not a file this package holds: named by its model.
+               }
+            }
+            exported.add(`${name}@${file}`);
+         }
+      }
+      return exported;
+   }
+
+   /**
+    * {@link materializationSummary} as `/status` carries it. Kept for a few
+    * seconds while the plan, the bindings and the failures stand, since a
+    * control plane polls it and a verdict's freshness moves only with time.
+    */
+   materializationDigest(): MaterializationDigest | undefined {
+      const key = [
+         this.plan.buildPlan,
+         this.snapshot(),
+         this.buildFailures,
+         this.materializationMode(),
+      ];
+      const now = Date.now();
+      const memo = this.digestMemo;
+      if (
+         memo &&
+         now - memo.at < DIGEST_TTL_MS &&
+         memo.key.every((part, i) => part === key[i])
+      ) {
+         return memo.digest;
+      }
+      const summary = this.materializationSummary();
+      const digest = summary
+         ? materializationDigest(summary, this.onPublishedSurface())
+         : undefined;
+      this.digestMemo = { key, at: now, digest };
+      return digest;
    }
 
    /** See {@link ServeVerdicts.preview}. */
@@ -2363,6 +2787,13 @@ export class PackageMaterialization {
       );
    }
 
+   /** See package_warnings.ts, `simulationManifestWarnings`. */
+   simulationManifestWarnings(): ApiPackageWarning[] {
+      return warnings.simulationManifestWarnings(
+         this.manifestSkippedUnderSimulation,
+      );
+   }
+
    /** See package_warnings.ts, `lateRowWarnings`. */
    lateRowWarnings(): ApiPackageWarning[] {
       return warnings.lateRowWarnings(
@@ -2399,15 +2830,6 @@ export class PackageMaterialization {
       );
    }
 
-   storageWarnings(): ApiPackageWarning[] {
-      const mode = getPersistStorageMode();
-      if (mode === "on") return [];
-      const fresh = this.getFreshBuildManifest() ?? {};
-      return warnings.storageWarnings(this.plan.buildPlan, mode, (id) =>
-         Object.hasOwn(fresh, id),
-      );
-   }
-
    /** The `ducklake-data-inlining-on` warnings, read live from the facts. */
    dataInliningWarnings(): ApiPackageWarning[] {
       const facts = this.deploymentFacts;
@@ -2415,6 +2837,39 @@ export class PackageMaterialization {
       return warnings.dataInliningWarnings(this.plan.buildPlan, (name) =>
          facts.dataInliningLimit?.(name),
       );
+   }
+
+   /** Memo for {@link gateJoinFreshnessWarnings}, by the plan it judged. */
+   private gateJoinFreshnessMemo:
+      | { plan: unknown; eligibility: unknown; warnings: ApiPackageWarning[] }
+      | undefined;
+
+   /**
+    * `gate-field-through-join-no-freshness`: a database table over a gated
+    * source, read past its gate, whose gate field reads through a join the
+    * table bakes in, with no freshness window falling back to live
+    * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
+    * reads it.
+    */
+   gateJoinFreshnessWarnings(): ApiPackageWarning[] {
+      const plan = this.plan.buildPlan;
+      const eligibility = this.plan.databaseSourceEligibility;
+      const memo = this.gateJoinFreshnessMemo;
+      if (memo?.plan === plan && memo.eligibility === eligibility) {
+         return memo.warnings;
+      }
+      const maps = [...this.owner.models()].flatMap(([modelPath, model]) => {
+         const def = model.getModelDef();
+         return def ? [[modelPath, SourceMap.of(def)] as const] : [];
+      });
+      const warnings = gateJoinFreshnessWarnings(
+         eligibility,
+         plan,
+         this.plan.materializePlans,
+         maps,
+      );
+      this.gateJoinFreshnessMemo = { plan, eligibility, warnings };
+      return warnings;
    }
 
    servedCopyWarnings(): ApiPackageWarning[] {
@@ -2540,7 +2995,7 @@ export class PackageMaterialization {
    /**
     * Every invalid materialization annotation, one per line with its code, or
     * "" when there is none: every `malformed` finding, and two sources an
-    * author's names put on one table (unless `PERSIST_COLLISION_ENFORCE=false`).
+    * author's names put on one table.
     * Each fails the publish AND the load, on every path: an invalid annotation
     * is the author's to fix, never something to serve around. A valid
     * annotation Publisher cannot build is a `*-not-built` warning instead.
@@ -2548,9 +3003,7 @@ export class PackageMaterialization {
    formatInvalidAnnotations(): string {
       return [
          ...invalidFindingLines(this.plan.annotationFindings),
-         ...(getPersistCollisionEnforce()
-            ? collisionGateLines(this.persistenceCollisions())
-            : []),
+         ...collisionGateLines(this.persistenceCollisions()),
       ].join("\n");
    }
 
@@ -2561,7 +3014,6 @@ export class PackageMaterialization {
     * re-derivation and a package compile read off the plan they derive.
     */
    loadGateText(nameProblems: readonly PersistNameProblem[]): string {
-      const models = [...this.owner.models()];
       return loadGateText(
          {
             plan: this.plan.buildPlan,
@@ -2570,18 +3022,11 @@ export class PackageMaterialization {
             materializePlans: this.plan.materializePlans,
             persistedViews: this.plan.persistedViews,
             modelGateLines: {
-               preaggregate: models.flatMap(([modelPath, model]) =>
-                  preaggregateGateLines(
-                     modelPath,
-                     model.preaggregateViolations(),
-                  ),
-               ),
                nearMiss: this.nearMissLines(),
                nameProblems: [...nameProblems],
             },
          },
          {
-            enforceCollisions: getPersistCollisionEnforce(),
             versionScoped: this.plan.versionOwnsTables(),
          },
       );
@@ -2594,30 +3039,14 @@ export class PackageMaterialization {
       );
    }
 
-   /** See `formatInvalidPreaggregatePolicy` in package_warnings.ts. */
-   formatInvalidPreaggregatePolicy(): string {
-      return warnings.formatInvalidPreaggregatePolicy(this.owner.models());
-   }
-
    /**
     * Within-package persist-target COLLISIONS: distinct sources resolving to
     * one physical table in one destination, where each build would overwrite
-    * the other. A publish refusal unless `PERSIST_COLLISION_ENFORCE=false`,
-    * and a warning at load either way; none is served from the shared table.
+    * the other. A publish and load refusal; none is served from the shared
+    * table.
     */
    persistenceCollisionWarnings(): string[] {
       return this.persistenceCollisions().map((c) => c.message);
-   }
-
-   /** The collisions as refusals, under `PERSIST_COLLISION_ENFORCE=false`. */
-   persistenceCollisionRefusals(): ApiPackageWarning[] {
-      return this.persistenceCollisions().map(({ message, code, subject }) => ({
-         message,
-         code,
-         subject,
-         reason: "table_name_collision",
-         severity: "warn" as const,
-      }));
    }
 
    private persistenceCollisions(): ReturnType<typeof planCollisions> {
@@ -2650,3 +3079,40 @@ function withoutPassedKeysAt<E extends { contract?: unknown }>(
    }
    return out ?? entries;
 }
+
+/**
+ * The one warning a bind logs for each BigQuery catalog read that could not
+ * prove how a model's strings compare: a query comparing them over a stored
+ * table then declines it and answers live (`served_copy`, "a query that
+ * reads a string under a collation"). Names where the read looked
+ * (connection, project, location, dataset, table) and a bounded reason,
+ * never a driver's text.
+ */
+function logStringCapabilityUnread(unread: CapabilityUnread): void {
+   logger.warn(
+      "BigQuery catalog read did not prove how a model's strings compare; a query comparing them over a stored table answers live",
+      {
+         connectionName: unread.connectionName,
+         reason: unread.reason,
+         ...(unread.project !== undefined ? { project: unread.project } : {}),
+         ...(unread.location !== undefined
+            ? { location: unread.location }
+            : {}),
+         ...(unread.dataset !== undefined ? { dataset: unread.dataset } : {}),
+         ...(unread.table !== undefined ? { table: unread.table } : {}),
+         ...(unread.tableType !== undefined
+            ? { tableType: unread.tableType }
+            : {}),
+      },
+   );
+}
+
+/** {@link refreshStringCapabilities}, logging each unproved BigQuery read. */
+const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
+   runtime,
+   args,
+) =>
+   refreshStringCapabilities(runtime, {
+      ...args,
+      onUnread: logStringCapabilityUnread,
+   });

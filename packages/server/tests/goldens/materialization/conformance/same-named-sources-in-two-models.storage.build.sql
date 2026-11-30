@@ -2,7 +2,7 @@
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 
--- ==== source placed
+-- ==== source summary
 -- sourceID: summary@<pkg>/a.malloy
 -- connection: duckdb
 -- sourceEntityId: 29824ca9cc0d97d7e28a17d8bf3586eb937dd7e2e8de3585a3f3415d42bb3fd3
@@ -24,7 +24,7 @@ WHERE base."status"='placed'
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
 
--- ==== source shipped
+-- ==== source summary
 -- sourceID: summary@<pkg>/b.malloy
 -- connection: duckdb
 -- sourceEntityId: 16482181baf5fb53a84c99ab0dc9d66ece79526da60885db3ea36f7c9c0617b7
@@ -45,3 +45,35 @@ FROM (
 WHERE base."status"='shipped'
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/a.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                                               
+source: summary is orders_raw -> {
+  where: status = 'placed'
+  group_by: region
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="summary_placed" storage="lake"
+source: summary__persist is summary
+
+-- ==== <pkg>/b.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                                                
+source: summary is orders_raw -> {
+  where: status = 'shipped'
+  group_by: region
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="summary_shipped" storage="lake"
+source: summary__persist is summary

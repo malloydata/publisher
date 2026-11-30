@@ -32,6 +32,9 @@ import {
 
 const ROOT = "file:///spec/";
 
+/** The URL {@link loadTestRuntime} serves its one model at. */
+export const TEST_MODEL_URL = `${ROOT}m.malloy`;
+
 /** One in-memory DuckDB plus the FixedConnectionMap the Runtime needs. */
 export function duckdbTestConnections(): {
    duckdb: DuckDBConnection;

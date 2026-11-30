@@ -3,225 +3,115 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Choosing what to materialize from a workload
+# Estimating: whether to materialize, and what
 
-Pick tables from the queries people actually ran, predict what each would do,
-build only the best few, and check the prediction afterwards. This file is the
-order of work and the rules that make each prediction right. `tuning.md` reads
-the build history once tables exist; this file decides which tables to build.
+This file covers the question to answer **before** any annotation is written: is a materialization worth building, and which one? `reference/tuning.md` covers the question after: reading the build history of what is already annotated. Each links to the other.
 
-> **Recommendations only.** Show the user the table of options (step 6) and
-> apply nothing until they choose.
+> **Tool names** are written bare here - `execute_query`, `search_database_schema`, `get_context`. The exact prefixed name depends on the host surface; match each against the tools you actually have.
 
-Three rules hold throughout:
+> **The rule: tune performance and cost with annotations on the model as it is. Change the model's shape only as a last resort, showing the diff and getting explicit approval for each change.** An optimization that renames, splits or moves what the model says has changed the model, not tuned it.
 
-- **Measure first.** Count rows, measure filter selectivity and time real
-  queries before reasoning about grain or fan-out. A guess you could have
-  counted is a mistake.
-- **Every estimate says how it was made, and how wide it is.** Write each
-  number with its method (`counted`, `measured`, `from the catalog`, `assumed`)
-  and, where it is approximate, a range. Keep what the catalog says apart from
-  what you counted. List what you did not measure. Record each prediction, so
-  step 7 can compare it with what happened.
-- **Read aggregates, not rows.** An estimate is a one-row query: a count, a
-  sum, a few filtered counts in one scan. An estimating query that returns
-  many rows is a smell; it costs more and tells you less.
+## Four rules for every estimate
 
-## 1. Get the workload
+1. **Aggregates and metadata only, never rows.** Every query you run to estimate returns counts, sums or catalog facts. Never `select:` rows, sample rows or copy data down to look at it: the data you are sizing may be data you are not allowed to hold. An estimate query that returns more than one row is a smell; reshape it into one row of filtered aggregates.
+2. **One scan, many filtered `count()`s.** One query with ten `count() { where: … }` clauses costs about one scan; ten queries cost ten. Put every filter you want measured in one query.
+3. **No `count(distinct …)` on a first pass.** On a large fact it is the usual timeout. Count the groups at a grain in one row instead, `run: f -> { group_by: a, b } -> { aggregate: groups is count() }`, or narrow to one entity first. Reach for a distinct count only once a cheaper number says it is worth it.
+4. **Apply nothing without approval.** Estimating ends with a table shown to the user. No annotation, model edit or build happens until they approve it (below).
 
-Every query writes an access record (`docs/access-record.md` in the Publisher
-repo). The fields that matter here:
+## Where the numbers come from
 
-| Field | What it gives you |
-|---|---|
-| `shape` | The query's source, the dimensions it groups and filters by, and its measures, with literal values left out. `shape.key` is the same for every run of one question, so count by it. |
-| `durationMs`, `executionTimeMs` | The time the request took, and the part the database took. |
-| `scannedBytes` | The bytes the warehouse read, where it reports them (BigQuery). Absent is not zero. |
-| `servedFrom`, `path` | Whether a table answered, which one, and why each other table was skipped. |
+| Fact | From | Method to label it with |
+|---|---|---|
+| Row count, bytes, last modified of a base table | `search_database_schema` with `schemaName` and `tableName` (its `stats`), or REST `GET …/connections/{conn}/schemas/{schema}/tables/{table}/stats` | the response's `method` (`catalog`, `counted`, `sampled`, `history` or `host`) with its `asOf`. A `rowCountBand` marks an estimate (Postgres's `reltuples`; DuckLake where its catalog leaves deletes unaccounted; DuckDB's row-group estimate), not a confidence interval. DuckLake reads its catalog and never counts. `search_database_schema` never counts rows: for a DuckDB or MotherDuck table it answers DuckDB's `estimated_size`, banded from 0, an upper bound that a delete does not lower; the REST route counts (exact, `counted`) and writes an `ungated` access record. A view or external table answers `unsupported` |
+| A column's native type and collation; the database default collation | `search_database_schema` with `tableName` (its column metadata) | as the response says. A connection that cannot answer returns `unsupported` with a reason: say that, do not guess |
+| Rows at a grain, filter selectivity, per-entity rows, fan-out | `execute_query` aggregates over the model's own sources | `counted`, with the filter it ran under |
+| Which queries a table would serve, and which it would not | the path reports of the author's own queries, run against the local server with simulation on (`SKILL.md` § Validate before publish) | `simulated`: the router's real decision over placeholder tables |
+| A source's fate (refused, would build, would serve) and its facts | the per-source materialization summary the local server returns on reload and status | each fact carries `basis`: `exact`, `predicted` or `not_knowable_locally` |
+| Predicted table size | the summary's `rowCount` and `bytes` facts under simulation: the stats of the tables the build reads, summed | `predicted`, an upper bound (`band.high`); `not_knowable_locally` when the build reads nothing Publisher can name (inline SQL) |
+| Key uniqueness (behind an inlined `join_many`, a key-dependent rollup) | the summary's `keyUniqueness` fact: simulation runs one aggregate per key check, returning only a count (a `storage=` table's own key compares `count()` with `count(distinct key)` over the rows its build SQL selects). Run the same yourself only for a key it did not judge, after the first pass | `predicted` (`method: aggregate`); a real build confirms it |
+| Build cost | the summary's `buildCost` fact under simulation (the bytes the build reads), or the same sum from table stats yourself | `predicted`, an upper bound, wide band. There is no SQL cost estimate yet, and a proxy connection may not allow `conn.sql()` or table functions (such as a warehouse's job history), so this band is the honest number |
+| Query frequency, cost basis (per byte, per slot, per hour) | the author | `stated by the author`. Ask; never invent a workload |
 
-The records go to the server log at `info`, one `Access record` line per
-query. Each table a materialization run builds logs a
-`materialization.build.finished` line with its rows, build time and the bytes
-the build read.
 
-Two things the record does not hold:
+A fact you could not get goes in the table as `not measured`, with the reason ("views report no size", "the proxy cannot run table functions", "collation `unsupported` on this connection", "population count timed out"). The gaps are load-bearing: a reader who does not know them over-trusts the numbers.
 
-- **Given values.** It names each given (`givenNames`) but not its value. To
-  time a dashboard query again you need values: take them from the request
-  log, or from the filter's own options.
-- **The query text.** Only the shape. To run a query again, take its text from
-  the request log, or write it from the view the shape names.
+## Measure first, in this order
 
-## 2. Measure the "before" without the result cache
+The instinct on a slow model is to materialize the biggest table. Design from measured rows at the grain the queries use instead: models often look expensive where 0.1% of the rows live, and cheap where 90% do.
 
-BigQuery keeps each query's result for a day and answers an identical query
-from it, reading nothing, in a few hundred milliseconds. Time a query twice and
-the second call measures the cache, not the query. A materialization that
-"loses" to that number has not been measured against anything.
+1. **Read the access pattern off the model, not the data.** For each public source, list what it pins statically (its own `where:`) and what the caller may vary (givens, filter widgets, query filters). A given every query must supply (an entity key: `customer_id`, `tenant_id`) means no query spans entities, so per-entity rows are the number that matters. A static single-value pin is a free, compile-time partition.
+2. **Per-entity against population.** When a required entity filter exists, profile one real entity first: it is cheap and it is what a query actually reads. Compare it with the population count from table stats. A ratio like 0.01% means the latency is a pruning problem, not a volume problem, and materializing the whole table is the wrong fix.
+3. **Selectivity of every hard-coded filter**, in one query:
 
-Run each query so the cache cannot answer it: refine it with a filter that is
-always true and new on every call.
+   ```malloy
+   run: orders -> {
+     aggregate:
+       all_rows is count()
+       after_status is count() { where: status = 'complete' }
+       after_status_and_web is count() { where: status = 'complete' and channel = 'web' }
+       with_items is count() { where: item_count > 0 }
+   }
+   ```
 
-```malloy
-run: orders -> by_region + { where: 'run-17' = 'run-17' }
-```
+   Expect filters that remove nothing (defensive guards: do not count them as scope reduction), filters that look selective and are not (a 50/50 split halves a table, rarely enough), and filters that cut 100× to 1000× (the ones worth a table). Selectivity is not a constant: measure a filter in each combination the model applies it.
+4. **Grain census.** Count the groups at the grain a candidate rollup or source would keep, in one row (`run: orders -> { group_by: region, order_month } -> { aggregate: groups is count() }`), once for one entity and once for the population. Annotate each grain with which queries read it. Volume and demand are often inversely related: deep multi-axis grains hold most rows and serve few queries, coarse grains serve most queries and hold a rounding error.
+5. **Fan-out census**, for each `join_many` a candidate would inline (`inline=["j"]`): the pair count over the parent's row count. Measure the population rate (what share of parents have any children, per discriminator value) and the distribution separately; they can point in opposite directions.
 
-The filter reads no column, so the rows and the bytes scanned are the query's
-own. Use it only on a query answered live: a stored table has no result cache,
-and a rollup does not take the filter, so the same refinement sends a query a
-rollup answered to a bigger table instead. Time each query at least twice and keep both times: the spread between them
-is the noise any change must beat. Record the bytes too. On a warehouse billed
-by bytes (BigQuery on demand), bytes are the cost and time is not.
+## The narrow-table rule
 
-Real users hit the cache too: a dashboard opened twice in a day with the same
-filter is answered from it. So the warehouse's true daily cost is somewhere
-between "every run scans" and "each distinct query scans once a day". Say which
-you used.
+A table that holds fewer rows than its source (a selective extension, a pinned subset) can back a source only if **the source statically pins everything the table narrows on**, or a caller-varied filter can only ever ask for rows the table holds. Otherwise a caller who varies a filter toward a value the table lacks gets **empty rows, not slow ones** - a silent wrong answer, and the one failure a served-versus-live parity check on the common case does not catch.
 
-## 3. Work out what could answer each query
+| Source pins statically | Caller varies | The narrow table must contain |
+|---|---|---|
+| `type_id = 17` | region, period, channel | every region, period and channel at type 17 |
+| type 17 and period 1 | region | every region at that exact pin |
+| nothing: the caller picks the type | type, and everything else | you cannot narrow on type at all |
 
-Try annotations on the model as it is first. Change the model's shape only
-when no annotation can help, and then as a separate proposal.
+Test it, do not reason about it: for each narrow candidate, run one aggregate that varies a caller-controlled filter toward a value you suspect is missing, `count() { where: period_id = 4 }`, and check the count is above 0. `#(materialize)` on a source with its own `where:` follows this rule by construction (the table holds exactly the source's rows); the rule bites when a *new* narrow source is proposed, which is a shape change (tier 2 below).
 
-**Annotations, in this order:**
+## Two tiers of candidate
 
-1. **A rollup** (`#(rollup) grain=[...]`) answers a query on the same source
-   when every field the query groups or filters by is in the grain and every
-   measure can be added up across the rollup's rows. That means `count()`,
-   `x.sum()`, `x.min()`, `x.max()`, a filtered one of those, and arithmetic
-   over them. A measure written inline in the query (`aggregate: n is count()`)
-   does not route: name it in the model. A joined field returned under its
-   own path (`group_by: species.common_name`) does not route either: its
-   annotations cannot be stored with the rollup. Under a name of the query's
-   own (`group_by: name is species.common_name`) it does. Rows shrink to the
-   number of grain groups, so reads are fast.
-2. **A stored copy** (`#(materialize)`) answers any query on its source. It
-   keeps every row, so it saves the warehouse's bytes but not always time:
-   on a large table, a query's speed turns on its work (step 4). Measure one
-   before assuming either way. A copy of a source that filters its base (a
-   `where:` in an extension) is right only if the filter is fixed in the
-   model. One that changes with the caller (a given) needs the unfiltered
-   rows. A stored copy in a storage destination also stops every rollup on a
-   source that joins it from building: Publisher warns `rollup-not-built` at
-   publish and answers those queries live. Do not offer a copy of a joined
-   source and rollups on the source that joins it as one option.
-3. **A persisted view or query** (`#@ persist` on a `view:` or `query:`)
-   answers only the exact call, never a refinement, and never one that reads a
-   given. A dashboard driven by a filter usually cannot use one.
+**Tier 1, annotations on the existing shape.** Propose these first, and only these when they are enough:
 
-Each also has settings to choose: where it is stored (`storage=`), how often
-it rebuilds, and whether it rebuilds in full or adds new rows.
+- `#(materialize)` on an existing source, with its options: `inline=` for a join it should store with it, or reference joins (the default); `storage="<destination>"`, or the database tier (no `storage=`);
+- `#(rollup) grain=[…]` on an existing measure;
+- `#@ persist` on an existing view or named query;
+- refresh settings: `freshness.*`, `refresh="incremental"` with `watermark=`, `merge_key=`, `lookback=`.
 
-**A distinct count or an average cannot go in a rollup.** `count(customer_id)`
-across rows of a rollup double-counts a customer who appears in two groups, so
-the router refuses it, and so does every query that uses it. When most of a
-workload's measures are distinct counts, rollups over the source as written
-answer almost nothing. Try a stored copy first.
+**Tier 2, shape changes: a last resort.** A child-grain source, a selective extension, a domain rollup source, restructured joins, extracting a named base (`reference/chaining.md`), a moved field. Each changes what the model says, so each is shown as its own diff and approved on its own, after the tier-1 options have been shown not to suffice. Never bundle a shape change into the annotation set.
 
-**Last, a change to the model's shape.** Propose it only when no annotation
-helps, show the user the diff, and get a yes for each one on its own:
+## The tradeoff table
 
-- **An average:** write it as `total / nullif(row_count, 0)` over two summable
-  measures. It is the same number, and a rollup can hold both parts.
-- **A distinct count:** add a source at the grain of the thing being counted,
-  where the distinct count becomes `count()`. For distinct orders over order
-  lines, that is one row per order:
+Show this before proposing anything, one row per candidate, every number with its method and band:
 
-  ```malloy
-  #(materialize) storage="lake"
-  source: order_facts is order_items -> {
-    group_by: order_id, customer_state, order_month
-    aggregate: order_revenue is revenue
-  } extend {
-    #(rollup) grain=["customer_state", "order_month"] storage="lake"
-    measure: order_count is count()
-    #(rollup) grain=["customer_state", "order_month"] storage="lake"
-    measure: revenue is order_revenue.sum()
-  }
-  ```
+| Candidate | Changes shape? | Shapes served | Rows | Size | Fan-out | Rollup reduction | Build cost × cadence | Savings × frequency |
+|---|---|---|---|---|---|---|---|---|
+| `#(materialize)` on `orders` | no | 9 of 11 author queries (`simulated`) | 4.2M (`catalog`, Postgres `reltuples`, ±10%) | ~1.1 GB (rows × width, `predicted`) | n/a | n/a | ≤ 3.4 GB read per build (`predicted`, upper bound) × daily | ~3.1 GB scanned per query avoided (`predicted`) × ~200/day (`stated by the author`) |
+| `#(rollup) grain=["region","month"]` on `revenue` | no | 4 of 11 (`simulated`) | 1,850 (`counted`) | < 1 MB | n/a | 2,270× | as above | … |
+| `inline=["items"]` on `orders` | no | 3 of 11 (`simulated`) | 31M pairs (`counted`) | ~6 GB (`predicted`) | **7.4** (`counted`) | n/a | … | … |
+| new `order_lines_by_sku` source | **yes** | … | … | … | … | … | … | … |
 
-  This is exact only if each order falls in exactly one group of every
-  dimension you group or filter by. An order has one state and one month, so
-  counts add up across states and months. Check it with a query before you
-  rely on it: the number of distinct `(order_id, customer_state)` pairs must
-  equal the number of orders. Point the views that count orders at the new
-  source, and compare their rows with the old views'.
+- **Shapes served** comes from the path reports, never from reading the model and guessing.
+- **Rows** and **size**: rows from stats or counts; size as rows × average width, labelled `predicted`.
+- **Fan-out**: pairs over parent rows, per inlined `join_many`.
+- **Rollup reduction**: base rows over rollup rows.
+- **Build cost × cadence** and **savings × frequency** are both per day (or per the author's period), so the two columns can be compared.
+- **Changes shape?** is `no` for every tier-1 row.
 
-## 4. Estimate each candidate
+**Flag a candidate when** (starting thresholds, to tune on real packages):
 
-For every candidate table, estimate each of these, with its method and range:
+- its fan-out is above **10**;
+- a rollup cuts rows by less than **10×**;
+- a table is over the size the author sets (ask for one);
+- a materialized extension keeps most of its parent's rows (it costs a second copy and saves little).
 
-| Estimate | How |
-|---|---|
-| Rows | Count the grain's groups in one row: `run: src -> { group_by: <grain>; aggregate: n is count() } -> { aggregate: table_rows is count() }`. On BigQuery the bytes that query reads are close to what the build reads. |
-| Reduction | Source rows divided by table rows. Under 10 times, a rollup rarely pays for its build. |
-| Fan-out | For each `join_many` stored inline: joined rows divided by parent rows. Over 10 times, the table grows faster than it helps. |
-| Queries answered | Step 3's rule, applied to each query's shape. Weight each query by how often it ran. |
-| Read time | See below. |
-| Build cost | Bytes or time of one build, times builds a day. A build is an ordinary query on the warehouse: a stored copy reads every column of its source, so use the table's full size, not the largest query on it. A rollup reads only the columns it needs. A table in a storage destination is also written there for the whole build, and stored there. Builds a day come from how fresh the data must be: data that changes weekly needs a weekly build. After a build, the materialization run reports each table's real `queryCostBytes` and `buildDurationMs`; use those from then on. |
-| Saved | For each query answered: (time before minus read time) times how often it runs, and its bytes before times how often it runs. |
+## Approval
 
-**Read time.** Measured on one deployment, on warm servers:
+Ask for approval of the **tier-1 annotations as one set**: the user can strike rows, but approves the set. Ask for each **tier-2 shape change on its own**, with its diff, after the set. Apply only what was approved, then re-read the summary and the path reports (`SKILL.md` § Validate before publish).
 
-- **A small table** (up to about a million rows) answered every query in
-  tens of milliseconds to about 150 ms. A constant with that range is a fair
-  estimate.
-- **A large table** did not follow its size. A 45-million-row stored copy
-  answered most queries in 0.2 to 0.7 s, but a distinct count over 4 million
-  rows or more took 18 to 29 s every time, many times slower than the
-  warehouse. Neither bytes read nor rows in the query's scope predicted it.
-  Build it once (a draft version, not the one users get) and time the real
-  queries before recommending it. Until then, say "no gain assumed".
+## Honesty
 
-The first query on a server that has just started is slower again: it loads
-the package, connects to the store and reads files into memory. Time the
-second call.
-
-## 5. Ask Publisher before building
-
-Publish the edited package as a dry run (`POST …/environments/{env}/packages?dryRun=true`).
-It builds nothing. Its `buildPlan` lists each table it would build with its
-grain and measures, and its `serveVerdicts` say whether each would serve. A
-rollup the router cannot use (an unmergeable measure, a time zone, a given in
-its rows) is refused here (`rollup-not-built`), for free. Drop refused
-candidates before step 6.
-
-## 6. Show the user a table of options
-
-One row per option, fastest first among those within the user's budget. Speed is the goal and cost the limit: ask what a day of the workload may cost, and break ties on cost.
-
-| Option | Queries answered (share of runs) | Table rows | Predicted p50 / p95 | Weighted time a day | Cost a day (queries, builds, storage) | Needs a model change |
-|---|---|---|---|---|---|---|
-
-Include "do nothing" as the first row. Write each predicted number with its
-range, and say which were measured. Flag:
-
-- a rollup that shrinks rows less than 10 times;
-- a join_many stored inline that multiplies rows more than 10 times;
-- a table larger than the size the user sets;
-- a stored copy of an extension that keeps most of its parent's rows (store
-  the parent instead);
-- a large table whose read time was not measured;
-- an option whose saving is smaller than the noise you measured in step 2.
-
-If the user has not said what speed is worth, show the fastest option at
-today's cost, at 110% and at 150%, and the cheapest option, which can cost less
-than today. Offer annotations first: a rollup on a measure the model already
-has, then a stored copy. A model change goes last, in its own row, with its
-diff. Say which options change the model and which only add annotations.
-
-## 7. Build, check, and come back later
-
-After the user picks one and it is built:
-
-1. **Every targeted query is answered by the new table.** Its path report reads
-   `servedBy.kind` `rollup` or `materialized` with the table's id. A query you
-   expected to route and did not names its reason in `path.considered`.
-2. **Every answer is unchanged.** Compare each query's rows with the live
-   answer, row for row. A faster wrong answer is a bug.
-3. **The prediction held.** Compare each query's measured time and bytes with
-   step 4's. Fix the estimate that was furthest off (usually read time) before
-   the next round.
-4. **A week later, it is still read.** Split the workload log at the publish
-   and compare: how often each table answered, and what it saved against what
-   it cost to build. Recommend removing a table that is not read or did not pay.
+- **Label each number** with where it came from. A catalog fact (`catalog`, `host`) is not a counted one (`counted`), and a prediction (`predicted`, `simulated`) is neither. Never present a counted number as metadata, or a prediction as a measurement.
+- **List what could not be measured**, and why, under the table.
+- **Record predicted against actual.** Write the predictions down where they will survive (the package's `modeling-notes.md`, or the PR), and after a real build compare rows, bytes and build time with them, including where you were wrong. Simulation predicts; only a real build measures. In simulation a query's rows come back live (`measuredOn: "live"`), so never quote its latency or cost as the table's.
+- **Validate one figure against a number someone already trusts** (a dashboard total, a previous build log). Report a discrepancy rather than rounding past it.

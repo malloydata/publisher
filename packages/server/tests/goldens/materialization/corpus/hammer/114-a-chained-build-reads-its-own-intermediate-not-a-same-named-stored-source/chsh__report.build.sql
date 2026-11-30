@@ -2,6 +2,19 @@
 -- Addresses are computed with a fixed connection digest (golden-digest:<connection>),
 -- so they move exactly when the SQL or the folded layout moves.
 
+-- ==== source mid
+-- sourceID: mid@<hammer>/chsh/other.malloy
+-- connection: orders_pg
+-- sourceEntityId: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a
+-- compiler key: c60a1c296206c555bb268cc320acddc1e51ae519676e66ffc55a76af673caa7a (the sourceEntityId)
+-- build SQL:
+SELECT 
+   base."order_date" as "order_date",
+   max(base."amount") as "v"
+FROM public.chsh_orders as base
+GROUP BY 1
+ORDER BY 1 desc NULLS LAST
+
 -- ==== source daily
 -- sourceID: daily@<hammer>/chsh/report.malloy
 -- connection: orders_pg
@@ -53,3 +66,73 @@ WITH __stage0 AS (
 SELECT 
    COALESCE(SUM(base."v"),0) as "grand_total"
 FROM __stage0 as base
+
+-- generated files
+
+-- ==== <hammer>/chsh/other.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.chsh_orders')
+
+                                             
+source: mid is orders -> {
+  group_by: order_date
+  aggregate: v is amount.max()
+}
+
+#@ persist name="chsh_other_mid" storage=lake
+source: mid__persist is mid
+
+-- ==== <hammer>/chsh/report.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.chsh_orders')
+
+                                         
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+source: mid is daily -> {
+  group_by: order_date
+  aggregate: v is total_amount.sum()
+}
+
+                                          
+source: rollup is mid -> {
+  aggregate: grand_total is v.sum()
+}
+
+#@ persist name="chsh_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="chsh_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/chsh/report.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.chsh_orders')
+
+#@ persist name="chsh_daily" storage=lake
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+}
+
+source: mid is daily -> {
+  group_by: order_date
+  aggregate: v is total_amount.sum()
+}
+
+                                          
+source: rollup is mid -> {
+  aggregate: grand_total is v.sum()
+}
+
+#@ persist name="chsh_rollup" storage=lake
+source: rollup__persist is rollup

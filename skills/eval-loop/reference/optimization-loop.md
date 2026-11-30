@@ -227,7 +227,7 @@ on a warehouse like BigQuery, and the speed side guards against each:
   source answers any query on it, if it reads fast enough (measure it, below).
   A change to the model's shape (a source at the grain of the thing counted,
   where the distinct count becomes `count()`; the materialization skill's
-  `reference/estimating.md`) comes last, shown to the person with its diff
+  `reference/workload.md`) comes last, shown to the person with its diff
   and approved on its own.
 
 **Checking the speed guesses.** `simulate` picks tables exactly (every

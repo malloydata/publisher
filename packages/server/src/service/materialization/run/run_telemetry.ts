@@ -24,7 +24,6 @@
 import type { RunPlan } from "./run_plan";
 import { instructionTier } from "../domain/placement";
 import { AsyncLocalStorage } from "async_hooks";
-import { getPersistStorageMode } from "../../../config";
 import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
@@ -121,7 +120,7 @@ export function buildKindsByAddress(
 export function buildTierOf(
    instruction: Pick<BuildInstruction, "destination">,
 ): BuildTier {
-   return instructionTier(instruction, getPersistStorageMode());
+   return instructionTier(instruction);
 }
 
 /**

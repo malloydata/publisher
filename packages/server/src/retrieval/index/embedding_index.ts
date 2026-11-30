@@ -19,7 +19,7 @@ export interface EmbeddableEntity {
    embedDoc: string;
    /** Malloy type of a dimension or measure; absent on other kinds. */
    dataType?: string;
-   /** Authored expression text; sent to the LLM only under the `full` egress preset. */
+   /** Authored expression text. */
    code?: string;
    /** Join cardinality, on `kind: "join"` entities only. */
    relationship?: string;

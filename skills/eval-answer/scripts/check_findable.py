@@ -286,9 +286,9 @@ def index_message(index: dict[str, Any] | None, wait: int) -> str | None:
                     "an answer. Re-run once it has cleared"
                     + (f" ({detail})" if detail else ""))
         if reason == "too-many-entities":
-            return ("! this package is over the embedding entity cap, so it "
-                    "will never be indexed. Raise retrieval.indexing."
-                    "maxEntities, or split the package")
+            return ("! this package is over an older Publisher's embedding "
+                    "entity cap, so it will never be indexed there. Upgrade "
+                    "Publisher: current releases have no entity cap")
         return (f"! the embedding index is in error (reason: "
                 f"{reason or 'unknown'}): {detail or 'no message given'}")
     return (f"! the embedding index reported an unknown status {status!r}; "

@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "two_stage@<pkg>/m.malloy": "materialize"
     },

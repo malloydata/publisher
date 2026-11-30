@@ -27,7 +27,7 @@ const QUERY = "run: daily -> { group_by: region; aggregate: t is total.sum() }";
 
 let restore: () => void;
 beforeAll(() => {
-   restore = installSettings({ env: { PERSIST_STORAGE_MODE: "on" } }).restore;
+   restore = installSettings({ env: {} }).restore;
 });
 afterAll(async () => {
    restore();

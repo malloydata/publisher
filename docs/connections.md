@@ -65,7 +65,7 @@ server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two lim
 
 The dialect is **experimental** upstream. Publisher accepts it on the author's behalf, so a model
 needs no `##! experimental.dialect.sqlserver` pragma. The connection is **read-only**: a database
-`#@ persist` on a SQL Server source is refused at load with reason `connection_cannot_hold_table` and the
+`#(materialize)` on a SQL Server source is refused at load with reason `connection_cannot_hold_table` and the
 source serves live. The connector's README lists what the dialect does not translate yet (`nest:`,
 a boolean used as a condition, `all()`/`exclude()`, regular expressions before SQL Server 2025).
 
@@ -183,7 +183,7 @@ The script runs whenever the connection is opened, and again after it has been i
 
 A `ducklake` connection attaches a [DuckLake](https://ducklake.select) lakehouse — a Postgres catalog plus an object-storage (S3/GCS) data path. Publisher attaches it lazily (on first use, never on the startup path), guarantees a derived catalog-format compatibility range, and can run fully offline. See **[ducklake.md](ducklake.md)** for the connection shape, the compatibility contract, and the DuckDB extension-provisioning / air-gapped story.
 
-The same shape also describes a storage **destination** — where a `#@ persist storage=<name>` source is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [persist-storage-tutorial.md](persist-storage-tutorial.md).
+The same shape also describes a storage **destination** — where a `#(materialize) storage="<name>"` source is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [persist-storage-tutorial.md](persist-storage-tutorial.md).
 
 A `ducklake` connection pairs a **catalog** — a metadata database, typically Postgres — with **storage** — a `bucketUrl` for the Parquet data (an `s3://`/`gs://` URL in the cloud, or a local directory for dev):
 
@@ -206,13 +206,13 @@ A `ducklake` connection pairs a **catalog** — a metadata database, typically P
 }
 ```
 
-Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database). The materialization tier is gated by `PERSIST_STORAGE_MODE` — see [configuration.md](configuration.md).
+Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database). A `storage=` source is always built into its destination and served from it; there is no setting that turns the tier off.
 
 The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
 
 ## Storage destinations
 
-A `#@ persist storage=<name>` source is built into, and served from, a
+A `#(materialize) storage="<name>"` source is built into, and served from, a
 **storage destination**. Destinations are declared in
 `storageDestinations`, a sibling of `connections`:
 
@@ -340,6 +340,145 @@ server uses the token as configured and does not refresh it, so a long-running
 CLI/extension today; re-issue the token and restart if queries start failing
 auth.
 
+## Table collations and stats
+
+Two read-only reads describe a table from its connection's catalog. Neither
+returns a row value: every statement behind them reads the catalog, or, on
+DuckDB and MotherDuck, one `count(*)`.
+
+```
+GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table}?include=collations
+GET /api/v0/environments/{env}/connections/{conn}/schemas/{schema}/tables/{table}/stats
+```
+
+Both also answer under `…/packages/{pkg}/connections/{conn}/…` (the
+per-package `duckdb` sandbox) and on the legacy
+`/api/v0/projects/{p}/connections/{c}/…` path. The `search_database_schema` MCP
+tool returns both when given a `tableName`, but never counts rows: on DuckDB and
+MotherDuck its stats answer DuckDB's own row estimate as a band from 0 to the
+estimate (`unsupported` for a view or a foreign catalog), and the stats route
+counts on request. DuckLake's stats never count, so the tool answers them too.
+
+### Collations on the table read
+
+`include=collations` on the table read (`get-table`) adds each column's
+`nativeType` and `collation`, and the table's `defaultCollation`, `method` and
+`asOf`. Without it the table read is exactly what it was, and no extra catalog
+read runs. `include` takes a comma-separated list of parts; `collations` is the
+only one, and any other value, or a repeated parameter, is a 400.
+
+```json
+{
+  "resource": "public.orders",
+  "source": "…",
+  "columns": [
+    { "name": "id", "type": "integer", "nativeType": "integer", "collation": null },
+    { "name": "code", "type": "text", "nativeType": "text", "collation": "binary" }
+  ],
+  "method": "catalog",
+  "asOf": "2026-11-28T12:00:00.000Z",
+  "defaultCollation": "postgres:db|c|en_US.UTF-8|en_US.UTF-8||||"
+}
+```
+
+- **`type`** keeps its meaning; **`nativeType`** is always the warehouse's own
+  name for the column's type.
+- **Collations** are the identities a materialization's column contract
+  records: `binary` for byte order, else the engine's (`postgres:…`,
+  `bigquery:und:ci`, `duckdb:nocase`). A column that is not a string reads
+  `null`; a record's members carry neither field. The columns come from the
+  same read a build's contract is captured from, so they answer what a build
+  would record.
+- **`collationUnsupported`** with a reason replaces `defaultCollation` when
+  collations are not reported: the connection has no collation reader
+  (Snowflake reports `nativeType` and this), the relation is not one the
+  catalog lists (a DuckDB file path, a view), or the read failed. The rest of
+  the table read still answers.
+
+The collation read runs after the table itself was read, on the same path, and
+is held to what the connection's own reads allow: a `managed` DuckLake
+connection reads only its `main` schema and its `readableSchemas`, and a DuckDB
+connection only a table or view its catalog lists as its own, never a file or
+one of DuckDB's own relations.
+
+### Stats
+
+```json
+{
+  "status": "answered",
+  "resource": "public.orders",
+  "method": "catalog",
+  "asOf": "2026-11-28T12:00:00.000Z",
+  "rowCount": 1200,
+  "rowCountBand": { "low": 1000, "high": 1200 },
+  "bytes": 98304,
+  "lastModified": null
+}
+```
+
+- **`method`** says how the answer was read: `catalog` (the warehouse's
+  catalog or metadata tables), `counted` (a `count(*)`), or `host` (relayed by a
+  `publisher` proxy connection from its remote, which read it with its own
+  credentials). `sampled` and `history` are reserved.
+- **`rowCountBand`** appears only when `rowCount` is an estimate: on Postgres,
+  the spread of `reltuples`, that value scaled to the table's current pages, and
+  the statistics collector's live-row count; on DuckLake, where the catalog
+  leaves deletes unaccounted, `rowCount` (those deletes counted as nothing) down
+  to the most they could remove; on DuckDB and MotherDuck where the count is
+  declined (`search_database_schema`), DuckDB's `estimated_size`, which no
+  delete lowers, down to 0. It is not a confidence interval.
+- **`status: "unsupported"`** with a `reason` answers what the connection
+  cannot give: another dialect, or a relation with no size of its own (a view,
+  an index, an external table). There is no separate capabilities call.
+
+A table is read as the warehouse resolves it: an unquoted name is folded as the
+dialect folds it (Postgres lower-cases, Snowflake upper-cases), a quoted one is
+kept. It is held to the same scope as the collation read. The route is admitted
+like a query, holding a query slot, and runs under the query timeout. On DuckDB
+and MotherDuck, whose catalogs keep no exact row count, the answer counts the
+table and writes an access record with `decision: "ungated"`, as raw SQL does.
+
+A DuckLake connection never counts the table. It reads its catalog's metadata
+tables, so the answer writes no access record; it still holds a query slot, since
+it loads the metadata database every reader and writer of the lake shares. Each
+read names the table by its id, and on a Postgres catalog runs in Postgres whole,
+so only the totals cross. The row count is exact wherever the catalog accounts for every delete: the live data
+files' `record_count`, less their live delete files' `delete_count`, plus the
+live rows the catalog holds inlined, less its inlined deletes. (DuckLake's own
+`ducklake_table_stats.record_count` counts rows written, which no delete
+lowers, so it is not used.) A delete file with no `delete_count`, or an
+inlined-delete table that does not read, makes it an estimate with a
+`rowCountBand`. A catalog that cannot give the rows answers `unsupported`.
+`bytes` are the live data and delete files' sizes, and `lastModified` is the
+latest snapshot that wrote or retired any of the table's files or inlined rows,
+or created it: every row change, and also a compaction or a flush of inlined
+rows. After snapshot expiry (`ducklake_expire_snapshots`) it may be null, or
+earlier than the true last write: a term whose snapshot is gone is dropped,
+never replaced by a later snapshot that may be another table's.
+
+| Connection                   | Collations                                                                                          | Stats                                                                                                                                    |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
+| BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
+| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists; declined, `estimated_size` (`method: "catalog"`, banded from 0)           |
+| DuckLake                     | as DuckDB                                                                                           | the catalog's metadata tables (`method: "catalog"`): live rows net of deletes, file bytes, last row change; never a count                |
+| Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |
+| `publisher` proxy            | the remote's table read with `include=collations`, `method: "host"`                                 | the remote's stats route, `method: "host"`                                                                                               |
+| any other                    | `collationUnsupported`                                                                              | `unsupported`                                                                                                                            |
+
+BigQuery reads only the table's own dataset, never a region-wide view, so an
+account scoped to that dataset can answer. When the dataset's
+`INFORMATION_SCHEMA` or `__TABLES__` is refused too (an account with data
+access only), both fall back to the table's `tables.get`, which needs only
+`bigquery.tables.get`, and answer with the same identities and
+`method: "catalog"`.
+
+A `publisher` proxy reads its remote's `{connectionUri}/schemas/{schema}/tables/{table}?include=collations`
+and `…/stats`. The remote's answer, read up to 1 MB, is relayed with its
+documented fields only, each of its documented type and strings bounded; a
+remote whose table read reports no collations answers `collationUnsupported`,
+and one that does not serve the stats route answers `unsupported`.
+
 ## Reaching a database through an SSH bastion (`proxy`)
 
 Any TCP database connection (postgres today) can carry an optional `proxy` block to
@@ -458,8 +597,17 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
   already in them is replaced by this field, with a warning logged. A connection pooler in
   transaction mode may not carry a session setting from one statement to the next. The timeout
   bounds every statement on the connection, including persisted-source builds: a database
-  `#@ persist` build and a federated `storage=` build run on sessions that carry it, so size it
-  for the longest build, not only for interactive queries.
+  materialization build and a federated `storage=` build run on sessions that carry it, so size it
+  for the longest build, not only for interactive queries. It bounds a package load's schema
+  reads too, and a schema read it cancels counts as a busy database (below).
+
+When a package load reads a schema while its database has no room (this server's sessions for
+the connection are all taken, or the database answers too many connections, out of shared
+memory, starting up, shutting down or in recovery, or a statement timeout), the whole package fails to load with a
+`database_busy` 503, its models on other connections included. A package that is already
+serving keeps serving the models it compiled before, reported stale, until a reload compiles.
+Publisher does not retry the load itself, so whatever loads it (an operator, a script) retries
+later. A statement timeout shorter than the schema read never passes, so size it above that read.
 
 A DuckLake catalog connection given as fields applies `sslmode` (when unset, the deployment
 `PGSSLMODE` applies) but not `statementTimeoutMilliseconds`.

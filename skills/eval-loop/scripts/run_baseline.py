@@ -896,9 +896,9 @@ RETRY_MODE = "indexing"
 
 # What to do about each `retrieval_reason` an error result can carry.
 ERROR_ADVICE = {
-    "too-many-entities": ("the package has more entities than the index will "
-                          "embed. Raise retrieval.indexing.maxEntities in the "
-                          "Publisher config and restart it"),
+    "too-many-entities": ("the package has more entities than an older "
+                          "Publisher will embed. Upgrade Publisher: current "
+                          "releases have no entity cap"),
     "cooldown": ("the embedding provider failed and the package is waiting "
                  "out a cool-down (about 60 seconds). Wait, then re-run"),
     "provider-error": ("the embedding provider rejected the request (often a "

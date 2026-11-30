@@ -125,8 +125,6 @@ describe.skipIf(!POSTGRES_URL)(
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
-               PERSIST_STORAGE_MODE: "off",
                PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0",
             },
          }).restore;

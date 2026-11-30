@@ -15,7 +15,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import path from "path";
 import { fileURLToPath } from "url";
 import vm from "vm";
-import { installVariables } from "../../../src/test_helpers/settings_env";
 import { type RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,13 +71,9 @@ describe("Publisher runtime: answer metadata and package reads (sandbox-eval HTT
       };
    }
 
-   let restoreVersioning: (() => void) | undefined;
-
    beforeAll(async () => {
-      // On, so the fixture publishes as the version its publisher.json names (1.0.0) and a page can be pinned to it.
-      restoreVersioning = installVariables({
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      // The fixture publishes as the version its publisher.json names
+      // (1.0.0), so a page can be pinned to it.
       env = await startRestE2E();
       baseUrl = env.baseUrl;
       const fixtureDir = path.resolve(__dirname, "../../fixtures/query-givens");
@@ -125,7 +120,6 @@ describe("Publisher runtime: answer metadata and package reads (sandbox-eval HTT
          method: "DELETE",
       }).catch(() => {});
       await env?.stop();
-      restoreVersioning?.();
    });
 
    it("fills opts.meta with what the response says about the answer, and still returns the rows", async () => {

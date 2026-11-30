@@ -32,8 +32,6 @@ instruction list. Absent, strict must refuse. Present, strict must be satisfied.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.sbh_orders
 
 | order_id:int | order_date:date | amount:num |

@@ -218,7 +218,7 @@ describe.skipIf(!url)(
 
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          await freshLoadPool();
          let envPath: string;

@@ -22,3 +22,19 @@ FROM (
 ) as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                        
+source: spaced is orders_raw -> {
+  group_by: status
+  aggregate: `line total` is amount.sum()
+}
+
+#@ persist name="spaced"
+source: spaced__persist is spaced

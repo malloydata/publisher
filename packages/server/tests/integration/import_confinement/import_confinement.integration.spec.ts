@@ -16,7 +16,7 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import fs from "fs";
 import http from "http";
 import os from "os";
@@ -26,7 +26,6 @@ import {
    parseEnvironmentName,
    parsePackageName,
 } from "../../../src/service/identity";
-import { installVariables } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import {
    linkTextKeptVerbatim,
@@ -36,28 +35,23 @@ import { IMPORT_OUTSIDE_PACKAGE_MESSAGE } from "../../../src/utils";
 import { pollFor, TERMINAL_STATUSES } from "../materialization/polling";
 
 const ENV_NAME = "import-confinement-env";
-const FLAG = "PUBLISHER_PACKAGE_VERSIONING";
 
 let env: (RestE2EEnv & { stop(): Promise<void> }) | undefined;
 let baseUrl = "";
 let root = "";
 let mcpServer: http.Server | undefined;
 let mcpClient: Client | undefined;
-let restoreSettings: (() => void) | undefined;
-
-function versioning(value: "on" | "off"): void {
-   restoreSettings?.();
-   restoreSettings = installVariables({ [FLAG]: value });
-}
 
 const SECRET = `source: secret is duckdb.sql("SELECT 7 AS answer")\n`;
 const BASE = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
+/** The version a package here declares, so a publish serves it from `<env>/<pkg>/1.0.0`. */
+const VERSION = "1.0.0";
 
 /** A package folder under the suite's temp root, with `files`. */
 function writePackage(
    folder: string,
    files: Record<string, string>,
-   manifest: Record<string, unknown> = { name: folder },
+   manifest: Record<string, unknown> = { name: folder, version: VERSION },
 ): string {
    const dir = path.join(root, folder);
    fs.rmSync(dir, { recursive: true, force: true });
@@ -104,6 +98,28 @@ async function packagePath(name: string): Promise<string> {
    ).getPackagePath();
 }
 
+/**
+ * Install `location` as `name` in place, with no versions, as an earlier
+ * release with versioning off left a package: a publish today makes a
+ * version, so the environment installs it directly. A reload fetches it from
+ * `location` again.
+ */
+async function installUnversioned(
+   name: string,
+   location: string,
+): Promise<void> {
+   const { bootMainServer } = await import("../../harness/main_server");
+   const { environmentStore } = await bootMainServer();
+   const environment = await environmentStore.getEnvironment(
+      parseEnvironmentName(ENV_NAME),
+   );
+   await environment.installPackage(
+      name,
+      (staging) => fs.promises.cp(location, staging, { recursive: true }),
+      { update: { location } },
+   );
+}
+
 async function answerOf(pkg: string, model: string, query: string) {
    const res = await fetch(api(`/${pkg}/models/${model}/query`), {
       method: "POST",
@@ -139,7 +155,6 @@ function withoutPaths(text: string, ...paths: string[]): string {
 }
 
 beforeAll(async () => {
-   versioning("off");
    root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "import-confinement-")),
    );
@@ -168,8 +183,6 @@ beforeAll(async () => {
    );
 }, 180_000);
 
-afterEach(() => versioning("off"));
-
 afterAll(async () => {
    await mcpClient?.close().catch(() => undefined);
    mcpServer?.closeAllConnections?.();
@@ -181,10 +194,9 @@ afterAll(async () => {
    }).catch(() => undefined);
    await env?.stop();
    fs.rmSync(root, { recursive: true, force: true });
-   restoreSettings?.();
 });
 
-describe("versioning off: a sibling package", () => {
+describe("a sibling package", () => {
    beforeAll(async () => {
       expect(
          await publish(
@@ -306,33 +318,48 @@ describe("versioning off: a sibling package", () => {
          fs.rmSync(link);
       }
    });
-
-   it("refuses the escape on a reload, and keeps serving the model compiled before it", async () => {
-      // A reload of a package published from a location reads it again.
-      const added = path.join(root, "escaper", "late.malloy");
-      fs.writeFileSync(
-         added,
-         `import "../sibling/x.malloy"\nsource: s is secret\n`,
+   it("refuses the escape when a reload fetches a package an earlier release installed from a location, and keeps serving the model compiled before it", async () => {
+      // A reload of such a package fetches it from its location again, so a
+      // file added there since is read, and confined, on that fetch.
+      const location = writePackage("legacy", { "ok.malloy": BASE });
+      await installUnversioned("legacy", location);
+      // An unversioned sibling installed beside it, so the escaping import
+      // names a file that exists: a refusal is confinement, not ENOENT.
+      await installUnversioned(
+         "legacy-secret",
+         writePackage("legacy-secret", { "x.malloy": SECRET }),
       );
-      try {
-         const res = await fetch(api(`/escaper?reload=true`));
-         expectRefusedImport({ status: res.status, text: await res.text() });
-         expect(
-            await answerOf(
-               "escaper",
-               "ok.malloy",
-               "run: numbers -> { select: answer }",
-            ),
-         ).toBe(1);
-      } finally {
-         fs.rmSync(added);
-      }
+      const target = path.join(
+         path.dirname(await packagePath("legacy")),
+         "legacy-secret",
+         "x.malloy",
+      );
+      expect(fs.readFileSync(target, "utf8")).toContain("SELECT 7");
+      expect(
+         await answerOf(
+            "legacy",
+            "ok.malloy",
+            "run: numbers -> { select: answer }",
+         ),
+      ).toBe(1);
+      fs.writeFileSync(
+         path.join(location, "late.malloy"),
+         `import "../legacy-secret/x.malloy"\nsource: s is secret\n`,
+      );
+      const res = await fetch(api(`/legacy?reload=true`));
+      expectRefusedImport({ status: res.status, text: await res.text() });
+      expect(
+         await answerOf(
+            "legacy",
+            "ok.malloy",
+            "run: numbers -> { select: answer }",
+         ),
+      ).toBe(1);
    });
 });
 
-describe("versioning on: beside the version root", () => {
+describe("beside the version root", () => {
    it("refuses a ../ out of the version root into the package's own directory", async () => {
-      versioning("on");
       const v1 = writePackage(
          "versioned",
          { "ok.malloy": BASE },
@@ -776,10 +803,11 @@ describe("the data probe of a package's files", () => {
 });
 
 describe("a path that goes out of the package and comes back", () => {
-   // `../orx/../<pkg>/…` passes through a sibling package that exists (orx)
-   // or does not (ory), and returns into the package itself; the absolute
-   // form spells the environment's own path. Either way the walk refuses at
-   // the sibling, before looking at it, so the two answers match.
+   // `../../orx/../<pkg>/1.0.0/…` passes through a sibling package that
+   // exists (orx) or does not (ory), and returns into the package's own
+   // version root, `<env>/<pkg>/1.0.0`; the absolute form spells the
+   // environment's own path. Either way the walk refuses at the sibling,
+   // before looking at it, so the two answers match.
    let envPath = "";
    beforeAll(async () => {
       expect(
@@ -792,11 +820,15 @@ describe("a path that goes out of the package and comes back", () => {
       ).getEnvironmentPath();
    });
 
-   /** The link text through `via` back to `<pkg>/<rest>`, in `form`. */
+   /**
+    * The link text through `via` back to `<pkg>/<VERSION>/<rest>`, in `form`.
+    * The link sits in the version root, so the relative form climbs two
+    * levels to the environment.
+    */
    const text = (form: string, via: string, pkg: string, rest: string) =>
       form === "rel"
-         ? `../${via}/../${pkg}/${rest}`
-         : `${envPath}/${via}/../${pkg}/${rest}`;
+         ? `../../${via}/../${pkg}/${VERSION}/${rest}`
+         : `${envPath}/${via}/../${pkg}/${VERSION}/${rest}`;
 
    /** Publish one package per sibling, masked so the answers can be compared. */
    async function pair(
@@ -809,7 +841,7 @@ describe("a path that goes out of the package and comes back", () => {
          const dir = writePackage(folder, {
             "ok.malloy": BASE,
             "lib/real.malloy": BASE,
-            "conf.json": JSON.stringify({ name: folder }),
+            "conf.json": JSON.stringify({ name: folder, version: VERSION }),
             "real.csv": "owncolumn\n1\n",
          });
          make(dir, folder, via);
@@ -873,8 +905,13 @@ describe("a path that goes out of the package and comes back", () => {
             );
          });
          expect(manifest[0]).toBe(manifest[1]);
-         if (refused) expect(manifest[0]).not.toStartWith("200");
-         else expect(manifest[0]).toStartWith("200");
+         // The manifest is read from the staged copy, for the version that
+         // names the version root, so a link back into that root leads to
+         // nothing yet and reads as no manifest, whether its text was kept
+         // or resolved when the link was made.
+         expect(manifest[0]).toContain(
+            "The package has no publisher.json, so it declares no version.",
+         );
 
          const probe = await pair(`d${form}`, (dir, folder, via) => {
             fs.symlinkSync(
@@ -889,32 +926,6 @@ describe("a path that goes out of the package and comes back", () => {
          else expect(probe[0]).toContain("d.csv");
       });
    }
-});
-
-describe("a publish whose manifest update fails after the install committed", () => {
-   it("answers 200, serves, and records the location", async () => {
-      // A manifest naming another package, so the install rewrites it, and
-      // read-only, so that rewrite fails after the swap.
-      const dir = writePackage(
-         "ropub",
-         { "ok.malloy": BASE },
-         { name: "other" },
-      );
-      fs.chmodSync(path.join(dir, "publisher.json"), 0o444);
-      const published = await publishing("ropub", dir);
-      expect(published.status).toBe(200);
-      expect(
-         await answerOf(
-            "ropub",
-            "ok.malloy",
-            "run: numbers -> { select: answer }",
-         ),
-      ).toBe(1);
-      const pkg = (await (await fetch(api("/ropub"))).json()) as {
-         location?: string;
-      };
-      expect(pkg.location).toBe(dir);
-   });
 });
 
 describe("the remaining lookups through an author's link answer the same whatever it leads to", () => {
@@ -1082,7 +1093,7 @@ describe("a public/ that is itself a link", () => {
          });
          const through = path.join(pubout, which);
          fs.symlinkSync(
-            `${through}/${path.relative(through, path.join(envPath, folder, "web"))}`,
+            `${through}/${path.relative(through, path.join(envPath, folder, VERSION, "web"))}`,
             path.join(dir, "public"),
          );
          expect(await publish(folder, dir)).toBe(200);

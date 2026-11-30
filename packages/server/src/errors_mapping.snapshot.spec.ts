@@ -11,10 +11,13 @@ import {
    AgentNotFoundError,
    BadRequestError,
    BuildPlanRefreshingError,
+   VersionRegistryUnboundError,
    BuildPlanUnavailableError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
@@ -29,15 +32,18 @@ import {
    DashboardNotFoundError,
    DestinationNotFoundError,
    ContainerNotFoundError,
+   DatabaseBusyError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
    FrozenConfigError,
+   SimulationActiveError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
    InvalidQueryRequestError,
    InvalidStateTransitionError,
    MaterializationConflictError,
+   IndexSourceUnbuiltError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -142,6 +148,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_NOT_FOUND: true,
    VERSION_CONFLICT: true,
    PACKAGE_IS_VERSIONED: true,
+   PACKAGE_NOT_VERSIONED: true,
    VERSION_IS_LATEST: true,
    VERSION_IS_LAST_ACTIVE: true,
    VERSION_BUILDING: true,
@@ -163,6 +170,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "BuildPlanRefreshingError",
       () => new BuildPlanRefreshingError("build plan is being re-derived"),
+   ],
+   [
+      "VersionRegistryUnboundError",
+      () => new VersionRegistryUnboundError("acme"),
    ],
    [
       "NotImplementedError",
@@ -381,6 +392,22 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "UpstreamContractInsufficientError",
+      () =>
+         new UpstreamContractInsufficientError(
+            "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
+            ["abc123"],
+         ),
+   ],
+   [
+      "UpstreamContractUnreadError",
+      () =>
+         new UpstreamContractUnreadError(
+            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+            ["abc123"],
+         ),
+   ],
+   [
       "PublisherConfigError",
       () =>
          new PublisherConfigError(
@@ -393,6 +420,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ServerConfigurationError("credentials path is a directory"),
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
+   [
+      "SimulationActiveError",
+      () => new SimulationActiveError("creating a materialization"),
+   ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [
       "AccessDeniedError row filter",
@@ -465,6 +496,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "MaterializationConflictError",
       () => new MaterializationConflictError("a build is running"),
+   ],
+   [
+      "IndexSourceUnbuiltError unbuilt",
+      () => new IndexSourceUnbuiltError("orders", "unbuilt"),
+   ],
+   [
+      "IndexSourceUnbuiltError refused",
+      () => new IndexSourceUnbuiltError("orders", "refused"),
    ],
    [
       "MaterializedTableDropRefusedError in use",
@@ -562,6 +601,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "PackageAdmissionRefusedError",
       () => new PackageAdmissionRefusedError("package load refused"),
+   ],
+   [
+      "DatabaseBusyError",
+      () =>
+         new DatabaseBusyError(
+            "pg",
+            "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         ),
    ],
    [
       "DryRunCapacityError",

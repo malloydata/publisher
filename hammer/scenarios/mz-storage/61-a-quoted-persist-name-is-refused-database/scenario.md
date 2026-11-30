@@ -20,8 +20,6 @@ the database write/read mismatch for a pre-quoted name was open.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cq_orders
 
 | order_id:int | order_date:date | amount:num |

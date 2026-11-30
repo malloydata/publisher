@@ -59,7 +59,7 @@ describe("a table in the package's duckdb sandbox, lost after it was built", () 
 
    beforeEach(async () => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await __setPackageLoadPoolForTests(null);
       ({ root, envPath, db, repo } = await openTempStorage("sandbox-lost-", {

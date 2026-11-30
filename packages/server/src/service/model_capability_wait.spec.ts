@@ -74,7 +74,7 @@ afterAll(() => {
 describe("a capability read that hangs", () => {
    it("declines the stored answer within the bound, and serves it once the read lands", async () => {
       const settings = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       const wait = setCapabilityWaitMsForTests(100);
       restore = () => {

@@ -5,8 +5,8 @@
 // planned and reported with their provenance) and the SERVE path (a covered query
 // routes through the composite and still answers correctly).
 //
-// preaggregation_synthesis.spec.ts already proves the mechanism against
-// hand-written models. What only a real package can show is that the seams fire
+// The rollup leg's own specs (plan/rollup_plan*.spec.ts) prove the mechanism
+// against hand-written models. What only a real package can show is that the seams fire
 // at all — that a rollup reaches the wire plan under the author's model path, and
 // that routing a live query through the synthesized model does not change the
 // answer.
