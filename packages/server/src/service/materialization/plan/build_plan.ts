@@ -245,6 +245,8 @@ import {
    withoutSourceIDs,
    sourceBuildsOf,
    withDownstreamEdges,
+   withMaterializeReadEdges,
+   reachedBy,
    upstreamSchemasOfSource,
    upstreamTablesOf,
    type PlanAddresses,
@@ -3089,8 +3091,23 @@ export function finishBuildPlan(
       ...(ctx.versionScoped ? { versionScoped: true } : {}),
       ...kept,
       // A downstream's edges to the tables it is computed from, which its
-      // companion's own targets do not name.
-      builds: withDownstreamEdges(kept.builds, kept.tables),
+      // companion's own targets do not name, and a `#(materialize)` table's
+      // to each persisted table its build reads that Malloy's targets drop.
+      builds: withMaterializeReadEdges(
+         withDownstreamEdges(kept.builds, kept.tables),
+         kept.tables,
+         (table, upstreamID, reads) =>
+            buildReadsTable(
+               {
+                  tables: kept.tables,
+                  connectionDigests: ctx.connectionDigests,
+                  upstreamSchemas: ctx.upstreamSchemas,
+               },
+               table,
+               upstreamID,
+               reads,
+            ),
+      ),
       connectionDigests: ctx.connectionDigests,
       ...(ctx.upstreamSchemas ? { upstreamSchemas: ctx.upstreamSchemas } : {}),
       connectionTypes: resolveConnectionTypes(ctx.connections),
@@ -3257,10 +3274,73 @@ function refuseUncomparableStrings<
       : withoutSources(compiled, findings, dropped);
 }
 
+/** Each planned table's compiler key by sourceID, cached per tables record. */
+const twinCompilerKeys = new WeakMap<object, Map<string, string | undefined>>();
+
+/**
+ * Whether a same-SQL twin of the upstream at `upstreamID` (one compiler key,
+ * another place), which `table`'s definition also reaches, is placed where
+ * `table` builds while that upstream is not. The render cannot tell twins
+ * apart, since they share the key, but a run fills the key only with a source
+ * the build reaches, and never hands a warehouse build a `storage=` table
+ * (`manifestForCompiler`, run/source_build.ts), so the build reads the twin's
+ * table, never the upstream's. A twin the build does not reach never fills
+ * the key: a warehouse source over a `storage=` source alone is refused.
+ */
+function twinPlacedWhereBuilt(
+   tables: Readonly<
+      Record<string, Pick<TablePlan, "source" | "target"> | undefined>
+   >,
+   table: Pick<TablePlan, "source">,
+   upstreamID: string,
+): boolean {
+   try {
+      const placementOf = (source: PersistSource) =>
+         declaredStorage(source)?.trim() || undefined;
+      const upstream = tables[upstreamID]!;
+      const here = placementOf(table.source);
+      if (placementOf(upstream.source) === here) return false;
+      let keys = twinCompilerKeys.get(tables);
+      if (!keys) {
+         keys = new Map();
+         twinCompilerKeys.set(tables, keys);
+      }
+      const keyOf = (id: string): string | undefined => {
+         if (!keys.has(id)) {
+            const t = tables[id];
+            let key: string | undefined;
+            try {
+               key = t ? compilerBuildId(t.source, t.target) : undefined;
+            } catch {
+               key = undefined;
+            }
+            keys.set(id, key);
+         }
+         return keys.get(id);
+      };
+      const key = keyOf(upstreamID);
+      if (key === undefined) return false;
+      const twins = Object.entries(tables).filter(
+         ([id, twin]) =>
+            id !== upstreamID &&
+            twin !== undefined &&
+            placementOf(twin.source) === here &&
+            keyOf(id) === key,
+      );
+      if (twins.length === 0) return false;
+      const reached = reachedBy(table.source);
+      return reached !== undefined && twins.some(([id]) => reached.has(id));
+   } catch {
+      return false;
+   }
+}
+
 /**
  * Whether `table`'s build SQL reads the table of the planned upstream at
  * `upstreamID`, rendered with that upstream's table in its manifest. A
- * render that fails reads it (fail closed). A persisted source's edge may be
+ * render that fails reads it (fail closed); an upstream whose same-SQL twin
+ * is placed where `table` builds, while it is not, is never read
+ * ({@link twinPlacedWhereBuilt}). A persisted source's edge may be
  * a join only its read applies, which its build never reads: the plan's
  * refusals and simulation's prediction (simulated_build.ts) both ask this.
  */
@@ -3280,25 +3360,40 @@ export function buildReadsTable(
       "source" | "target"
    >,
    upstreamID: string,
+   /**
+    * Upstreams whose tables the manifest also holds, under another name: a
+    * build that stacks on one of them reads it, not `upstreamID`'s table
+    * beneath it.
+    */
+   alongside: readonly string[] = [],
 ): boolean {
    const upstream = compiled.tables[upstreamID];
    if (!upstream) return false;
+   if (twinPlacedWhereBuilt(compiled.tables, table, upstreamID)) return false;
    const probe = "publisher_placement_probe";
    try {
       const manifest = new Manifest();
-      manifest.update(
-         computeSourceEntityId(
-            upstream.source,
-            compiled.connectionDigests,
-            upstream.target,
-            compiled.tableFolds,
-            compiled.upstreamSchemas,
-         ),
-         { tableName: probe },
-      );
-      manifest.update(compilerBuildId(upstream.source, upstream.target), {
-         tableName: probe,
-      });
+      const enter = (id: string, tableName: string) => {
+         const entered = compiled.tables[id];
+         if (!entered) return;
+         manifest.update(
+            computeSourceEntityId(
+               entered.source,
+               compiled.connectionDigests,
+               entered.target,
+               compiled.tableFolds,
+               compiled.upstreamSchemas,
+            ),
+            { tableName },
+         );
+         manifest.update(compilerBuildId(entered.source, entered.target), {
+            tableName,
+         });
+      };
+      for (const id of alongside) {
+         if (id !== upstreamID) enter(id, "publisher_placement_alongside");
+      }
+      enter(upstreamID, probe);
       return readsTable(
          buildSQLOf(table.source, manifest.buildManifest, table.target),
          probe,
