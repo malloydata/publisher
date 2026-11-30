@@ -306,7 +306,6 @@ describe("secureGivens on the package responses", () => {
       await environment.installPackage(
          "patched",
          (staging) => fs.promises.cp(location, staging, { recursive: true }),
-         undefined,
          { update: { location } },
       );
       const res = await fetch(
