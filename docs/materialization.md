@@ -2103,7 +2103,7 @@ report. `servedFrom` stays the routed answer's, so it names the tier that would 
 | The path report | `path.servedBy.mode: "simulated"`, `measuredOn: "live"`, and, in the full response only, `tableSql`, the SQL that would have read the table |
 | The materialization summary, `/status` digest and status entry | `mode: "simulated"`; each item's `table` and `builtAt` facts are `predicted` |
 | The access record | `mode: "simulated"` and `path.servedBy.mode`/`measuredOn` (never the SQL) |
-| Query metrics | `malloy.materialization.mode: simulated` and `malloy.model.query.measured_on: live`, with no `served_from`, so a dashboard of stored hits never counts one |
+| Query metrics | `malloy.materialization.mode: simulated` and `malloy.model.query.measured_on: live`, with no `served_from`, so a dashboard of stored hits never counts one. No route metric (`publisher_query_route_total`, `publisher_query_route_duration_ms`) counts a simulated query, and the simulated build and its bind record no metric at all (no eligibility refusal, key check, bind or served-copy outcome), since none of its tables exists |
 
 `path.servedBy.tableSql` and `measuredOn` are given in every mode, `tableSql` only in the full
 response, beside the result's own `sql` (a `compactJson` response stays SQL-free): on a server that builds, a stored
@@ -2137,6 +2137,17 @@ the rows the check finds, never a row it finds, so each check keeps its own rule
 its build SQL selects, `count()` against `count(distinct key)`, so a NULL or repeated key fails. The
 verdicts are recorded on the predicted contract, so the bind reads them (the primary key and its
 column) as it reads a build's.
+
+**A table a run would refuse is not predicted.** A build over a pair table (a persisted view, named
+query or `#@ persist` source, an extension table, a `storage=` `#@ persist` stacked on it in its
+destination) relies on the pair table's leaf key check; when the predicted check fails or records no
+result, the table is left out (`pair_leaf`). A table whose build would not render is left out
+(`render`). And, in build order, every table whose stored upstream was left out is left out too
+(`upstream_not_built`), as a run refuses a build whose upstream it did not build, so a chain
+loses every table past the first refusal. An upstream counts only when the table's build reads its
+table: a join declared on a `#@ persist` source for its readers, which its build never reads, refuses
+nothing. A table left out is answered live, and the server logs it at `info` with its step and its
+source, and the upstream it was left out for when there is one (a `render` note has none).
 
 **Watch mode.** A save that compiles re-runs the plan, the simulated build and the bind. A save that
 does not compile keeps the previous simulation serving, and the package is `stale: true` until a

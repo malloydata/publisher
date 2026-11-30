@@ -21,6 +21,12 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — `search_database_schema` estimates a DuckDB or MotherDuck table's rows
+
+**[new] `search_database_schema` answers a DuckDB or MotherDuck table's stats from DuckDB's own metadata, where it answered `unsupported`.** The tool never counts rows, so for a DuckDB or MotherDuck table its `stats` were `unsupported`. It now answers DuckDB's `estimated_size` (from `duckdb_tables()`): `method` `catalog`, with a `rowCountBand` from 0 to `rowCount`, since the figure is the rows the table's row groups hold, which every insert raises and no delete lowers. It is never below the table's live rows, and may be well above them after deletes. Reading it scans nothing and writes no access record. A table in a catalog an extension attaches (SQLite, Postgres, MySQL) still answers `unsupported`, as does a view.
+
+Unchanged: the stats route (`GET …/tables/{table}/stats`) and simulated materialization still count a DuckDB or MotherDuck table (`method` `counted`, exact), and the route's count still writes an `ungated` access record. On DuckDB's own storage that count reads row-group counts and delete markers, not column data.
+
 ## [Unreleased] — Snowflake sessions can report a partner application name
 
 **[new] `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` sets the client application name every Snowflake session reports.** A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, and Snowflake attributes the sessions to it (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). It applies to live queries and connection tests (snowflake-sdk's `application`) and, in the Docker image, to DuckDB-attached Snowflake and `storage=` build passthrough through the ADBC driver shim (`adbc.snowflake.sql.client_option.app_name`). The ADBC driver adds its own prefix, so those sessions report `[ADBC][Go-<driver version>]<name>`. It is an environment variable only, with no flag or config-file key, because the ADBC driver reads only the process environment. A name Snowflake would refuse, including one with leading or trailing whitespace, fails startup. Unset, Publisher sets no name.
@@ -41,7 +47,13 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[fix] Simulated materialization no longer predicts a build over a pair table that a run would refuse.** A persisted view, named query or `#@ persist` source over a pair table, and an extension table over a pair parent, rely on the pair table's leaf key check. Under simulation, when the predicted check finds the key held twice or NULL, or records no result, the downstream's table is no longer predicted and its queries are reported answered live, as after a real run that refused it.
 
+**[fix] Simulated materialization no longer predicts a table served when a stored upstream it builds over is not predicted.** A run refuses a build whose stored upstream it did not build, so the refusal cascades down a chain: a `#@ persist` source over one a run refuses, an extension of one, and the next table over that. Under simulation, a table whose stored upstream was left out of the prediction (its build would not render, its pair table's leaf key check fails, or its own upstream was left out) is now left out too, in build order, and its queries are reported answered live. A `storage=` `#@ persist` source stacked on a pair table in its destination now also relies on that table's leaf key check under simulation, as its build does. The server log names each table left out with its step (`upstream_not_built` or `pair_leaf`) and the upstream; a render failure, a pair leaf refusal and a missing upstream are no longer logged as a read simulation could not make. Served answers do not change: simulation answers every query live.
+
 **When you upgrade:** a package with this shape plans one more table per such source, built on the next run, and its queries then answer from it. Nothing else is built or moved.
+
+## [Unreleased] — simulated materialization records no production metric
+
+**[fix] Simulated materialization no longer counts tables that do not exist in production metrics.** On a server started with `--materialize-simulate`, the simulated build and its bind ran through code a real run counts, so the server's metrics counted predicted tables as if they were real: `publisher_materialization_eligibility_refused_total` (a `storage=` source whose column surface could not be read), the bind and served-copy outcomes of the predicted tables, `publisher_report_discovery_duration_ms{during="reload"}` for the recompile over them, and `publisher_query_route_total` and `publisher_query_route_duration_ms`, which counted a query routed to a simulated table as `used`. The simulated build and its bind now record no metric, and on a server with simulation on no query counts a route metric. A query's own duration is still recorded, labelled `malloy.materialization.mode: simulated`, as before. A server with simulation off is unchanged.
 
 ## [Unreleased] — the path report gives the real reason a stored answer was declined
 
@@ -82,6 +94,17 @@ A publish from a location always publishes the immutable version its `publisher.
 - **Remove `PUBLISHER_PACKAGE_VERSIONING`** from the environment and `packageVersioning` from `publisher.config.json`. A server that still sets either starts, and logs a warning that it is ignored; `off` no longer does anything.
 - **`GET /status` no longer has `packageVersioning`.** A client that read it to tell whether a server publishes versions can assume every server of this release does. A client generated from the old `api-doc.yaml` reads the field as absent.
 - A watched environment (`--watch-env`) is unchanged: it mounts its packages in place, with no versions. A package an earlier release installed in place with versioning off keeps serving as it was; its next publish from a location publishes a version.
+
+## [Unreleased] — (BREAKING) a package `PATCH` no longer installs a new `location` in place
+
+**[change] `PATCH …/packages/{pkg}` with a `location` other than the one the package was installed from is refused with 409 `reason` `PACKAGE_NOT_VERSIONED`.** It used to download that location and install it over the package in place. Installing new content from a location is a publish, and a publish is always an immutable version, so the last route that still installed in place goes too. It mattered only for a package with no versions: one an earlier release installed with versioning off, or a directory registered without a location (a versioned package already refused it with `PACKAGE_IS_VERSIONED`). A name that is no package now answers 404, where the `PATCH` used to install it. Nothing of a refused request is applied, and the package keeps serving as it was.
+
+- **To give such a package new content, publish it as a version:** `POST …/packages` with the `location`, and a semantic `version` in its `publisher.json`. Its first publish replaces the unversioned package ([docs/package-versions.md](docs/package-versions.md#publish-a-version)).
+- **The CLI's `update package --location` now stops with that instruction**, naming the `create package` command to run, without calling the server. `update package --description` is unchanged.
+- **When you upgrade:** if anything changes a package's content with `PATCH …/packages/{pkg}` and a new `location` (the CLI's `update package --location` does), switch it to a publish first: `POST …/packages` with that `location`, and a semantic `version` in its `publisher.json` (the CLI's `create package`).
+- **Unchanged:** a `PATCH` whose `location` is the installed one (an orchestrator's rebind sends it back with `manifestLocation`) is a metadata update, as before. A reload of a package an earlier release installed from a location still fetches that location again; to stop it, publish the package as a version.
+
+**[fix] A package `PATCH` after a restart no longer answers 404 for a package the server has not loaded yet.** A `PATCH` on an unversioned package that no request had read since the server started (a Console description edit, say) answered 404, though the package exists; sending it again after any read succeeded. The package is now loaded first, so the `PATCH` applies.
 
 ## [Unreleased] — dead settings removed, and the workload log's local store with them
 

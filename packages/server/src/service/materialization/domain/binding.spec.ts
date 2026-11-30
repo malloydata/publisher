@@ -126,6 +126,43 @@ describe("pin", () => {
       expect(none.compilerManifest).toEqual({ entries: {}, strict: false });
    });
 
+   it("leaves a withdrawn table out of the compiler's manifest and the lookups, and keeps it among the bindings", () => {
+      // Snapshot.withdrawn: bound but not served. The served copy keeps the
+      // binding (it must not recompile), and the router declines an answer
+      // that reads it (query_serving.ts).
+      const kept = binding("kept");
+      const gone = binding("gone");
+      const again = binding("gone", { virtualHandle: "h_gone_again" });
+      const entries: FreshnessManifest = {
+         h_kept: { tableName: "kept_t" },
+         h_gone: { tableName: "gone_t" },
+      };
+      const pinned = pin(
+         makeSnapshot([kept, gone, again], entries, new Set(["h_gone"])),
+         NOW,
+      );
+      expect(pinned.compilerManifest.entries).toEqual({
+         h_kept: { tableName: "kept_t" },
+      });
+      expect(pinned.tableFor("gone@m", "persist")).toEqual({
+         state: "fresh",
+         binding: again,
+      });
+      expect(pinned.fresh.map((b) => b.virtualHandle)).toEqual([
+         "h_kept",
+         "h_gone",
+         "h_gone_again",
+      ]);
+      expect(pinned.serves(gone)).toBe(true);
+      const alone = pin(
+         makeSnapshot([gone], entries, new Set(["h_gone"])),
+         NOW,
+      );
+      expect(alone.tableFor("gone@m", "persist")).toEqual({
+         state: "not_built",
+      });
+   });
+
    it("evaluates each table once per pin, and the same pin answers alike every time", () => {
       const pinned = pin(snapshot, NOW);
       expect(pinned.fresh).toBe(pinned.fresh);
