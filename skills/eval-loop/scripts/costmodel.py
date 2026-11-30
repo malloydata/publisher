@@ -5,8 +5,8 @@ long a query a table answers will take. Stdlib only; read by simulate.py.
 Warehouses bill four ways (`[performance] warehouse_billing`):
 
 - `bytes`: per byte scanned, each query billed at least `min_bytes_per_query`
-  (BigQuery on demand: $6.25/TiB, 10 MB minimum). A result the cache answers
-  is free.
+  (BigQuery on demand: `usd_per_tib_scanned = 6.25`, per TiB of 2^40 bytes,
+  10 MiB minimum). A result the cache answers (0 bytes) is free.
 - `time`: per second a query runs (BigQuery editions slots, MotherDuck Pulse).
 - `uptime`: per second the warehouse is running, not per query (Snowflake,
   Databricks SQL). Each resume bills at least `min_resume_seconds` and the
@@ -34,9 +34,28 @@ BILLINGS = ("bytes", "time", "uptime", "fixed")
 DAY_S = 86_400
 
 
+TIB = 2 ** 40
+MIB = 2 ** 20
+MIN_BYTES = 10 * MIB    # BigQuery bills at least 10 MiB a query
+
+
+def per_byte(obj: dict[str, Any]) -> float | None:
+    """Dollars per byte scanned: `usd_per_tib_scanned` (BigQuery's unit) or
+    `usd_per_tb_scanned` (per 10^12 bytes). None when neither is set."""
+    if obj.get("usd_per_tib_scanned") and obj.get("usd_per_tb_scanned"):
+        raise SystemExit("Invalid eval.toml on 'performance': both usd_per_tib_scanned and "
+                         "usd_per_tb_scanned are set; expected one. Fix: keep usd_per_tib_scanned "
+                         "(BigQuery's unit) and delete usd_per_tb_scanned")
+    if obj.get("usd_per_tib_scanned"):
+        return obj["usd_per_tib_scanned"] / TIB
+    if obj.get("usd_per_tb_scanned"):
+        return obj["usd_per_tb_scanned"] / 1e12
+    return None
+
+
 def billing(obj: dict[str, Any]) -> str | None:
     """How the source warehouse bills, from `warehouse_billing`, else from
-    which price is set: `usd_per_tb_scanned` is bytes, `usd_per_compute_hour`
+    which price is set: a per-byte price is bytes, `usd_per_compute_hour`
     time. None when nothing is priced."""
     b = obj.get("warehouse_billing")
     if b:
@@ -44,10 +63,58 @@ def billing(obj: dict[str, Any]) -> str | None:
             raise SystemExit(f"Invalid eval.toml on 'performance.warehouse_billing': expected one "
                              f"of {', '.join(BILLINGS)}, got {b!r}. Fix: warehouse_billing = \"bytes\"")
         return b
-    if obj.get("usd_per_tb_scanned"):
+    if per_byte(obj) is not None:
         return "bytes"
     if obj.get("usd_per_compute_hour"):
         return "time"
+    return None
+
+
+def scan_usd(scanned: float | None, obj: dict[str, Any]) -> float | None:
+    """What one query's scan costs on a warehouse billed by bytes: nothing
+    when it scanned nothing (the result cache answered it), else at least the
+    minimum. Unreported bytes (None) cost unknown, not nothing. The history
+    model prices each logged query by the same rule (query_usd_sql)."""
+    if scanned is None:
+        return None
+    if scanned == 0:
+        return 0.0
+    floor = obj.get("min_bytes_per_query") or MIN_BYTES
+    return max(scanned, floor) * (per_byte(obj) or 0.0)
+
+
+def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
+    """query_usd as a DuckDB SQL expression over a price card row aliased
+    `p`, for the history model: the same rule and constants, so a metric the
+    model shows and one the simulator forecasts are priced alike."""
+    per = (f"coalesce({p}.usd_per_tib_scanned / {TIB}.0, {p}.usd_per_tb_scanned / 1e12)")
+    # install() writes the billing mode billing() resolves into the price
+    # card, so the SQL never infers it a second way.
+    billing = f"{p}.warehouse_billing"
+    scan = (f"(case when {scanned} is null then null when {scanned} = 0 then 0.0 "
+            f"else greatest({scanned}, coalesce({p}.min_bytes_per_query, {MIN_BYTES})) * {per} end)")
+    return (f"(case when {ran_on} = 'credible' "
+            f"then coalesce({ms}, 0) / 3600000.0 * coalesce({p}.credible_usd_per_compute_hour, 0) "
+            f"when {billing} = 'bytes' then {scan} "
+            f"when {billing} = 'time' then coalesce({ms}, 0) / 3600000.0 * {p}.usd_per_compute_hour "
+            f"when {billing} = 'fixed' then 0.0 end)")
+
+
+def query_usd(ran_on: str, ms: float | None, scanned: float | None,
+              obj: dict[str, Any]) -> float | None:
+    """What one query cost where it ran: on Credible, compute time at
+    Credible's rate; on the warehouse, its scan, its time, or nothing on a
+    fixed-cost database. None on a warehouse billed by uptime, where one
+    query has no cost of its own (see warehouse_usd)."""
+    if ran_on == "credible":
+        return (ms or 0) / 3.6e6 * (obj.get("credible_usd_per_compute_hour") or 0.0)
+    b = billing(obj)
+    if b == "bytes":
+        return scan_usd(scanned, obj)
+    if b == "time":
+        return (ms or 0) / 3.6e6 * (obj.get("usd_per_compute_hour") or 0.0)
+    if b == "fixed":
+        return 0.0
     return None
 
 
@@ -74,12 +141,14 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
     if b == "fixed":
         return 0.0, "fixed-cost database: a query costs nothing extra"
     if b == "bytes":
-        floor = obj.get("min_bytes_per_query") or 10e6
-        scanned = sum(max(q["bytes"] or 0, floor) * q["count"] * (1 - q["cache"]) for q in live)
-        scanned += sum(max(t["bytes"] or 0, floor) for t in builds) * per_day
-        return scanned / 1e12 * obj["usd_per_tb_scanned"], (
-            f"bytes scanned at ${obj['usd_per_tb_scanned']:g}/TB, at least {floor / 1e6:g} MB a query, "
-            f"cached runs free")
+        # Unreported bytes price as nothing here; the forecast says so.
+        usd = sum((scan_usd(q["bytes"], obj) or 0.0) * q["count"] * (1 - q["cache"]) for q in live)
+        usd += sum((scan_usd(t["bytes"], obj) or 0.0) for t in builds) * per_day
+        unit = (f"${obj['usd_per_tib_scanned']:g}/TiB" if obj.get("usd_per_tib_scanned")
+                else f"${obj['usd_per_tb_scanned']:g}/TB")
+        floor = obj.get("min_bytes_per_query") or MIN_BYTES
+        return usd, (f"bytes scanned at {unit}, at least {floor / MIB:g} MiB a query, "
+                     f"cached runs free")
     rate = obj.get("usd_per_compute_hour")
     if not rate:
         return None, f"warehouse_billing is {b} but usd_per_compute_hour is not set"

@@ -8,8 +8,7 @@
 #(doc) One published version of the served package, and when it went live. The version that served each turn and query, and the record of every change.
 source: versions is duckdb.sql("""
   select *, lead(published_at) over (partition by package order by published_at) as replaced_at
-  from read_csv('data/model_versions.csv', header = true, columns = {
-    'package': 'VARCHAR', 'version': 'VARCHAR', 'commit': 'VARCHAR', 'published_at': 'TIMESTAMP'})
+  from {{read:model_versions}}
 """) extend {
   primary_key: version
   #(doc) Every version, newest first, with the window it served.
@@ -21,11 +20,7 @@ source: versions is duckdb.sql("""
 
 #(doc) One production question and its answer: a turn, not a session. User traffic only; the loop's own runs are dropped at ingest.
 source: turns is duckdb.sql("""
-  select * from read_csv('data/prod_turns.csv', header = true, columns = {
-    'turn_id': 'VARCHAR', 'session_id': 'VARCHAR', 'at': 'TIMESTAMP', 'environment': 'VARCHAR',
-    'package': 'VARCHAR', 'model_version': 'VARCHAR', 'client': 'VARCHAR', 'question': 'VARCHAR',
-    'n_get_context': 'INTEGER', 'n_execute': 'INTEGER', 'n_errors': 'INTEGER',
-    'tokens': 'BIGINT', 'cost_usd': 'DOUBLE', 'kind': 'VARCHAR'})
+  select * from {{read:prod_turns}}
 """) extend {
   primary_key: turn_id
   dimension: on_day is `at`.day
@@ -46,13 +41,7 @@ source: turns is duckdb.sql("""
 
 #(doc) A judged production turn: right, wrong, or undecided, and its `basis`: `answer` when the verdict judged the prose the person saw, `final_query` when the log held no answer and it judged the last query that succeeded. Never compare a rate across the two bases. For a wrong one, the diagnosed reason and owner. Identical questions are one `question_group`, judged once: the other turns of the group carry its verdict (`sampled_because` = `carried`, `judged_turn` names the one judged), so the rate weighs a question by how often it was asked. Rows are only appended; a new judge or rubric starts a new metric_version, and every quality number is read within one.
 source: judgments is duckdb.sql("""
-  select * from read_csv('data/prod_judgments.csv', header = true, columns = {
-    'turn_id': 'VARCHAR', 'judged_at': 'TIMESTAMP', 'run_id': 'VARCHAR',
-    'judge_version': 'VARCHAR', 'metric_version': 'VARCHAR', 'sampled_because': 'VARCHAR',
-    'verdict': 'VARCHAR', 'right': 'BOOLEAN', 'failure_code': 'VARCHAR', 'component': 'VARCHAR',
-    'owner': 'VARCHAR', 'note': 'VARCHAR', 'basis': 'VARCHAR', 'question_group': 'VARCHAR',
-    'judged_turn': 'VARCHAR', 'user_signal': 'VARCHAR', 'depends_on': 'VARCHAR',
-    'key_kind': 'VARCHAR', 'retrieval_recall': 'DOUBLE'})
+  select * from {{actual:prod_judgments}}
 """) extend {
   join_one: turn is turns on turn_id = turn.turn_id
   dimension:
@@ -153,50 +142,35 @@ source: judgments is duckdb.sql("""
 
 #(doc) The prices that turn time and bytes into money, written from eval.toml [performance] at each ingest. One row.
 source: prices is duckdb.sql("""
-  select * from read_csv('data/price_card.csv', header = true, columns = {
-    'usd_per_compute_hour': 'DOUBLE', 'usd_per_gb_month': 'DOUBLE', 'usd_per_tb_scanned': 'DOUBLE',
-    'max_query_ms': 'DOUBLE', 'max_staleness_hours': 'DOUBLE',
-    'credible_usd_per_compute_hour': 'DOUBLE', 'credible_usd_per_gb_month': 'DOUBLE'})
+  select * from {{read:price_card}}
 """)
 
 #(doc) One query run in production by an agent, a data app or the API: its time, what served it, where it ran, and what it cost there. `engine` is where it ran: `warehouse` (live, or a table kept in the warehouse) or `credible` (a table in Credible's storage); when the log does not say, a live query ran on the warehouse and a table read on Credible. `live_usd` estimates what the same query would have cost run live on the warehouse: its own cost when it ran live, otherwise the median live time of the same query text (or of its source) at the warehouse price.
 source: queries is duckdb.sql("""
   with q as (
-    select *, coalesce(nullif(engine, ''),
-                       case when served_by is null or served_by in ('', 'live') then 'warehouse'
-                            else 'credible' end) as ran_on
-    from read_csv('data/prod_queries.csv', header = true, columns = {
-    'execution_id': 'VARCHAR', 'at': 'TIMESTAMP', 'environment': 'VARCHAR', 'package': 'VARCHAR',
-    'model_version': 'VARCHAR', 'model_path': 'VARCHAR', 'source': 'VARCHAR',
-    'query_text': 'VARCHAR', 'origin': 'VARCHAR', 'turn_id': 'VARCHAR', 'served_by': 'VARCHAR',
-    'table_id': 'VARCHAR', 'duration_ms': 'DOUBLE', 'bytes': 'BIGINT', 'status': 'VARCHAR',
-    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT', 'execution_ms': 'DOUBLE', 'row_count': 'BIGINT',
-    'shape_key': 'VARCHAR', 'given_names': 'VARCHAR'})),
-  live_text as (
-    select query_text, median(duration_ms) as live_ms from q
-    where served_by is null or served_by in ('', 'live') group by all),
+    select * replace (coalesce(nullif(scenario, ''), 'actual') as scenario),
+           coalesce(nullif(engine, ''),
+                    case when served_by is null or served_by in ('', 'live') then 'warehouse'
+                         else 'credible' end) as ran_on
+    from {{actual:prod_queries}}),
+  -- What the same question costs live: its own live runs, else its source's.
+  live_shape as (
+    select shape_key, median(duration_ms) as live_ms, median(bytes_scanned) as live_bytes from q
+    where scenario = 'actual' and (served_by is null or served_by in ('', 'live')) group by all),
   live_source as (
-    select source, median(duration_ms) as live_ms from q
-    where served_by is null or served_by in ('', 'live') group by all)
+    select source, median(duration_ms) as live_ms, median(bytes_scanned) as live_bytes from q
+    where scenario = 'actual' and (served_by is null or served_by in ('', 'live')) group by all)
   select q.*, p.max_query_ms,
-         case when q.ran_on = 'credible'
-              then q.duration_ms / 3600000.0 * coalesce(p.credible_usd_per_compute_hour, p.usd_per_compute_hour)
-              when p.usd_per_tb_scanned is not null and q.bytes_scanned is not null
-              then q.bytes_scanned / 1e12 * p.usd_per_tb_scanned
-              else q.duration_ms / 3600000.0 * p.usd_per_compute_hour end as serve_usd,
+         {{usd:q.ran_on|q.duration_ms|q.bytes_scanned}} as serve_usd,
          case when q.served_by is null or q.served_by in ('', 'live')
-              then (case when p.usd_per_tb_scanned is not null and q.bytes_scanned is not null
-                         then q.bytes_scanned / 1e12 * p.usd_per_tb_scanned
-                         else q.duration_ms / 3600000.0 * p.usd_per_compute_hour end)
-              else coalesce(lt.live_ms, ls.live_ms) / 3600000.0 * p.usd_per_compute_hour end as live_usd,
+              then {{usd:'warehouse'|q.duration_ms|q.bytes_scanned}}
+              else {{usd:'warehouse'|coalesce(ls.live_ms, lsrc.live_ms)|coalesce(ls.live_bytes, lsrc.live_bytes)}}
+         end as live_usd,
          q.duration_ms > p.max_query_ms as over_limit
   from q
-  left join live_text lt on lt.query_text = q.query_text
-  left join live_source ls on ls.source = q.source
-  left join read_csv('data/price_card.csv', header = true, columns = {
-    'usd_per_compute_hour': 'DOUBLE', 'usd_per_gb_month': 'DOUBLE', 'usd_per_tb_scanned': 'DOUBLE',
-    'max_query_ms': 'DOUBLE', 'max_staleness_hours': 'DOUBLE',
-    'credible_usd_per_compute_hour': 'DOUBLE', 'credible_usd_per_gb_month': 'DOUBLE'}) p on true
+  left join live_shape ls on ls.shape_key = q.shape_key
+  left join live_source lsrc on lsrc.source = q.source
+  left join {{read:price_card}} p on true
 """) extend {
   primary_key: execution_id
   dimension: on_day is `at`.day
@@ -283,13 +257,7 @@ source: latency is duckdb.sql("""
   select cast("at" as date) as on_day, model_version, source, served_by, count(*) as query_count,
          quantile_cont(duration_ms, 0.5) as p50_ms, quantile_cont(duration_ms, 0.95) as p95_ms,
          quantile_cont(duration_ms, 0.99) as p99_ms, max(duration_ms) as max_ms
-  from read_csv('data/prod_queries.csv', header = true, columns = {
-    'execution_id': 'VARCHAR', 'at': 'TIMESTAMP', 'environment': 'VARCHAR', 'package': 'VARCHAR',
-    'model_version': 'VARCHAR', 'model_path': 'VARCHAR', 'source': 'VARCHAR',
-    'query_text': 'VARCHAR', 'origin': 'VARCHAR', 'turn_id': 'VARCHAR', 'served_by': 'VARCHAR',
-    'table_id': 'VARCHAR', 'duration_ms': 'DOUBLE', 'bytes': 'BIGINT', 'status': 'VARCHAR',
-    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT', 'execution_ms': 'DOUBLE', 'row_count': 'BIGINT',
-    'shape_key': 'VARCHAR', 'given_names': 'VARCHAR'})
+  from {{actual:prod_queries}}
   group by all
 """) extend {
   #(doc) The slowest tails first.
@@ -307,13 +275,7 @@ source: latency_by_version is duckdb.sql("""
          count(*) as query_count, min(cast("at" as date)) as first_day, max(cast("at" as date)) as last_day,
          quantile_cont(duration_ms, 0.5) as p50_ms, quantile_cont(duration_ms, 0.95) as p95_ms,
          quantile_cont(duration_ms, 0.99) as p99_ms, max(duration_ms) as max_ms
-  from read_csv('data/prod_queries.csv', header = true, columns = {
-    'execution_id': 'VARCHAR', 'at': 'TIMESTAMP', 'environment': 'VARCHAR', 'package': 'VARCHAR',
-    'model_version': 'VARCHAR', 'model_path': 'VARCHAR', 'source': 'VARCHAR',
-    'query_text': 'VARCHAR', 'origin': 'VARCHAR', 'turn_id': 'VARCHAR', 'served_by': 'VARCHAR',
-    'table_id': 'VARCHAR', 'duration_ms': 'DOUBLE', 'bytes': 'BIGINT', 'status': 'VARCHAR',
-    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT', 'execution_ms': 'DOUBLE', 'row_count': 'BIGINT',
-    'shape_key': 'VARCHAR', 'given_names': 'VARCHAR'})
+  from {{actual:prod_queries}}
   group by all
 """) extend {
   view: compare is {
@@ -332,13 +294,7 @@ source: workload is duckdb.sql("""
          quantile_cont(duration_ms, 0.5) as p50_ms, quantile_cont(duration_ms, 0.95) as p95_ms,
          median(bytes_scanned) as median_bytes,
          avg(case when served_by is null or served_by in ('', 'live') then 0 else 1 end) as table_share
-  from read_csv('data/prod_queries.csv', header = true, columns = {
-    'execution_id': 'VARCHAR', 'at': 'TIMESTAMP', 'environment': 'VARCHAR', 'package': 'VARCHAR',
-    'model_version': 'VARCHAR', 'model_path': 'VARCHAR', 'source': 'VARCHAR',
-    'query_text': 'VARCHAR', 'origin': 'VARCHAR', 'turn_id': 'VARCHAR', 'served_by': 'VARCHAR',
-    'table_id': 'VARCHAR', 'duration_ms': 'DOUBLE', 'bytes': 'BIGINT', 'status': 'VARCHAR',
-    'engine': 'VARCHAR', 'bytes_scanned': 'BIGINT', 'execution_ms': 'DOUBLE', 'row_count': 'BIGINT',
-    'shape_key': 'VARCHAR', 'given_names': 'VARCHAR'})
+  from {{actual:prod_queries}}
   where shape_key is not null
   group by shape_key
 """) extend {
@@ -366,22 +322,13 @@ source: workload is duckdb.sql("""
 #(doc) One build of one materialized table, and what the build cost at the warehouse's price.
 source: builds is duckdb.sql("""
   select b.*,
-         (case when p.usd_per_tb_scanned is not null and b.bytes_scanned is not null
-               then b.bytes_scanned / 1e12 * p.usd_per_tb_scanned
-               else b.build_ms / 3600000.0 * p.usd_per_compute_hour end)
+         {{usd:'warehouse'|b.build_ms|b.bytes_scanned}}
          + (case when b.storage_destination is not null and b.storage_destination != ''
-                 then b.build_ms / 3600000.0 * coalesce(p.credible_usd_per_compute_hour, 0) else 0 end)
+                 then {{usd:'credible'|b.build_ms|0}} else 0 end)
            as build_usd
   from (
-    select * from read_csv('data/prod_table_builds.csv', header = true, columns = {
-      'build_id': 'VARCHAR', 'package': 'VARCHAR', 'model_version': 'VARCHAR', 'table_id': 'VARCHAR',
-      'source': 'VARCHAR', 'kind': 'VARCHAR', 'grain': 'VARCHAR', 'started_at': 'TIMESTAMP',
-      'build_ms': 'DOUBLE', 'rows': 'BIGINT', 'bytes': 'BIGINT', 'status': 'VARCHAR',
-      'bytes_scanned': 'BIGINT', 'storage_destination': 'VARCHAR'})) b
-  left join read_csv('data/price_card.csv', header = true, columns = {
-      'usd_per_compute_hour': 'DOUBLE', 'usd_per_gb_month': 'DOUBLE', 'usd_per_tb_scanned': 'DOUBLE',
-      'max_query_ms': 'DOUBLE', 'max_staleness_hours': 'DOUBLE',
-      'credible_usd_per_compute_hour': 'DOUBLE', 'credible_usd_per_gb_month': 'DOUBLE'}) p on true
+    select * from {{actual:prod_table_builds}}) b
+  left join {{read:price_card}} p on true
 """) extend {
   primary_key: build_id
   dimension: on_day is started_at.day
@@ -408,21 +355,14 @@ source: builds is duckdb.sql("""
 #(doc) One materialized table as it stands now: how old its data is against the freshness limit, and what storing its latest build costs a day.
 source: tables is duckdb.sql("""
   with b as (
-    select * from read_csv('data/prod_table_builds.csv', header = true, columns = {
-      'build_id': 'VARCHAR', 'package': 'VARCHAR', 'model_version': 'VARCHAR', 'table_id': 'VARCHAR',
-      'source': 'VARCHAR', 'kind': 'VARCHAR', 'grain': 'VARCHAR', 'started_at': 'TIMESTAMP',
-      'build_ms': 'DOUBLE', 'rows': 'BIGINT', 'bytes': 'BIGINT', 'status': 'VARCHAR',
-      'bytes_scanned': 'BIGINT', 'storage_destination': 'VARCHAR'})
+    select * from {{actual:prod_table_builds}}
     where status is null or status = 'ok')
   select b.table_id, any_value(b.source) as source, any_value(b.kind) as kind,
          max(b.started_at) as last_built,
          date_diff('minute', max(b.started_at), now()::timestamp) / 60.0 as data_age_hours,
          arg_max(b.bytes, b.started_at) / 1e9 * coalesce(any_value(p.credible_usd_per_gb_month), any_value(p.usd_per_gb_month)) / 30 as storage_usd_per_day,
          any_value(p.max_staleness_hours) as max_staleness_hours
-  from b left join read_csv('data/price_card.csv', header = true, columns = {
-      'usd_per_compute_hour': 'DOUBLE', 'usd_per_gb_month': 'DOUBLE', 'usd_per_tb_scanned': 'DOUBLE',
-      'max_query_ms': 'DOUBLE', 'max_staleness_hours': 'DOUBLE',
-      'credible_usd_per_compute_hour': 'DOUBLE', 'credible_usd_per_gb_month': 'DOUBLE'}) p on true
+  from b left join {{read:price_card}} p on true
   group by b.table_id
 """) extend {
   primary_key: table_id

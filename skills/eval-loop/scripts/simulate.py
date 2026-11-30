@@ -101,6 +101,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "max_usd_per_day": get("max_usd_per_day"),
             "usd_per_compute_hour": get("usd_per_compute_hour"),
             "usd_per_tb_scanned": get("usd_per_tb_scanned"),
+            "usd_per_tib_scanned": get("usd_per_tib_scanned"),
             "credible_usd_per_compute_hour": get("credible_usd_per_compute_hour"),
             "credible_usd_per_gb_month": get("credible_usd_per_gb_month"),
             "usd_per_gb_month": get("usd_per_gb_month"),

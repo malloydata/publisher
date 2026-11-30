@@ -48,7 +48,12 @@ class Export(unittest.TestCase):
         pkg = he.write_hosted(self.root / "optimization-s", "history")
         self.assertEqual(pkg, self.root / "optimization-s-hosted")
         for m in he.MODELS:
-            self.assertNotIn("read_csv(", (pkg / m).read_text())
+            text = (pkg / m).read_text()
+            self.assertNotIn("read_csv(", text)
+            # The template's reads are placeholders; the hosted model must not
+            # ship one unresolved.
+            self.assertNotIn("{{", text)
+        self.assertIn("prod_queries", (pkg / "history.malloy").read_text())
         self.assertTrue((pkg / "public" / "app.js").is_file())
         self.assertEqual(json.loads((pkg / "publisher.json").read_text())["name"], "optimization-s-hosted")
         self.assertFalse((self.root / "optimization-s" / "hosted").exists())

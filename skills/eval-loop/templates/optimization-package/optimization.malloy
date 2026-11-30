@@ -5,12 +5,7 @@
 
 #(doc) One routine: a quality or speed run, in run or improve mode, and what it did. Read from the routine's result file.
 source: routines is duckdb.sql("""
-  select * from read_csv('data/routines.csv', header = true, columns = {
-    'label': 'VARCHAR', 'kind': 'VARCHAR', 'mode': 'VARCHAR', 'started': 'TIMESTAMP',
-    'finished': 'TIMESTAMP', 'exit': 'INTEGER', 'reason': 'VARCHAR', 'run': 'VARCHAR',
-    'passed': 'INTEGER', 'decided': 'INTEGER', 'total_ms': 'DOUBLE', 'cost_usd': 'DOUBLE',
-    'keys_verified': 'BOOLEAN', 'edits_tried': 'INTEGER', 'edits_accepted': 'INTEGER',
-    'branch': 'VARCHAR'})
+  select * from {{read:routines}}
 """) extend {
   dimension:
     #(doc) What the exit code means: whether the number can be used.
@@ -31,11 +26,7 @@ source: routines is duckdb.sql("""
 
 #(doc) One run: an answer run, a slice of one, a retrieval replay or a query replay.
 source: runs is duckdb.sql("""
-  select * from read_csv('data/runs.csv', header = true, columns = {
-    'run': 'VARCHAR', 'kind': 'VARCHAR', 'version': 'VARCHAR', 'experiment': 'VARCHAR',
-    'started': 'TIMESTAMP', 'slice': 'VARCHAR', 'full': 'BOOLEAN', 'passed': 'INTEGER',
-    'decided': 'INTEGER', 'cases': 'INTEGER', 'p50_ms': 'DOUBLE', 'total_ms': 'DOUBLE',
-    'slow': 'INTEGER', 'dataset_version': 'INTEGER', 'status': 'VARCHAR'})
+  select * from {{read:runs}}
 """) extend {
   dimension:
     #(doc) "main" for the main line, else the experiment's name.
@@ -55,11 +46,7 @@ source: runs is duckdb.sql("""
 
 #(doc) One package version: its newest full answer run and newest query replay, and the change from the version before.
 source: versions is duckdb.sql("""
-  select * from read_csv('data/versions.csv', header = true, columns = {
-    'version': 'VARCHAR', 'run': 'VARCHAR', 'passed': 'INTEGER', 'decided': 'INTEGER',
-    'vs': 'VARCHAR', 'fixed': 'INTEGER', 'broke': 'INTEGER', 'perf_run': 'VARCHAR',
-    'p50_ms': 'DOUBLE', 'total_ms': 'DOUBLE', 'faster': 'INTEGER', 'slower': 'INTEGER',
-    'rows_changed': 'INTEGER', 'total_ratio': 'DOUBLE'})
+  select * from {{read:versions}}
 """) extend {
   measure:
     pass_rate is passed.sum() / nullif(decided.sum(), 0)
@@ -74,9 +61,7 @@ source: versions is duckdb.sql("""
 
 #(doc) One tag in one answer run: how many of the run's cases carrying that tag passed.
 source: tag_scores is duckdb.sql("""
-  select * from read_csv('data/tag_scores.csv', header = true, columns = {
-    'run': 'VARCHAR', 'version': 'VARCHAR', 'experiment': 'VARCHAR', 'started': 'TIMESTAMP',
-    'tag': 'VARCHAR', 'passed': 'INTEGER', 'decided': 'INTEGER'})
+  select * from {{read:tag_scores}}
 """) extend {
   dimension: line is coalesce(experiment, 'main')
   measure:
@@ -96,20 +81,14 @@ source: tag_scores is duckdb.sql("""
 
 #(doc) What production showed for a prediction, once the change was published and enough traffic had passed. One per prediction, never rewritten.
 source: outcomes is duckdb.sql("""
-  select * from read_csv('data/outcomes.csv', header = true, columns = {
-    'prediction_id': 'VARCHAR', 'checked_at': 'TIMESTAMP', 'version': 'VARCHAR', 'measured': 'DOUBLE',
-    'n': 'INTEGER', 'inside_range': 'BOOLEAN', 'gap': 'DOUBLE', 'note': 'VARCHAR'})
+  select * from {{read:outcomes}}
 """) extend {
   primary_key: prediction_id
 }
 
 #(doc) What a change was predicted to do in production, before a person reviewed it: from the candidate's eval run (quality) or a simulation (speed), with a range and the date it can be checked.
 source: predictions is duckdb.sql("""
-  select * from read_csv('data/predictions.csv', header = true, columns = {
-    'prediction_id': 'VARCHAR', 'made_at': 'TIMESTAMP', 'loop': 'VARCHAR', 'made_from': 'VARCHAR',
-    'candidate_commit': 'VARCHAR', 'pr_url': 'VARCHAR', 'metric': 'VARCHAR', 'metric_version': 'VARCHAR',
-    'baseline': 'DOUBLE', 'predicted': 'DOUBLE', 'low': 'DOUBLE', 'high': 'DOUBLE', 'method': 'VARCHAR',
-    'min_n': 'INTEGER', 'check_after': 'TIMESTAMP'})
+  select * from {{read:predictions}}
 """) extend {
   primary_key: prediction_id
   join_one: outcome is outcomes on prediction_id = outcome.prediction_id
@@ -143,11 +122,7 @@ source: predictions is duckdb.sql("""
 
 #(doc) One edit the loop put to the acceptance check: what it changed, which diagnosed issue it aimed at, and whether it was kept. A rejected edit is kept here too, with the rule it failed, so the loop does not try it again.
 source: attempts is duckdb.sql("""
-  select * from read_csv('data/attempts.csv', header = true, columns = {
-    'at': 'TIMESTAMP', 'outcome': 'VARCHAR', 'what': 'VARCHAR', 'issue': 'VARCHAR',
-    'targets': 'INTEGER', 'targets_fixed': 'INTEGER', 'regressions': 'INTEGER',
-    'failed_rule': 'VARCHAR', 'baseline': 'VARCHAR', 'candidates': 'VARCHAR',
-    'lines_changed': 'INTEGER', 'lesson': 'VARCHAR'})
+  select * from {{read:attempts}}
 """) extend {
   measure:
     attempt_count is count()
@@ -164,9 +139,7 @@ source: attempts is duckdb.sql("""
 
 #(doc) A question whose verdict changed between one version's eval run and the version before it: the names behind a version's fixed and broke counts.
 source: flips is duckdb.sql("""
-  select * from read_csv('data/flips.csv', header = true, columns = {
-    'version': 'VARCHAR', 'vs': 'VARCHAR', 'run': 'VARCHAR', 'vs_run': 'VARCHAR', 'qid': 'VARCHAR',
-    'question': 'VARCHAR', 'before': 'VARCHAR', 'after': 'VARCHAR'})
+  select * from {{read:flips}}
 """) extend {
   view: by_version is {
     group_by: version, vs, `before`, `after`, question, qid

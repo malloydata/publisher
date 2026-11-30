@@ -38,7 +38,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
-from optimization_package import APPENDED, REBUILT, TEMPLATE, install_for, read  # noqa: E402
+from optimization_package import APPENDED, REBUILT, TEMPLATE, install_for, read, render  # noqa: E402
 
 SAFE = re.compile(r"^[a-z][a-z0-9_]*$")
 MODELS = ("history.malloy", "optimization.malloy")
@@ -92,7 +92,8 @@ def write_hosted(opt: pathlib.Path, database: str) -> pathlib.Path:
                            "answers and the answer key, so it lives in an environment of its own.")
     (pkg / "publisher.json").write_text(json.dumps(meta, indent=1) + "\n")
     for m in MODELS:
-        (pkg / m).write_text(hosted_model((TEMPLATE / m).read_text(), database))
+        # Rendered first: the template's reads are placeholders until then.
+        (pkg / m).write_text(hosted_model(render((TEMPLATE / m).read_text()), database))
     return pkg
 
 

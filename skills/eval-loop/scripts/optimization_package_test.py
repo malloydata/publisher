@@ -9,6 +9,8 @@ import re
 import shutil
 import tempfile
 import sys
+import json
+import subprocess
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -18,18 +20,126 @@ READ = re.compile(r"read_csv\('data/(\w+)\.csv'[^)]*?columns\s*=\s*\{(.*?)\}\)",
 
 
 class Columns(unittest.TestCase):
-    def test_every_csv_a_model_reads_lists_the_columns_the_table_defines(self):
-        tables = {**{t: v[2] for t, v in op.APPENDED.items()}, **op.REBUILT,
-                  "price_card": op.PRICE_COLUMNS}
-        seen = 0
+    def test_no_template_spells_a_column_list_by_hand(self):
+        # Every CSV a model reads comes from {{read:<table>}}, rendered from
+        # the one definition: a hand-written list would be a second copy.
         for model in sorted(op.TEMPLATE.glob("*.malloy")):
-            for table, cols in READ.findall(model.read_text()):
-                seen += 1
-                with self.subTest(model=model.name, table=table):
-                    self.assertIn(table, tables)
-                    self.assertEqual(tuple(re.findall(r"'(\w+)'\s*:", cols)), tuple(tables[table]))
-        self.assertGreater(seen, 10)
+            with self.subTest(model=model.name):
+                self.assertNotIn("read_csv(", model.read_text())
 
+    def test_install_renders_every_read_with_the_tables_columns_and_types(self):
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        op.install(out, {"usd_per_tib_scanned": 6.25})
+        text = (out / "history.malloy").read_text()
+        self.assertNotIn("{{read:", text)
+        self.assertIn("read_csv('data/prod_queries.csv', header = true, columns = {'execution_id': "
+                      "'VARCHAR', 'at': 'TIMESTAMP'", text)
+        self.assertIn("'scenario': 'VARCHAR'", text)
+        self.assertEqual(op.read(out / "data" / "price_card.csv")[0]["usd_per_tib_scanned"], "6.25")
+
+    def test_a_placeholder_naming_no_table_is_refused(self):
+        with self.assertRaises(SystemExit) as e:
+            op.render("{{read:nope}}")
+        self.assertIn("names no table", str(e.exception))
+
+
+def model_sql(text: str, source: str) -> str:
+    """The SQL inside `source: <source> is duckdb.sql(\"\"\"...\"\"\")`."""
+    start = text.index(f'source: {source} is duckdb.sql("""') + len(f'source: {source} is duckdb.sql("""')
+    return text[start:text.index('""")', start)]
+
+
+@unittest.skipUnless(shutil.which("duckdb"), "the duckdb command line is not installed")
+class PricingParity(unittest.TestCase):
+    """The history model and the simulator price a query by one rule. The
+    model's SQL is generated from costmodel; this runs it in DuckDB and
+    requires the same dollars as costmodel.query_usd, row by row."""
+
+    def price(self, prices, rows):
+        import costmodel
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        op.install(out, prices)
+        cols = op.APPENDED["prod_queries"][2]
+        op.append(out / "data" / "prod_queries.csv", cols, rows)
+        sql = model_sql((out / "history.malloy").read_text(), "queries")
+        got = subprocess.run(["duckdb", "-json", "-c", f"select execution_id, serve_usd, live_usd from ({sql}) "
+                              f"order by execution_id"], cwd=out, capture_output=True, text=True)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        by = {r["execution_id"]: r for r in json.loads(got.stdout)}
+        for r in rows:
+            ran_on = "warehouse" if r["served_by"] in ("", "live") else "credible"
+            want = costmodel.query_usd(ran_on, float(r["duration_ms"]),
+                                       None if r["bytes_scanned"] == "" else float(r["bytes_scanned"]), prices)
+            with self.subTest(row=r["execution_id"]):
+                if want is None:
+                    self.assertIsNone(by[r["execution_id"]]["serve_usd"])
+                else:
+                    self.assertAlmostEqual(by[r["execution_id"]]["serve_usd"], want, places=12)
+        return by
+
+    ROWS = [
+        {"execution_id": "big", "at": "2026-11-29 10:00:00", "served_by": "live", "duration_ms": "900",
+         "bytes_scanned": str(2 ** 40), "shape_key": "k1", "source": "s"},
+        {"execution_id": "small", "at": "2026-11-29 10:00:00", "served_by": "live", "duration_ms": "300",
+         "bytes_scanned": "1000", "shape_key": "k2", "source": "s"},
+        {"execution_id": "cached", "at": "2026-11-29 10:00:00", "served_by": "live", "duration_ms": "200",
+         "bytes_scanned": "0", "shape_key": "k1", "source": "s"},
+        {"execution_id": "unknown", "at": "2026-11-29 10:00:00", "served_by": "live", "duration_ms": "200",
+         "bytes_scanned": "", "shape_key": "k3", "source": "s"},
+        {"execution_id": "table", "at": "2026-11-29 10:00:00", "served_by": "rollup", "duration_ms": "40",
+         "bytes_scanned": "", "shape_key": "k2", "source": "s"},
+    ]
+
+    def test_bigquery_by_bytes(self):
+        by = self.price({"usd_per_tib_scanned": 6.25, "credible_usd_per_compute_hour": 2.4}, self.ROWS)
+        self.assertAlmostEqual(by["big"]["serve_usd"], 6.25)
+        # A query a table answered costs, live, what its own shape scanned live.
+        self.assertAlmostEqual(by["table"]["live_usd"], by["small"]["serve_usd"])
+
+    def test_a_warehouse_billed_by_time(self):
+        self.price({"usd_per_compute_hour": 3.6, "credible_usd_per_compute_hour": 2.4}, self.ROWS)
+
+    def test_a_warehouse_billed_by_uptime_has_no_per_query_cost(self):
+        self.price({"warehouse_billing": "uptime", "usd_per_compute_hour": 3.6}, self.ROWS[:1])
+
+
+@unittest.skipUnless(shutil.which("duckdb"), "the duckdb command line is not installed")
+class PredictedRowsStayOut(unittest.TestCase):
+    """A simulation writes its forecasts into the same history tables with a
+    scenario other than `actual`. Every existing reader must see only what
+    happened, so adding a forecast changes no view and no Python reader."""
+
+    def test_a_predicted_row_changes_no_reader(self):
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        op.install(out, {"usd_per_tib_scanned": 6.25})
+        data = out / "data"
+        actual = dict(PricingParity.ROWS[0], scenario="")  # stored before scenario existed
+        op.append(data / "prod_queries.csv", op.APPENDED["prod_queries"][2], [actual])
+        text = (out / "history.malloy").read_text()
+
+        def rows(source):
+            got = subprocess.run(["duckdb", "-json", "-c", f"select * from ({model_sql(text, source)})"],
+                                 cwd=out, capture_output=True, text=True)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            return got.stdout
+
+        before = {s: rows(s) for s in ("queries", "latency", "workload")}
+        before_py = op.read_actual(data / "prod_queries.csv")
+        forecast = dict(PricingParity.ROWS[1], execution_id="pred|1|opt|q", scenario="opt")
+        op.append(data / "prod_queries.csv", op.APPENDED["prod_queries"][2], [forecast])
+        self.assertEqual(len(op.read(data / "prod_queries.csv")), 2)
+        self.assertEqual(op.read_actual(data / "prod_queries.csv"), before_py)
+        for s, want in before.items():
+            with self.subTest(source=s):
+                self.assertEqual(rows(s), want)
+
+    def test_actual_names_only_a_table_with_a_scenario(self):
+        with self.assertRaises(SystemExit) as e:
+            op.render("{{actual:prod_turns}}")
+        self.assertIn("has no scenario column", str(e.exception))
 
 
 class Append(unittest.TestCase):

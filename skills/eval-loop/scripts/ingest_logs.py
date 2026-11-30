@@ -85,11 +85,20 @@ def normalise(raw: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+ACTUAL = "actual"
+
+
+def key_of(row: dict[str, Any], key: tuple[str, ...]) -> tuple[str, ...]:
+    """A row's key as stored. A row stored before tables had a `scenario`
+    reads as `actual`, so ingesting it again adds nothing."""
+    return tuple(str(row.get(k) or (ACTUAL if k == "scenario" else "")) for k in key)
+
+
 def stored_keys(path: pathlib.Path, key: tuple[str, ...]) -> set[tuple[str, ...]]:
     if not path.is_file():
         return set()
     with path.open(newline="", encoding="utf-8") as f:
-        return {tuple(r.get(k) or "" for k in key) for r in csv.DictReader(f)}
+        return {key_of(r, key) for r in csv.DictReader(f)}
 
 
 def why_left_out(row: dict[str, Any], table: str, package: str,
@@ -120,13 +129,16 @@ def ingest(data: pathlib.Path, table: str, rows: Iterable[dict[str, Any]], packa
     new, left_out, transcripts = [], {}, []
     for raw in rows:
         row = normalise(raw)
+        if "scenario" in cols and not row.get("scenario"):
+            # What happened, unless a simulation says which option it predicts.
+            row["scenario"] = ACTUAL
         why = why_left_out(row, table, package, excluded, environment)
-        if why is None and tuple(str(row.get(k)) for k in key) in seen:
+        if why is None and key_of(row, key) in seen:
             why = "already stored"
         if why:
             left_out[why] = left_out.get(why, 0) + 1
             continue
-        seen.add(tuple(str(row.get(k)) for k in key))
+        seen.add(key_of(row, key))
         new.append({c: text(row.get(c)) for c in cols})
         if table == "prod_turns" and row.get("transcript"):
             transcripts.append({"turn_id": row["turn_id"], "transcript": text(row["transcript"])})

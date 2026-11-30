@@ -55,7 +55,7 @@ sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
-from optimization_package import APPENDED, append, install_for, metric_version, read  # noqa: E402
+from optimization_package import APPENDED, append, install_for, metric_version, read, read_actual  # noqa: E402
 
 Z90 = 1.645
 
@@ -135,12 +135,12 @@ def measure(metric: str, mversion: str | None, version: str, data: pathlib.Path,
     """Production's value of one metric for one published version, and its n."""
     if metric == "quality_rate":
         turns = {t["turn_id"] for t in read(data / "prod_turns.csv") if t["model_version"] == version}
-        js = [j for j in read(data / "prod_judgments.csv")
+        js = [j for j in read_actual(data / "prod_judgments.csv")
               if j["turn_id"] in turns and j["metric_version"] == (mversion or "")
               and j["right"] in ("True", "False")]
         n = len(js)
         return (round(sum(j["right"] == "True" for j in js) / n, 4) if n else None), n
-    qs = [float(q["duration_ms"]) for q in read(data / "prod_queries.csv")
+    qs = [float(q["duration_ms"]) for q in read_actual(data / "prod_queries.csv")
           if q["model_version"] == version and q["duration_ms"] and q["status"] in ("", "ok")]
     if not qs:
         return None, 0

@@ -19,8 +19,27 @@ class Warehouses(unittest.TestCase):
     def test_bytes_bills_each_query_at_least_the_minimum_and_cached_runs_free(self):
         obj = {"usd_per_tb_scanned": 6.25}
         usd, _ = cm.warehouse_usd(obj, [q(10, 500, gb=2.0, cache=0.2), q(100, 50, gb=0.001)], [], 1)
-        # 8 billed runs of 2 GB, and 100 tiny ones billed 10 MB each.
-        self.assertAlmostEqual(usd, (8 * 2e9 + 100 * 10e6) / 1e12 * 6.25)
+        # 8 billed runs of 2 GB, and 100 tiny ones billed the 10 MiB minimum each.
+        self.assertAlmostEqual(usd, (8 * 2e9 + 100 * 10 * 2 ** 20) / 1e12 * 6.25)
+
+    def test_bigquery_bills_per_tib_and_a_cached_run_is_free(self):
+        obj = {"usd_per_tib_scanned": 6.25}
+        self.assertAlmostEqual(cm.scan_usd(2 ** 40, obj), 6.25)
+        self.assertEqual(cm.scan_usd(0, obj), 0.0)
+        self.assertAlmostEqual(cm.scan_usd(1, obj), 10 * 2 ** 20 / 2 ** 40 * 6.25)
+
+    def test_two_per_byte_prices_are_refused(self):
+        with self.assertRaises(SystemExit) as e:
+            cm.per_byte({"usd_per_tib_scanned": 6.25, "usd_per_tb_scanned": 6.25})
+        self.assertIn("expected one", str(e.exception))
+
+    def test_one_query_costs_where_it_ran(self):
+        obj = {"usd_per_tib_scanned": 6.25, "credible_usd_per_compute_hour": 3.6}
+        self.assertAlmostEqual(cm.query_usd("warehouse", 900, 2 ** 40, obj), 6.25)
+        self.assertAlmostEqual(cm.query_usd("credible", 1000, None, obj), 0.001)
+        self.assertEqual(cm.query_usd("warehouse", 5, 1, {"warehouse_billing": "fixed"}), 0.0)
+        self.assertIsNone(cm.query_usd("warehouse", 5, 1, {"warehouse_billing": "uptime",
+                                                           "usd_per_compute_hour": 2.0}))
 
     def test_uptime_bills_the_hours_the_warehouse_runs_not_the_queries(self):
         obj = {"warehouse_billing": "uptime", "usd_per_compute_hour": 6.0,

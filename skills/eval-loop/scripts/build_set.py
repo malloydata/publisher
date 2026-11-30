@@ -56,7 +56,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
-from optimization_package import install_for, read  # noqa: E402
+from optimization_package import install_for, read, read_actual  # noqa: E402
 from workload_from_logs import workload  # noqa: E402
 import attempts  # noqa: E402
 
@@ -275,11 +275,11 @@ def main(argv: list[str] | None = None) -> int:
     turns = read(data / "prod_turns.csv")
     if not turns:
         raise SystemExit(f"No production turns in {data}. Fix: eval.py ingest --set {a.set_dir} --turns turns.jsonl")
-    judgments = read(data / "prod_judgments.csv")
+    judgments = read_actual(data / "prod_judgments.csv")
     if not judgments:
         raise SystemExit(f"No judged production turns in {data}. Fix: eval.py judge-sample pick, "
                          f"run, diagnose and collect first")
-    queries = read(data / "prod_queries.csv")
+    queries = read_actual(data / "prod_queries.csv")
     sources: dict[str, str] = {}
     for q in queries:
         if q.get("turn_id") and q.get("source"):

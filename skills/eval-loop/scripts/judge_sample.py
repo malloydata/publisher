@@ -81,7 +81,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
-from optimization_package import APPENDED, append, install_for, metric_version, read  # noqa: E402
+from optimization_package import APPENDED, append, install_for, metric_version, read, read_actual  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 from score_retrieval import score_case  # noqa: E402
 from build_set import normal  # noqa: E402
@@ -423,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
         turns = read(data / "prod_turns.csv")
         if not turns:
             raise SystemExit(f"No production turns in {data}. Fix: eval.py ingest --turns <file> first.")
-        judged = {r["turn_id"] for r in read(data / "prod_judgments.csv")}
+        judged = {r["turn_id"] for r in read_actual(data / "prod_judgments.csv")}
         n = a.n or cfg.get("optimization", "judge_sample")
         transcripts = {r["turn_id"]: r["transcript"] for r in read(data / "prod_transcripts.csv")}
         notes = annotate(turns, transcripts)
@@ -461,7 +461,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"No judging run at {run}. Fix: eval.py run --set {set_dir} "
                          f"--label {a.label} --rejudge")
     cases = read_jsonl(set_dir / "cases.jsonl")
-    done = {(r["turn_id"], r["metric_version"]) for r in read(data / "prod_judgments.csv")}
+    done = {(r["turn_id"], r["metric_version"]) for r in read_actual(data / "prod_judgments.csv")}
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     rows = [r for r in judgments(run, cases, now)
             if (r["turn_id"], r["metric_version"] or "") not in done]

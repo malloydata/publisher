@@ -31,61 +31,148 @@ from typing import Any
 HERE = pathlib.Path(__file__).resolve().parent
 TEMPLATE = HERE.parent / "templates" / "optimization-package"
 
-# table -> (key columns, timestamp column, columns)
-APPENDED: dict[str, tuple[tuple[str, ...], str, tuple[str, ...]]] = {
+# The one definition of every table: its key, its timestamp column, and its
+# columns with their DuckDB types, in order. The CSV headers, ingest, and the
+# two models' column lists (rendered by install() into each `{{read:<table>}}`)
+# all come from here.
+#
+# `scenario` is `actual` for what happened, or the name of the option a
+# simulation predicted the row for: the models compute every metric the same
+# way for both, so a forecast and its outcome compare with one group_by.
+TABLES: dict[str, dict[str, Any]] = {
     # Model 1, written by ingest_logs.py.
-    "prod_turns": (("turn_id",), "at", (
-        "turn_id", "session_id", "at", "environment", "package", "model_version", "client",
-        "question", "n_get_context", "n_execute", "n_errors", "tokens", "cost_usd", "kind")),
-    "prod_transcripts": (("turn_id",), "", ("turn_id", "transcript")),
-    "prod_queries": (("execution_id",), "at", (
-        "execution_id", "at", "environment", "package", "model_version", "model_path", "source",
-        "query_text", "origin", "turn_id", "served_by", "table_id", "duration_ms", "bytes",
-        "status", "engine", "bytes_scanned", "execution_ms", "row_count", "shape_key",
-        "given_names")),
-    "prod_table_builds": (("build_id",), "started_at", (
-        "build_id", "package", "model_version", "table_id", "source", "kind", "grain",
-        "started_at", "build_ms", "rows", "bytes", "status", "bytes_scanned",
-        "storage_destination")),
-    "model_versions": (("package", "version"), "published_at", (
-        "package", "version", "commit", "published_at")),
+    "prod_turns": {"key": ('turn_id',), "at": 'at', "columns": {
+        "turn_id": "VARCHAR", "session_id": "VARCHAR", "at": "TIMESTAMP",
+        "environment": "VARCHAR", "package": "VARCHAR", "model_version": "VARCHAR",
+        "client": "VARCHAR", "question": "VARCHAR", "n_get_context": "INTEGER",
+        "n_execute": "INTEGER", "n_errors": "INTEGER", "tokens": "BIGINT", "cost_usd": "DOUBLE",
+        "kind": "VARCHAR",}},
+    "prod_transcripts": {"key": ('turn_id',), "at": '', "columns": {
+        "turn_id": "VARCHAR", "transcript": "VARCHAR",}},
+    "prod_queries": {"key": ('execution_id',), "at": 'at', "columns": {
+        "execution_id": "VARCHAR", "at": "TIMESTAMP", "environment": "VARCHAR",
+        "package": "VARCHAR", "model_version": "VARCHAR", "model_path": "VARCHAR",
+        "source": "VARCHAR", "query_text": "VARCHAR", "origin": "VARCHAR", "turn_id": "VARCHAR",
+        "served_by": "VARCHAR", "table_id": "VARCHAR", "duration_ms": "DOUBLE",
+        "bytes": "BIGINT", "status": "VARCHAR", "engine": "VARCHAR", "bytes_scanned": "BIGINT",
+        "execution_ms": "DOUBLE", "row_count": "BIGINT", "shape_key": "VARCHAR",
+        "given_names": "VARCHAR", "scenario": "VARCHAR", "low_ms": "DOUBLE", "high_ms": "DOUBLE",}},
+    "prod_table_builds": {"key": ('build_id',), "at": 'started_at', "columns": {
+        "build_id": "VARCHAR", "package": "VARCHAR", "model_version": "VARCHAR",
+        "table_id": "VARCHAR", "source": "VARCHAR", "kind": "VARCHAR", "grain": "VARCHAR",
+        "started_at": "TIMESTAMP", "build_ms": "DOUBLE", "rows": "BIGINT", "bytes": "BIGINT",
+        "status": "VARCHAR", "bytes_scanned": "BIGINT", "storage_destination": "VARCHAR",
+        "scenario": "VARCHAR",}},
+    "model_versions": {"key": ('package', 'version'), "at": 'published_at', "columns": {
+        "package": "VARCHAR", "version": "VARCHAR", "commit": "VARCHAR",
+        "published_at": "TIMESTAMP",}},
     # Model 1, written by judge_sample.py collect.
-    "prod_judgments": (("turn_id", "metric_version"), "judged_at", (
-        "turn_id", "judged_at", "run_id", "judge_version", "metric_version", "sampled_because",
-        "verdict", "right", "failure_code", "component", "owner", "note", "basis",
-        "question_group", "judged_turn", "user_signal", "depends_on", "key_kind",
-        "retrieval_recall")),
+    "prod_judgments": {"key": ('turn_id', 'metric_version', 'scenario'), "at": 'judged_at', "columns": {
+        "turn_id": "VARCHAR", "judged_at": "TIMESTAMP", "run_id": "VARCHAR",
+        "judge_version": "VARCHAR", "metric_version": "VARCHAR", "sampled_because": "VARCHAR",
+        "verdict": "VARCHAR", "right": "BOOLEAN", "failure_code": "VARCHAR",
+        "component": "VARCHAR", "owner": "VARCHAR", "note": "VARCHAR", "basis": "VARCHAR",
+        "question_group": "VARCHAR", "judged_turn": "VARCHAR", "user_signal": "VARCHAR",
+        "depends_on": "VARCHAR", "key_kind": "VARCHAR", "retrieval_recall": "DOUBLE",
+        "scenario": "VARCHAR",}},
     # Model 2, written by predictions.py.
-    "predictions": (("prediction_id",), "made_at", (
-        "prediction_id", "made_at", "loop", "made_from", "candidate_commit", "pr_url", "metric",
-        "metric_version", "baseline", "predicted", "low", "high", "method", "min_n",
-        "check_after")),
-    "outcomes": (("prediction_id",), "checked_at", (
-        "prediction_id", "checked_at", "version", "measured", "n", "inside_range", "gap", "note")),
+    "predictions": {"key": ('prediction_id',), "at": 'made_at', "columns": {
+        "prediction_id": "VARCHAR", "made_at": "TIMESTAMP", "loop": "VARCHAR",
+        "made_from": "VARCHAR", "candidate_commit": "VARCHAR", "pr_url": "VARCHAR",
+        "metric": "VARCHAR", "metric_version": "VARCHAR", "baseline": "DOUBLE",
+        "predicted": "DOUBLE", "low": "DOUBLE", "high": "DOUBLE", "method": "VARCHAR",
+        "min_n": "INTEGER", "check_after": "TIMESTAMP",}},
+    "outcomes": {"key": ('prediction_id',), "at": 'checked_at', "columns": {
+        "prediction_id": "VARCHAR", "checked_at": "TIMESTAMP", "version": "VARCHAR",
+        "measured": "DOUBLE", "n": "INTEGER", "inside_range": "BOOLEAN", "gap": "DOUBLE",
+        "note": "VARCHAR",}},
 }
 
-# Model 2's eval-run views, written by build_history.py.
-REBUILT: dict[str, tuple[str, ...]] = {
-    "runs": ("run", "kind", "version", "experiment", "started", "slice", "full", "passed",
-             "decided", "cases", "p50_ms", "total_ms", "slow", "dataset_version", "status"),
-    "versions": ("version", "run", "passed", "decided", "vs", "fixed", "broke", "perf_run",
-                 "p50_ms", "total_ms", "faster", "slower", "rows_changed", "total_ratio"),
-    "tag_scores": ("run", "version", "experiment", "started", "tag", "passed", "decided"),
-    "routines": ("label", "kind", "mode", "started", "finished", "exit", "reason", "run",
-                 "passed", "decided", "total_ms", "cost_usd", "keys_verified", "edits_tried",
-                 "edits_accepted", "branch"),
-    # Each edit put to the acceptance check, from the attempts files.
-    "attempts": ("at", "outcome", "what", "issue", "targets", "targets_fixed", "regressions",
-                 "failed_rule", "baseline", "candidates", "lines_changed", "lesson"),
-    # Each question whose verdict changed from one version's run to the next.
-    "flips": ("version", "vs", "run", "vs_run", "qid", "question", "before", "after"),
+# Model 2's eval-run views, written by build_history.py: rewritten from the
+# runs on every `eval.py history`.
+REBUILT_TYPES: dict[str, dict[str, str]] = {
+    "runs": {
+        "run": "VARCHAR", "kind": "VARCHAR", "version": "VARCHAR", "experiment": "VARCHAR",
+        "started": "TIMESTAMP", "slice": "VARCHAR", "full": "BOOLEAN", "passed": "INTEGER",
+        "decided": "INTEGER", "cases": "INTEGER", "p50_ms": "DOUBLE", "total_ms": "DOUBLE",
+        "slow": "INTEGER", "dataset_version": "INTEGER", "status": "VARCHAR",},
+    "versions": {
+        "version": "VARCHAR", "run": "VARCHAR", "passed": "INTEGER", "decided": "INTEGER",
+        "vs": "VARCHAR", "fixed": "INTEGER", "broke": "INTEGER", "perf_run": "VARCHAR",
+        "p50_ms": "DOUBLE", "total_ms": "DOUBLE", "faster": "INTEGER", "slower": "INTEGER",
+        "rows_changed": "INTEGER", "total_ratio": "DOUBLE",},
+    "tag_scores": {
+        "run": "VARCHAR", "version": "VARCHAR", "experiment": "VARCHAR", "started": "TIMESTAMP",
+        "tag": "VARCHAR", "passed": "INTEGER", "decided": "INTEGER",},
+    "routines": {
+        "label": "VARCHAR", "kind": "VARCHAR", "mode": "VARCHAR", "started": "TIMESTAMP",
+        "finished": "TIMESTAMP", "exit": "INTEGER", "reason": "VARCHAR", "run": "VARCHAR",
+        "passed": "INTEGER", "decided": "INTEGER", "total_ms": "DOUBLE", "cost_usd": "DOUBLE",
+        "keys_verified": "BOOLEAN", "edits_tried": "INTEGER", "edits_accepted": "INTEGER",
+        "branch": "VARCHAR",},
+    "attempts": {
+        "at": "TIMESTAMP", "outcome": "VARCHAR", "what": "VARCHAR", "issue": "VARCHAR",
+        "targets": "INTEGER", "targets_fixed": "INTEGER", "regressions": "INTEGER",
+        "failed_rule": "VARCHAR", "baseline": "VARCHAR", "candidates": "VARCHAR",
+        "lines_changed": "INTEGER", "lesson": "VARCHAR",},
+    "flips": {
+        "version": "VARCHAR", "vs": "VARCHAR", "run": "VARCHAR", "vs_run": "VARCHAR",
+        "qid": "VARCHAR", "question": "VARCHAR", "before": "VARCHAR", "after": "VARCHAR",},
 }
 
-# Written from eval.toml [performance] at every install, so the price the
-# models use is the one the config states: one row, overwritten.
-PRICE_COLUMNS = ("usd_per_compute_hour", "usd_per_gb_month", "usd_per_tb_scanned",
-                 "max_query_ms", "max_staleness_hours", "credible_usd_per_compute_hour",
-                 "credible_usd_per_gb_month")
+# Written from eval.toml [performance] at every install: one row, overwritten.
+PRICE_TYPES: dict[str, str] = {
+        "usd_per_compute_hour": "DOUBLE", "usd_per_gb_month": "DOUBLE",
+        "usd_per_tb_scanned": "DOUBLE", "max_query_ms": "DOUBLE",
+        "max_staleness_hours": "DOUBLE", "credible_usd_per_compute_hour": "DOUBLE",
+        "credible_usd_per_gb_month": "DOUBLE", "usd_per_tib_scanned": "DOUBLE",
+        "warehouse_billing": "VARCHAR", "min_bytes_per_query": "DOUBLE",}
+
+# The shapes older callers read, derived from the definitions above.
+APPENDED: dict[str, tuple[tuple[str, ...], str, tuple[str, ...]]] = {
+    t: (tuple(d["key"]), d["at"], tuple(d["columns"])) for t, d in TABLES.items()}
+REBUILT: dict[str, tuple[str, ...]] = {t: tuple(c) for t, c in REBUILT_TYPES.items()}
+PRICE_COLUMNS: tuple[str, ...] = tuple(PRICE_TYPES)
+COLUMN_TYPES: dict[str, dict[str, str]] = {
+    **{t: d["columns"] for t, d in TABLES.items()}, **REBUILT_TYPES, "price_card": PRICE_TYPES}
+
+READ_PLACEHOLDER = __import__("re").compile(r"\{\{(read|actual):(\w+)\}\}")
+ACTUAL = "actual"
+
+
+def read_csv_sql(table: str) -> str:
+    """DuckDB's read of one table's CSV with every column typed, as the
+    models embed it: DuckDB never guesses a type."""
+    cols = ", ".join(f"'{c}': '{t}'" for c, t in COLUMN_TYPES[table].items())
+    return f"read_csv('data/{table}.csv', header = true, columns = {{{cols}}})"
+
+
+USD_PLACEHOLDER = __import__("re").compile(r"\{\{usd:([^|}]+)\|([^|}]+)\|([^|}]+)\}\}")
+
+
+def render(text: str) -> str:
+    """A template model with each `{{read:<table>}}` replaced by its read, and
+    each `{{usd:<ran_on>|<ms>|<bytes>}}` by the cost of one query: the
+    pricing rule of costmodel.query_usd, as SQL."""
+    import costmodel
+    text = USD_PLACEHOLDER.sub(
+        lambda m: costmodel.query_usd_sql(*(g.strip() for g in m.groups())), text)
+    def one(m: Any) -> str:
+        how, table = m.groups()
+        if table not in COLUMN_TYPES:
+            raise SystemExit(f"Invalid template: {{{{{how}:{table}}}}} names no table. "
+                             f"Expected one of {', '.join(sorted(COLUMN_TYPES))}")
+        if how == "read":
+            return read_csv_sql(table)
+        if "scenario" not in COLUMN_TYPES[table]:
+            raise SystemExit(f"Invalid template: {{{{actual:{table}}}}}: {table} has no scenario "
+                             f"column. Fix: read it with {{{{read:{table}}}}}")
+        # What happened, without any simulation's predicted rows. A row stored
+        # before tables had a scenario is what happened.
+        return (f"(select * from {read_csv_sql(table)} "
+                f"where coalesce(nullif(scenario, ''), '{ACTUAL}') = '{ACTUAL}')")
+    return READ_PLACEHOLDER.sub(one, text)
+
 
 
 def metric_version(run_meta: dict[str, Any]) -> str | None:
@@ -137,6 +224,12 @@ def append(path: pathlib.Path, cols: tuple[str, ...], rows: list[dict[str, Any]]
         w.writerows(rows)
 
 
+def read_actual(path: pathlib.Path) -> list[dict[str, str]]:
+    """A table's rows of what happened, without simulated ones: every reader
+    of production history uses this, so a forecast never counts as traffic."""
+    return [r for r in read(path) if (r.get("scenario") or ACTUAL) == ACTUAL]
+
+
 def read(path: pathlib.Path) -> list[dict[str, str]]:
     if not path.is_file():
         return []
@@ -153,16 +246,24 @@ def install(package: pathlib.Path, prices: dict[str, Any]) -> pathlib.Path:
         if src.is_file() and "__pycache__" not in src.parts:
             dst = package / src.relative_to(TEMPLATE)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(src.read_bytes())
+            if src.suffix == ".malloy":
+                dst.write_text(render(src.read_text()))
+            else:
+                dst.write_bytes(src.read_bytes())
     data = package / "data"
     for table, (_, _, cols) in APPENDED.items():
         append(data / f"{table}.csv", cols, [])
     for table, cols in REBUILT.items():
         append(data / f"{table}.csv", cols, [])
+    import costmodel
+    # The billing mode as the simulator resolves it, so the model prices by
+    # the same mode without inferring it again.
+    card = {c: prices.get(c) for c in PRICE_COLUMNS}
+    card["warehouse_billing"] = costmodel.billing(prices)
     with (data / "price_card.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(PRICE_COLUMNS))
         w.writeheader()
-        w.writerow({c: prices.get(c) for c in PRICE_COLUMNS})
+        w.writerow(card)
     return data
 
 
