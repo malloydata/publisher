@@ -25,7 +25,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[security] Each environment, storage destination and package now gets its own DuckDB instance by Publisher's own rule.** Separation used to depend on how `@malloydata/db-duckdb` keys its shared instances, so a change there could have let two environments or packages share one DuckDB instance, with its tables, attached databases and credentials. Publisher now keys every DuckDB connection to the environment, destination, package or build session it belongs to, with its name and type, and never shares an instance or a database file across them. No deployment was found affected.
 
-**[change] A DuckDB database file that two environments reach is refused to the second.** One reached through a symlinked environment directory, or a path that differs only in letter case, used to be shared. The second connection now fails with an error naming the file.
+**[change] A DuckDB file reachable from two environments is now refused to the second.** Its connection fails with an error naming the file.
 
 **[change] Creating an environment whose name differs only in letter case from an existing one is refused with a 400.** On a case-insensitive file system (macOS, Windows) both names resolve to one directory. A `publisher.config.json` that already declares such a pair still loads, and logs a warning (`ENVIRONMENT_NAME_CASE_VARIANT`) for each.
 
