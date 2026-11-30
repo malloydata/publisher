@@ -697,6 +697,11 @@ export function isMergeKeyGuardFailure(err: unknown): boolean {
    );
 }
 
+/** Whether `dialect`'s merge fails in its own statement on a repeated key. */
+export function mergeGuardedInStatement(dialect: string): boolean {
+   return passesUnless(dialect, "false", MERGE_KEY_GUARD_MESSAGE) !== undefined;
+}
+
 /**
  * The merge's source, failing when it holds one identity (`matchNames`: the
  * merge keys and any scope columns) more than once.
@@ -720,11 +725,6 @@ export function isMergeKeyGuardFailure(err: unknown): boolean {
  * inserted twice is found after the commit by
  * {@link probeRepeatedKeyInRange}.
  */
-/** Whether `dialect`'s merge fails in its own statement on a repeated key. */
-export function mergeGuardedInStatement(dialect: string): boolean {
-   return passesUnless(dialect, "false", MERGE_KEY_GUARD_MESSAGE) !== undefined;
-}
-
 function mergeKeyGuard(
    dialect: string,
    deltaSQL: string,
@@ -1374,7 +1374,7 @@ async function ownDeltaStart(
             {
                physicalTableName: lineage.physicalTableName,
                watermark: lineage.watermarkName,
-               errorCode: stored.errorCode,
+               code: stored.errorCode,
             },
          );
       }
@@ -1479,12 +1479,6 @@ export interface DeltaTarget {
       columns: string[],
    ): Promise<string>;
    /**
-    * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
-    * its type as the TARGET's catalog would spell it, read without reading a
-    * row. Absent where it cannot be read: the delta's types are then not
-    * judged (see delta_type_widening.ts).
-    */
-   /**
     * The types a full build stores a column of `deltaType` as, where the
     * build's own casts change it: a `storage=` build stores a 128-bit integer
     * as `DECIMAL(38,0)`, or, when that cast fails, as computed (see
@@ -1493,6 +1487,12 @@ export interface DeltaTarget {
     * way is not a widening.
     */
    storedAsBuilt?(deltaType: string): readonly string[];
+   /**
+    * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
+    * its type as the TARGET's catalog would spell it, read without reading a
+    * row. Absent where it cannot be read: the delta's types are then not
+    * judged (see delta_type_widening.ts).
+    */
    deltaColumnTypes?(
       deltaSQL: string,
       columns: readonly string[],

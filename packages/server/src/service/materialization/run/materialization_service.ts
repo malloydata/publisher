@@ -16,6 +16,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
+import { entryStorageTier } from "../domain/placement";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -33,11 +34,8 @@ import {
 import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
-import { MaterializationMode } from "../../../materialization_metrics";
-import {
-   Materialization,
-   ResourceRepository,
-} from "../../../storage/DatabaseInterface";
+import type { MaterializationMode } from "../../../materialization_metrics";
+import { Materialization } from "../../../storage/DatabaseInterface";
 import { DuplicateActiveMaterializationError } from "../../../storage/duckdb/MaterializationRepository";
 import type { components } from "../../../api";
 import { withSpan } from "../../../telemetry";
@@ -54,7 +52,7 @@ import {
    tableNamesIn,
    WRITES_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationHost } from "../host";
+import type { MaterializationHost, RunStore } from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import {
    BuildInstruction,
@@ -468,7 +466,7 @@ export class MaterializationService {
       };
    }
 
-   private get repository(): ResourceRepository {
+   private get repository(): RunStore {
       return this.host.storageManager.getRepository();
    }
 
@@ -1026,7 +1024,9 @@ export class MaterializationService {
                {
                   "malloy.package": packageName,
                   "publisher.materialization.id": created.id,
-                  "publisher.materialization.mode": orchestrated
+                  // `run_mode`: `mode` on a query is how its tables came
+                  // to be (`malloy.materialization.mode`), another list.
+                  "publisher.materialization.run_mode": orchestrated
                      ? "orchestrated"
                      : "auto",
                },
@@ -1147,15 +1147,16 @@ export class MaterializationService {
          // What earlier deltas found missing, from the manifest bound now;
          // a delta or skip carries it until a rebuild.
          if (incremental) {
-            incremental.priorLateRows = pkg.boundLateRows?.();
+            const bound = pkg.boundTables?.();
+            incremental.priorLateRows = bound?.boundLateRows();
             incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
                pkg.noteIncrementalCheck?.(sourceEntityId, finding);
-            incremental.boundEntries = pkg.boundIncrementalEntries?.();
+            incremental.boundEntries = bound?.boundIncrementalEntries();
             // Standalone only: which build of its parent's table each
             // incremental extension last read, when the local ledger store
             // cannot say. A caller's ledger carries it (incremental_build.ts).
             if (opts.ledger === undefined) {
-               incremental.boundParentReads = pkg.boundParentReads?.();
+               incremental.boundParentReads = bound?.boundParentReads();
             }
          }
 
@@ -1370,9 +1371,9 @@ export class MaterializationService {
       // no lock; an unversioned package's can be replaced under it.
       const { runPlan: compiled, packagePlan } =
          versionId !== undefined
-            ? await compileRunPlan(pkg, signal)
+            ? await compileRunPlan(pkg, signal, packageName)
             : await environment.withPackageLock(packageName, () =>
-                 compileRunPlan(pkg, signal),
+                 compileRunPlan(pkg, signal, packageName),
               );
 
       // A `#@ persist` source Malloy's build walk did not plan fails the
@@ -2034,7 +2035,7 @@ export class MaterializationService {
          reportSourceReused(
             kindByAddress.get(address) ??
                (isRollupOrigin(entry.origin) ? "rollup" : "persist"),
-            entry.storageDestinationName ? "storage" : "database",
+            entryStorageTier(entry),
          );
       }
       // A run that lost sources is partial: its manifest is missing tables a

@@ -60,6 +60,7 @@ import {
    EMPTY_SNAPSHOT,
    makeSnapshot,
    pin,
+   pinDeclared,
    type Pinned,
    type Snapshot,
 } from "./materialization/domain/binding";
@@ -3312,6 +3313,26 @@ export class Model {
    }
 
    /**
+    * The sources whose presence on a query's chain makes this model's served
+    * copy decline it (opted out of persist, or exposing an uncarried field),
+    * by author `sourceID` (empty when off or not yet compiled).
+    */
+   public servedCopyChainDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.chainDeclinedSourceIDs();
+   }
+
+   /**
+    * Whether this model's served copy would decline a query on the source of
+    * this name for a row-level gate it cannot graft (false when off or not
+    * yet compiled).
+    */
+   public servedCopyGateDeclinesSource(name: string): boolean {
+      if (!this.servedCopyEnabled()) return false;
+      return this.servedCopy.gateDeclinesSource(name);
+   }
+
+   /**
     * Why this model's served copy leaves sources unserved, as its last
     * committed compile found: empty when off.
     */
@@ -3465,6 +3486,8 @@ export class Model {
            rerooted: ReadonlySet<string>;
            throughBase: ReadonlySet<string>;
            gateDeclined: ReadonlySet<string>;
+           gateDeclinesSource: (name: string) => boolean;
+           chainDeclined: ReadonlySet<string>;
            problems: readonly ServedCopyProblem[];
         }
       | undefined
@@ -3479,8 +3502,7 @@ export class Model {
          return undefined;
       }
       const destinations = this.serveDestinationConfig;
-      // Declared from the plan, never read, so no window applies.
-      const pinned = pin(makeSnapshot(bindings), new Date(0));
+      const pinned = pinDeclared(makeSnapshot(bindings));
       const copy = new ServedCopyServe({
          managedTablePathRefusal,
          sameCatalogTablesReadable,
@@ -3500,6 +3522,8 @@ export class Model {
          rerooted: copy.rerootedSourceIDs() ?? new Set<string>(),
          throughBase: copy.servedThroughBaseSourceIDs(),
          gateDeclined: copy.gateDeclinedSourceIDs(),
+         gateDeclinesSource: (name: string) => copy.gateDeclinesSource(name),
+         chainDeclined: copy.chainDeclinedSourceIDs(),
          problems: copy.problems(),
       };
    }
@@ -3525,7 +3549,7 @@ export class Model {
          this.servedCopyContext[0],
       ).kept;
       if (stored.length === 0) return out;
-      const pinned = pin(makeSnapshot(stored), new Date(0));
+      const pinned = pinDeclared(makeSnapshot(stored));
       // A throwaway served copy over these bindings, compile-only: before the
       // first build a DuckLake destination's catalog does not exist yet, and
       // the dialect must not depend on reaching it.
@@ -3627,12 +3651,9 @@ export class Model {
             "malloy.package": this.packageName,
             "malloy.model.path": this.modelPath,
          },
-         async (span) => {
-            const result = await this.serving.run(audit, request, privileges);
-            if (result.servedFrom)
-               span.setAttribute("publisher.served_from", result.servedFrom);
-            return result;
-         },
+         // How it was served is set on the span by the pipeline, under
+         // the query metrics' names (model_serving.ts querySpanAttributes).
+         () => this.serving.run(audit, request, privileges),
       );
    }
 

@@ -5,7 +5,7 @@ import { EnvironmentNotFoundError } from "../errors";
 import { ResourceRepository } from "../storage/DatabaseInterface";
 
 export async function resolveEnvironmentId(
-   repository: ResourceRepository,
+   repository: Pick<ResourceRepository, "getEnvironmentByName">,
    environmentName: string,
 ): Promise<string> {
    const dbEnvironment = await repository.getEnvironmentByName(environmentName);

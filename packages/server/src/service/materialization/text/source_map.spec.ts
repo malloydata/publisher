@@ -96,6 +96,41 @@ describe("SourceMap", () => {
       ]);
    });
 
+   it("walks a refinement chain through extends and renames, stopping at a query hop", async () => {
+      const modelDef = await mz.compile(
+         { "model.malloy": MODEL },
+         { entry: "model.malloy" },
+      );
+      const map = SourceMap.of(modelDef);
+      const id = (name: string) => map.sourceIDOf(name)!;
+      // `daily` is query-shaped over `orders`: its own rows end the chain.
+      expect(map.refinementChain(id("renamed"))).toEqual([
+         id("renamed"),
+         id("daily_ext"),
+         id("daily"),
+      ]);
+      expect(map.refinementChain(id("daily"))).toEqual([id("daily")]);
+      expect(map.refinementChain(id("orders"))).toEqual([id("orders")]);
+      // An id the map does not hold is still the chain's start.
+      expect(map.refinementChain("absent@m")).toEqual(["absent@m"]);
+   });
+
+   it("ends a refinement chain after a base the map does not hold", () => {
+      const child = { type: "table", sourceID: "child@m", extends: "gone@m" };
+      const modelDef = {
+         contents: { child },
+         sourceRegistry: {
+            "child@m": {
+               entry: { type: "source_registry_reference", name: "child" },
+            },
+         },
+      };
+      expect(SourceMap.of(modelDef).refinementChain("child@m")).toEqual([
+         "child@m",
+         "gone@m",
+      ]);
+   });
+
    it("gives a source re-exported through index.malloy the declaring file's identity and chain", async () => {
       const files = {
          "model.malloy": MODEL,

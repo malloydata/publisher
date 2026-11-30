@@ -22,6 +22,12 @@
  */
 
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
+import {
+   joiningKeySide,
+   recordedKeyType,
+   type KeySide,
+   type KeyType,
+} from "./key_type";
 
 /**
  * The declared source a struct was created from, via `ModelDef.sourceRegistry`
@@ -720,6 +726,45 @@ export function structsReachedFrom(
    return worklist;
 }
 
+/**
+ * The parameters an invocation binds to other than `declared`'s defaults:
+ * `args` is the compiler's record of the call (a join's or an extension's
+ * `arguments`, every parameter with its default filled in), `declared` the
+ * parameterized source's own definition. A build, or a check, that reads
+ * the source by its name reads it at those defaults, so with any other
+ * argument it reads other rows than the invocation. Fail closed: an
+ * argument whose value, or whose default, cannot be read counts as bound.
+ */
+export function argumentsOtherThanDefaults(
+   args: unknown,
+   declared: unknown,
+): string[] {
+   if (args === null || typeof args !== "object") return [];
+   const parameters = (
+      declared as
+         | { parameters?: Record<string, { value?: unknown } | undefined> }
+         | undefined
+   )?.parameters;
+   return Object.entries(args as Record<string, unknown>)
+      .filter(([param, argument]) => {
+         const fallback = parameters?.[param]?.value;
+         const value = (argument as { value?: unknown } | undefined)?.value;
+         return (
+            fallback === undefined ||
+            value === undefined ||
+            irText(value) !== irText(fallback)
+         );
+      })
+      .map(([param]) => param);
+}
+
+/** An IR node as text, its source locations left out: equal when the nodes are. */
+function irText(node: unknown): string {
+   return JSON.stringify(node, (key, value) =>
+      key === "at" || key === "location" ? undefined : value,
+   );
+}
+
 /** A join a source declares, as its compiled field records it. */
 export interface SourceJoin {
    /** The join's name on the source (`carriers` in `join_one: carriers …`). */
@@ -733,12 +778,35 @@ export interface SourceJoin {
    /** The joined source's primary key, when it has one. */
    primaryKey: string | undefined;
    /**
+    * The arguments the join invokes its source with, by parameter name, as
+    * the compiler records them (`join_one: j is s(p is 6)` gives `p`): every
+    * parameter of a parameterized source, its default included when the
+    * join writes none. Empty for a source with no parameters.
+    */
+   arguments: Readonly<Record<string, unknown>>;
+   /**
     * The joined side's column the join is keyed on, when its condition is one
     * equality between a field of the joined source and an expression of the
     * joining one (`with` and the plain `on j.k = fk` both compile to it);
     * undefined for any other condition.
     */
    keyColumn: string | undefined;
+   /**
+    * The types {@link keyColumn}'s equality compares: the joined column's,
+    * and the other side's ({@link joiningKeySide}); undefined when
+    * `keyColumn` is.
+    */
+   keySides: { joined: KeyType | undefined; joining: KeySide } | undefined;
+   /**
+    * The join's condition read as a conjunction of key equalities, for
+    * `inline=` alone ({@link joinKeyComponents}): one component per
+    * `j.<column> = <joining side>` conjunct, in conjunct order, or the first
+    * thing that keeps the condition from being one. A whole-`on:` single
+    * equality gives the one component {@link keyColumn} names. Every other
+    * reader keeps reading {@link keyColumn} and {@link baseKey}, which stay
+    * undefined for a key of several columns.
+    */
+   keyComponents: JoinKeyComponents;
    /**
     * The joining source's own field the join is keyed on, when its condition
     * is one equality between a field of the joined source and one plain field
@@ -761,6 +829,40 @@ export interface SourceJoin {
    fields: unknown[];
 }
 
+/**
+ * One conjunct `j.<column> = <side>` of a join's condition: the joined
+ * column, its field as the joined source declares it, and the types the
+ * equality compares ({@link SourceJoin.keySides}'s, per conjunct).
+ */
+export interface JoinKeyComponent {
+   column: string;
+   /** The joined source's field `column` names (its compiled IR). */
+   joinedField: unknown;
+   joined: KeyType | undefined;
+   joining: KeySide;
+   /** The joining source's field the other side names, when it is a plain field. */
+   joiningField: unknown;
+}
+
+/**
+ * Why a join's condition is not a conjunction of key equalities: an `or`
+ * anywhere; a `not` or `!=`; a side that computes from the joined source
+ * rather than naming one of its fields (`upper(j.c) = c`, `j.d::date = d`);
+ * or any other term (a filter on one side, `j.a = j.b`, `>`, `is null`).
+ * `reads` names the field paths the offending term reads, dotted, so a
+ * message shows them and never a literal the author wrote.
+ */
+export type KeyShapeProblem =
+   | { shape: "or" }
+   | { shape: "not"; reads: string[] }
+   | { shape: "joined_expression"; reads: string[] }
+   | { shape: "term"; reads: string[] };
+
+/** {@link SourceJoin.keyComponents}. */
+export type JoinKeyComponents =
+   | { components: JoinKeyComponent[] }
+   | { problem: KeyShapeProblem };
+
 /** What one field's value reads through joins (see {@link fieldJoinUsage}). */
 export interface FieldJoinReads {
    /** The source's own joins it reads, by name. */
@@ -777,6 +879,7 @@ interface IrField {
    connection?: unknown;
    sourceID?: unknown;
    primaryKey?: unknown;
+   arguments?: unknown;
    onExpression?: unknown;
    fields?: unknown;
    refSummary?: { fieldUsage?: { path?: unknown }[] };
@@ -919,7 +1022,7 @@ function joinReader(def: unknown) {
       return result;
    };
 
-   return { fields, visit, conditionOf, readsOf };
+   return { fields, byName, visit, conditionOf, readsOf };
 }
 
 /** The joins `def` declares or inherits, in field order. */
@@ -930,6 +1033,11 @@ export function sourceJoins(def: unknown): SourceJoin[] {
       if (!isJoin(f)) continue;
       const name = fieldName(f);
       if (!name) continue;
+      const keyColumn = joinKeyColumn(name, f.onExpression);
+      const keySides =
+         keyColumn === undefined
+            ? undefined
+            : joinKeySides(name, keyColumn, f, reader.byName);
       out.push({
          name,
          relationship: f.join as SourceJoin["relationship"],
@@ -938,7 +1046,38 @@ export function sourceJoins(def: unknown): SourceJoin[] {
          sourceID: typeof f.sourceID === "string" ? f.sourceID : undefined,
          primaryKey:
             typeof f.primaryKey === "string" ? f.primaryKey : undefined,
-         keyColumn: joinKeyColumn(name, f.onExpression),
+         arguments:
+            f.arguments && typeof f.arguments === "object"
+               ? (f.arguments as Record<string, unknown>)
+               : {},
+         keyColumn,
+         keySides,
+         // A whole-`on:` single equality is its one component, built from
+         // the same sides as `keySides`, so no reader of the components (a
+         // key type or collation guard) can see a problem where the single
+         // key is planned.
+         keyComponents:
+            keyColumn !== undefined && keySides !== undefined
+               ? {
+                    components: [
+                       {
+                          column: keyColumn,
+                          joinedField: (Array.isArray(f.fields)
+                             ? f.fields
+                             : []
+                          ).find((g) => fieldName(g as IrField) === keyColumn),
+                          joined: keySides.joined,
+                          joining: keySides.joining,
+                          joiningField:
+                             "field" in keySides.joining.label
+                                ? reader.byName.get(
+                                     keySides.joining.label.field,
+                                  )
+                                : undefined,
+                       },
+                    ],
+                 }
+               : joinKeyComponents(name, f, reader.byName),
          baseKey: joinBaseKey(name, f.onExpression),
          condition: reader.conditionOf(name),
          fields: Array.isArray(f.fields) ? f.fields : [],
@@ -987,6 +1126,129 @@ function joinKeyColumn(join: string, on: unknown): string | undefined {
    const other = sides.find((s) => s !== joined[0]);
    if (expressionPaths(other).some((p) => p[0] === join)) return undefined;
    return (joined[0]?.path as string[])[1];
+}
+
+/** See {@link SourceJoin.keySides}. */
+function joinKeySides(
+   join: string,
+   keyColumn: string,
+   f: IrField,
+   byName: ReadonlyMap<string, IrField>,
+): NonNullable<SourceJoin["keySides"]> {
+   const joinedField = (Array.isArray(f.fields) ? f.fields : []).find(
+      (g) => fieldName(g as IrField) === keyColumn,
+   );
+   const expr = f.onExpression as IrExpr;
+   const other = [expr.kids?.left, expr.kids?.right].find(
+      (side) => !(Array.isArray(side?.path) && side?.path[0] === join),
+   );
+   return {
+      joined: recordedKeyType(joinedField),
+      joining: joiningKeySide(other, (n) => byName.get(n)),
+   };
+}
+
+/**
+ * {@link SourceJoin.keyComponents}: the condition flattened through `and`
+ * and parentheses (`()`), each conjunct an equality with exactly one side a
+ * field of the joined source (`[join, column]`) and the other reading no
+ * field of it. An allowlist: any other node is a problem, so nothing that
+ * lets one source row match two joined rows a grouping of the columns tells
+ * apart (an `or`, a `not`, a `!=`, a filter on one side) passes as a key.
+ */
+function joinKeyComponents(
+   join: string,
+   f: IrField,
+   byName: ReadonlyMap<string, IrField>,
+): JoinKeyComponents {
+   const on = f.onExpression;
+   const dotted = (e: unknown) => [
+      ...new Set(
+         expressionPaths(e)
+            .filter((p) => p.every((x) => typeof x === "string"))
+            .map((p) => p.join(".")),
+      ),
+   ];
+   if (on === undefined) return { problem: { shape: "term", reads: [] } };
+   const conjuncts: IrExpr[] = [];
+   const flatten = (e: IrExpr | undefined, depth: number): void => {
+      if (!e) return;
+      if (depth <= 64 && e.node === "and") {
+         flatten(e.kids?.left, depth + 1);
+         flatten(e.kids?.right, depth + 1);
+      } else if (depth <= 64 && e.node === "()") {
+         flatten((e as { e?: IrExpr }).e, depth + 1);
+      } else {
+         conjuncts.push(e);
+      }
+   };
+   flatten(on as IrExpr, 0);
+   const joinedFields = Array.isArray(f.fields) ? f.fields : [];
+   const isJoined = (e: IrExpr | undefined) =>
+      e?.node === "field" &&
+      Array.isArray(e.path) &&
+      e.path.length === 2 &&
+      e.path[0] === join &&
+      typeof e.path[1] === "string";
+   const readsJoin = (e: unknown) =>
+      expressionPaths(e).some((p) => p[0] === join);
+   const components: JoinKeyComponent[] = [];
+   for (const c of conjuncts) {
+      // Only a conjunct that is itself an `or`: one inside a side's
+      // expression (a `pick … when a or b`) is that side's value.
+      if (c.node === "or") return { problem: { shape: "or" } };
+      if (c.node === "not" || c.node === "!=") {
+         return { problem: { shape: "not", reads: dotted(c) } };
+      }
+      if (c.node !== "=") {
+         return { problem: { shape: "term", reads: dotted(c) } };
+      }
+      const sides = [c.kids?.left, c.kids?.right];
+      const joined = sides.filter(isJoined);
+      if (joined.length === 0) {
+         return {
+            problem: {
+               shape: sides.some(readsJoin) ? "joined_expression" : "term",
+               reads: dotted(c),
+            },
+         };
+      }
+      const other = sides.find((s) => s !== joined[0]);
+      // `j.label = 'x'` reads no field of the joining source: a filter on
+      // the joined source, not a key.
+      if (
+         joined.length > 1 ||
+         readsJoin(other) ||
+         expressionPaths(other).length === 0
+      ) {
+         return { problem: { shape: "term", reads: dotted(c) } };
+      }
+      const column = (joined[0]?.path as string[])[1];
+      const joinedField = joinedFields.find(
+         (g) => fieldName(g as IrField) === column,
+      );
+      const joining = joiningKeySide(other, (n) => byName.get(n));
+      components.push({
+         column,
+         joinedField,
+         joined: recordedKeyType(joinedField),
+         joining,
+         joiningField:
+            "field" in joining.label
+               ? byName.get(joining.label.field)
+               : undefined,
+      });
+   }
+   return components.length > 0
+      ? { components }
+      : { problem: { shape: "term", reads: [] } };
+}
+
+/** The distinct joined columns of a key's components, in conjunct order. */
+export function keyColumnsOf(
+   components: readonly JoinKeyComponent[],
+): string[] {
+   return [...new Set(components.map((c) => c.column))];
 }
 
 /** See {@link SourceJoin.baseKey}. */

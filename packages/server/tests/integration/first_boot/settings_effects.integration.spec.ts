@@ -412,7 +412,7 @@ describe("settings in a running server", () => {
          cleanups.push(cwd.cleanup);
          await boot({
             cwd: cwd.dir,
-            env: { PUBLISHER_NO_MCP_CONFIG: undefined },
+            env: { PUBLISHER_MCP_CONFIG_FILE_ENABLED: undefined },
          });
          expect(
             await pollUntil(
@@ -425,8 +425,12 @@ describe("settings in a running server", () => {
 
       it("refuses to start on a value that is not a boolean", async () => {
          expect(
-            await refused({ env: { PUBLISHER_NO_MCP_CONFIG: "maybe" } }),
-         ).toContain("mcp.configFileEnabled from PUBLISHER_NO_MCP_CONFIG");
+            await refused({
+               env: { PUBLISHER_MCP_CONFIG_FILE_ENABLED: "maybe" },
+            }),
+         ).toContain(
+            "mcp.configFileEnabled from PUBLISHER_MCP_CONFIG_FILE_ENABLED",
+         );
       });
    });
 

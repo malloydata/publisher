@@ -50,7 +50,7 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "trino",
    ],
    needsQualifiedTable: ["standardsql"],
-   nestedColumns: ["duckdb"],
+   nestedColumns: ["duckdb", "standardsql"],
    driverKeepsBigIntegers: ["duckdb"],
    liveRoundsBigIntegersMeasured: ["postgres"],
    liveWritesFloat4Shortest: ["postgres"],
@@ -77,6 +77,8 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // BigQuery and Postgres refuse GROUP BY on some types (F-45); a pair
    // table's build groups.
    ungroupableTypes: ["postgres", "standardsql"],
+   // Refused until the nightly proves TIMESTAMP_TZ groups as it compares.
+   unprovenKeyGrouping: ["snowflake"],
    // A stored DOUBLE compares as live only where live's double orders NaN
    // as DuckDB does (not BigQuery's FLOAT64).
    binary64Types: ["duckdb", "postgres", "snowflake"],

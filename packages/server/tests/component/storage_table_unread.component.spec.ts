@@ -131,12 +131,16 @@ for (const mechanism of POSTGRES_URL ? MECHANISMS : []) {
          }
       };
       const mz = () =>
-         pkg.materialization() as unknown as {
-            readStorageColumns: (
-               ...a: unknown[]
-            ) => Promise<ReadonlyMap<string, ObservedColumns>>;
-            onIncompatible(handles: readonly string[]): void;
-         };
+         (
+            pkg.materialization() as unknown as {
+               binding: {
+                  readStorageColumns: (
+                     ...a: unknown[]
+                  ) => Promise<ReadonlyMap<string, ObservedColumns>>;
+                  onIncompatible(handles: readonly string[]): void;
+               };
+            }
+         ).binding;
 
       beforeAll(async () => {
          restore = installSettings({

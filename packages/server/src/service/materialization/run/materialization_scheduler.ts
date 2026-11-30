@@ -9,14 +9,19 @@
  * is configured; exported through index.ts.
  *
  * Arming state is in memory, re-anchored after a restart from the newest
- * recorded scheduler fire. Logs and counts each fire.
+ * recorded scheduler fire. Counts each fire, and logs each step as a
+ * `materialization.schedule.*` event (`started`, `fired`, `skipped` with its
+ * `reason`, `failed`, `sweep_failed` with its `stage`, `armed_from_now`).
  */
 
 import { errorCodeOf } from "../../../error_code";
 import type { MaterializationSchedulerConfig } from "../../../config";
 import { MaterializationConflictError } from "../../../errors";
 import { logger } from "../../../logger";
-import { recordScheduledFire } from "../../../materialization_metrics";
+import {
+   recordScheduledFire,
+   recordSchedulerTickSkipped,
+} from "./run_telemetry";
 import { CronEvaluator } from "./cron_evaluator";
 import type { MaterializationEnvironment, MaterializationHost } from "../host";
 import type { MaterializationService } from "./materialization_service";
@@ -77,6 +82,12 @@ export class MaterializationScheduler {
    /** Versions whose unreadable publisher.json was already warned about. */
    private readonly unreadableVersions = new Set<string>();
    private readonly maxFiresPerTick: number;
+   /** A sweep is running: a tick that finds one is skipped (see tick). */
+   private sweeping = false;
+   /** When the running sweep began, for the skip warning. */
+   private sweepStartedAtMs = 0;
+   /** Ticks skipped behind the running sweep so far. */
+   private skippedBehindSweep = 0;
 
    constructor(
       private readonly host: Pick<MaterializationHost, "getLoadedEnvironments">,
@@ -97,9 +108,9 @@ export class MaterializationScheduler {
       (
          this.timer as ReturnType<typeof setInterval> & { unref?: () => void }
       ).unref?.();
-      logger.info(
-         `MaterializationScheduler started (interval=${this.config.tickIntervalMs}ms, maxFiresPerTick=${this.maxFiresPerTick})`,
-      );
+      logger.info("materialization.schedule.started", {
+         intervalMs: this.config.tickIntervalMs,
+      });
    }
 
    /** Stop the periodic sweep. Idempotent. */
@@ -114,8 +125,55 @@ export class MaterializationScheduler {
     * One sweep: arm newly-seen schedules, fire due ones (capped per tick), and
     * prune state for packages no longer loaded/scheduled. Exposed so tests can
     * drive it synchronously. Never throws — per-package errors are isolated.
+    *
+    * Skipped, and counted, while the sweep before it is still running. A
+    * sweep can outlast the interval (a version due to fire compiles first,
+    * and up to `maxFiresPerTick` fire in turn), and a schedule's next fire
+    * time moves only once its fire returns, so a second sweep beside it
+    * would fire the same schedule again.
     */
    public async tick(nowMs: number = Date.now()): Promise<void> {
+      if (this.sweeping) {
+         recordSchedulerTickSkipped();
+         this.skippedBehindSweep += 1;
+         const runningForMs = Date.now() - this.sweepStartedAtMs;
+         if (this.skippedBehindSweep === 1) {
+            // Never cleared by a timeout: the old sweep may still be firing,
+            // and a second beside it would fire the same schedule twice. A
+            // sweep that never settles therefore stops every later tick, so
+            // the first skip of a run says so at warn.
+            logger.warn(
+               "MaterializationScheduler: skipped a tick; the sweep before it is still running. If this repeats, that sweep is stuck and no schedule fires until it settles or the server restarts",
+               { runningForMs },
+            );
+         } else {
+            logger.debug(
+               "MaterializationScheduler: skipped a tick; the one before is still running",
+               { runningForMs },
+            );
+         }
+         return;
+      }
+      this.sweeping = true;
+      this.sweepStartedAtMs = Date.now();
+      try {
+         await this.sweep(nowMs);
+      } finally {
+         this.sweeping = false;
+         if (this.skippedBehindSweep > 0) {
+            logger.warn(
+               "MaterializationScheduler: the sweep that caused skipped ticks has finished; ticks run again",
+               {
+                  skippedTicks: this.skippedBehindSweep,
+                  ranForMs: Date.now() - this.sweepStartedAtMs,
+               },
+            );
+            this.skippedBehindSweep = 0;
+         }
+      }
+   }
+
+   private async sweep(nowMs: number): Promise<void> {
       const seen = new Set<string>();
       const sweep = { fired: 0 };
 
@@ -137,7 +195,8 @@ export class MaterializationScheduler {
          try {
             active = await versions.activeVersions();
          } catch (err) {
-            logger.warn("MaterializationScheduler: could not list versions", {
+            logger.warn("materialization.schedule.sweep_failed", {
+               stage: "list_versions",
                environmentName,
                code: errorCodeOf(err),
             });
@@ -216,7 +275,8 @@ export class MaterializationScheduler {
             .getTime();
          armed.lastFiredAtMs = nowMs;
       } catch (err) {
-         logger.warn("MaterializationScheduler: package sweep failed", {
+         logger.warn("materialization.schedule.sweep_failed", {
+            stage: "package",
             environmentName,
             packageName,
             versionId,
@@ -252,14 +312,14 @@ export class MaterializationScheduler {
       if (!manifest) {
          if (!this.unreadableVersions.has(unreadableKey)) {
             this.unreadableVersions.add(unreadableKey);
-            logger.warn(
-               "MaterializationScheduler: a published version's publisher.json cannot be read, so its schedule is skipped until it loads; a read of the version fetches its tree again from where it was published",
-               {
-                  environmentName: env.getEnvironmentName(),
-                  packageName: version.packageName,
-                  versionId: version.versionId,
-               },
-            );
+            // Skipped until it loads; a read of the version fetches its
+            // tree again from where it was published.
+            logger.warn("materialization.schedule.skipped", {
+               reason: "publisher_json_unreadable",
+               environmentName: env.getEnvironmentName(),
+               packageName: version.packageName,
+               versionId: version.versionId,
+            });
          }
          return null;
       }
@@ -301,14 +361,15 @@ export class MaterializationScheduler {
       if (!schedule) return null;
       if (metadata.manifestLocation) return null; // orchestrated — CP fires it
       if (pkg.persistencePolicyWarnings().length > 0) {
-         logger.debug(
-            "MaterializationScheduler: skipping package with invalid persistence policy",
-            { packageName: pkg.getPackageName() },
-         );
+         logger.debug("materialization.schedule.skipped", {
+            reason: "invalid_policy",
+            packageName: pkg.getPackageName(),
+         });
          return null;
       }
       if (!this.cron.isValid(schedule)) {
-         logger.debug("MaterializationScheduler: skipping invalid cron", {
+         logger.debug("materialization.schedule.skipped", {
+            reason: "invalid_cron",
             packageName: pkg.getPackageName(),
             schedule,
          });
@@ -385,14 +446,12 @@ export class MaterializationScheduler {
             );
          return last ?? new Date(nowMs);
       } catch (err) {
-         logger.warn(
-            "MaterializationScheduler: could not read last scheduled fire; arming from now",
-            {
-               environmentName,
-               packageName,
-               code: errorCodeOf(err),
-            },
-         );
+         logger.warn("materialization.schedule.armed_from_now", {
+            reason: "last_fire_unread",
+            environmentName,
+            packageName,
+            code: errorCodeOf(err),
+         });
          return new Date(nowMs);
       }
    }
@@ -425,7 +484,7 @@ export class MaterializationScheduler {
             },
          );
          recordScheduledFire("fired");
-         logger.info("MaterializationScheduler: fired scheduled rebuild", {
+         logger.info("materialization.schedule.fired", {
             environmentName,
             packageName,
             ...(versionId !== undefined ? { versionId } : {}),
@@ -435,14 +494,16 @@ export class MaterializationScheduler {
             recordScheduledFire("conflict");
             // Warn, not debug: a conflict that persists across fires is a
             // stuck run, and this is the only place it shows.
-            logger.warn(
-               "MaterializationScheduler: skipped fire; a materialization is already active",
-               { environmentName, packageName, versionId },
-            );
+            logger.warn("materialization.schedule.skipped", {
+               reason: "run_active",
+               environmentName,
+               packageName,
+               versionId,
+            });
             return;
          }
          recordScheduledFire("error");
-         logger.warn("MaterializationScheduler: scheduled fire failed", {
+         logger.warn("materialization.schedule.failed", {
             environmentName,
             packageName,
             versionId,

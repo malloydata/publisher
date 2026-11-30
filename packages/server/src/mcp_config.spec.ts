@@ -648,7 +648,7 @@ describe("logMcpConfigOutcome", () => {
          restore();
       }
       expect(said.join("\n")).toContain("/w/.mcp.json");
-      expect(said.join("\n")).toContain("--no-mcp-config");
+      expect(said.join("\n")).toContain("--no-mcp-config-file-enabled");
    });
 
    // Both skips were silent when this shipped for review, and three separate
