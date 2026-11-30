@@ -1756,7 +1756,7 @@ export function getPackageLoadPool(): PackageLoadPool {
       singleton = new PackageLoadPool(n);
       logger.info(
          `Malloy package-load worker pool enabled (size=${n}). ` +
-            `Override with PACKAGE_LOAD_WORKERS=N (N >= 1).`,
+            `Override with PUBLISHER_PACKAGE_LOAD_WORKERS=N (N >= 1).`,
       );
    }
    return singleton;
