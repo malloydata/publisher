@@ -1576,7 +1576,8 @@ source: events is bq.sql("""
   join_one: h is hosts on h.region = region
 }
 source: two_projects is bq.sql("""${DRY_RUNS.twoProjects.sql}""")
-source: through_view is bq.sql("SELECT region FROM \`proj.reporting.events_v\`")
+source: through_view is bq.sql("""${DRY_RUNS.view.sql}""")
+source: authorized is bq.sql("""${DRY_RUNS.authorizedView.sql}""")
 `;
    /**
     * The projects the events SQL's text names falsely do not exist: read,
@@ -1799,66 +1800,86 @@ source: through_view is bq.sql("SELECT region FROM \`proj.reporting.events_v\`")
       expect(readProjects(text.sent)).not.toContain("other-proj");
    });
 
-   /**
-    * A view, as the live probe of 2026-11-30 saw one (in a throwaway
-    * dataset, so not recorded here): the dry run lists the base table the
-    * view reads, not the view, and reports on its result field a collation
-    * the view's own SQL applies.
-    */
-   const viewJob = (collation?: string) => (sql: string) =>
-      sql.includes("events_v")
-         ? {
-              metadata: {
-                 statistics: {
-                    query: {
-                       statementType: "SELECT",
-                       referencedTables: [
-                          {
-                             projectId: "base-project",
-                             datasetId: "raw",
-                             tableId: "events",
-                          },
-                       ],
-                       schema: {
-                          fields: [
-                             {
-                                name: "region",
-                                type: "STRING",
-                                mode: "NULLABLE",
-                                ...(collation ? { collation } : {}),
-                             },
-                          ],
-                       },
-                    },
-                 },
-              },
-           }
-         : undefined;
+   /** `job` (a recorded one), its result field `field` under `collation`. */
+   const collating = (job: DryRunJob, field: string, collation: string) => {
+      const copy = structuredClone(job) as {
+         metadata: {
+            statistics: {
+               query: { schema: { fields: { name: string }[] } };
+            };
+         };
+      };
+      for (const f of copy.metadata.statistics.query.schema.fields) {
+         if (f.name === field) Object.assign(f, { collation });
+      }
+      return copy as DryRunJob;
+   };
+   const answering = (marker: string, job: DryRunJob) => (sql: string) =>
+      sql.includes(marker) ? job : undefined;
    const VIEW = "run: through_view -> { group_by: region }";
+   const AUTHORIZED = "run: authorized -> { group_by: region }";
 
-   it("reads the project of the base table a view reads", async () => {
-      const ok = await lookup({ location: "US", dryRun: viewJob() }, VIEW);
+   it("reads the project of the base table a view reads (recorded: the view is not listed, its table is)", async () => {
+      const job = answering("compatibility_view", DRY_RUNS.view);
+      const ok = await lookup({ location: "US", dryRun: job }, VIEW);
       expect(ok.why).toBeUndefined();
-      expect(readProjects(ok.sent)).toContain("base-project");
+      expect(readProjects(ok.sent)).toContain("bigquery-public-data");
       const collated = await lookup(
          {
             location: "US",
-            projects: { "base-project": ["raw"] },
-            dryRun: viewJob(),
+            projects: { "bigquery-public-data": ["covid19_open_data"] },
+            dryRun: job,
          },
          VIEW,
       );
       expect(collated.why).toBe(LIVE);
    });
 
-   it("answers live when the dry run reports a collated result field, whatever the projects hold", async () => {
-      const looked = await lookup(
-         { location: "US", dryRun: viewJob("und:ci") },
-         VIEW,
+   /**
+    * An authorized view, whose base tables the caller cannot read: the
+    * recorded dry run lists neither the view nor its base project, only the
+    * other table the SQL reads. The list is then partial and taken as whole,
+    * as main's text scan missed a view's own project: what protects the
+    * answer is the result schema, which carries the view's collation.
+    */
+   it("protects an authorized view by its result schema, not by the list", async () => {
+      const recorded = answering("amended_tokens", DRY_RUNS.authorizedView);
+      const unlisted = await lookup(
+         {
+            location: "US",
+            // Not listed, so never read: a collated column there is missed
+            // by the list alone.
+            projects: { "cw3-squid-data": ["tokens"] },
+            dryRun: recorded,
+         },
+         AUTHORIZED,
       );
+      expect(unlisted.why).toBeUndefined();
+      expect(readProjects(unlisted.sent)).not.toContain("cw3-squid-data");
+      const guarded = answering(
+         "amended_tokens",
+         collating(DRY_RUNS.authorizedView, "symbol", "und:ci"),
+      );
+      expect(
+         (await lookup({ location: "US", dryRun: guarded }, AUTHORIZED)).why,
+      ).toBe(LIVE);
+      const built = await build(
+         { location: "US", dryRun: guarded },
+         "authorized",
+      );
+      expect(built.binary).toBe(false);
+      expect(built.told).toEqual(["collate_in_sql"]);
+   });
+
+   it("answers live when the dry run reports a collated result field, whatever the projects hold", async () => {
+      const job = answering(
+         "compatibility_view",
+         collating(DRY_RUNS.view, "combined_key", "und:ci"),
+      );
+      const looked = await lookup({ location: "US", dryRun: job }, VIEW);
       expect(looked.why).toBe(LIVE);
       const built = await build(
-         { location: "US", dryRun: viewJob("und:ci") },
+         { location: "US", dryRun: job },
          "through_view",
       );
       expect(built.binary).toBe(false);

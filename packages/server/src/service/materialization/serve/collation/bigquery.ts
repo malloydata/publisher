@@ -349,9 +349,11 @@ export function sqlProjects(sql: string): string[] {
 
 /**
  * What a BigQuery dry run of a query says it reads: the projects of every
- * table it references (a view resolved to the tables it reads), or that its
- * result holds a string under a collation, which no catalog read is needed
- * to settle.
+ * table it lists as referenced, or that its result holds a string under a
+ * collation, which no catalog read is needed to settle. The list names a
+ * view's base tables rather than the view, and leaves out an authorized
+ * view and its base tables when the caller cannot read them, so it may be
+ * partial: the result schema's collation is what covers a view.
  */
 export type DryRunReads =
    | { readonly projects: readonly string[] }

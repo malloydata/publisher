@@ -27,7 +27,12 @@
  *   view are proved only project-wide. Author SQL is dry-run once per bind,
  *   and the projects of the tables it references are read in place of every
  *   project its text names; when the dry run cannot say, the text's projects
- *   are read (`irProjects`).
+ *   are read (`irProjects`). The list names a view's base tables, not the
+ *   view, and it omits an authorized view and its base tables when the
+ *   caller cannot read them, so it can be partial while it looks whole. A
+ *   view's own columns carry no collation the catalog reads (the text scan
+ *   missed the same), so what covers a view is the dry run's result schema:
+ *   a result field under a collation reads the source unknown.
  *
  * A field past the join bound, one Malloy cannot select alone (a measure),
  * and anything a read failed on is absent, which a lookup reads as unknown:

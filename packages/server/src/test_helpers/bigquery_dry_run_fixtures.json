@@ -507,6 +507,142 @@
             ],
             "status": "NOT_FOUND"
          }
+      },
+      "view": {
+         "sql": "SELECT * FROM `bigquery-public-data.covid19_open_data.compatibility_view`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "covid19_open_data",
+                        "tableId": "covid19_open_data"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "province_state",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "country_region",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "date",
+                           "type": "DATE",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "latitude",
+                           "type": "FLOAT",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "longitude",
+                           "type": "FLOAT",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "sub_region1_name",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "location_geom",
+                           "type": "GEOGRAPHY",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "confirmed",
+                           "type": "INTEGER",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "deaths",
+                           "type": "INTEGER",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "recovered",
+                           "type": "INTEGER",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "active",
+                           "type": "INTEGER",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "fips",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "admin_2",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "combined_key",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "authorizedView": {
+         "sql": "SELECT a.symbol, s.word FROM `bigquery-public-data.crypto_ethereum.amended_tokens` a CROSS JOIN `bigquery-public-data.samples.shakespeare` s",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "symbol",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "word",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
       }
    }
 }
