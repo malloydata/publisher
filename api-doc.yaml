@@ -6664,8 +6664,13 @@ components:
             that is not `default`, any such skill), a bad `overrides` value,
             an `overrides` name that matches no skill the set serves, and an
             `overrides` on a set that is not `default`; and `skill-sets-unavailable` (no `subject`) when
-            the walk failed, so no skill set or workflow is served until the
-            package reloads. A `SkillSet.warnings` carries the set's own
+            the walk failed, or the declaration could not be read at all (a
+            `skillSets` or `workflows` that is not an object, or a declaration
+            too large or too deeply nested), so no skill set or workflow is
+            served until the package reloads. A declaration with more than 32
+            skill sets or 64 workflows is refused whole, and each declared
+            name, the first 100 of each kind, gets its own `skill-set-not-served`
+            or `workflow-not-served`. A `SkillSet.warnings` carries the set's own
             findings, and `Workflow.warnings` the workflow's `skill-shadowed`.
             Hard-break findings, all `warn`, each with a `code`: a manifest
             that declares `agents`, which is no longer read
@@ -7092,8 +7097,9 @@ components:
             set that is not `default` (`subject` the set's name). Each finding of a set is published
             once, however many workflows list it.
             `skill-sets-unavailable`: the walk that reads the declared skill
-            sets failed, so no skill set or workflow is served until the
-            package reloads (no `subject`; one per load). All six of these
+            sets failed, or the declaration could not be read at all, so no
+            skill set or workflow is served until the package reloads (no
+            `subject`; one per load). All six of these
             are `warn`.
             `package-agents-not-read`: the manifest declares `agents`,
             which is no longer read (one per load; the message says to

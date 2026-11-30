@@ -726,11 +726,12 @@ describe("package workflows", () => {
             expect(answer.workflow).toBeNull();
             expect(answer.reason).toBe("WORKFLOW_NOT_SERVED");
             expect(answer.message).toContain(text);
-            // The warning is about no one workflow, so it has no code to read.
+            // The declaration could not be read, so no name is known to give the warning a subject.
             const warning = (pkg.getPackageMetadata().warnings ?? []).find(
                (w) => w.message.includes(text),
             );
-            expect(warning?.code).toBeUndefined();
+            expect(warning?.code).toBe(SKILL_SETS_UNAVAILABLE);
+            expect(warning?.subject).toBeUndefined();
          },
       );
 

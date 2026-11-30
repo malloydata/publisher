@@ -404,6 +404,82 @@ describe("readPackageWorkflows", () => {
          expect(read(undefined, sets(32)).declarationRefusal).toBeUndefined();
       });
 
+      describe("a refusal of the whole declaration, in its package warnings", () => {
+         const setsOf = (n: number) =>
+            Object.fromEntries(
+               Array.from({ length: n }, (_, i) => [`s${i}`, { path: MAIN }]),
+            );
+         const workflowsOf = (n: number) =>
+            Object.fromEntries(
+               Array.from({ length: n }, (_, i) => [
+                  `w${i}`,
+                  { instructions: INSTRUCTIONS },
+               ]),
+            );
+         const subjects = (result: PackageWorkflows, code: string) =>
+            result.warnings
+               .filter((w) => w.code === code)
+               .map((w) => w.subject);
+
+         it("names every set and workflow with its own code when a bound is exceeded, and nothing else", () => {
+            write(INSTRUCTIONS, "i");
+            const result = read(workflowsOf(2), setsOf(33));
+            expect(subjects(result, SKILL_SET_NOT_SERVED)).toEqual(
+               Array.from({ length: 33 }, (_, i) => `s${i}`),
+            );
+            expect(subjects(result, WORKFLOW_NOT_SERVED)).toEqual(["w0", "w1"]);
+            expect(result.warnings).toHaveLength(35);
+            expect(result.warnings[0]!.message).toBe(
+               "Skill set 's0' is not served: 'skillSets' declares 33 skill sets, over the limit of 32. Fix: remove skill sets.",
+            );
+            const tooMany = read(workflowsOf(65), setsOf(1));
+            expect(subjects(tooMany, SKILL_SET_NOT_SERVED)).toEqual(["s0"]);
+            expect(subjects(tooMany, WORKFLOW_NOT_SERVED)).toHaveLength(65);
+            expect(tooMany.warnings[1]!.message).toContain(
+               "'workflows' declares 65 workflows, over the limit of 64. Fix: remove workflows.",
+            );
+         });
+
+         it("names at most 100 of each, and says the whole refusal once for the rest", () => {
+            const result = read(undefined, setsOf(500));
+            expect(subjects(result, SKILL_SET_NOT_SERVED)).toHaveLength(100);
+            expect(result.warnings).toHaveLength(101);
+            expect(result.warnings[100]).toEqual({
+               code: SKILL_SETS_UNAVAILABLE,
+               message: result.declarationRefusal!,
+               severity: "warn",
+            });
+         });
+
+         it.each([
+            ["a workflows that is not an object", () => read("x")],
+            ["a skillSets that is not an object", () => read({}, "x")],
+            [
+               "a declaration too large to read",
+               () =>
+                  readPackageWorkflows(
+                     pkg,
+                     boundedDeclaration({
+                        skillSets: { big: "x".repeat(2 * 1024 * 1024) },
+                     }).value,
+                     [],
+                  ),
+            ],
+         ])(
+            "gives %s one warning, coded as unreadable, with no subject",
+            (_label, run) => {
+               const result = run();
+               expect(result.warnings).toEqual([
+                  {
+                     code: SKILL_SETS_UNAVAILABLE,
+                     message: result.declarationRefusal!,
+                     severity: "warn",
+                  },
+               ]);
+            },
+         );
+      });
+
       it("names no whole-declaration refusal for a workflow or set refused alone, or for a served one", () => {
          expect(read({ bad: "nope" }).declarationRefusal).toBeUndefined();
          expect(read({}).declarationRefusal).toBeUndefined();
@@ -1556,6 +1632,33 @@ describe("readPackageWorkflows", () => {
          ).toContain("second copy");
       });
 
+      it("names at most SKILL_FINDINGS_MAX shadowed skills per workflow, and counts the rest in one line", () => {
+         const entry = analyst();
+         const extra = 5;
+         for (let i = 0; i < SKILL_FINDINGS_MAX + extra; i++) {
+            writeSkill(MAIN, `skill-${i}`);
+            writeSkill(SECOND, `skill-${i}`);
+         }
+         const result = read({
+            first: { ...entry, skillSets: [HOUSE, EXTRA] },
+            second: { ...entry, skillSets: [HOUSE, EXTRA] },
+         });
+         for (const name of ["first", "second"]) {
+            const shadowing = result.workflows.get(name)!.shadowing;
+            expect(shadowing).toHaveLength(SKILL_FINDINGS_MAX + 1);
+            expect(shadowing.every((w) => w.code === SKILL_SHADOWED)).toBe(
+               true,
+            );
+            expect(shadowing.every((w) => w.subject === name)).toBe(true);
+            expect(shadowing.at(-1)!.message).toBe(
+               `${extra} further shadowed skills are not named, for the same kinds of reasons`,
+            );
+         }
+         expect(
+            result.warnings.filter((w) => w.code === SKILL_SHADOWED),
+         ).toHaveLength(2 * (SKILL_FINDINGS_MAX + 1));
+      });
+
       it("keeps its own set per file path: sets are listed in the order the workflow lists them", () => {
          const entry = analyst();
          writeSkill(SECOND, "aaa");
@@ -1670,6 +1773,34 @@ describe("readPackageWorkflows", () => {
          viewOf(result).skills.map((s) => s.relative_filepath);
       const assetsOf = (result: PackageWorkflows) =>
          (viewOf(result).assets ?? []).map((a) => a.relative_filepath);
+
+      it("reads at most SKILL_SET_INLINE_MAX_FILES references, however many skills the set puts aside", () => {
+         const each = Math.ceil(SKILL_SET_INLINE_MAX_FILES / 2) + 100;
+         for (const skill of ["a", "b", "c", "d"]) {
+            writeSkill(MAIN, skill);
+            for (let i = 0; i < each; i++) {
+               write(`${MAIN}/${skill}/reference/r${i}.md`, "x");
+            }
+            // A SKILL.md below assets/ sets the whole skill aside, after its references were read.
+            write(`${MAIN}/${skill}/assets/SKILL.md`, "x");
+         }
+         const reads = spyOn(fs, "readFileSync");
+         let result: PackageWorkflows;
+         let referenceReads: number;
+         try {
+            result = read({ analyst: listing(HOUSE) });
+            referenceReads = reads.mock.calls.filter(([file]) =>
+               posix(file).includes("/reference/"),
+            ).length;
+         } finally {
+            reads.mockRestore();
+         }
+         expect(result.sets.get(HOUSE)!.skills).toHaveLength(0);
+         expect(texts(result.warnings).join("\n")).toContain(
+            "is named like a package manifest or skill",
+         );
+         expect(referenceReads).toBeLessThanOrEqual(SKILL_SET_INLINE_MAX_FILES);
+      });
 
       it.each([
          ["a space", "reference/has space.md", "its name is outside"],
@@ -2993,7 +3124,9 @@ describe("readPackageWorkflows", () => {
             );
             expect(result.workflows.size).toBe(0);
             expect(result.sets.size).toBe(0);
-            expect(result.warnings).toEqual([{ severity: "warn", message }]);
+            expect(result.warnings).toEqual([
+               { code: SKILL_SETS_UNAVAILABLE, severity: "warn", message },
+            ]);
             expect(result.declarationRefusal).toBe(message);
          },
       );

@@ -438,11 +438,13 @@ function skippedWarnings(walk: AssetWalk): SetFinding[] {
    return named;
 }
 
-/** The findings a set names, at most SKILL_FINDINGS_MAX of each code in discovery order, and one line per code counting the rest, so a count never elides what its code does not say. */
-function cappedFindings(findings: SetFinding[]): SetFinding[] {
-   const named: SetFinding[] = [];
-   const kept = new Map<SetFinding["code"], number>();
-   const elided = new Map<SetFinding["code"], number>();
+/** The findings a set or a workflow names, at most SKILL_FINDINGS_MAX of each code in discovery order, and one line per code counting the rest, so a count never elides what its code does not say. */
+function cappedFindings<C extends SetFinding["code"] | typeof SKILL_SHADOWED>(
+   findings: Array<{ code: C; message: string }>,
+): Array<{ code: C; message: string }> {
+   const named: Array<{ code: C; message: string }> = [];
+   const kept = new Map<C, number>();
+   const elided = new Map<C, number>();
    for (const found of findings) {
       const count = kept.get(found.code) ?? 0;
       if (count < SKILL_FINDINGS_MAX) {
@@ -455,7 +457,7 @@ function cappedFindings(findings: SetFinding[]): SetFinding[] {
    for (const [code, count] of elided) {
       named.push({
          code,
-         message: `${count} further ${code === SKILL_FILE_SKIPPED ? "skipped files" : "skill findings"} are not named, for the same kinds of reasons`,
+         message: `${count} further ${code === SKILL_FILE_SKIPPED ? "skipped files" : code === SKILL_SHADOWED ? "shadowed skills" : "skill findings"} are not named, for the same kinds of reasons`,
       });
    }
    return named;
@@ -1466,7 +1468,7 @@ export interface ServedWorkflows {
    watched: string[];
    /** A root `skills/` directory exists and no declared set reads it, so nothing does. */
    skillsDirNotRead: boolean;
-   /** Why the manifest's whole declaration is refused, which refuses every set and workflow name; the same text as its package warning, which has no code. Absent when it was read. */
+   /** Why the manifest's whole declaration is refused, which refuses every set and workflow name. Its package warnings say the same, one per declared name when a bound refused it, and one `skill-sets-unavailable` when the declaration could not be read. Absent when it was read. */
    declarationRefusal?: string;
    /** Why the walk could not finish, and the workflow and skill set names the manifest declares: a declared name answers the reason, an undeclared one is still absent. */
    unavailable?: {
@@ -1587,7 +1589,6 @@ interface WalkMark {
    warnings: number;
    refusals: number;
    inline: number;
-   inlineFiles: number;
 }
 
 const markOf = (ctx: FinishContext): WalkMark => ({
@@ -1599,10 +1600,9 @@ const markOf = (ctx: FinishContext): WalkMark => ({
    warnings: ctx.warnings.length,
    refusals: ctx.refusals.length,
    inline: ctx.inline.left,
-   inlineFiles: ctx.budget.inline.left,
 });
 
-/** Takes back what one skill's first pass charged. A Map keeps insertion order, so what the pass added is its tail. */
+/** Takes back what one skill's first pass charged, except the inline file count: its files were read, so the count is what bounds the reads however many skills are set aside. A Map keeps insertion order, so what the pass added is its tail. */
 function rollBack(ctx: FinishContext, mark: WalkMark): void {
    const { walk } = ctx;
    walk.files = mark.files;
@@ -1617,7 +1617,6 @@ function rollBack(ctx: FinishContext, mark: WalkMark): void {
    ctx.warnings.length = mark.warnings;
    ctx.refusals.length = mark.refusals;
    ctx.inline.left = mark.inline;
-   ctx.budget.inline.left = mark.inlineFiles;
 }
 
 const setFinding = (
@@ -2158,18 +2157,22 @@ const refusal = (
    code: typeof WORKFLOW_NOT_SERVED | typeof SKILL_SET_NOT_SERVED,
    name: string,
    why: string,
+   fix?: string,
 ) =>
    code === WORKFLOW_NOT_SERVED
       ? warning(
            code,
            name,
-           `Workflow '${name}' is not served: ${why}. Fix: correct the 'workflows.${name}' entry in publisher.json and the files it names.`,
+           `Workflow '${name}' is not served: ${why}. Fix: ${fix ?? `correct the 'workflows.${name}' entry in publisher.json and the files it names`}.`,
         )
       : warning(
            code,
            name,
-           `Skill set '${name}' is not served: ${why}. Fix: correct the 'skillSets.${name}' entry in publisher.json and the folder it names.`,
+           `Skill set '${name}' is not served: ${why}. Fix: ${fix ?? `correct the 'skillSets.${name}' entry in publisher.json and the folder it names`}.`,
         );
+
+/** Sets, and workflows, a refusal of the whole declaration names one finding each, so a declaration of tens of thousands of names cannot flood the package's warnings. */
+const REFUSED_NAMES_MAX = 100;
 
 const cannotRead = (error: unknown, packagePath: string) =>
    callerVisibleText(
@@ -2262,10 +2265,36 @@ function walkPackageWorkflows(
       skillsDirNotRead: skillsDir,
    };
    if (declaration === undefined) return result;
-   const refuseAll = (why: string, fix: string) => {
+   // `names` is given when the declaration was read and a bound refused it, so each set and workflow gets the finding the API promises; otherwise one finding stands for all.
+   const refuseAll = (
+      why: string,
+      fix: string,
+      names?: { sets: string[]; workflows: string[] },
+   ) => {
       const message = `Package manifest ${why}, so no skill set or workflow is served. Fix: ${fix}.`;
-      result.warnings.push({ severity: "warn", message });
       result.declarationRefusal = message;
+      const unnamed =
+         names === undefined ||
+         names.sets.length > REFUSED_NAMES_MAX ||
+         names.workflows.length > REFUSED_NAMES_MAX;
+      result.warnings.push(
+         ...(names?.sets
+            .slice(0, REFUSED_NAMES_MAX)
+            .map((name) => refusal(SKILL_SET_NOT_SERVED, name, why, fix)) ??
+            []),
+         ...(names?.workflows
+            .slice(0, REFUSED_NAMES_MAX)
+            .map((name) => refusal(WORKFLOW_NOT_SERVED, name, why, fix)) ?? []),
+         ...(unnamed
+            ? [
+                 {
+                    code: SKILL_SETS_UNAVAILABLE,
+                    message,
+                    severity: "warn" as const,
+                 },
+              ]
+            : []),
+      );
       return result;
    };
    if (declaration === UNREADABLE_DECLARATION) {
@@ -2289,16 +2318,22 @@ function walkPackageWorkflows(
    }
    const setEntries = Object.entries(rawSets ?? {});
    const workflowEntries = Object.entries(rawWorkflows ?? {});
+   const declaredNames = {
+      sets: setEntries.map(([name]) => name),
+      workflows: workflowEntries.map(([name]) => name),
+   };
    if (setEntries.length > DECLARED_SKILL_SETS_MAX) {
       return refuseAll(
          `'skillSets' declares ${setEntries.length} skill sets, over the limit of ${DECLARED_SKILL_SETS_MAX}`,
          "remove skill sets",
+         declaredNames,
       );
    }
    if (workflowEntries.length > DECLARED_WORKFLOWS_MAX) {
       return refuseAll(
          `'workflows' declares ${workflowEntries.length} workflows, over the limit of ${DECLARED_WORKFLOWS_MAX}`,
          "remove workflows",
+         declaredNames,
       );
    }
    let packageRoot: string;
@@ -2464,7 +2499,8 @@ function walkPackageWorkflows(
    workflowEntries.forEach(([name], i) => {
       const decl = declared.get(name);
       if (!decl) return;
-      const shadowing: PackageWarning[] = [];
+      const shadows: Array<{ code: typeof SKILL_SHADOWED; message: string }> =
+         [];
       const holder = new Map<string, string>();
       const sets = decl.sets.map((setName) => {
          const set = result.sets.get(setName)!;
@@ -2474,16 +2510,16 @@ function walkPackageWorkflows(
                holder.set(skill.dirName, setName);
                continue;
             }
-            shadowing.push(
-               warning(
-                  SKILL_SHADOWED,
-                  name,
-                  `Workflow '${name}' lists skill '${skill.dirName}' in both '${first}' and '${setName}'; both sets are served whole and an installer keeps the copy in '${first}', listed first. Fix: rename one of the two skills, or list only one of the sets.`,
-               ),
-            );
+            shadows.push({
+               code: SKILL_SHADOWED,
+               message: `Workflow '${name}' lists skill '${skill.dirName}' in both '${first}' and '${setName}'; both sets are served whole and an installer keeps the copy in '${first}', listed first. Fix: rename one of the two skills, or list only one of the sets.`,
+            });
          }
          return set;
       });
+      const shadowing = cappedFindings(shadows).map(({ code, message }) =>
+         warning(code, name, message),
+      );
       result.workflows.set(name, {
          name,
          ...(decl.description !== undefined && {
