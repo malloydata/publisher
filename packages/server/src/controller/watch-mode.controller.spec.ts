@@ -183,8 +183,8 @@ describe("live reload of what a package's workflows serve", () => {
       return sentinel;
    };
 
-   // Windows reports a created file as an add and then a change, so it announces a new file twice.
-   const EVENTS_PER_SAVE = process.platform === "win32" ? 2 : 1;
+   // Windows, and macOS at times, report a created file as an add and then a change, so they can announce a new file twice.
+   const EVENTS_PER_SAVE = process.platform === "linux" ? 1 : 2;
 
    /** What was announced, once per file in first-announced order, and the recompiles it took: events that arrive during one share the next. */
    function expectSaves(
