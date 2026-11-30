@@ -181,6 +181,7 @@ const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
 const MZ_FACADE = new Set([
    "service/materialization/index.ts",
+   "service/materialization/binding_lifecycle.ts",
    "service/materialization/package_materialization.ts",
    "service/materialization/package_warnings.ts",
    "service/materialization/plan_lifecycle.ts",

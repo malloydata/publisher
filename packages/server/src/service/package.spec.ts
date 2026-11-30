@@ -739,12 +739,14 @@ describe("service/package", () => {
          // The wire projection drops sourceIDs; read the bound set itself.
          const bound = (
             pkg.materialization() as unknown as {
-               storageBindings: {
-                  sourceName: string;
-                  sourceIDs?: string[];
-               }[];
+               binding: {
+                  storageBindings: {
+                     sourceName: string;
+                     sourceIDs?: string[];
+                  }[];
+               };
             }
-         ).storageBindings;
+         ).binding.storageBindings;
          expect(bound.map((b) => b.sourceName)).toEqual(["orders"]);
          expect(bound[0].sourceIDs).toEqual([open]);
       });

@@ -997,10 +997,14 @@ describe("a key check, bound for serving", () => {
          packageName: () => "pkg",
          packagePath: () => "/nowhere",
       } as unknown as PackageMaterializationOwner);
-      const held = materialization as unknown as {
-         storageEntries: Record<string, ManifestEntry>;
-         storageBindings: ReturnType<typeof deriveServeBindings>;
-      };
+      const held = (
+         materialization as unknown as {
+            binding: {
+               storageEntries: Record<string, ManifestEntry>;
+               storageBindings: ReturnType<typeof deriveServeBindings>;
+            };
+         }
+      ).binding;
       const entry = (id: string, unique: boolean) =>
          ({
             sourceEntityId: id,
@@ -1099,10 +1103,14 @@ describe("a key check, bound for serving", () => {
             },
          },
       } as never;
-      const held = materialization as unknown as {
-         storageEntries: Record<string, ManifestEntry>;
-         storageBindings: typeof bindings;
-      };
+      const held = (
+         materialization as unknown as {
+            binding: {
+               storageEntries: Record<string, ManifestEntry>;
+               storageBindings: typeof bindings;
+            };
+         }
+      ).binding;
       held.storageEntries = { a: stored("a", false), b: stored("b", true) };
       held.storageBindings = bindings;
       const warned = () =>

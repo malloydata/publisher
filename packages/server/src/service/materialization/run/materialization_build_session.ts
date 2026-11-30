@@ -1618,16 +1618,6 @@ async function refuseOutOfScopeReads(
    if (outside) throw refuse(`reads ${outside}`);
 }
 
-/**
- * Compile a chained `storage=` build's model over `connections` (the
- * destination alone) and plan its downstream under `virtualMap`: the SQL to
- * CTAS, projected to the columns it declares, and the downstream it built. The
- * model is `files` by URL, loaded from `entry`: a one-file model of the build's
- * own, or the author's files with the upstreams re-rooted (the host port's
- * `chainBuildText`).
- * The only SHAPE step of a chained build: every failure is a
- * {@link MaterializationEligibilityError}, so the caller may fall back.
- */
 /** A chained build's model: its files by URL, and the one it loads. */
 interface ChainedBuildModel {
    files: ReadonlyMap<string, string>;
@@ -1691,6 +1681,16 @@ export function oneFileModel(text: string): ChainedBuildModel {
    return { files: new Map([[entry, text]]), entry };
 }
 
+/**
+ * Compile a chained `storage=` build's model over `connections` (the
+ * destination alone) and plan its downstream under `virtualMap`: the SQL to
+ * CTAS, projected to the columns it declares, and the downstream it built. The
+ * model is `files` by URL, loaded from `entry`: a one-file model of the build's
+ * own, or the author's files with the upstreams re-rooted (the host port's
+ * `chainBuildText`).
+ * The only SHAPE step of a chained build: every failure is a
+ * {@link MaterializationEligibilityError}, so the caller may fall back.
+ */
 export async function planChainedDownstream(params: {
    model: ChainedBuildModel;
    downstreamName: string;

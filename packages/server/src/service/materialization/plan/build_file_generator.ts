@@ -235,6 +235,7 @@ import {
    pairLeafPath,
    pairKeyColumns,
    pairLevelRowColumn,
+   singleKeyColumn,
 } from "../domain/table_plans";
 import type { GivenReadTerm } from "../domain/read_time_terms";
 import type { ownLevelNotes } from "../../annotations";
@@ -571,7 +572,7 @@ export function pairKeyChecks(
    const out: InlineUniquenessCheck[] = [
       {
          join: "",
-         keyColumn: pair.parentKey,
+         keyColumns: [pair.parentKey],
          queryName: `${build}__pair_key`,
          joinedSourceID: sourceID,
          pairLevel: 0,
@@ -595,7 +596,7 @@ export function pairKeyChecks(
       levels.forEach((l, k) => {
          out.push({
             join: l.names.join("."),
-            keyColumn: l.key,
+            keyColumns: [l.key],
             queryName: `${build}__pair_key__${l.names.join("__")}`,
             joinedSourceID: l.sourceID,
             pairLevel: k + 1,
@@ -605,7 +606,7 @@ export function pairKeyChecks(
       const leaf = pairLeafPath(p);
       out.push({
          join: leaf.names.join("."),
-         keyColumn: leaf.keyColumn,
+         keyColumns: [leaf.keyColumn],
          queryName: `${build}__pair_leaf_key__${leaf.names.join("__")}`,
          joinedSourceID: leaf.sourceID,
          pairLevel: leaf.names.length,
@@ -622,10 +623,13 @@ export function pairKeyChecks(
  * table's key check ({@link pairKeyChecks}) also returns a null key.
  */
 function emitUniquenessCheck(check: InlineUniquenessCheck): string {
-   const kind =
-      check.pairLevel !== undefined ? "pair_level" : "inline_join_one";
+   const alias = checkAlias(check);
+   const pipeline =
+      check.pairLevel !== undefined
+         ? keyCheckPipeline("pair_level", alias, singleKeyColumn(check))
+         : keyCheckPipeline("inline_join_one", alias, check.keyColumns);
    // malloy-text: keyCheckPipeline writes its names through identifier
-   return `query: ${identifier(check.queryName)} is ${keyCheckPipeline(kind, checkAlias(check), check.keyColumn)}`;
+   return `query: ${identifier(check.queryName)} is ${pipeline}`;
 }
 
 /**

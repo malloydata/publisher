@@ -304,8 +304,12 @@ query per key, `count()` against `count(distinct key)`, and labels it `predicted
 
 - **Each check reads its own input**, as the build's does (`pairKeyChecks` and `emitUniquenessCheck`
   in `mat/plan/build_file_generator.ts`): a pair table's level-0 check reads the build copy, with
-  given terms and rolling-window bounds left out; an inline `join_one` check, and a pair level above
-  0, reads the joined source from the file that declares it.
+  given terms and rolling-window bounds left out; a pair level above 0 reads the joined source from
+  the file that declares it.
+- **The inline `join_one` check is not predicted.** `plannedKeyChecks` predicts rollup, grain-join,
+  parent, pair-leaf and stored keys only, so a simulated build of an inlined `join_one` (keyed by one
+  column or several) whose joined source repeats its key is predicted to build, where a real build
+  fails on it. A real build is the only check of that key today.
 - **A null key fails**, as it does in the build: `count()` counts the null row and
   `count(distinct key)` does not, so any null key makes them differ.
 - **The binding records both** `primaryKeys` and `primaryKeyColumns`, since `checkedKeyIs`
@@ -557,10 +561,18 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   ([above](#the-hosts-ducklake-as-a-metadata-only-proxy)); forward the stats GETs; and turn `cred dev`
   simulation on by default from the release that ships #2097. Until each lands, its facts are
   `not_knowable_locally`.
-- **Refusals that say what, why and what to do:** not shipped. "its string reads were not recorded"
-  (`stringReadsVerdict`, `mat/domain/string_reads.ts`) still names neither the downstream, the
-  upstream nor the named-base remedy, and the collation refusals there name the column but not the
-  upstream or the destination.
+- **Refusals that say what, why and what to do:** shipped for the string-read refusals
+  (`mat/domain/string_reads.ts` and its callers in `plan/build_plan.ts` and
+  `run/storage_build_strategy.ts`). Each names the column and the upstream whose table records it,
+  says why the byte-exact destination cannot answer as live does (a collation the table records,
+  reads never recorded, no contract on record, a warehouse table nothing stores), and ends in the
+  author's action: rebuild the upstream, make the upstream's read find byte order (Postgres: a `C`
+  collation; DuckDB: no `default_collation` and no `COLLATE` in any table, view or macro the instance
+  holds; BigQuery: no collation on the tables it reads and no `COLLATE` in its SQL), materialize the warehouse source (declaring an
+  inline table as a named source first), or drop `storage=` so the chain builds in the warehouse;
+  one awaiting a capability read says the plan is derived again once it lands, and reads Publisher
+  did not record, or could not trace to a given upstream, say to report it (a source under a
+  dot-directory records none, which moving its file clears).
 - **The simulated stacked-build contract:** shipped. A simulated `storage=` build stacked on stored
   tables applies `gateExactThrough` (`mat/domain/column_contract.ts`) to its stacked-on contracts as
   a real build does, so it reports a gate kept only where the real build would. Its string verdicts

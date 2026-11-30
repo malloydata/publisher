@@ -210,7 +210,7 @@ describePg("an incremental table left out of the last run (Postgres)", () => {
       );
       runs.third = await build({});
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       served = await ask();
       live = (

@@ -40,6 +40,7 @@ import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
    tableIdentityKey,
+   keyCollationReader,
    type StoredJoin,
    type UniquenessLedger,
 } from "./inline_uniqueness";
@@ -1114,6 +1115,7 @@ export class InstructedBuild {
                        graphConnectionName,
                        check,
                     ),
+            keyCollationReader(graphConnectionName, connection),
          );
 
          // From here this source's table may change: no pass recorded
@@ -1912,6 +1914,7 @@ async function storedJoinOf(
             connectionName,
             entry.physicalTableName,
          ),
+         physicalTable: entry.physicalTableName,
       };
    } catch (err) {
       logger.debug(

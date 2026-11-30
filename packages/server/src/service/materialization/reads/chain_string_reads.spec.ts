@@ -316,7 +316,11 @@ describe("chainBuildStringReads over a DuckDB source", () => {
 
    it("refuses raw SQL that interpolates no field, which may name a column in its text", async () => {
       expect(await readsOf("raw_named")).toEqual({
-         refused: "a string it compares could not be followed to a column",
+         refused:
+            "a string it compares could not be followed to a column of an " +
+            "upstream's table, so nothing shows its strings compare in its " +
+            "storage= destination as live does; drop storage= here and on " +
+            "the upstreams it reads so the chain builds in the warehouse",
       });
    });
 
@@ -472,7 +476,10 @@ source: by_both is aj -> { group_by: name, bn is b.name; aggregate: n is count()
       });
       expect(
          stringReadsRefusal(reads, new Map([[a, named("name", "exact")]])),
-      ).toContain("from a table no stored upstream holds");
+      ).toContain(
+         "from a warehouse table that no upstream stored in its storage= " +
+            "destination holds",
+      );
    });
 });
 
@@ -554,7 +561,7 @@ source: cc_renamed is two -> { group_by: ci is cc; aggregate: n is count() }
       ]) {
          expect([downstream, await refusal(downstream)]).toEqual([
             downstream,
-            expect.stringContaining("compared unlike live"),
+            expect.stringContaining("compared unlike byte order"),
          ]);
       }
    });

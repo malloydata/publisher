@@ -1176,15 +1176,6 @@ export class EnvironmentStore
             }
             return false;
          },
-         removePackageRecord: async (packageName) => {
-            const existing = await repository.getPackageByName(
-               environmentId,
-               packageName,
-            );
-            // The row only: what is keyed by the package's name (an
-            // unversioned package's runs and ledger) predates this publish.
-            if (existing) await repository.deletePackageRecord(existing.id);
-         },
          packageRemoved: (packageName) =>
             this.cleanupPackageEmbeddings(environmentName, packageName),
       });
@@ -1844,8 +1835,8 @@ export class EnvironmentStore
             this.serverRootPath,
             PUBLISHER_DATA_DIR,
          );
-         logger.info(
-            `Reinitialization mode: Cleaning up upload documents path ${uploadDocsPath}`,
+         logger.debug(
+            `--init: deleting the package copies in ${uploadDocsPath}`,
          );
          try {
             await fs.promises.rm(uploadDocsPath, {
