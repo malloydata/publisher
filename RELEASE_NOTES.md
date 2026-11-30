@@ -41,6 +41,21 @@ Several metrics, span attributes and log lines of materialization change meaning
 
 **[change] The run span's `publisher.materialization.mode` attribute is renamed `publisher.materialization.run_mode`.** It is still `auto` or `orchestrated`, on the `publisher.materialization.build` span. `mode` on a query means how its tables came to be (`malloy.materialization.mode`: `simulated`, `local`, `draft`, `published`), and the two lists no longer share a word. The `mode` label of `publisher_materialization_runs_total` and `…_run_duration_ms`, and the `mode` field of the run's log events, are unchanged.
 
+**[change] The standalone scheduler's log lines are events.** Each message is an event name, and the fields are unchanged except for the `reason` or `stage` added where two lines now share a name:
+
+| Was                                                                                    | Now                                                                                                              |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `MaterializationScheduler started (interval=…ms, maxFiresPerTick=…)`                   | `materialization.schedule.started`, with `intervalMs`. The fire cap is no longer a setting, so it is not logged. |
+| `MaterializationScheduler: fired scheduled rebuild`                                    | `materialization.schedule.fired`                                                                                 |
+| `MaterializationScheduler: skipped fire; a materialization is already active`          | `materialization.schedule.skipped`, `reason: "run_active"`                                                       |
+| `MaterializationScheduler: a published version's publisher.json cannot be read, …`     | `materialization.schedule.skipped`, `reason: "publisher_json_unreadable"`                                        |
+| `MaterializationScheduler: skipping package with invalid persistence policy` (`debug`) | `materialization.schedule.skipped`, `reason: "invalid_policy"`                                                   |
+| `MaterializationScheduler: skipping invalid cron` (`debug`)                            | `materialization.schedule.skipped`, `reason: "invalid_cron"`                                                     |
+| `MaterializationScheduler: scheduled fire failed`                                      | `materialization.schedule.failed`                                                                                |
+| `MaterializationScheduler: could not list versions`                                    | `materialization.schedule.sweep_failed`, `stage: "list_versions"`                                                |
+| `MaterializationScheduler: package sweep failed`                                       | `materialization.schedule.sweep_failed`, `stage: "package"`                                                      |
+| `MaterializationScheduler: could not read last scheduled fire; arming from now`        | `materialization.schedule.armed_from_now`, `reason: "last_fire_unread"`                                          |
+
 ## [Unreleased] — Snowflake sessions can report a partner application name
 
 **[new] `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` sets the client application name every Snowflake session reports.** A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, and Snowflake attributes the sessions to it (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). It applies to live queries and connection tests (snowflake-sdk's `application`) and, in the Docker image, to DuckDB-attached Snowflake and `storage=` build passthrough through the ADBC driver shim (`adbc.snowflake.sql.client_option.app_name`). The ADBC driver adds its own prefix, so those sessions report `[ADBC][Go-<driver version>]<name>`. It is an environment variable only, with no flag or config-file key, because the ADBC driver reads only the process environment. A name Snowflake would refuse, including one with leading or trailing whitespace, fails startup. Unset, Publisher sets no name.
