@@ -109,6 +109,7 @@ import {
    argumentsOtherThanDefaults,
    type SourceJoin,
 } from "../../governance/ir/source_graph";
+import { keyTypeProblem } from "../../governance/ir/key_type";
 import {
    storedBaseCopies,
    storedMaterializeUpstream,
@@ -1012,6 +1013,9 @@ export interface GrainJoinKeySource {
  *  - invoking its source with arguments other than its declaration's
  *    defaults (`argumentsOtherThanDefaults`): a check by the source's name
  *    reads it at those defaults, not at the join's arguments;
+ *  - keyed on two sides that may not compare in one type
+ *    (`keyTypeProblem`): the check groups the joined column in its own
+ *    type, which proves one row per value of that type only;
  *  - over a source that reads a table the run stores (`stored`), whose rows
  *    the build may have joined at another time than the check reads;
  *  - one whose check does not compile, or reads a given (the compiler
@@ -1055,7 +1059,13 @@ export async function compileGrainJoinKeyChecks(
                    : argumentsOtherThanDefaults(j.arguments, source.declaration)
                           .length > 0
                      ? "the join invokes its source with arguments other than its defaults, and the check reads it by its name"
-                     : undefined;
+                     : j.keySides !== undefined &&
+                         keyTypeProblem(
+                            j.keySides.joined,
+                            j.keySides.joining.type,
+                         ) !== undefined
+                       ? "the join's key sides may not compare in one type, and the check groups the joined column in its own"
+                       : undefined;
          if (why !== undefined || !j?.sourceID || !j.keyColumn || !source) {
             reportPlanDiagnostic(
                "info",

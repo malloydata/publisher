@@ -71,6 +71,7 @@
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
 import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";
+import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
 import { splitSourceID, type RollupVariantPlan } from "../domain/table_plans";
 import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
@@ -228,6 +229,8 @@ function refusalOf(
    }
    const bound = boundArgumentsDetail(join, declaration);
    if (bound) return refuse("rollup_count_semantics", bound);
+   const typed = keyTypeDetail(join);
+   if (typed) return refuse("rollup_count_semantics", typed);
    if (!plan.grainDimensions.includes(join.keyColumn)) {
       return refuse(
          "rollup_grain_too_coarse",
@@ -286,6 +289,52 @@ function boundArgumentsDetail(
       `rollup of \`${named}\` was built over it as declared, at its default ` +
       "arguments, so its rows are not the rows the join reads; the join " +
       "answers live. Remove the arguments to read the join from its rollup"
+   );
+}
+
+/**
+ * Why a join whose key sides may not compare in one type cannot read the
+ * joined source's rollup, or undefined. The rollup holds one row per value
+ * of its key column in that column's own type; the join's `=` meets the
+ * same rows live only when the query source's side has exactly that type
+ * ({@link keyTypeProblem}, the rule `inline=` applies). Otherwise the
+ * warehouse converts one side first, and the parent rows two values the
+ * rollup keeps apart meet, or one rollup row meets, are not live's.
+ */
+function keyTypeDetail(join: SourceJoin): string | undefined {
+   const { keyColumn, keySides: sides } = join;
+   if (keyColumn === undefined || sides === undefined) return undefined;
+   const problem = keyTypeProblem(sides.joined, sides.joining.type);
+   if (!problem) return undefined;
+   const key = `\`${join.name}.${keyColumn}\``;
+   const joinedType = sides.joined
+      ? describeKeyType(sides.joined)
+      : "of no recorded type";
+   if (problem.problem === "unsupported") {
+      return (
+         `\`${join.name}\` is keyed on ${key} (${joinedType}), which is not a ` +
+         "string, number, boolean, date, timestamp or timestamptz, the types " +
+         "a rollup's key is proven for, so the join answers live. Key it on " +
+         "a column of one of those types to read the join from its rollup"
+      );
+   }
+   const { label, type } = sides.joining;
+   const other =
+      "field" in label
+         ? `\`${label.field}\` (${type ? describeKeyType(type) : "of no recorded type"})`
+         : "cast" in label
+           ? `a cast to ${type ? describeKeyType(type) : label.cast}`
+           : "an expression whose type the model does not record";
+   const why = problem.proven
+      ? "so the warehouse converts one to the other's type before comparing, " +
+        "and a row of its rollup, grouped in its key's own type, can meet " +
+        "source rows the join does not"
+      : "so its rollup cannot be shown to meet the rows the join does";
+   return (
+      `\`${join.name}\` compares ${key} (${joinedType}) to ${other}, ${why}; ` +
+      "the join answers live. Join on fields of exactly one type, such as " +
+      "a dimension that casts one side to the other's type, to read the " +
+      "join from its rollup"
    );
 }
 
