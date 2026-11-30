@@ -111,7 +111,8 @@ const unlikeLive = (column: string) =>
    `records as compared unlike byte order (a case-insensitive or unknown ` +
    `collation), so the destination would hold other groups or rows than ` +
    `live computes; compare it as bytes in DuckDB (no default_collation on ` +
-   `the instance and no COLLATE anywhere in 'a''s build) and rebuild 'a', or ` +
+   `the instance and no COLLATE in any table, view or macro it holds, 'a''s ` +
+   `build included) and rebuild 'a', or ` +
    `drop storage= here and on the upstreams it reads so the chain builds in ` +
    `the warehouse.`;
 

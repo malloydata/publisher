@@ -213,9 +213,10 @@ export type StringCollationKind =
  * compare as live, by how `upstream`'s dialect collates (`kind`): what makes
  * its build's read judge the column byte order, so a rebuild records it
  * compared byte for byte. Postgres reads a column's collation; DuckDB reads
- * byte order only with no `default_collation` and no COLLATE anywhere in the
- * build (a COLLATE, even a binary one, reads as unknown); BigQuery reads
- * byte order only when no table the build reads carries a collation. On any
+ * byte order only with no `default_collation` and no COLLATE in any table,
+ * view or macro the instance holds (a COLLATE, even a binary one, reads as
+ * unknown); BigQuery reads byte order only when no table the build reads
+ * carries a collation and its SQL names no COLLATE. On any
  * other dialect a collation is never read, so only building the chain in the
  * warehouse answers it.
  */
@@ -230,13 +231,14 @@ function collationFix(upstream: string, kind: StringCollationKind): string {
       case "instance":
          return (
             `compare it as bytes in DuckDB (no default_collation on the ` +
-            `instance and no COLLATE anywhere in '${upstream}''s build) ` +
-            rebuild
+            `instance and no COLLATE in any table, view or macro it holds, ` +
+            `'${upstream}''s build included) ${rebuild}`
          );
       case "dataset":
          return (
             `remove the collation from the BigQuery tables '${upstream}''s ` +
-            `build reads ${rebuild}`
+            `build reads, and any COLLATE from '${upstream}''s SQL, ` +
+            rebuild
          );
       default:
          return DROP_STORAGE;

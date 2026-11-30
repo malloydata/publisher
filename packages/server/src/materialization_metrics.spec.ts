@@ -694,6 +694,10 @@ describe("labels filled from runtime values", () => {
          (c) => !counted.has(c) && !(c in OTHER_WARNING_CODES),
       );
       expect(unclassified).toEqual([]);
+      // A code is counted or set aside, never both.
+      expect(
+         ANNOTATION_FINDING_CODES.filter((c) => c in OTHER_WARNING_CODES),
+      ).toEqual([]);
       // Each listed code is written somewhere, as a literal or by a pinned
       // template, and so is each code set aside: neither list goes stale.
       const produced = new Set([...literals.keys(), ...templatedCodes()]);

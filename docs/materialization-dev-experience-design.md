@@ -563,8 +563,8 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   says why the byte-exact destination cannot answer as live does (a collation the table records,
   reads never recorded, no contract on record, a warehouse table nothing stores), and ends in the
   author's action: rebuild the upstream, make the upstream's read find byte order (Postgres: a `C`
-  collation; DuckDB: no `default_collation` and no `COLLATE` in the build; BigQuery: no collation
-  on the tables it reads), materialize the warehouse source (declaring an
+  collation; DuckDB: no `default_collation` and no `COLLATE` in any table, view or macro the instance
+  holds; BigQuery: no collation on the tables it reads and no `COLLATE` in its SQL), materialize the warehouse source (declaring an
   inline table as a named source first), or drop `storage=` so the chain builds in the warehouse;
   one awaiting a capability read says the plan is derived again once it lands, and reads Publisher
   did not record, or could not trace to a given upstream, say to report it (a source under a

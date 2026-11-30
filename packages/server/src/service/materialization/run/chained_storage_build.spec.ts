@@ -701,7 +701,7 @@ source: mixed is daily extend {
          // built from raw.
          expect(refused.error).toBeInstanceOf(MaterializationEligibilityError);
          expect((refused.error as Error).message).toBe(
-            "'monthly' was not built over its stored upstreams ('daily') in a destination that compares strings byte-exact: it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; compare it as bytes in DuckDB (no default_collation on the instance and no COLLATE anywhere in 'daily''s build) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
+            "'monthly' was not built over its stored upstreams ('daily') in a destination that compares strings byte-exact: it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; compare it as bytes in DuckDB (no default_collation on the instance and no COLLATE in any table, view or macro it holds, 'daily''s build included) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
          );
          expect(refused.models).toEqual([]);
          // Nothing recorded at plan: it never stacks.
@@ -795,7 +795,7 @@ source: mixed is daily extend {
                MaterializationEligibilityError,
             );
             expect((refused.error as Error).message).toEndWith(
-               "it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; compare it as bytes in DuckDB (no default_collation on the instance and no COLLATE anywhere in 'daily''s build) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
+               "it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; compare it as bytes in DuckDB (no default_collation on the instance and no COLLATE in any table, view or macro it holds, 'daily''s build included) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
             );
          }
       });

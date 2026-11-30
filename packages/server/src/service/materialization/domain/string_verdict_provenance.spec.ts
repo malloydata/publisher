@@ -439,14 +439,14 @@ describe("stringReadsVerdict", () => {
       expect(refusal("instance")).toBe(
          head +
             "compare it as bytes in DuckDB (no default_collation on the " +
-            "instance and no COLLATE anywhere in 'up''s build) and rebuild " +
-            "'up', or " +
+            "instance and no COLLATE in any table, view or macro it holds, " +
+            "'up''s build included) and rebuild 'up', or " +
             drop,
       );
       expect(refusal("dataset")).toBe(
          head +
             "remove the collation from the BigQuery tables 'up''s build " +
-            "reads and rebuild 'up', or " +
+            "reads, and any COLLATE from 'up''s SQL, and rebuild 'up', or " +
             drop,
       );
       // A dialect whose collations are never read: only the warehouse build.
