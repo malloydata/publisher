@@ -1891,8 +1891,16 @@ paths:
         naming the route that replaces it.
 
         Updates the configuration and metadata of an existing package. This allows you to
-        modify package settings, update the description, change the location, or update other
-        package-level properties. The package must exist and be accessible.
+        modify package settings, update the description, or update other package-level
+        properties. The package must exist and be accessible.
+
+        It does not install new content. A `location` other than the one the package was
+        installed from (on a package with no versions: one an earlier release installed in
+        place, or a directory registered without a location) is refused with 409 (`reason`
+        `PACKAGE_NOT_VERSIONED`), and nothing of the request is applied: publish that location
+        as a version instead (`create-package` with the `location`, and a semantic `version` in
+        its publisher.json). A `location` equal to the installed one is a metadata update, and a
+        reload fetches that location again.
 
         A supplied `materialization` block REPLACES the one on disk, so re-send every
         field of it you want to keep. Two exceptions are preserved when omitted:
@@ -1911,20 +1919,13 @@ paths:
 
         A package fetched from a `location` keeps none of these on reload: a reload fetches
         it again and replaces its files, `publisher.json` included, keeping only its
-        `location` and manifest binding. So when the package will be fetched from a
-        location once this request is applied (the `location` it sends, or else the one it
-        was installed from), a change to `description`, `explores`, `queryableSources`,
-        `scope`, `queryMetadata` or `materialization` is refused with 409 (`reason`
+        `location` and manifest binding. So on a package installed from a location, a
+        change to `description`, `explores`, `queryableSources`, `scope`, `queryMetadata`
+        or `materialization` is refused with 409 (`reason`
         `PACKAGE_INSTALLED_FROM_LOCATION`). A change is judged by the value the request
         would leave in force: clearing a set field is a change, a null is omitted, and a
-        value equal to the current one (`explores` normalized as stored) is not. A request
-        that names a new `location` is judged against the tree fetched from it, and a
-        refusal leaves the previous install serving. When the package it replaces was
-        itself installed from a location, a field sent with that package's value is the
-        package sent back, not a change: it is left out and the new tree's value serves,
-        so a whole package read back with only its `location` changed is accepted.
-        Make the change in the package's
-        source and reload it, or publish it as a version.
+        value equal to the current one (`explores` normalized as stored) is not. Make the
+        change in the package's source and reload it, or publish it as a version.
       parameters:
         - name: environmentName
           in: path
@@ -4396,6 +4397,9 @@ components:
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
             immutable, so it cannot be changed in place.
+          * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
+            package with no versions, which is not installed in place. Publish the
+            location as a version instead.
           * PACKAGE_INSTALLED_FROM_LOCATION: the package is fetched again from
             the location it was installed from on reload, which would discard
             the change. Make it in the package's source and reload.
@@ -10985,6 +10989,9 @@ components:
               * PACKAGE_IS_VERSIONED (409): the package has published versions,
                 so it cannot be changed in place (a write, or registering a
                 directory under its name).
+              * PACKAGE_NOT_VERSIONED (409): a package update named a new
+                `location` for a package with no versions; new content from a
+                location is published as a version, not installed in place.
               * PACKAGE_INSTALLED_FROM_LOCATION (409): the package is fetched
                 again from a `location` on reload, which would discard a report
                 write or a package update's change to its settings.
@@ -11013,7 +11020,7 @@ components:
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
-            VERSION_CONFLICT, PACKAGE_IS_VERSIONED,
+            VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
