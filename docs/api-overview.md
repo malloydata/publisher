@@ -118,7 +118,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: DUCKDB_INSTANCE_REPLACING` and `Retry-After: 5`:** a fatal DuckDB error invalidated the connection's
   instance and it is being replaced, so the query never ran, or it was in flight when the instance died.
   Retry shortly: the next lookup gets a fresh instance. It is a 503 because the fault is this server's own,
-  so a router reruns the query on another replica.
+  so a router reruns the query on another replica. A DuckLake catalog lost from its locked instance answers
+  the same way, and so do the table and SQL-source routes and a package load.
 - **503 with `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30`:** the connection's invalidated
   DuckDB instance could not be closed safely, so it is not reopened in this process. A router reruns the query on
   another replica; retrying here fails the same way until the server restarts, and `/health/liveness`

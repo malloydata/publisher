@@ -110,7 +110,9 @@ on that instance is interrupted, so a long query does not hold the replacement, 
 (`reason: DUCKDB_INSTANCE_REPLACING`, retry it). The next lookup gets a fresh instance. A lookup on a file
 whose dead instance is still closing waits up to 45 seconds for it and usually succeeds; past that wait the
 lookup is refused with a transient `503` (`reason: DUCKDB_INSTANCE_REPLACING`, `Retry-After: 5`), which a
-router reruns on another replica. When Publisher cannot replace an instance, `GET /health/liveness` answers
+router reruns on another replica. A request that already holds the connection when its instance dies, a table or
+SQL-source read, and a package load answer the same `503` (a load, instead of a compile error), and so does a
+DuckLake catalog lost from its locked instance. When Publisher cannot replace an instance, `GET /health/liveness` answers
 `503 {"status":"DOWN","reason":"DUCKDB_INSTANCE_UNRECOVERABLE"}` and a restart is the fix:
 
 - more than four abandoned instances;
@@ -126,7 +128,7 @@ router reruns on another replica. When Publisher cannot replace an instance, `GE
 - a dead file instance still draining after two full lookup waits, because a call on it ignored the interrupt (an
   extension blocked on the network, say). Until the restart, queries on that connection answer `503` with
   `reason: DUCKDB_INSTANCE_UNRECOVERABLE`;
-- the `publisher.db` store failing to reopen twice, or failing to close its invalidated instance.
+- the `publisher.db` store failing to reopen twice, or failing to close its invalidated instance or a replacement that did not open. Until the restart its statements answer the same `503`.
 
 See [readiness probes](configuration.md#readiness-probes).
 
@@ -154,6 +156,7 @@ and never carry a DuckDB message:
 | `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog_transaction` (a transaction may be open on a catalog it attached), `failed_disconnect` or `failed_close`. |
 | `duckdb_instance_unrecoverable` | Liveness now fails, with its `source`: `abandoned_cap` (past four abandoned instances), `file_instance` (a file's instance was abandoned), `drain_overdue` (a dead file instance still draining after two lookup waits) or `store` (`publisher.db` could not be reopened or closed), and the `instance` that tipped it where one is known. |
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
+| `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). |
 
 ## Checking packages in CI
 

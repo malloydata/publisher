@@ -4014,7 +4014,9 @@ components:
           $ref: "#/components/headers/RequestId"
     Unavailable:
       description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
-        `ADMISSION_REFUSED`). Retry after `Retry-After` seconds.
+        `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated is being replaced (`DUCKDB_INSTANCE_REPLACING`)
+        or cannot be reopened until the server restarts (`DUCKDB_INSTANCE_UNRECOVERABLE`). Retry after `Retry-After`
+        seconds; for `DUCKDB_INSTANCE_UNRECOVERABLE` a router reruns the request on another replica instead.
       content:
         application/json:
           schema:
@@ -5809,6 +5811,8 @@ components:
         - INTERNAL
         - UNAVAILABLE
         - ADMISSION_REFUSED
+        - DUCKDB_INSTANCE_REPLACING
+        - DUCKDB_INSTANCE_UNRECOVERABLE
         - RATE_LIMITED
         - CONNECTION_FAILED
         - CONNECTION_AUTH_FAILED

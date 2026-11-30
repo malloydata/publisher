@@ -4498,7 +4498,9 @@ components:
             `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30` the
             instance could not be closed safely and only a server restart
             reopens it. Either way the fault is this pod's own and the query
-            never ran, so a router reruns it on another replica.
+            never ran to an answer, so a router reruns it on another replica.
+            A DuckLake catalog lost from its locked instance answers the
+            first form.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MAX_MEMORY_BYTES / PUBLISHER_MAX_CONCURRENT_QUERIES,
         or refine the offending queries.
