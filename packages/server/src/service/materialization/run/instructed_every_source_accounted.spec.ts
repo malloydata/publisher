@@ -108,8 +108,9 @@ const rollupRefusal: RefusedSource = {
    tier: "storage",
    reason: "upstream_table_unusable",
    message:
-      "it reads the source warehouse (regions) through 'daily_regional', " +
-      "which no stored table can stand in for",
+      "it reads 'regions' from the warehouse through 'daily_regional', which " +
+      "nothing stores in its storage= destination, so no stored table can " +
+      "stand in for it",
 };
 
 /** Each instruction's outcome: exactly one of built or failed. */

@@ -12,7 +12,11 @@
 import type { QueryMaterializer } from "@malloydata/malloy";
 import { quotedIdentifier, quotedPath } from "../../malloy_text";
 import type { ChainStringReadsRequest } from "../domain/chain_build";
-import type { StringRead, StringReads } from "../domain/string_reads";
+import {
+   type StringRead,
+   type StringReads,
+   unreadableStringsRefusal,
+} from "../domain/string_reads";
 import { queryFilterReadsOfQuery } from "./gate_reads";
 import type { GateReads } from "./gate_reads_types";
 import { chainBuildBaseOf, chainBuildReadsOfQuery } from "./result_reads";
@@ -30,7 +34,9 @@ export const UNNAMED_BASE =
  */
 export const SQL_SOURCE =
    "a `.sql()` source's compared strings cannot be read through its " +
-   "upstreams' tables: its SQL is text, which no walk reads";
+   "upstreams' tables: its SQL is text, which no walk reads; write it as a " +
+   "Malloy query over its upstreams, or drop storage= here and on the " +
+   "upstreams it reads so the chain builds in the warehouse";
 
 /**
  * The refusal of a downstream over an inline `extend` that declares raw
@@ -118,7 +124,11 @@ export async function chainBuildStringReads(
       refused: inline ? UNNAMED_BASE : why,
    });
    if (reads === undefined)
-      return refuse("the strings it compares could not be read");
+      return refuse(
+         unreadableStringsRefusal(
+            "the strings it compares could not be read from its query",
+         ),
+      );
    // What its stages' filters compare: a `where:`, a `having:`, a filtered
    // measure's own or one it names.
    const filters = await queryFilterReadsOfQuery(runnable, stored, {
@@ -128,7 +138,11 @@ export async function chainBuildStringReads(
       ...(inline ? { source: reads.entry } : {}),
    });
    if (filters === undefined)
-      return refuse("the strings its filters compare could not be read");
+      return refuse(
+         unreadableStringsRefusal(
+            "the strings its filters compare could not be read from its query",
+         ),
+      );
    const out: StringRead[] = [];
    for (const [gate, need] of [
       [reads.ordered, "exact"],
@@ -138,7 +152,10 @@ export async function chainBuildStringReads(
       const judged = readsOf(gate, need);
       if (judged === undefined)
          return refuse(
-            "a string it compares could not be followed to a column",
+            unreadableStringsRefusal(
+               "a string it compares could not be followed to a column of " +
+                  "an upstream's table",
+            ),
          );
       out.push(...judged);
    }

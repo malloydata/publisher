@@ -432,13 +432,13 @@ describe.skipIf(!POSTGRES_URL)(
          // The en_US ordering, and the case-insensitive key grouped or
          // filtered, each followed through the extend to its column.
          expect(refusal("cat_top_inline")).toContain(
-            "it orders 'r', which its upstream's table records as compared by equality only",
+            "it orders 'r', which the table of its upstream 'a' records as compared by equality only",
          );
          expect(refusal("ci_group_inline")).toContain(
-            "it groups or compares 'r', which its upstream's table records as compared unlike live",
+            "it groups or compares 'r', which the table of its upstream 'a' records as compared unlike byte order",
          );
          expect(refusal("ci_where_inline")).toContain(
-            "it groups or compares 'ci', which its upstream's table records as compared unlike live",
+            "it groups or compares 'ci', which the table of its upstream 'a' records as compared unlike byte order",
          );
          expect(refusal("cat_group_inline")).toBeUndefined();
          expect(refusal("cc_top_inline")).toBeUndefined();
@@ -448,7 +448,7 @@ describe.skipIf(!POSTGRES_URL)(
             expect([source, refusal(source)]).toEqual([
                source,
                expect.stringContaining(
-                  "it groups or compares 'cc', which its upstream's table records as compared unlike live",
+                  "it groups or compares 'cc', which the table of its upstream 'a' records as compared unlike byte order",
                ),
             ]);
          }

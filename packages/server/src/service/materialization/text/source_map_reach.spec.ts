@@ -161,6 +161,7 @@ describe("reachPersisted", () => {
          raw: false,
          rawLeaves: [],
          rawVia: [],
+         rawReaches: [],
          visited: ["daily_wider", "daily_wide", "daily"],
       });
    });
@@ -209,6 +210,7 @@ describe("reachPersisted", () => {
          raw: true,
          rawLeaves: ["regions"],
          rawVia: ["daily_regional"],
+         rawReaches: [{ leaf: "regions", via: "daily_regional" }],
          visited: ["daily_regional", "regions"],
       });
    });
