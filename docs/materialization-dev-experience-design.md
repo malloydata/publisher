@@ -1,13 +1,15 @@
 # Materialization developer experience (design)
 
-Status: decided 2026-11-28; choices in [Decisions](#decisions-decided-2026-11-28). Step 2's guard
-(part 7) and its core over direct connections (parts 1 to 6) are implemented; predicting a host
-through a `publisher` proxy and its DuckLake lake, and Steps 1, 3 and 4, are not. What works is in
-[materialization.md](materialization.md#simulated-materialization).
-One question is open: the database tier on a DuckLake branch. Phases and dependencies only, no
-estimates. Examples
-follow the authoring rule (#2065): `#(materialize)` for sources, `#@ persist` only for named queries
-and views, `#(rollup)`, never `#@ preaggregate`.
+Status: decided 2026-11-28; choices in [Decisions](#decisions-decided-2026-11-28). The local
+journey over direct connections has shipped: the check and the summary (#1934), the stats API
+(#2086, #2107, #2125), simulation (#2097, scaffolded on by default in #2121), the dry-run summary
+(#2113), `servedFrom` in MCP (#2094), the CLI and `not_rerooted` (#2099), and the skills (#2065). What
+works is in [materialization.md](materialization.md#simulated-materialization). What remains is
+Credible's side of predicting a host, one simulated-contract gap, and the later items; see
+[what remains](#the-authoring-journey-what-remains). One question is open: the database tier on a
+DuckLake branch. Phases and dependencies only, no estimates. Examples follow the authoring rule
+(#2065): `#(materialize)` for sources, `#@ persist` only for named queries and views, `#(rollup)`,
+never `#@ preaggregate`.
 
 Citations: `origin/main` at `b6a73523f`, by symbol where possible. `server/` is
 `packages/server/src/`, `mat/` is `server/service/materialization/`, `cli/` is `packages/cli/src/`.
@@ -529,26 +531,37 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
 
 ## The authoring journey: what remains
 
-Simulation depends only on the first.
+**Shipped** (on `origin/main`):
 
-- **`servedFrom` and a compact `path` in MCP `execute_query`** (`servedBy`, and a live answer's first
-  skipped candidate's reason): `server/mcp/` returns neither, so an agent cannot see a simulation.
-- **Refusals that say what, why and what to do:** "its string reads were not recorded"
-  (`stringReadsRefusal`, `mat/domain/string_reads.ts`) names the downstream, the upstream and the
-  named-base remedy; the collation refusals there name the upstream and destination.
-- **`not_rerooted` as a defect signal:** a counter, a WARN log, and a conservation test that every
-  bound materialized source gets `serves` or a named reason.
-- **The CLI for real builds** (`cli/commands/materializations.ts`): `materialize --wait` prints the
-  summary; `--source <name>` is sent as `sourceNames` (today only `forceRefresh` and `reseed` are);
-  the `--wait` default rises from 120 s to 900 s; `BUILT_NOT_SERVED_EXIT_CODE` (2) also covers a built
-  item that answers `live`.
-- **Dry run on the serving worker (done, already met for hosted cells):** hosted cells run
-  `frozenConfig: false` ([the guard](#7-the-guard)), and Credible's control plane already previews on
-  the serving worker: `PackageDryRunService` calls `POST …/packages?dryRun=true`, preferring the
-  workers serving the package's current version (any healthy worker at Publisher 0.12.3 or later is a
-  fallback, in rendezvous order, up to `kMaxDryRunAttempts`), for PR package checks. The dry-run
-  response now carries `materializationSummary` (#2113). A frozen-worker preview setting is out of
-  scope unless a self-hosted user asks; it would need a location allow-list.
+- **Settings cleanup:** `persist.storageMode`, `persist.collisionEnforcementEnabled` and
+  `materialize.gatedSources` removed (#2087); the settings batch (#2102). A scaffolded `npm start`
+  passes `--materialize-simulate`, and `npm start -- --no-materialize-simulate` opts out (#2121).
+- **Step 1:** `--check`, the strict readiness probe and one `materializationSummary` (#1934).
+- **MCP `execute_query`** returns `servedFrom` and a compact `path` (#2094).
+- **The stats API:** column metadata (collations included) and table stats (#2086); DuckLake table
+  stats from the catalog (#2107); the DuckDB and MotherDuck row estimate (#2125).
+- **Step 2, simulation over direct connections:** plan, simulated build, bind, live rows, facts,
+  watch mode (#2097), with follow-ups (#2120, #2129, #2134).
+- **The dry-run publish** carries `materializationSummary` (#2113), on the serving worker as Credible's
+  `PackageDryRunService` already calls it.
+- **`not_rerooted` as a defect signal** and **the CLI:** `materialize --wait` prints the summary, sends
+  `--source` as `sourceNames`, waits 900 s by default, and exits 2 for a built item answering live
+  (#2099).
+- **Step 4, the skills:** the authoring rule and the validate-before-publish workflow (#2065), with
+  `reference/estimating.md`.
+
+**Remains:**
+
+- **Credible, for predicting the host** through a `publisher` proxy: forward `include=collations`
+  on `getTable`; the metadata-only DuckLake proxy in `storageDestinations`
+  ([above](#the-hosts-ducklake-as-a-metadata-only-proxy)); forward the stats GETs; and turn `cred dev`
+  simulation on by default from the release that ships #2097. Until each lands, its facts are
+  `not_knowable_locally`.
+- **The simulated stacked-build contract:** a simulated build stacked on another does not carry the
+  upstream contract through `gateExactThrough` (`mat/run/column_contract_capture.ts`) as a real build
+  does. It goes to audit PR 3.
+- **Later** ([out of scope](#later-out-of-scope)): `compare`, a SQL cost estimate (`estimate-sql`),
+  build-cost calibration, and the open [DuckLake-branch question](#next-rung-a-draft-on-a-branch-future).
 
 ---
 
@@ -612,30 +625,21 @@ abandoned-branch cleanup; author-and-reviewer access through the gateway; the pl
 ## Phasing and critical path
 
 ```
-settings cleanup (storageMode et al.) ───────┐
+settings cleanup (#2087, #2102) ─────────────┐
 #1934 + summary ─────────────────────────────┤
-  (one seam with #1577)                      │
-execute_query servedFrom + compact path ─────┼──> simulation over direct connections ──> skills with #2065
-stats API: column metadata ───────────────────┘      (plan, simulated build, bind,         (estimating.md,
-             ──> table stats                         live rows, watch mode, guard)         workflow, ladder)
+execute_query servedFrom + path (#2094) ─────┼──> simulation over direct connections (#2097) ──> skills (#2065)
+stats API (#2086, #2107, #2125) ─────────────┘                                    shipped ─────────┘
                     │
-                    └──> Credible: the two GETs (v0) + metadata-only lake proxy ──> predicting the host
+                    └──> Credible: forward collations + stats, metadata-only lake proxy,
+                         cred dev simulation on ──> predicting the host           remains
 ```
 
-- **Critical path:** the settings cleanup, column metadata (the build moves onto it) and `servedFrom`,
-  then simulation over direct connections (nothing from Credible), then the skills.
-- **Predicting the host** needs Credible to forward `include=collations` on `getTable`, and the metadata-only lake connection
-  first, then `stats`; until each lands, its facts are `not_knowable_locally`.
-- **Settings cleanup, a prerequisite:** removing `persist.storageMode` (always on) and
-  `persist.collisionEnforcementEnabled` (always enforced), and hardcoding `materialize.gatedSources`
-  off.
-- **#2077** (`compareFrom`, `upstream_contract_unread`), which the simulated contract uses, is merged.
-- Table stats can follow simulation; build-cost and row facts wait on them. The refusal, `not_rerooted`
-  and CLI items are independent. The draft rung needs all this plus DuckLake branches.
-- The `chainedStringReads` fix ships in the same release as the persist flip (#2085), after it:
-  #2069's flip release, in which the v2 planner plans `#@ persist` natively. That release also removes
-  `materialize.enabled` (its D9), so materialization v2 is always on, and hosted prod cells that ran
-  it `false` move to v2 with it. Simulation assumes v2 and adds no off position.
+- **Shipped:** everything left of Credible's arrow, plus the dry-run summary (#2113), the CLI and
+  `not_rerooted` (#2099), and the scaffolded simulate default (#2121).
+- **Next:** Credible's forwarding and lake proxy, which need nothing more from Publisher; the
+  simulated stacked-build contract (`gateExactThrough`), in audit PR 3.
+- **After:** `compare`, `estimate-sql` and build-cost calibration; the draft rung needs DuckLake
+  branches and an answer for the database tier.
 
 ---
 
