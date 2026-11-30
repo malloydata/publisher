@@ -17,6 +17,7 @@ import { rawSQL } from "../test_helpers/ducklake_fake";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import * as hardClose from "./duckdb_hard_close";
+import * as lockdown from "./duckdb_lockdown";
 import {
    deadInstanceClosed,
    isInvalidatedDuckDBConnection,
@@ -176,8 +177,8 @@ describe("an environment's DuckDB connection whose instance died", () => {
       ) as Promise<DuckDBConnection>;
 
    /** The connection, opened: a lookup alone issues no statement for a plain one. */
-   async function opened(env: ReturnType<typeof environment>) {
-      const connection = await lookup(env);
+   async function opened(env: ReturnType<typeof environment>, name = "plain") {
+      const connection = await lookup(env, name);
       await connection.runSQL("SELECT 1");
       return connection;
    }
@@ -223,6 +224,55 @@ describe("an environment's DuckDB connection whose instance died", () => {
       } finally {
          error.mockRestore();
          info.mockRestore();
+      }
+   });
+
+   it("is replaced by a lookup with a fresh connection: motherduck", async () => {
+      const env = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "md",
+               type: "motherduck",
+               motherduckConnection: { accessToken: "md-token" },
+            },
+         ],
+         envPath,
+         false,
+         {},
+      );
+      releases.push(() => env.releaseConnections().catch(() => {}));
+      // No MotherDuck account: the wrapper opens a local database instead, and the catalog read its lock ends with is skipped.
+      const proto = DuckDBConnection.prototype as unknown as {
+         init(this: object): Promise<void>;
+      };
+      const init = proto.init;
+      proto.init = function (this: object) {
+         const wrapper = this as {
+            isMotherDuck: boolean;
+            normalized: { databasePath: string; motherDuckToken?: string };
+         };
+         wrapper.isMotherDuck = false;
+         wrapper.normalized.databasePath = ":memory:";
+         wrapper.normalized.motherDuckToken = undefined;
+         return init.call(this);
+      };
+      const locked = spyOn(lockdown, "lockDownDuckDBSession").mockResolvedValue(
+         undefined,
+      );
+      try {
+         const first = await opened(env, "md");
+         await kill(first);
+
+         const fresh = await lookup(env, "md");
+
+         expect(fresh).not.toBe(first);
+         expect(isInvalidatedDuckDBConnection(fresh)).toBe(false);
+         expect((await fresh.runSQL("SELECT 1 AS one")).rows).toEqual([
+            { one: 1 },
+         ]);
+      } finally {
+         locked.mockRestore();
+         proto.init = init;
       }
    });
 
