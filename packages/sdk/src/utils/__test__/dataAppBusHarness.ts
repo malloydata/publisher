@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// What the two host specs share: a fake MessagePort with a browser's semantics, the frame a host is
+// What the host specs share: a fake MessagePort with a browser's semantics, the frame a host is
 // mounted on, and the runner of utils/dataAppBus.fixture.json, so the SDK's createDataAppBridge and
 // the vanilla Publisher.embed are held to one list of steps. Imported by dataAppBridge.spec.ts and,
 // by relative path, packages/server/src/runtime/publisher.spec.ts. It sits under __test__ so the
@@ -21,9 +21,59 @@ export const envelope = (type: string, extra: Json = {}) => ({
    ...extra,
 });
 
-// A MessagePort as a browser has it, enough for the bus: messages queue until onmessage is set,
-// a closed port (or one whose peer closed) drops them silently, a payload that cannot be
-// structured-cloned throws DataCloneError, and a transferred port is detached.
+// A browser runs each delivered message as its own task, and a timer's fake clock does not own
+// tasks, so they ride a real MessageChannel the specs' fake timers leave alone.
+const RealMessageChannel = globalThis.MessageChannel;
+const hop = () =>
+   new Promise<void>((resolve) => {
+      const c = new RealMessageChannel();
+      c.port1.onmessage = () => {
+         c.port1.close();
+         resolve();
+      };
+      c.port2.postMessage(null);
+   });
+
+interface Task {
+   source: unknown;
+   run: () => void;
+}
+const tasks: Task[] = [];
+let overtake = false;
+
+// Each MessagePort is its own task source (HTML spec), so a message posted on one port may run after
+// one posted later on another. Off by default: tasks run in the order they were posted. On, a
+// port's messages still keep their order, but the port that heard last runs first.
+export function overtakeAcrossPorts(on: boolean) {
+   overtake = on;
+}
+
+// Queues `run` as a task of `source`, and drains one task per real macrotask.
+export function queueTask(source: unknown, run: () => void) {
+   tasks.push({ source, run });
+   void hop().then(() => {
+      const heads = tasks.filter(
+         (t, i) => tasks.findIndex((o) => o.source === t.source) === i,
+      );
+      const next = overtake ? heads[heads.length - 1] : tasks[0];
+      if (!next) return;
+      tasks.splice(tasks.indexOf(next), 1);
+      next.run();
+   });
+}
+
+// Runs every queued task, and what they queue in turn, and the microtasks between them.
+export async function settleTasks() {
+   for (let quiet = 0; quiet < 2; ) {
+      await hop();
+      quiet = tasks.length === 0 ? quiet + 1 : 0;
+   }
+}
+
+// A MessagePort as a browser has it, enough for the bus: messages queue until onmessage is set and
+// are then delivered one task each, a closed port (or one whose peer closed) drops them silently, a
+// payload that cannot be structured-cloned throws DataCloneError, and a transferred port is
+// detached, taking what it had queued with it.
 export class FakePort {
    peer: FakePort | null = null;
    closed = false;
@@ -38,7 +88,7 @@ export class FakePort {
    set onmessage(fn: ((e: { data: Json }) => void) | null) {
       if (this.detached || this.closed) return;
       this.handler = fn;
-      if (fn) this.inbox.splice(0).forEach((data) => this.deliver(data));
+      if (fn) this.inbox.forEach(() => this.schedule());
    }
    postMessage(data: Json) {
       if (this.detached) return;
@@ -49,12 +99,13 @@ export class FakePort {
       target.receive(clone);
    }
    private receive(data: Json) {
-      if (!this.handler) this.inbox.push(data);
-      else this.deliver(data);
+      this.inbox.push(data);
+      if (this.handler) this.schedule();
    }
-   private deliver(data: Json) {
-      queueMicrotask(() => {
-         if (!this.closed && this.handler) this.handler({ data });
+   private schedule() {
+      queueTask(this, () => {
+         if (this.closed || !this.handler || this.inbox.length === 0) return;
+         this.handler({ data: this.inbox.shift() });
       });
    }
    close() {
@@ -66,6 +117,8 @@ export class FakePort {
    transfer(): FakePort {
       const moved = new FakePort();
       moved.peer = this.peer;
+      moved.inbox = this.inbox;
+      this.inbox = [];
       if (this.peer) this.peer.peer = moved;
       this.peer = null;
       this.detached = true;
@@ -179,28 +232,18 @@ const shape = (t: Json) => ({
    payload: t.payload,
    error: t.error?.code ?? t.error,
    ports: t.ports,
+   targetOrigin: t.targetOrigin,
 });
-// Whether `fn` throws a TypeError, or returns a promise that has already rejected with one. It never
-// waits on a pending promise: a send that was wrongly accepted settles only in 5 s, and under fake
-// timers that would hang the test instead of failing it.
-const refuses = async (fn: () => unknown) => {
-   let refused = false;
+// Whether `fn` throws a TypeError at once. A promise it returns, rejected or not, is not a refusal:
+// the contract is a synchronous throw, before a request exists.
+const refuses = (fn: () => unknown) => {
    try {
-      const result = fn() as {
-         then?: (ok: () => void, no: (e: Error) => void) => void;
-      };
-      result?.then?.(
-         () => {},
-         (e) => {
-            refused = e.name === "TypeError";
-         },
-      );
+      const result = fn() as { catch?: (f: () => void) => void } | undefined;
+      result?.catch?.(() => {});
    } catch (e) {
       return (e as Error).name === "TypeError";
    }
-   await Promise.resolve();
-   await Promise.resolve();
-   return refused;
+   return false;
 };
 
 // Registers a test for every offer, every name rule and every scenario of the fixture.
@@ -221,7 +264,7 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
       string,
       Json,
    ][]) {
-      it(`names: host.${what} takes ${rules.allowed.join(", ")} and refuses the rest`, async () => {
+      it(`names: host.${what} takes ${rules.allowed.join(", ")} and refuses the rest`, () => {
          const host = newEnv().mount({});
          const call = (type: string) =>
             what === "send" ? host.send(type, {}) : host.on(type, () => {});
@@ -232,7 +275,7 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
             }).not.toThrow();
          }
          for (const type of rules.refused) {
-            expect(await refuses(() => call(type))).toBe(true);
+            expect(refuses(() => call(type))).toBe(true);
          }
          host.destroy();
       });
@@ -319,7 +362,14 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
             if (step.expect) {
                const got = m.transcript.slice(mark).map(shape);
                mark = m.transcript.length;
-               const want = (step.expect as Json[]).map((t) => shape(t));
+               // A window post is expected at the app origin unless the step names another.
+               const want = (step.expect as Json[]).map((t) =>
+                  shape(
+                     t.via === "window"
+                        ? { targetOrigin: fixture.appOrigin, ...t }
+                        : t,
+                  ),
+               );
                if (step.unordered) {
                   const key = (t: Json) => JSON.stringify(t);
                   expect(got.map(key).sort()).toEqual(want.map(key).sort());

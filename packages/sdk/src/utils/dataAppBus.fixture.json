@@ -3,9 +3,10 @@
       "One protocol, two hosts: read by dataAppBridge.spec.ts (SDK) and publisher.spec.ts (the vanilla Publisher.embed). The host is driven from the page's side of its channel, so every case is a list of steps.",
       "The host says hello by window message and transfers a MessagePort; the runner labels the page's end of hello number N \"pN\". \"$NONCE\" is the host's nonce, \"$ID\" the id of the last request the host posted, \"$UNCLONEABLE\" a function. Window messages come from the frame at appOrigin unless a step says otherwise.",
       "Steps: load (the frame's load event); offer {origin?, source?: iframe|other, message?} (a window message, by default the page's offer); proof {port?, doc?, handles?, nonce?: \"$NONCE\" by default, null omits it, id?} (the page's hello request, whose payload is {nonce, doc, handles}, on a port, by default the latest); fromPage {port?, message} (anything else the page posts on a port); send {type, payload?} as a name (host.send); result NAME is {pending | resolves | rejectsWithCode | rejectsWithName | rejectsWith (a message substring)}; advance ms; destroy; resolveToken / rejectToken (answer every getToken still pending, when getToken is \"deferred\"); tokenCalls N (getToken has been called N times in all); seen {type, equals} (the payloads host.on(type) has received, in order); portsClosed / portsOpen [labels] (the host's end of each); forget (drop what the host has posted so far); expect [...] (what the host posted since the last expect or forget, in order, or in any order with \"unordered\": true).",
-      "An expected post is {via: \"window\" | \"pN\", type, id?, reply?, payload?, error?, ports?}: type, via, reply and id must match, payload and error (its code) must match or be absent in both, and ports counts the ports a window post transfers.",
+      "An expected post is {via: \"window\" | \"pN\", type, id?, reply?, payload?, error?, ports?, targetOrigin?}: type, via, reply and id must match, payload and error (its code) must match or be absent in both, ports counts the ports a window post transfers, and a window post must target targetOrigin, which is appOrigin unless the step names another.",
+      "The reply to a proof is the bind { token?, givens? }, once per document, or { alreadyBound: true }, the ack, to a proof of a document the host already bound: it carries no token and no givens, and goes at once.",
       "A scenario's getToken is a token string, \"throws\", \"deferred\", or absent (the host has none); \"on\" lists the types it listens for with host.on.",
-      "offers: a window message from an origin and source, and whether the host answers it with a hello. names: the types host.send and host.on accept, and the ones they refuse with a TypeError (thrown, or as a rejection)."
+      "offers: a window message from an origin and source, and whether the host answers it with a hello. names: the types host.send and host.on accept, and the ones they refuse with a TypeError thrown at once, before any promise exists."
    ],
    "appOrigin": "https://app.example.com",
    "offers": [
@@ -351,6 +352,142 @@
          ]
       },
       {
+         "name": "a proof of a document the host has accepted gets {alreadyBound} at once, while its bind still waits on getToken; the bind follows on the first port",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": { "handles": ["givens.set"] } },
+            { "expect": [] },
+            { "load": true },
+            { "expect": [{ "via": "window", "type": "hello", "ports": 1 }] },
+            { "proof": { "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "alreadyBound": true }
+                  }
+               ]
+            },
+            { "resolveToken": "tok-1" },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "token": "tok-1" }
+                  }
+               ]
+            },
+            { "tokenCalls": 1 }
+         ]
+      },
+      {
+         "name": "a handles change that arrives while the bind waits only updates the handles: the bind carries the held givens, and no givens.set follows",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d1", "handles": [] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set"] }
+                  }
+               }
+            },
+            { "expect": [] },
+            { "resolveToken": "tok-1" },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                  }
+               ]
+            },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set", "app.x"] }
+                  }
+               }
+            },
+            { "expect": [] }
+         ]
+      },
+      {
+         "name": "a re-proof's handles that arrive while the bind waits are the ones the bind sees",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d1", "handles": [] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "a": 1 } }
+                  }
+               }
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": { "alreadyBound": true }
+                  }
+               ]
+            },
+            { "resolveToken": "tok-1" },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": { "token": "tok-1", "givens": { "a": 1 } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
          "name": "a late load after the bind pushes nothing new and calls getToken once",
          "getToken": "tok-1",
          "steps": [
@@ -368,7 +505,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "alreadyBound": true }
                   }
                ]
             },
@@ -406,7 +543,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "alreadyBound": true }
                   }
                ]
             },
@@ -516,6 +653,137 @@
                }
             },
             { "seen": { "type": "app.probe", "equals": [] } }
+         ]
+      },
+      {
+         "name": "a reloaded page's startup report does not replace the givens the host holds for it",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "APAC" } }
+                  }
+               }
+            },
+            { "load": true },
+            { "proof": { "doc": "d2", "handles": [] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "EMEA", "mine": 1 } }
+                  }
+               }
+            },
+            { "forget": true },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["givens.set"] }
+                  }
+               }
+            },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "givens.set",
+                     "payload": { "givens": { "region": "APAC", "mine": 1 } }
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "LATAM" } }
+                  }
+               }
+            },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d3", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p3",
+                     "type": "hello",
+                     "id": "proof-p3",
+                     "reply": true,
+                     "payload": { "givens": { "region": "LATAM" } }
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "a report that reaches the host, on the ack's port, before it builds the bind is merged under the held givens, and the bind carries the merge",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "proof": { "doc": "d1", "handles": ["givens.set"] } },
+            { "resolveToken": "tok-1" },
+            {
+               "send": {
+                  "type": "givens.set",
+                  "payload": { "givens": { "region": "APAC", "host": 1 } }
+               },
+               "as": "s1"
+            },
+            { "load": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            { "load": true },
+            { "forget": true },
+            { "proof": { "doc": "d2", "handles": ["givens.set"] } },
+            {
+               "expect": [
+                  {
+                     "via": "p3",
+                     "type": "hello",
+                     "id": "proof-p3",
+                     "reply": true,
+                     "payload": { "alreadyBound": true }
+                  }
+               ]
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "givens.changed",
+                     "payload": { "givens": { "region": "EMEA", "page": 1 } }
+                  },
+                  "port": "p3"
+               }
+            },
+            { "resolveToken": "tok-2" },
+            {
+               "expect": [
+                  {
+                     "via": "p2",
+                     "type": "hello",
+                     "id": "proof-p2",
+                     "reply": true,
+                     "payload": {
+                        "token": "tok-2",
+                        "givens": { "region": "APAC", "page": 1, "host": 1 }
+                     }
+                  }
+               ]
+            }
          ]
       },
       {
@@ -709,7 +977,7 @@
                      "type": "hello",
                      "id": "proof-p2",
                      "reply": true,
-                     "payload": {}
+                     "payload": { "alreadyBound": true }
                   }
                ]
             }
@@ -1168,6 +1436,54 @@
          ]
       },
       {
+         "name": "a getToken that never settles holds the bind for 10 s, then the bind goes without a token, a late result is ignored, and the next request asks again",
+         "getToken": "deferred",
+         "steps": [
+            { "load": true },
+            { "forget": true },
+            { "proof": {} },
+            { "advance": 9999 },
+            { "expect": [] },
+            { "advance": 1 },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "hello",
+                     "id": "proof-p1",
+                     "reply": true,
+                     "payload": {}
+                  }
+               ]
+            },
+            { "resolveToken": "late" },
+            { "expect": [] },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "auth.token.request",
+                     "id": "p9"
+                  }
+               }
+            },
+            { "tokenCalls": 2 },
+            { "resolveToken": "tok-2" },
+            {
+               "expect": [
+                  {
+                     "via": "p1",
+                     "type": "auth.token.request",
+                     "id": "p9",
+                     "reply": true,
+                     "payload": { "token": "tok-2" }
+                  }
+               ]
+            }
+         ]
+      },
+      {
          "name": "a bind whose getToken settles after a different document proved is dropped, and does not use up the new document's givens",
          "getToken": "deferred",
          "steps": [
@@ -1197,6 +1513,51 @@
                      "payload": { "token": "tok-1", "givens": { "a": 1 } }
                   }
                ]
+            }
+         ]
+      },
+      {
+         "name": "the page's handles.changed and version.unavailable reach the listeners of host.on",
+         "on": ["handles.changed", "version.unavailable"],
+         "steps": [
+            { "load": true },
+            { "proof": { "handles": [] } },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "handles.changed",
+                     "payload": { "handles": ["app.x"] }
+                  }
+               }
+            },
+            {
+               "fromPage": {
+                  "message": {
+                     "protocol": "publisher",
+                     "v": 1,
+                     "type": "version.unavailable",
+                     "payload": {
+                        "versionId": "1.0.3",
+                        "reason": "VERSION_NOT_FOUND"
+                     }
+                  }
+               }
+            },
+            {
+               "seen": {
+                  "type": "handles.changed",
+                  "equals": [{ "handles": ["app.x"] }]
+               }
+            },
+            {
+               "seen": {
+                  "type": "version.unavailable",
+                  "equals": [
+                     { "versionId": "1.0.3", "reason": "VERSION_NOT_FOUND" }
+                  ]
+               }
             }
          ]
       },

@@ -10,6 +10,7 @@ import {
    FakeMessageChannel,
    type Json,
    plain,
+   settleTasks as settle,
 } from "./__test__/dataAppBusHarness";
 import {
    createDataAppBridge,
@@ -28,11 +29,6 @@ const advance = (ms: number) =>
    (
       jest as unknown as { advanceTimersByTime(ms: number): void }
    ).advanceTimersByTime(ms);
-// The fake ports deliver on microtasks, so a run of them is as long as a settle needs to be.
-const settle = async () => {
-   for (let i = 0; i < 50; i++) await Promise.resolve();
-};
-
 // What a promise has settled to once the microtasks have run. Never `await` one that may not settle: the fake
 // timers stand in for the test's own timeout too, so a regression would hang the run instead of failing it.
 async function outcome(promise: Promise<unknown>): Promise<Json> {
@@ -133,6 +129,24 @@ describe("createDataAppBridge", () => {
          expect(() => createDataAppBridge(iframe, opts)).toThrow(TypeError);
       }
       expect(live).toEqual([]);
+   });
+
+   it("resolves a relative src or origin against the host document's base URI, as the iframe itself would", () => {
+      const base = document.createElement("base");
+      base.setAttribute("href", `${APP}/dir/`);
+      document.head.appendChild(base);
+      try {
+         for (const opts of [
+            { src: "environments/e/packages/p/index.html" },
+            { origin: "/elsewhere" },
+         ]) {
+            const m = mount(opts);
+            m.load();
+            expect(m.transcript[0].targetOrigin).toBe(APP);
+         }
+      } finally {
+         base.remove();
+      }
    });
 
    it("takes the origin from src or from origin, and posts only to it", () => {
@@ -304,6 +318,31 @@ describe("what a host may send and listen for", () => {
          expect(() => m.bridge.on(type as never, () => {})).not.toThrow();
       }
       expect(() => m.bridge.on("givens.set" as never, () => {})).toThrow(
+         TypeError,
+      );
+   });
+
+   it("types send and on to the names they take, and still throws for an untyped caller", () => {
+      const m = mount();
+      m.bridge.send("givens.set", { givens: { a: 1 } }).catch(() => {});
+      m.bridge.send("app.x").catch(() => {});
+      m.bridge.on("query.ran", (p) => p.rowCount);
+      m.bridge.on("givens.changed", (p) => p.givens);
+      m.bridge.on("version.unavailable", (p) => p.reason);
+      m.bridge.on("handles.changed", (p) => p.handles);
+      m.bridge.on("app.x", () => {});
+      expect(() => {
+         // @ts-expect-error hello is Publisher's, not a name a host may send
+         m.bridge.send("hello").catch(() => {});
+      }).toThrow(TypeError);
+      expect(() => {
+         // @ts-expect-error givens.changed is the page's event, not a host's
+         m.bridge.send("givens.changed").catch(() => {});
+      }).toThrow(TypeError);
+      // @ts-expect-error givens.set goes to the page; a host does not listen for it
+      expect(() => m.bridge.on("givens.set", () => {})).toThrow(TypeError);
+      // @ts-expect-error auth.token.request is answered by the bridge itself
+      expect(() => m.bridge.on("auth.token.request", () => {})).toThrow(
          TypeError,
       );
    });
