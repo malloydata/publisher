@@ -179,9 +179,10 @@ export const RATCHET_DIALECT_LITERALS = {
    },
    // The SQL half of the dialect table: its comparisons of a narrowed
    // DialectName, CURRENT_SCHEMA_SQL's two keys and type, DuckDB's own
-   // literal in duckdbNameMatch, and Snowflake's in its query-tag and cost
-   // statements.
-   "service/materialization/run/warehouse_sql.ts": { count: 17, step: "table" },
+   // literal in duckdbNameMatch, Snowflake's in its query-tag and cost
+   // statements, and the `duckdb` database type in the row-group estimate's
+   // SQL (duckdbStorageEstimateRead).
+   "service/materialization/run/warehouse_sql.ts": { count: 18, step: "table" },
    // READ_ONLY_DIALECTS: a capability kept as a deny-list, so an unknown
    // dialect is not refused.
    "service/materialization/plan/materialization_eligibility.ts": {
@@ -255,8 +256,11 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
       count: 3,
       step: "table",
    },
-   // the SQL half of the dialect table: comparisons on a dialect that shares a type's spelling.
-   "service/materialization/run/warehouse_sql.ts": { count: 14, step: "table" },
+   // the SQL half of the dialect table: comparisons on a dialect that shares a
+   // type's spelling, and the `duckdb` and `motherduck` database types in the
+   // row-group estimate's SQL (duckdbStorageEstimateRead), DuckDB catalog
+   // values rather than a branch on a connection type.
+   "service/materialization/run/warehouse_sql.ts": { count: 16, step: "table" },
    // a read option named after the destination, not a branch.
    "service/materialization/serve/storage_bindings.ts": {
       count: 1,

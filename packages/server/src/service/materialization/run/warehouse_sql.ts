@@ -2023,19 +2023,15 @@ export function tableStatsRead(
 }
 
 /**
- * The database types whose tables DuckDB stores itself, so that
- * `duckdb_tables().estimated_size` is its own row-group count. A table of a
- * catalog an extension attaches (SQLite, Postgres, MySQL) reports that
- * engine's guess instead, which may fall below its rows; DuckLake is read
- * from its own catalog (`ducklake_table_stats.ts`). `motherduck` is the type
- * MotherDuck's documentation shows for its databases, not yet observed here.
- */
-const DUCKDB_STORAGE_TYPES = ["duckdb", "motherduck"] as const;
-
-/**
  * DuckDB's stats without a count, for a caller that declines one: the
  * table's `estimated_size` from `duckdb_tables()`, for a table in storage
- * DuckDB keeps itself ({@link DUCKDB_STORAGE_TYPES}). It is the rows the
+ * DuckDB keeps itself: a database whose `duckdb_databases().type` is
+ * `duckdb`, or `motherduck` (the type MotherDuck's documentation shows for
+ * its databases, not yet observed here). A table of a catalog an extension
+ * attaches (SQLite, Postgres, MySQL) reports that engine's guess instead,
+ * which may fall below its rows; DuckLake is read from its own catalog
+ * (`ducklake_table_stats.ts`). The types are DuckDB catalog values written
+ * into the SQL, not a branch on a connection type. It is the rows the
  * table's row groups hold: every committed insert raises it at once, and a
  * delete never lowers it (a checkpoint that drops whole deleted row groups
  * brings it back only so far), so it is never below the live rows, and may
@@ -2049,14 +2045,11 @@ export function duckdbStorageEstimateRead(parts: readonly string[]): {
    method: "catalog";
    read(rows: Record<string, unknown>[]): StatsNumbers | "not_found";
 } {
-   const types = DUCKDB_STORAGE_TYPES.map((t) => sqlString(t, "duckdb")).join(
-      ", ",
-   );
    return {
       sql:
          "SELECT estimated_size AS n FROM duckdb_tables() " +
          `WHERE NOT internal AND ${duckdbNameMatch([...parts], "table_name")} ` +
-         `AND database_name IN (SELECT database_name FROM duckdb_databases() WHERE type IN (${types}))`,
+         "AND database_name IN (SELECT database_name FROM duckdb_databases() WHERE type IN ('duckdb', 'motherduck'))",
       method: "catalog",
       read: (rows) => {
          if (rows.length !== 1) return "not_found";
