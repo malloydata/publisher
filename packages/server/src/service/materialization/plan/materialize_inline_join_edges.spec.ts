@@ -1,0 +1,119 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A `#(materialize)` source's edge to each persisted table its build reads
+ * (`withMaterializeReadEdges`). Malloy files a `#(materialize)` source over a
+ * `#@ persist` source into that source's build target, since it inherits the
+ * persist and compiles to the same SQL, and keeps only the dependencies they
+ * share, so its own targets drop a persisted source the `#(materialize)`
+ * build alone reads through an inlined join. The plan adds that edge, and
+ * every consumer of the plan's edges sees it: the wire graph, freshness
+ * stamping (`declaredFreshnessIndex`), and the placement refusal. A
+ * reference join, read only at query time, and an inlined `#(materialize)`
+ * source, whose warehouse SQL the build inlines, add none.
+ */
+
+import { describe, expect, it } from "bun:test";
+import { planPackages } from "../../../test_helpers/materialization_fixture";
+import { declaredFreshnessIndex } from "../run/freshness_stamp";
+import { derivePackagePlan } from "./build_plan";
+import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
+
+const RAW = `##! experimental { persistence }
+source: raw is duckdb.sql("""SELECT 1 AS id, 'A' AS c""") extend { primary_key: id }
+source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""") extend { primary_key: id }
+#@ persist name="pa"
+source: pa is raw -> { group_by: id, c }
+`;
+
+/** `pb`, a persisted source, placed by `placement` (empty for the warehouse). */
+const pb = (placement = "") => `#@ persist name="pb"${placement}
+source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
+`;
+
+const MA_INLINING_PB = `#(materialize) name="ma" inline=["pb"]
+source: ma is pa extend {
+  join_one: pb on pb.id = id
+  dimension: e2 is pb.e
+}
+`;
+
+const packages = planPackages();
+
+/** Each planned source's name, by sourceID, and `name`'s edges, by name. */
+async function edgesOf(model: string, name: string) {
+   const { c } = await packages.plan({ "m.malloy": model });
+   const nameOf = new Map(
+      Object.entries(c.tables).map(([id, t]) => [id, t.source.name]),
+   );
+   const reads = c.builds.flatMap((b) =>
+      Object.entries(b.dependsOn)
+         .filter(([id]) => nameOf.get(id) === name)
+         .flatMap(([, deps]) => deps.map((d) => nameOf.get(d) ?? d)),
+   );
+   return { c, reads: [...new Set(reads)].sort() };
+}
+
+describe("a #(materialize) source's edges to the persisted tables its build reads", () => {
+   it("names a persisted source it inlines a join to, beside the one it extends", async () => {
+      const { c, reads } = await edgesOf(
+         `${RAW}${pb()}${MA_INLINING_PB}`,
+         "ma",
+      );
+      expect(reads).toEqual(["pa", "pb"]);
+      // On the wire, and so in freshness stamping: `ma`'s data is no newer
+      // than `pb`'s table it was built over.
+      const plan = derivePackagePlan(c, null).plan!;
+      const address = (n: string) =>
+         Object.values(plan.sources).find((s) => s.name === n)!.sourceEntityId;
+      expect(
+         [...declaredFreshnessIndex(plan).upstreamsOf(address("ma"))].sort(),
+      ).toEqual([address("pa"), address("pb")].sort());
+   });
+
+   it("names none for a persisted source it only references", async () => {
+      const { reads } = await edgesOf(
+         `${RAW}${pb()}#(materialize) name="ma"
+source: ma is pa extend {
+  join_one: pb on pb.id = id
+  dimension: e2 is pb.e
+}
+`,
+         "ma",
+      );
+      expect(reads).toEqual(["pa"]);
+   });
+
+   it("names none for a #(materialize) source it inlines, whose warehouse SQL it reads", async () => {
+      const { reads } = await edgesOf(
+         `${RAW}#(materialize) name="mz"
+source: mz is raw2 extend { dimension: e3 is e }
+#(materialize) name="ma" inline=["mz"]
+source: ma is pa extend {
+  join_one: mz on mz.id = id
+  dimension: e2 is mz.e
+}
+`,
+         "ma",
+      );
+      expect(reads).toEqual(["pa"]);
+   });
+
+   it("refuses a warehouse #(materialize) source inlining a storage= persisted source, at plan", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${RAW}${pb(' storage="lake"')}${MA_INLINING_PB}`,
+      });
+      const refused = Object.values(
+         derivePackagePlan(c, null).plan!.refusedSources ?? {},
+      ).filter((r) => r.name === "ma");
+      expect(refused).toHaveLength(1);
+      expect(refused[0].reason).toBe(UPSTREAM_TABLE_UNUSABLE_REASON);
+      expect(refused[0].message).toContain(
+         "its upstream 'pb' is stored in the storage= destination 'lake'",
+      );
+      expect(Object.values(c.tables).map((t) => t.source.name)).not.toContain(
+         "ma",
+      );
+   });
+});
