@@ -1347,6 +1347,26 @@ describe("requests and handlers", () => {
       expect(page.posted[1].msg.error.code).toBe("unhandled");
    });
 
+   it("answers a request that bears an event's name unhandled", async () => {
+      const page = await boundPage();
+      const before = page.posted.length;
+      await page.toPage(
+         envelope("givens.changed", {
+            id: "r1",
+            payload: { givens: { a: 1 } },
+         }),
+      );
+      await page.toPage(
+         envelope("handles.changed", { id: "r2", payload: { handles: [] } }),
+      );
+      expect(
+         page.posted.slice(before).map((p) => [p.msg.id, p.msg.error.code]),
+      ).toEqual([
+         ["r1", "unhandled"],
+         ["r2", "unhandled"],
+      ]);
+   });
+
    it("answers a throwing or rejecting handler with handler_error", async () => {
       const page = await boundPage();
       page.Publisher.on("app.throw", () => {
@@ -2435,6 +2455,20 @@ describe("what the page tells a host at each bind", () => {
       ]);
       expect(heard(page, "handles.changed")).toEqual([
          [1, { handles: ["app.a"] }], // the new host's proofs carried them
+      ]);
+   });
+
+   it("tells a replacement host the store when the ack of its second proof overtakes its bind", async () => {
+      const page = await boundPage();
+      page.Publisher.setGivens({ region: "EMEA" });
+      await flush();
+      const second = page.hello(); // the replacement host's two hellos
+      const third = page.hello();
+      await ack(page, third);
+      await page.bind(second, {});
+      expect(heard(page, "givens.changed")).toEqual([
+         [1, { givens: { region: "EMEA" } }],
+         [3, { givens: { region: "EMEA" } }],
       ]);
    });
 

@@ -634,9 +634,9 @@ answers, a page tells it what it has not heard: `givens.changed` with its store,
 when the store is not empty, differs from the one it last posted, and the bind
 brought no givens of its own, which is how a host, or a replacement host, learns
 the givens a page starts with; and `handles.changed` when its handles differ
-from what the host last heard. A bind on a port newer than any the page has had
-answered is a new host's first word, and all it has heard is the proof, so both
-comparisons restart from there.
+from what the host last heard. The host that binds has heard its proof and what
+the page posted on that port or a newer one, so at a bind the page forgets what
+it posted only on older ports, even when an ack on a newer port reached it first.
 
 **The page sends only on a port the host has answered.** Events it sends before
 then (`Publisher.emit`, `givens.changed`, `handles.changed`, `query.ran`) queue

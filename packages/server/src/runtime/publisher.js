@@ -312,6 +312,8 @@
    var outbox = []; // { type, payload, extra, posted } held, in order, until the reply they wait for
    var advertised = null; // what the answering host has heard of the page's handles (a proof's, or the last handles.changed), as JSON
    var lastReported = null; // what it has heard of the page's givens: the store of the last givens.changed posted
+   var advertisedOn = -1; // the `n` of the port each went out on
+   var reportedOn = -1;
    var boundOrigin = null; // the newest hello's origin; the legacy publisher:resize targets it
    var proofReleased = false;
    var proofSent = false;
@@ -484,18 +486,23 @@
    }
 
    // false when nothing could be sent: no answered port, or a payload that cannot be cloned.
-   function portPost(type, payload, extra, port) {
-      port = port || sendPort;
+   function portPost(type, payload, extra, entry) {
+      var port = entry ? entry.port : sendPort;
       if (!port) return false;
       try {
          port.postMessage(makeEnvelope(type, payload, extra));
       } catch (_e) {
          return false;
       }
+      var n = entry ? entry.n : sendFrom;
+      // A reply to a host's request of either name (an unhandled one, say) tells the host nothing.
+      if (extra && extra.reply) return true;
       if (type === "handles.changed") {
          advertised = JSON.stringify(payload.handles);
+         advertisedOn = n;
       } else if (type === "givens.changed") {
          lastReported = payload.givens;
+         reportedOn = n;
       }
       return true;
    }
@@ -709,12 +716,10 @@
       }
       var state = isPlainObject(m.payload) ? m.payload : {};
       var bind = state.kind === "bind";
+      // A binding host, perhaps one that replaced the host the page told, heard its proof and what went on its port or a newer one.
+      if (bind && advertisedOn < entry.n) advertised = entry.handles;
+      if (bind && reportedOn < entry.n) lastReported = null;
       if (entry.n > sendFrom) {
-         // A bind on a newer port is a new host's first word: all it has heard of the page is its proof.
-         if (bind) {
-            advertised = entry.handles;
-            lastReported = null;
-         }
          sendFrom = entry.n;
          sendPort = entry.port;
       }
@@ -856,11 +861,12 @@
       entry.proofId = "p" + ++requestSeq;
       var handles = handleTypes();
       entry.handles = advertised = JSON.stringify(handles);
+      advertisedOn = entry.n;
       portPost(
          "hello",
          { nonce: pageNonce, doc: docId, handles: handles },
          { id: entry.proofId },
-         entry.port,
+         entry,
       );
       // A host that never answers must not hold the page's events for good: after that, they go to the port that did answer.
       entry.holdTimer = setTimeout(function () {
@@ -912,7 +918,7 @@
                m.type,
                payload,
                Object.assign({ id: m.id, reply: true }, extra),
-               entry.port,
+               entry,
             );
          },
       );
