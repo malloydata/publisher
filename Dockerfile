@@ -396,11 +396,12 @@ EXPOSE 4000 4040
 
 # Healthy while liveness answers 200 and the server answers queries: `serving`,
 # or `throttled`, where memory back-pressure refuses new package loads but
-# queries are still answered. `initializing` and `draining` are not healthy. start-period covers a
-# first boot that loads every configured package (the same 90 s as
-# docker-compose.example.yml), so a slow start reads as "starting", not
-# "unhealthy". The port follows PUBLISHER_PORT; a `--port` passed by overriding
-# CMD is not seen here, so set PUBLISHER_PORT instead, or override the check.
+# queries are still answered. `initializing` and `draining` are not healthy.
+# start-period covers a first boot that loads every configured package (the
+# same 90 s as docker-compose.example.yml), so a slow start reads as
+# "starting", not "unhealthy". The port follows PUBLISHER_PORT; a `--port`
+# passed by overriding CMD is not seen here, so set PUBLISHER_PORT instead, or
+# override the check.
 # Docker and Compose act on this; Kubernetes ignores it and uses its own probes,
 # whose livenessProbe should hit /health/liveness (503 once a DuckDB instance
 # cannot be recovered).
