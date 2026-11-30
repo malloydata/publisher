@@ -1280,20 +1280,28 @@ source: orders is duckdb.table('shared_t') extend {
             const { duckdb, load, tearDown } = await setUp(() =>
                Promise.resolve(),
             );
-            // Both reads are in flight at once; m1's answers the fatal error only after m0's refusal has marked the job.
+            // Both reads are in flight at once; m1's answers the fatal error only once m0's refusal has been recorded on the job, which the pool logs as it sets it.
+            const { logger } = await import("../logger");
+            let recorded!: () => void;
+            const refusalRecorded = new Promise<void>((r) => (recorded = r));
+            const warn = spyOn(logger, "warn").mockImplementation(((
+               message: unknown,
+            ) => {
+               if (String(message).includes("its connection refused a read")) {
+                  recorded();
+               }
+               return logger;
+            }) as never);
             let m1Called!: () => void;
             const m1Asked = new Promise<void>((r) => (m1Called = r));
-            let m0Answered!: () => void;
-            const m0Done = new Promise<void>((r) => (m0Answered = r));
             duckdb.fetchSchemaForTables = async (tables) => {
                const keys = Object.keys(tables);
                const first = Object.values(tables)[0] === "ordered_t0";
                if (first) {
                   await m1Asked;
-                  setTimeout(m0Answered, 50);
                } else {
                   m1Called();
-                  await m0Done;
+                  await refusalRecorded;
                }
                const message = first
                   ? new DuckDBInstanceReplacingError().message
@@ -1309,6 +1317,60 @@ source: orders is duckdb.table('shared_t') extend {
                   (e: unknown) => e,
                );
                expect(err).toBeUndefined();
+            } finally {
+               warn.mockRestore();
+               await tearDown();
+            }
+         }, 30_000);
+
+         it("does not mark the job for another database's text that starts like the fatal error", async () => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               [0, 1, 2]
+                  .map((i) => `source: s${i} is duckdb.table('other_t${i}')`)
+                  .join("\n") + "\n",
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            // A Postgres function that RAISEs the words, behind the prefix its schema read adds.
+            duckdb.fetchSchemaForTables = async (tables) => ({
+               schemas: {},
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key, i) => [
+                     key,
+                     i === 0
+                        ? "Error fetching schema for other_t0: INTERNAL Error: raised by the table's own function"
+                        : new DuckDBInstanceReplacingError().message,
+                  ]),
+               ),
+            });
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(DuckDBInstanceReplacingError);
+            } finally {
+               await tearDown();
+            }
+         }, 30_000);
+
+         it("reaches the pool from DuckDB's own table and SQL reads without a prefix", async () => {
+            const { duckdb, tearDown } = await setUp(() => Promise.resolve());
+            try {
+               const table = await duckdb.fetchSchemaForTables(
+                  { k: "no_such_table" },
+                  {},
+               );
+               const sql = await duckdb.fetchSchemaForSQLStruct(
+                  { selectStr: "select * from no_such_table" } as never,
+                  {},
+               );
+               expect(table.errors.k).toMatch(/^Catalog Error: /);
+               expect((sql as { error: string }).error).toMatch(
+                  /^Catalog Error: /,
+               );
             } finally {
                await tearDown();
             }

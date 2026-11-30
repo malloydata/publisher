@@ -543,13 +543,14 @@ describe("DuckDB instance death", () => {
             await expect(holder.runSQL("SELECT 1")).rejects.toBeInstanceOf(
                DuckDBInstanceReplacingError,
             );
-            await expect(
-               (async () => {
-                  for await (const row of holder.runSQLStream("SELECT 1")) {
-                     void row;
-                  }
-               })(),
-            ).rejects.toBeInstanceOf(DuckDBInstanceReplacingError);
+            const streamed = await (async () => {
+               for await (const row of holder.runSQLStream("SELECT 1")) {
+                  void row;
+               }
+            })().catch((error: unknown) => error as Error);
+            expect(streamed).toBeInstanceOf(DuckDBInstanceReplacingError);
+            // The refusal setup() raised, not another one wrapped around it.
+            expect((streamed as Error).cause).toBeUndefined();
 
             await expect(released.runSQL("SELECT 1")).rejects.toThrow(
                /is closed/,

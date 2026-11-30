@@ -64,14 +64,17 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
-import { DuckDBInstanceReplacingError } from "../errors";
+import {
+   DuckDBInstanceReplacingError,
+   ServiceUnavailableError,
+} from "../errors";
 import { markUnrecoverable } from "../liveness";
 import { logger } from "../logger";
 import { errorCodeOf } from "../error_code";
 import {
    DUCKDB_FATAL_ERROR,
-   DUCKDB_INVALIDATED_ERROR,
    fatalErrorType,
+   isKillerMessage,
 } from "./duckdb_fatal";
 import {
    duckDBInstanceId,
@@ -643,7 +646,9 @@ function statementFailed(
 ): unknown {
    // A statement past setup() when a sibling's death closed the wrapper (a lockdown parse awaited in between) finds no handle; a killer always has one.
    if (!handle) {
-      return wrapper.closed && invalidatedInstanceOf(wrapper)
+      return wrapper.closed &&
+         invalidatedInstanceOf(wrapper) &&
+         !(error instanceof ServiceUnavailableError)
          ? new DuckDBInstanceReplacingError({ cause: error })
          : error;
    }
@@ -663,7 +668,7 @@ function statementFailed(
       }
       if (fatal) markInstanceDead(wrapper, handle, error);
       if (instance !== undefined && deadInstances.has(instance)) {
-         return fatal && !DUCKDB_INVALIDATED_ERROR.test(message)
+         return error instanceof Error && isKillerMessage(message)
             ? error
             : new DuckDBInstanceReplacingError({ cause: error });
       }
