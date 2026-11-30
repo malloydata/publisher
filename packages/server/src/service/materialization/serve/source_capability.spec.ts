@@ -574,9 +574,10 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
       }
    });
 
-   // A held session takes one of the pool's few slots. Between two of its
-   // statements, a query waiting for a slot gets it, as it did when every
-   // statement took a session of its own.
+   // A held session takes one of the pool's few slots. A query waiting for
+   // a slot gets it once the session has been held for its slice: when the
+   // slice ends if the session is idle, as here, or at the next statement
+   // boundary after that.
    it("gives its session to a waiting query once its slice is held, not a second later when idle", async () => {
       const { restore } = installSettings({
          env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
@@ -605,6 +606,40 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          // a statement; not after the 1 s idle give-back.
          expect(answeredAt - opened).toBeLessThan(600);
          io.release();
+      } finally {
+         await pooled.close();
+         restore();
+      }
+   });
+
+   // A round that keeps sending statements past its slice, with a query
+   // waiting: the session goes to the query at the first statement boundary
+   // after the slice, not when the round ends.
+   it("gives its session to a waiting query at a statement boundary once its slice is used", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
+      });
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg",
+         connectionString: url!,
+      });
+      try {
+         const io = heldCatalogIO(pooled as unknown as Connection, true);
+         const slow = (i: number) =>
+            `SELECT row_to_json(t) AS row FROM (SELECT ${i} AS x, pg_sleep(0.05) AS s) t`;
+         await io.rows(slow(0));
+         let answeredAt = 0;
+         const query = pooled.runSQL("SELECT 1 AS y").then(() => {
+            answeredAt = Date.now();
+         });
+         // About 0.6 s of statements, back to back: never idle.
+         for (let i = 1; i <= 12; i++) await io.rows(slow(i));
+         const roundEnded = Date.now();
+         await query;
+         io.release();
+         // Answered mid-round, once the quarter-second slice was used up.
+         expect(answeredAt).toBeGreaterThan(0);
+         expect(answeredAt).toBeLessThan(roundEnded);
       } finally {
          await pooled.close();
          restore();

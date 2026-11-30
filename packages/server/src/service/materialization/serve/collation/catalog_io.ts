@@ -175,7 +175,10 @@ const SESSION_SLICE_MS = 250;
  * {@link SESSION_IDLE_MS} idle, and while queries wait for a session of the
  * pool, once it has been held for {@link SESSION_SLICE_MS}: at the first
  * statement boundary after that, or when the slice ends if it is idle. So a
- * load's reads keep a waiting query at most a slice and one statement. A session that fails to open, that the
+ * query already waiting when a statement ends waits at most a slice and one
+ * statement. One that arrives while the session sits idle, with nobody
+ * waiting at the last boundary, waits for the idle hand-back; one queued
+ * behind other rounds' sessions waits a slice for each of them. A session that fails to open, that the
  * database ends (a terminated backend, a failover), or that cannot roll back
  * is given back at once and fails every later statement: nothing reconnects
  * to a database that is failing.
@@ -190,7 +193,18 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
    let waiting = () => 0;
    /** How long the session now held has been lent. */
    let heldMs = () => 0;
+   /** Whether the session was last given back to queries waiting for it. */
+   let yielded = false;
    const open = async (): Promise<{ client: PgClient; close(): void }> => {
+      // Handed to waiting queries: let them have it first. Asked for at
+      // once, this read's own request could take the slot just freed ahead
+      // of them. Waits while they wait, up to about a second.
+      if (yielded) {
+         yielded = false;
+         for (let i = 0; i < 50 && waiting() > 0; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+         }
+      }
       const lent = await lend();
       const client = lent.client;
       waiting = lent.waiting;
@@ -271,16 +285,30 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
             // opening or rolling back, fails the rest.
             if (session === current) {
                const sliceLeft = SESSION_SLICE_MS - heldMs();
-               if (failed !== undefined || (waiting() > 0 && sliceLeft <= 0)) {
+               if (failed !== undefined) {
+                  giveBack();
+               } else if (waiting() > 0 && sliceLeft <= 0) {
+                  yielded = true;
                   giveBack();
                } else {
                   // A waiter takes it when the slice ends, if no statement
-                  // comes first; the next statement's end decides again.
-                  idle = setTimeout(
-                     giveBack,
-                     waiting() > 0 ? sliceLeft : SESSION_IDLE_MS,
-                  );
-                  (idle as { unref?: () => void }).unref?.();
+                  // comes first and it is still waiting then (another slot
+                  // may have answered it); else the idle hand-back stands.
+                  // The next statement's end decides again.
+                  const armIdle = () => {
+                     idle = setTimeout(giveBack, SESSION_IDLE_MS);
+                     (idle as { unref?: () => void }).unref?.();
+                  };
+                  if (waiting() > 0) {
+                     idle = setTimeout(() => {
+                        if (waiting() === 0) return armIdle();
+                        yielded = true;
+                        giveBack();
+                     }, sliceLeft);
+                     (idle as { unref?: () => void }).unref?.();
+                  } else {
+                     armIdle();
+                  }
                }
             }
          }
