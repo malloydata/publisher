@@ -39,3 +39,11 @@ export function gateRefusalReason(
    }
    return "authorize";
 }
+
+/**
+ * The gate a refusal's `reason` names, as its message names it, so the prose
+ * never names one kind of gate while the reason carries the other.
+ */
+export function gateKindName(reason: GateRefusalReason): string {
+   return reason === "access_filter" ? "#(access_filter)" : "#(authorize)";
+}

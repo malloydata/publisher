@@ -119,7 +119,11 @@ import {
    type StorageOverStored,
 } from "./storage_over_stored";
 import type { RefusedReason } from "../domain/types";
-import { gateRefusalReason } from "../domain/gate_refusal";
+import {
+   gateKindName,
+   gateRefusalReason,
+   type GateRefusalReason,
+} from "../domain/gate_refusal";
 
 interface GeneratedPersistedViews {
    /** The views the companion declares. */
@@ -299,8 +303,10 @@ async function persistedViewRefusalReason(
          refusal: gateRefusalReason(throughDerivation.map((g) => g.route)),
       };
    }
-   const gatedWhy =
-      "its source carries a row-level gate (#(access_filter) or #(authorize))";
+   // Each names the gate kind its refusal carries.
+   const gatedBy = (kind: typeof gateRefusal) =>
+      `its source carries a row-level gate (${gateKindName(kind)})`;
+   const gatedWhy = gatedBy(gateRefusal);
    if (stages.length !== 1 || last.type !== "reduce") {
       return {
          reason: `${gatedWhy}, which a multi-stage or non-grouping view's stored result cannot keep`,
@@ -321,6 +327,7 @@ async function persistedViewRefusalReason(
    }
    const grouped = groupedNames(last);
    for (const gate of gates) {
+      const refusal = gateRefusalReason([gate.route]);
       const filterText = gateFilterText(gate.exprs);
       let paths: unknown[];
       try {
@@ -335,16 +342,16 @@ async function persistedViewRefusalReason(
          paths = (condition.refSummary?.fieldUsage ?? []).map((u) => u.path);
       } catch {
          return {
-            reason: `${gatedWhy} that could not be read against the view`,
-            refusal: gateRefusalReason([gate.route]),
+            reason: `${gatedBy(refusal)} that could not be read against the view`,
+            refusal,
          };
       }
       for (const p of paths) {
          if (!Array.isArray(p) || p.length === 0) continue;
          if (p.length !== 1 || typeof p[0] !== "string" || !grouped.has(p[0])) {
             return {
-               reason: `the access filter of its source reads \`${p.join(".")}\`, which the view does not group by, so its stored rows could not be filtered per caller`,
-               refusal: gateRefusalReason([gate.route]),
+               reason: `the ${gateKindName(refusal)} gate of its source reads \`${p.join(".")}\`, which the view does not group by, so its stored rows could not be filtered per caller`,
+               refusal,
             };
          }
       }
@@ -570,10 +577,8 @@ async function persistedQueryRefusalReason(
    ];
    if (gateRoutes.length > 0) {
       // Named by the gates' kind, as on every mechanism.
-      return {
-         reason: GATED_QUERY_REASON,
-         refusal: gateRefusalReason(gateRoutes),
-      };
+      const refusal = gateRefusalReason(gateRoutes);
+      return { reason: gatedQueryReason(refusal), refusal };
    }
    return undefined;
 }
@@ -610,9 +615,10 @@ function queryRefusalOf(
    };
 }
 
-/** Why a persisted query over a gated source is not built. */
-const GATED_QUERY_REASON =
-   "it reaches a row-level gate (#(access_filter) or #(authorize)), and a persisted query is never built over a gated source; it is answered live under the gate";
+/** Why a persisted query over a gated source is not built, naming its gate's kind. */
+function gatedQueryReason(refusal: GateRefusalReason): string {
+   return `it reaches a row-level gate (${gateKindName(refusal)}), and a persisted query is never built over a gated source; it is answered live under the gate`;
+}
 
 /**
  * Plan, judge, generate and compile the persisted-result companion for one

@@ -212,7 +212,7 @@ source: mz_dim_authz is base -> { aggregate: c is count() }`);
             sources.mz_dim_authz,
             deriveAnnotationFields(sources.mz_dim_authz),
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
    });
 
    it("refuses a source gated by the `true` admit-all sentinel, same as any other gate", async () => {
@@ -376,13 +376,13 @@ source: orders__preagg__category is orders -> {
          assertDatabasePersistNotAuthorizeGated(
             sources.orders__preagg__category,
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
       expect(() =>
          assertMaterializationEligible(
             sources.orders__preagg__category,
             deriveAnnotationFields(sources.orders__preagg__category),
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
    });
 
    it("refuses a pre-aggregation ROLLUP whose base is a no-given, fixed-predicate #(authorize)-gated source", async () => {
@@ -407,13 +407,13 @@ source: orders__preagg__dim_category is orders -> {
          assertDatabasePersistNotAuthorizeGated(
             sources.orders__preagg__dim_category,
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
       expect(() =>
          assertMaterializationEligible(
             sources.orders__preagg__dim_category,
             deriveAnnotationFields(sources.orders__preagg__dim_category),
          ),
-      ).toThrow(/authorize/i);
+      ).toThrow(/an #\(access_filter\) gate/);
    });
 
    it("tells a rollup's author to remove #@ preaggregate, not #@ persist they never wrote", async () => {
@@ -1100,17 +1100,98 @@ source: orders__preagg__category is orders -> {
   group_by: category
   aggregate: total__partial is amount.sum()
 }`);
-         expect(() =>
+         const refused = gateRefusalOf(() =>
             assertDatabasePersistNotAuthorizeGated(
                sources.orders__preagg__category,
                sources.orders__preagg__category.name,
                "rollup",
                { classification: "row_level", attributed: true },
             ),
-         ).toThrow(/authorize/i);
+         );
+         expect(refused.reason).toBe("access_filter");
+         expect(refused.message).toContain(
+            "rolls up is protected by an #(access_filter) gate",
+         );
+      });
+   });
+
+   describe("names the gate kind its reason carries", () => {
+      const GATED_STATIONS = `##! experimental.persistence
+##! experimental.givens
+given: region :: string
+#(access_filter) region = $region
+source: gated_stations is duckdb.sql("SELECT 1 AS station_id, 'US' AS region") extend {
+  primary_key: station_id
+}
+source: trips is duckdb.sql("SELECT 1 AS trip_id, 1 AS station_id")
+`;
+
+      it("words a joined source's #(access_filter) gate as an #(access_filter) gate, never an #(authorize) one", async () => {
+         const sources = await persistSources(`${GATED_STATIONS}
+#@ persist name="via_join"
+source: via_join is trips extend {
+  join_one: s is gated_stations with station_id
+} -> { group_by: s.region; aggregate: c is count() }`);
+         const refused = gateRefusalOf(() =>
+            assertDatabasePersistNotAuthorizeGated(sources.via_join),
+         );
+         expect(refused.reason).toBe("access_filter");
+         expect(refused.message).toContain(
+            "it is protected by an #(access_filter) gate (its own, a joined source's",
+         );
+         expect(refused.message).not.toContain("#(authorize)");
+      });
+
+      it("words an #(authorize) lock as an #(authorize) gate, never an #(access_filter) one", async () => {
+         const sources = await persistSources(`##! experimental.persistence
+##! experimental.givens
+given: role :: string
+source: base is duckdb.sql("SELECT 1 AS amount")
+#(authorize) $role = 'analyst'
+#@ persist name="locked"
+source: locked is base -> { aggregate: c is count() }`);
+         const refused = gateRefusalOf(() =>
+            assertDatabasePersistNotAuthorizeGated(sources.locked),
+         );
+         expect(refused.reason).toBe("authorize");
+         expect(refused.message).toContain(
+            "it is protected by an #(authorize) gate",
+         );
+         expect(refused.message).not.toContain("#(access_filter)");
+      });
+
+      it("words the storage tier's refusal by the same kind", async () => {
+         const sources = await persistSources(`${GATED_STATIONS}
+#@ persist storage="lake" name="via_join_lake"
+source: via_join_lake is trips extend {
+  join_one: s is gated_stations with station_id
+} -> { group_by: s.region; aggregate: c is count() }`);
+         const source = sources.via_join_lake;
+         const refused = gateRefusalOf(() =>
+            assertMaterializationEligible(
+               source,
+               deriveAnnotationFields(source),
+            ),
+         );
+         expect(refused.reason).toBe("access_filter");
+         expect(refused.message).toContain(
+            "it is protected by an #(access_filter) gate, its own or a joined source's",
+         );
+         expect(refused.message).not.toContain("#(authorize)");
       });
    });
 });
+
+/** The gate refusal `run` throws. */
+function gateRefusalOf(run: () => void): MaterializationEligibilityError {
+   try {
+      run();
+   } catch (err) {
+      expect(err).toBeInstanceOf(MaterializationEligibilityError);
+      return err as MaterializationEligibilityError;
+   }
+   throw new Error("expected a refusal");
+}
 
 describe("a given inside the persisted query (database)", () => {
    const MODEL = `##! experimental { persistence givens }

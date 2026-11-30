@@ -85,6 +85,7 @@ import {
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
+   gateKindName,
    gateRefusalReason,
    type GateRefusalReason,
 } from "../domain/gate_refusal";
@@ -1316,7 +1317,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         "the source reads a row-level gate (`#(access_filter)`) declared on a composite source, which live refuses every caller, so no rollup of it is read",
+         `the source reads a row-level gate (\`${gateKindName(gate.reason.base)}\`) declared on a composite source, which live refuses every caller, so no rollup of it is read`,
       );
    }
    // Row 21: a gated base's rollup is built only where a query can read
@@ -1332,7 +1333,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         `the source's row-level gate (\`#(access_filter)\` or \`#(authorize)\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
+         `the source's row-level gate (\`${gateKindName(gate.reason.base)}\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
       );
    }
    // A gate on a source the base joins is not the base's to graft: the
@@ -1356,7 +1357,7 @@ function declarationRefusal(
          gate.reason.base,
          decl,
          // malloy-text: a warning message for a person, not Malloy
-         `the source's access filter reads ${ungated.map((g) => `\`${g}\``).join(", ")}, which the grain does not keep, so the rollup's rows could not be filtered per caller`,
+         `the source's \`${gateKindName(gate.reason.base)}\` gate reads ${ungated.map((g) => `\`${g}\``).join(", ")}, which the grain does not keep, so the rollup's rows could not be filtered per caller`,
       );
    }
    return undefined;

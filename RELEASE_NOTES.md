@@ -29,6 +29,12 @@ On Postgres and Snowflake, where a nest is stored as JSON or a `VARIANT` array, 
 
 **Who is affected:** BigQuery sources materialized in the warehouse with list or record columns. **What to do:** nothing.
 
+## [Unreleased] — a gate refusal names the gate it refused for
+
+**[fix] A warning for a declaration refused over a gate now names the gate kind its `reason` carries.** A `#@ persist` source joining a source whose only gate is `#(access_filter)` was refused with `reason: access_filter`, but its `persist-not-built` warning said it "is protected by an #(authorize) gate". The database refusal named `#(authorize)` whatever the gate was. It now names `#(access_filter)` when the reason is `access_filter` and `#(authorize)` when it is `authorize`, and so do the other gate refusals that named both kinds or a fixed one: the `storage=` and database `#(materialize)` refusals, a persisted view's or query's over a gated source, a rollup's over a gated base, and the refusal of a gated source whose build reads the current time. Each warning's `code` and `reason` are unchanged.
+
+**Who is affected:** anyone reading these warnings. **What to do:** nothing.
+
 ## [Unreleased] — Snowflake sessions can report a partner application name
 
 **[new] `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` sets the client application name every Snowflake session reports.** A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, and Snowflake attributes the sessions to it (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). It applies to live queries and connection tests (snowflake-sdk's `application`) and, in the Docker image, to DuckDB-attached Snowflake and `storage=` build passthrough through the ADBC driver shim (`adbc.snowflake.sql.client_option.app_name`). The ADBC driver adds its own prefix, so those sessions report `[ADBC][Go-<driver version>]<name>`. It is an environment variable only, with no flag or config-file key, because the ADBC driver reads only the process environment. A name Snowflake would refuse, including one with leading or trailing whitespace, fails startup. Unset, Publisher sets no name.

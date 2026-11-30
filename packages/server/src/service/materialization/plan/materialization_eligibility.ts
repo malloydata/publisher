@@ -30,6 +30,7 @@ import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
+   gateKindName,
    gateRefusalReason,
    type GateRefusalReason,
 } from "../domain/gate_refusal";
@@ -150,12 +151,13 @@ export function assertMaterializationEligible(
    );
 
    if (!options.gateEnforcedAtRead && referencesAuthorize(persistSource)) {
+      const reason = gateReasonOf(persistSource);
       throw new MaterializationEligibilityError({
-         reason: gateReasonOf(persistSource),
+         reason,
          message:
             `Source '${sourceName}' cannot be materialized into a storage ` +
-            `destination: it is protected by a gate — #(authorize) or ` +
-            `#(access_filter), its own or a joined source's. Both are evaluated ` +
+            `destination: it is protected by an ${gateKindName(reason)} ` +
+            `gate, its own or a joined source's. A gate is evaluated ` +
             `per request; a materialized-once table served frozen carries no ` +
             `gate, so it would be served to everyone, bypassing authorization. ` +
             `This is refused for safety. Serve this source live (drop ` +
@@ -473,14 +475,17 @@ export function assertDatabasePersistNotAuthorizeGated(
       return;
    }
 
-   // Named by the gates' kind, as the storage gate is, different cause: this
-   // pass cannot prove the gate is the entry point's own row filter.
+   // Named by the gates' kind, the one the reason carries, as the storage
+   // gate is, different cause: this pass cannot prove the gate is the entry
+   // point's own row filter.
+   const reason = gateReasonOf(persistSource);
+   const kind = gateKindName(reason);
    const gated =
       origin === "rollup"
          ? `the source '${sourceName}' rolls up is protected by an ` +
-           `#(authorize) gate (its own, a joined source's, or inherited ` +
+           `${kind} gate (its own, a joined source's, or inherited ` +
            `from a source it derives from)`
-         : `it is protected by an #(authorize) gate (its own, a joined ` +
+         : `it is protected by an ${kind} gate (its own, a joined ` +
            `source's, or inherited from a source it derives from)`;
    // For a joined or inherited gate, "move the gate to a source that is not
    // materialized" is already true; the fix there is making the gate the entry
@@ -513,9 +518,9 @@ export function assertDatabasePersistNotAuthorizeGated(
    // Generic message: this function cannot see WHY `gateOutcome` did not
    // clear the bar (missing, rejected, or a join-only gate).
    throw new MaterializationEligibilityError({
-      reason: gateReasonOf(persistSource),
+      reason,
       message:
-         `${what}: ${gated}. An authorize expression is evaluated per ` +
+         `${what}: ${gated}. A gate expression is evaluated per ` +
          `request; without a proven row-level, fully-attributed ` +
          `classification this pass cannot show the served artifact matches ` +
          `what a live query would enforce.` +
@@ -1176,12 +1181,13 @@ export function assertTierEligible(
       referencesAuthorize(source) &&
       !gateEnforcedAtRead(source.sourceID, plan)
    ) {
+      const reason = gateReasonOf(source);
       throw new MaterializationEligibilityError({
-         reason: gateReasonOf(source),
+         reason,
          message:
             `Source '${source.name}' cannot be materialized (database ` +
-            `'#(materialize)'): it is protected by an #(authorize) or ` +
-            `#(access_filter) gate, and its table is read only through the ` +
+            `'#(materialize)'): it is protected by an ` +
+            `${gateKindName(reason)} gate, and its table is read only through the ` +
             `served copy, which keeps only the entry point's own row-level ` +
             `gate. The source serves live.`,
       });
@@ -1195,12 +1201,13 @@ export function assertTierEligible(
       isPersistedResultSourceID(source.sourceID) &&
       referencesAuthorize(source)
    ) {
+      const reason = gateReasonOf(source);
       throw new MaterializationEligibilityError({
-         reason: gateReasonOf(source),
+         reason,
          message:
             `'${source.name}' cannot be materialized (database): the ` +
-            `source it reads is protected by an #(authorize) or ` +
-            `#(access_filter) gate, and a persisted view's or query's table ` +
+            `source it reads is protected by an ${gateKindName(reason)} ` +
+            `gate, and a persisted view's or query's table ` +
             `is not read past a gate, so it would be built and never read. ` +
             `It is not built, and its queries are answered live, as on ` +
             `'storage='.`,
@@ -1258,8 +1265,8 @@ function currentTimeRefusalCause(
 ): string | undefined {
    if (referencesAuthorize(source)) {
       return (
-         "it is protected by an #(authorize) or #(access_filter) gate, whose " +
-         "decision a table as of its build would freeze"
+         `it is protected by an ${gateKindName(gateReasonOf(source))} gate, ` +
+         "whose decision a table as of its build would freeze"
       );
    }
    if (deriveAnnotationFields(source).refresh === "incremental") {
