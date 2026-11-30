@@ -31,6 +31,8 @@ Affected since at least 0.17: any package with a persist of this shape. To tell,
 
 A source the served copy re-roots, or reads through a re-rooted base, but whose row-level gate (`#(access_filter)` on a source the re-root replaces) it cannot graft is answered live under that gate. Its verdict no longer says `serves` or `through_base` for it: the model is listed `inherited_gate`, and the verdict says its queries are answered live.
 
+A `#@ persist` refinement refused at plan because it inherits its stored base's `#(access_filter)` has no table of its own, but the served copy reads its queries through that base's table, with the gate applied. Its serve verdict message now says so ("Its queries read the table of `<base>`, the stored source it refines, through the served copy") rather than that its queries are answered live, and the plan's refusal no longer claims every query would be answered live; it says no query would be answered from that table. Its structured `verdict` and `reason` are unchanged: still `live` and `refused`.
+
 **For API clients:** a serve verdict's `notServedIn[].reasons` gains three values: `refinement_left_as_written` (also a `served-copy-not-served` warning reason), `through_base` and `inherited_gate`. The field is an open set, and its guidance says to treat an unknown value as `not_rerooted`. A client that follows that guidance reads all three as a Publisher defect until it learns them, although only `not_rerooted` is one.
 
 ## [Unreleased] — a `storage=` result over a stored pair table in its own destination now builds and serves
