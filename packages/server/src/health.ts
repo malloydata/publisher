@@ -257,7 +257,7 @@ export function registerHealthEndpoints(
    app: Express,
    options: HealthEndpointOptions = {},
 ): void {
-   // Always 200, even with a liveness fault: the worker's startup probe reads this.
+   // Always 200, even with a liveness fault: an orchestrator's startup probe reads this.
    app.get("/health", (_req: Request, res: Response) => {
       res.status(200).json({
          status: "UP",

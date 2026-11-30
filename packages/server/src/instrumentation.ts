@@ -100,7 +100,7 @@ instrument();
 
 const meter = publisherMeter();
 
-// Event-loop delay is the only way the synchronous liveness probe can fail, so
+// A stalled loop stops the liveness probe answering (an unrecoverable DuckDB instance also fails it), so
 // p50/p99/max let an operator correlate liveness restarts with loop pressure.
 // Not registered where the runtime lacks `monitorEventLoopDelay` (some Bun
 // builds).

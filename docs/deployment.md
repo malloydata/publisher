@@ -102,6 +102,28 @@ entry's environment and package (the causes stay on `/status`), while anything i
 where plain `/health/readiness` stays `200` once the server is ready
 ([readiness probes](configuration.md#readiness-probes)).
 
+### Restarting after an unrecoverable DuckDB error
+
+A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces
+it in-process, so the next lookup gets a fresh one and only the failing statement errors. When it cannot,
+`GET /health/liveness` answers `503 {"status":"DOWN","reason":"duckdb_instance_unrecoverable"}` and a restart
+is the fix: more than four abandoned in-memory instances, a file-backed instance abandoned inside an open
+explicit transaction (only a materialization swap or incremental apply opens one), or the `publisher.db`
+store failing to reopen twice. See [readiness probes](configuration.md#readiness-probes).
+
+Point a Kubernetes `livenessProbe` at it, so the orchestrator restarts the pod:
+
+```yaml
+livenessProbe:
+  httpGet:
+    path: /health/liveness
+    port: 4000
+```
+
+The Docker image's `HEALTHCHECK` and the Compose example already require it. A local or `npx` server has no
+orchestrator: it logs `duckdb_instance_invalidated` and, once liveness is `DOWN`, `duckdb_instance_unrecoverable`,
+and you restart it by hand.
+
 ## Checking packages in CI
 
 To fail a pull request that breaks a model, run the server in [check mode](configuration.md#check-mode-for-ci):
@@ -215,7 +237,7 @@ registry, so an existing deployment pinned to one keeps working; don't use them 
 
 A ready-to-use Compose file lives at
 [`docker-compose.example.yml`](../docker-compose.example.yml) — it runs the pre-built image with both
-ports mapped, a healthcheck against `/api/v0/status`, and a named volume for `publisher_data/` so
+ports mapped, a healthcheck that needs `/health/liveness` to answer `200` and `/api/v0/status` to report `serving`, and a named volume for `publisher_data/` so
 first-boot package clones survive restarts. To use it:
 
 1. Copy it into your project: `cp docker-compose.example.yml docker-compose.yml`.
