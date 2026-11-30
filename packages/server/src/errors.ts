@@ -2111,7 +2111,7 @@ const SCHEMA_READ_PREFIXES = [
 ];
 
 /** The driver's own message inside a schema read's error. */
-export function driverMessageOf(message: string): string {
+function driverMessageOf(message: string): string {
    let driverMessage = message;
    for (const prefix of SCHEMA_READ_PREFIXES) {
       driverMessage = driverMessage.replace(prefix, "");
