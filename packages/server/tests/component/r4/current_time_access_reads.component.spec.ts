@@ -13,9 +13,10 @@
  * every access decision over it.
  *
  * Each case grants a document whose grant has not expired yet. Then it
- * expires with no wait: its expiry is moved before `now` in the grants file
- * and in every stored table that holds it (`updateStoredRows`), which is
- * what time passing does to them. After it expires, every answer leaves the
+ * expires: its expiry is moved to an instant after the build that has just
+ * passed (`anInstantPassedSince`, a wait of at most about 1.5 s) in the
+ * grants file, which is what time passing does to it; no stored table holds
+ * it. Being after the build, it also catches a `now` the build froze. After it expires, every answer leaves the
  * document out, as live does; a table as of its build would still hold the
  * grant. Run on both tiers.
  */
@@ -24,6 +25,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   anInstantPassedSince,
    freshLoadPool,
    loadFixture,
    type LoadedFixture,
@@ -31,9 +33,8 @@ import {
    updateStoredRows,
 } from "../../../src/test_helpers/conformance/package_runner";
 
-/** The moving grant's expiry before the clock passes it, and after. */
+/** The moving grant's expiry before the clock passes it. */
 const AHEAD = "2100-06-01 00:00:00";
-const PASSED = "2001-06-01 00:00:00";
 
 function files(moving: string, storage: boolean): Record<string, string> {
    const out: Record<string, string> = {
@@ -374,6 +375,7 @@ for (const storage of [false, true]) {
    describe(`an access decision over a relation that reads the current time (${storage ? "storage=" : "database"})`, () => {
       let loader: Awaited<ReturnType<typeof loadFixture>>;
       let fixture: LoadedFixture;
+      let builtAt: number;
       const live: Record<string, number[] | string> = {};
       beforeAll(async () => {
          await freshLoadPool();
@@ -382,6 +384,7 @@ for (const storage of [false, true]) {
             live[s] = ids(await loader.run("m.malloy", query, GIVENS));
          }
          fixture = await loader.bind();
+         builtAt = Date.now();
       }, 300_000);
       afterAll(async () => {
          await fixture?.dispose();
@@ -418,6 +421,7 @@ for (const storage of [false, true]) {
             ),
          ).toEqual([]);
          // The clock passes the moving grant's expiry.
+         const passed = await anInstantPassedSince(builtAt);
          const csv = path.join(
             loader.pkg.getPackagePath(),
             "data",
@@ -427,10 +431,10 @@ for (const storage of [false, true]) {
             csv,
             fs
                .readFileSync(csv, "utf8")
-               .replace(`20,1,${AHEAD}`, `20,1,${PASSED}`),
+               .replace(`20,1,${AHEAD}`, `20,1,${passed}`),
          );
          await updateStoredRows(loader, {
-            set: `expires_at = TIMESTAMP '${PASSED}'`,
+            set: `expires_at = TIMESTAMP '${passed}'`,
             where: "doc_id = 20",
             columns: ["doc_id", "expires_at"],
          });

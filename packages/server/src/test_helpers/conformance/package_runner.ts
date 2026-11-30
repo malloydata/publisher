@@ -743,6 +743,20 @@ export async function loadFixture(
 }
 
 /**
+ * An instant after `at` that has already passed when this returns (it waits
+ * at most about 1.5 s), as a naive UTC timestamp to the second: the time a
+ * moving row is set to so the clock has passed it. Being after `at` (a
+ * build's end), it also sorts after any `now` a build froze, so a table
+ * that froze `now` at its build still leaves the row out.
+ */
+export async function anInstantPassedSince(at: number): Promise<string> {
+   const instant = Math.floor(at / 1000) * 1000 + 1000;
+   const wait = instant + 500 - Date.now();
+   if (wait > 0) await Bun.sleep(wait);
+   return new Date(instant).toISOString().replace("T", " ").slice(0, 19);
+}
+
+/**
  * Run `UPDATE <table> SET <set> WHERE <where>` on every table the fixture's
  * lake and origin warehouse hold that has each of `columns`: the stored
  * copies of a row, rewritten in place. With the row's data file rewritten

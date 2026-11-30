@@ -10,10 +10,12 @@
  * in its own extend block is applied at every read, so its table answers as
  * live, with no warning.
  *
- * One row's timestamp lies after `now`. Every source is queried, then the
- * clock passes it with no wait: the row's timestamp is moved before `now` in
- * its data file and in every stored table that holds it
- * (`updateStoredRows`), which is what time passing does to them. Asked
+ * One row's timestamp lies far after `now`. Every source is queried, then
+ * the clock passes it: the row's timestamp is moved to an instant after the
+ * build that has just passed (`anInstantPassedSince`, a wait of at most
+ * about 1.5 s), in its data file and in every stored table that holds it
+ * (`updateStoredRows`), which is what time passing does to them. Being after
+ * the build, it also catches a `now` the build froze. Asked
  * again, a table as of its build still leaves the row out, while the live
  * answer and a table read under its own `now` take it in.
  */
@@ -23,6 +25,7 @@ import { installSettings } from "../../../src/test_helpers/settings_env";
 import * as fs from "fs";
 import * as path from "path";
 import {
+   anInstantPassedSince,
    freshLoadPool,
    loadFixture,
    type LoadedFixture,
@@ -30,9 +33,8 @@ import {
    updateStoredRows,
 } from "../../../src/test_helpers/conformance/package_runner";
 
-/** The moving row's timestamp before the clock passes it, and after. */
+/** The moving row's timestamp before the clock passes it. */
 const AHEAD = "2100-06-01 00:00:00";
-const PASSED = "2001-06-01 00:00:00";
 
 const root = (x: string) =>
    `source: ev_${x} is duckdb.sql("SELECT id, ts, '${x}' AS tag FROM read_csv_auto('data/ev.csv')")`;
@@ -157,6 +159,7 @@ describe("v1 #@ persist over now, through a real package", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
+   let builtAt: number;
    const live: Record<string, number[]> = {};
 
    beforeAll(async () => {
@@ -169,6 +172,7 @@ describe("v1 #@ persist over now, through a real package", () => {
          live[s] = ids(await loader.run("now.malloy", query(s))).ids;
       }
       fixture = await loader.bind();
+      builtAt = Date.now();
    }, 300_000);
 
    afterAll(async () => {
@@ -228,13 +232,14 @@ describe("v1 #@ persist over now, through a real package", () => {
          before[s] = ids(await fixture.run("now.malloy", query(s)));
       }
       // The clock passes the moving row.
+      const passed = await anInstantPassedSince(builtAt);
       const csv = path.join(loader.pkg.getPackagePath(), "data", "ev.csv");
       fs.writeFileSync(
          csv,
-         fs.readFileSync(csv, "utf8").replace(`3,${AHEAD}`, `3,${PASSED}`),
+         fs.readFileSync(csv, "utf8").replace(`3,${AHEAD}`, `3,${passed}`),
       );
       const holding = await updateStoredRows(loader, {
-         set: `ts = TIMESTAMP '${PASSED}'`,
+         set: `ts = TIMESTAMP '${passed}'`,
          where: "id = 3",
          columns: ["id", "ts"],
       });

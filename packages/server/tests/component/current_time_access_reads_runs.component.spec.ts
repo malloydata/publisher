@@ -11,10 +11,11 @@
  * stored as of its build: it keeps the expired grant until the next run,
  * which rebuilds it although its model did not change, and then drops it.
  *
- * The grant expires with no wait: the grants live in a table of the
- * warehouse (a file the DuckDB warehouse reads, a table on Postgres), and
- * the moving grant's expiry is moved there from after `now` to before it,
- * which is what time passing does to it. No stored table holds the expiry:
+ * The grant expires without waiting out a fixed lead: the grants live in a
+ * table of the warehouse (a file the DuckDB warehouse reads, a table on
+ * Postgres), and the moving grant's expiry is moved there to an instant
+ * after the first run that has just passed (`anInstantPassedSince`), which
+ * is what time passing does to it, and catches a `now` a build froze. No stored table holds the expiry:
  * the one relation stored over the grants filters them at its build.
  */
 
@@ -36,7 +37,10 @@ import type {
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
-import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import {
+   anInstantPassedSince,
+   freshLoadPool,
+} from "../../src/test_helpers/conformance/package_runner";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -45,9 +49,8 @@ const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pkg";
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
-/** The moving grant's expiry before the clock passes it, and after. */
+/** The moving grant's expiry before the clock passes it. */
 const AHEAD = "2100-06-01 00:00:00";
-const PASSED = "2001-06-01 00:00:00";
 /** The grants, as CSV: doc 20's is the moving one. */
 const grantsCsv = (moving: string) =>
    `doc_id,user_id,expires_at\n10,1,2100-01-01 00:00:00\n20,1,${moving}\n30,1,2001-01-01 00:00:00\n`;
@@ -203,8 +206,8 @@ const tiers: {
       config: unknown;
       /** The SQL `graw` reads the grants with. */
       grants: string;
-      /** Move the moving grant's expiry to `PASSED`. */
-      expire: (f: Fixture) => Promise<void>;
+      /** Move the moving grant's expiry to `passed`. */
+      expire: (f: Fixture, passed: string) => Promise<void>;
       drop?: () => Promise<void>;
    }>;
 }[] = [
@@ -218,10 +221,10 @@ const tiers: {
          },
          // An environment connection reads from the environment directory.
          grants: `SELECT * FROM read_csv('${PKG}/grants.csv', header = true, columns = {'doc_id': 'INTEGER', 'user_id': 'INTEGER', 'expires_at': 'TIMESTAMP'})`,
-         expire: async (f) => {
+         expire: async (f, passed) => {
             fs.writeFileSync(
                path.join(f.pkg.getPackagePath(), "grants.csv"),
-               grantsCsv(PASSED),
+               grantsCsv(passed),
             );
          },
       }),
@@ -259,9 +262,9 @@ const tiers: {
                        },
                     },
                     grants: "SELECT * FROM grants",
-                    expire: async () => {
+                    expire: async (_f, passed) => {
                        await owner.runSQL(
-                          `UPDATE grants SET expires_at = TIMESTAMP '${PASSED}' WHERE doc_id = 20`,
+                          `UPDATE grants SET expires_at = TIMESTAMP '${passed}' WHERE doc_id = 20`,
                        );
                     },
                     drop: async () => {
@@ -285,7 +288,7 @@ for (const tier of tiers) {
       let restore: () => void;
       let f: Fixture;
       let drop: (() => Promise<void>) | undefined;
-      let expire: (f: Fixture) => Promise<void>;
+      let expire: (f: Fixture, passed: string) => Promise<void>;
       beforeAll(async () => {
          restore = installSettings({
             env: {
@@ -333,11 +336,12 @@ for (const tier of tiers) {
          }
          const run1 = await build(f);
          expect(run1.status).toBe("MANIFEST_FILE_READY");
+         const builtAt = Date.now();
          const before: Record<string, string> = {};
          for (const [k, q] of Object.entries(QUERIES))
             before[k] = fmt(await ask(f, q, G));
          // The clock passes the moving grant's expiry.
-         await expire(f);
+         await expire(f, await anInstantPassedSince(builtAt));
          const after: Record<string, string> = {};
          for (const [k, q] of Object.entries(QUERIES))
             after[k] = fmt(await ask(f, q, G));
