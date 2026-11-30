@@ -1334,6 +1334,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
+         // malloy-text: a warning message for a person, not Malloy
          `the source's ${gate.baseKinds ?? `\`${gateKindName(gate.reason.base)}\``} gate ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
       );
    }

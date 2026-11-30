@@ -68,6 +68,10 @@ export function gateKindsName(
    const kinds = [
       ...(filter ? [gateKindName("access_filter")] : []),
       ...(lock || !filter ? [gateKindName("authorize")] : []),
-   ].map((k) => (code ? `\`${k}\`` : k));
-   return kinds.join(" and an ");
+   ];
+   const quoted = kinds.map((k) =>
+      // malloy-text: an annotation name quoted in a message, not Malloy
+      code ? `\`${k}\`` : k,
+   );
+   return quoted.join(" and an ");
 }
