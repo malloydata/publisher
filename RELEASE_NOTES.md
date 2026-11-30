@@ -23,7 +23,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 ## [Unreleased] — a fatal DuckDB error no longer breaks a connection until restart
 
-**[fix] A DuckDB `INTERNAL` or `FATAL` error now costs the statements in flight, not the connection (pre-existing, 0.18.7 and earlier).** The error invalidated the shared DuckDB instance, and every later query on that connection failed until the server restarted. The failing statement still errors, as a 400 like any query error, and so does every other statement in flight on that instance: Publisher interrupts them, so a long query does not hold the replacement. The next lookup now gets a fresh instance. What recovers:
+**[fix] A DuckDB `INTERNAL` or `FATAL` error now costs the statements in flight, not the connection (pre-existing, 0.18.8 and earlier).** The error invalidated the shared DuckDB instance, and every later query on that connection failed until the server restarted. The failing statement still errors, as a 400 like any query error, and so does every other statement in flight on that instance: Publisher interrupts them, so a long query does not hold the replacement. The next lookup now gets a fresh instance. What recovers:
 
 - `duckdb` environment connections;
 - DuckLake attached through a `duckdb` connection's `setupSQL`;
