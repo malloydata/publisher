@@ -44,7 +44,7 @@ flowchart BT
   Q --> G
 ```
 
-The rules are checked mechanically: rows R5 to R10 and H5 of the
+The rules are checked mechanically: rows R5 to R10, H5 and H7 of the
 import-direction lint (`eslint.config.mjs`), the module-header and
 history-comment rules H1 and H2, `layer_rules.spec.ts` (H3: each README
 lists its directory's modules; H4: every export has an importer; and five

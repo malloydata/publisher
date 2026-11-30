@@ -33,7 +33,7 @@ import {
 import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
-import { MaterializationMode } from "../../../materialization_metrics";
+import type { MaterializationMode } from "../../../materialization_metrics";
 import {
    Materialization,
    ResourceRepository,

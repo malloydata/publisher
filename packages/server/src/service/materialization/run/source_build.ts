@@ -30,7 +30,7 @@ import { logger } from "../../../logger";
 import {
    recordChainedStorageBuild,
    recordUpstreamReadUnchecked,
-} from "../../../materialization_metrics";
+} from "./run_telemetry";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
 import {
    buildSQLOf,

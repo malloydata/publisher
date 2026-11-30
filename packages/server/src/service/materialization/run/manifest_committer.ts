@@ -18,7 +18,7 @@ import { errorCodeOf } from "../../../error_code";
 import { redactStorageUrls } from "../../../pg_helpers";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
-import { recordAutoLoadOutcome } from "../../../materialization_metrics";
+import { recordAutoLoadOutcome } from "./run_telemetry";
 import { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName } from "../../identity";

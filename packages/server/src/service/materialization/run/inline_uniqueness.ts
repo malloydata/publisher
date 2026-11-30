@@ -23,7 +23,7 @@
 import { contractKeyName } from "../domain/column_contract";
 import { placedLeafKey } from "../domain/physical_table";
 import { createHash } from "node:crypto";
-import { recordKeyCheck } from "../../../materialization_metrics";
+import { recordKeyCheck } from "./run_telemetry";
 import { isActiveRun } from "./run_status";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { KeyCheckRecord } from "./tier";

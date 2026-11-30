@@ -82,11 +82,11 @@ import {
 } from "../../../errors";
 import { logger } from "../../../logger";
 import {
-   type KeyCheckKind,
    recordDuplicateTargetSkipped,
    recordKeyCheck,
    recordManifestBindDegraded,
-} from "../../../materialization_metrics";
+} from "./run_telemetry";
+import type { KeyCheckKind } from "../../../materialization_metrics";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import {

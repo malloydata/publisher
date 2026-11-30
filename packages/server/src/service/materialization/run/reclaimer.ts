@@ -35,11 +35,8 @@ import {
 } from "../../../errors";
 import { logger } from "../../../logger";
 import { UnquotableIdentifierError } from "../../quoting";
-import {
-   type DropOccasion,
-   recordDropTables,
-   recordStorageTableRetained,
-} from "../../../materialization_metrics";
+import { recordDropTables, recordStorageTableRetained } from "./run_telemetry";
+import type { DropOccasion } from "../../../materialization_metrics";
 import {
    Materialization,
    ResourceRepository,

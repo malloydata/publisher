@@ -17,11 +17,10 @@
  * name is left off too: only a name Publisher made is logged.
  *
  * Surface: {@link RunTelemetry} and {@link withRunTelemetry} around a run, the
- * `report*` functions per source, and the label helpers. Read by the service,
- * the instructed build and the run lifecycle.
+ * `report*` functions per source, the label helpers, and every other counter
+ * a run records, re-exported: the rest of `run/` imports no metric itself.
  */
 
-import type { RunPlan } from "./run_plan";
 import { instructionTier } from "../domain/placement";
 import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
@@ -42,6 +41,7 @@ import {
 import {
    isPersistedQuerySourceID,
    PERSISTED_VIEW_COMPANION_SUFFIX,
+   type TablePlan,
 } from "../domain/table_plans";
 import {
    type BuildInstruction,
@@ -50,8 +50,39 @@ import {
    type ManifestEntry,
    type SourceFailure,
 } from "../domain/types";
-import type { BuildRetryable } from "./build_failure_class";
-import { BilledReadNotCapturedError } from "./passthrough/bigquery";
+
+/**
+ * Whether a failed build may be retried (`BuildRetryable`,
+ * build_failure_class.ts), restated so every run module this one is read by
+ * can be: run/ counts through here, so it imports no run module back.
+ */
+type BuildRetryable = boolean | undefined;
+
+/** The run's planned tables (`RunPlan.tables`), as a build's kind reads them. */
+type PlannedTables = { tables: Readonly<Record<string, TablePlan>> };
+import { BilledReadNotCapturedError } from "./billed_read_error";
+
+// The run's other counters. run/ counts through this module alone (lint row
+// H7), so what a run emits is read in one place.
+export {
+   recordAttributionSkipped,
+   recordAutoLoadOutcome,
+   recordBuildColumnsLeftOut,
+   recordChainedStorageBuild,
+   recordContractCapture,
+   recordDropTables,
+   recordDuplicateTargetSkipped,
+   recordEligibilityRefused,
+   recordIncrementalStep,
+   recordKeyCheck,
+   recordManifestBindDegraded,
+   recordScheduledFire,
+   recordSharedAddressInstructions,
+   recordStorageTableRetained,
+   recordStoredColumnTypeMismatch,
+   recordTableCollision,
+   recordUpstreamReadUnchecked,
+} from "../../../materialization_metrics";
 
 /** What started a run, on `materialization.run.started`. */
 export const RUN_TRIGGERS = [
@@ -86,7 +117,7 @@ export function runTriggerOf(args: {
  * by its generated companion's sourceID, else as `persist`.
  */
 export function buildKindOf(
-   compiled: Pick<RunPlan, "tables">,
+   compiled: PlannedTables,
    sourceID: string | undefined,
 ): BuildKind {
    if (sourceID === undefined) return "persist";
@@ -104,7 +135,7 @@ export function buildKindOf(
  * a kind; an address the plan does not list is left to the caller.
  */
 export function buildKindsByAddress(
-   compiled: Pick<RunPlan, "tables">,
+   compiled: PlannedTables,
    plan: Pick<BuildPlan, "sources"> | null | undefined,
 ): Map<string, BuildKind> {
    const kinds = new Map<string, BuildKind>();
