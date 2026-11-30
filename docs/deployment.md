@@ -105,11 +105,17 @@ where plain `/health/readiness` stays `200` once the server is ready
 ### Restarting after an unrecoverable DuckDB error
 
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces
-it in-process, so the next lookup gets a fresh one and only the failing statement errors. When it cannot,
-`GET /health/liveness` answers `503 {"status":"DOWN","reason":"duckdb_instance_unrecoverable"}` and a restart
-is the fix: more than four abandoned in-memory instances, a file-backed instance abandoned inside an open
-explicit transaction (only a materialization swap or incremental apply opens one), or the `publisher.db`
-store failing to reopen twice. See [readiness probes](configuration.md#readiness-probes).
+it in-process: only the failing statement errors, and while the dead instance drains, a lookup is refused with
+a transient `502`, after which the next lookup gets a fresh instance. When it cannot, `GET /health/liveness`
+answers `503 {"status":"DOWN","reason":"duckdb_instance_unrecoverable"}` and a restart is the fix:
+
+- more than four abandoned instances;
+- a file-backed instance that had to be abandoned because it cannot be closed safely (a transaction may be
+  open on it, or a connection failed to disconnect). Only a materialization swap or incremental apply opens an
+  explicit transaction, never a user's query. Until the restart, queries on that connection answer `502`;
+- the `publisher.db` store failing to reopen twice.
+
+See [readiness probes](configuration.md#readiness-probes).
 
 Point a Kubernetes `livenessProbe` at it, so the orchestrator restarts the pod:
 
@@ -120,9 +126,11 @@ livenessProbe:
     port: 4000
 ```
 
-The Docker image's `HEALTHCHECK` and the Compose example already require it. A local or `npx` server has no
-orchestrator: it logs `duckdb_instance_invalidated` and, once liveness is `DOWN`, `duckdb_instance_unrecoverable`,
-and you restart it by hand.
+The Docker image's `HEALTHCHECK` and the Compose example already require it, but Docker and Compose only mark
+the container unhealthy: plain Docker and `restart: unless-stopped` do not restart it. Kubernetes does, and so
+do an autoheal sidecar and Swarm. A local or `npx` server has no orchestrator: it logs
+`duckdb_instance_invalidated` and, once liveness is `DOWN`, `duckdb_instance_unrecoverable`, and you restart
+it by hand.
 
 ## Checking packages in CI
 
@@ -237,7 +245,8 @@ registry, so an existing deployment pinned to one keeps working; don't use them 
 
 A ready-to-use Compose file lives at
 [`docker-compose.example.yml`](../docker-compose.example.yml) — it runs the pre-built image with both
-ports mapped, a healthcheck that needs `/health/liveness` to answer `200` and `/api/v0/status` to report `serving`, and a named volume for `publisher_data/` so
+ports mapped, a healthcheck that needs `/health/liveness` to answer `200` and `/api/v0/status` to
+report `serving`, and a named volume for `publisher_data/` so
 first-boot package clones survive restarts. To use it:
 
 1. Copy it into your project: `cp docker-compose.example.yml docker-compose.yml`.
