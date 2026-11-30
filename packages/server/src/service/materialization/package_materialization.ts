@@ -28,7 +28,6 @@
  * Effects: none of its own beyond its collaborators'.
  */
 
-import { type ColumnContract } from "./domain/column_contract";
 import type { SimulatedBuild } from "./simulated_build";
 import { packageRelativeSourceID } from "./text/read_text";
 import { type UpstreamStringCapability } from "./domain/string_reads";
@@ -78,8 +77,6 @@ import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import type { KeptTable } from "./domain/types";
-import type { LateRows } from "./domain/types";
-import type { LedgerParent } from "./run/incremental_apply";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
 import { isRollupOrigin, splitSourceID } from "./domain/table_plans";
 import type {
@@ -93,6 +90,7 @@ import type {
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 
+import type { BoundTables } from "./host";
 import {
    BindingLifecycle,
    type BindUpdate,
@@ -381,28 +379,12 @@ export class PackageMaterialization {
       });
    }
 
-   /** See {@link BindingLifecycle.boundStorageColumns}. */
-   boundStorageColumns(
-      sourceID: string,
-      destination: string,
-   ): { name: string; type: string }[] | undefined {
-      return this.binding.boundStorageColumns(sourceID, destination);
-   }
-
-   /** See {@link BindingLifecycle.boundStorageContract}. */
-   boundStorageContract(
-      sourceID: string,
-      destination: string,
-   ): ColumnContract | undefined {
-      return this.binding.boundStorageContract(sourceID, destination);
-   }
-
-   /** See {@link BindingLifecycle.boundTableContract}. */
-   boundTableContract(
-      sourceID: string,
-      storage: string | undefined,
-   ): ColumnContract | undefined {
-      return this.binding.boundTableContract(sourceID, storage);
+   /**
+    * What the package binds now, read live ({@link BoundTables}): what
+    * `Package` and, through it, a run read of the bound tables.
+    */
+   boundTables(): BoundTables {
+      return this.binding;
    }
 
    /** See {@link BindingLifecycle.reportIncompatible}. */
@@ -597,11 +579,6 @@ export class PackageMaterialization {
       trigger?: TableReadTrigger,
    ): Promise<ReadonlyMap<string, ObservedColumns>> {
       return this.binding.readStorageColumns(entries, site, trigger);
-   }
-
-   /** See {@link BindingLifecycle.boundDatabaseEntries}. */
-   boundDatabaseEntries(): FreshnessManifest | undefined {
-      return this.binding.boundDatabaseEntries();
    }
 
    /** See {@link BindingLifecycle.forgetKeyUniqueness}. */
@@ -1018,24 +995,6 @@ export class PackageMaterialization {
       );
    }
 
-   /** See {@link BindingLifecycle.boundLateRows}. */
-   boundLateRows(): ReadonlyMap<string, LateRows> {
-      return this.binding.boundLateRows();
-   }
-
-   /** See {@link BindingLifecycle.boundParentReads}. */
-   boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]> {
-      return this.binding.boundParentReads();
-   }
-
-   /** See {@link BindingLifecycle.boundIncrementalEntries}. */
-   boundIncrementalEntries(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   > {
-      return this.binding.boundIncrementalEntries();
-   }
-
    /** The extensions the newest run could not prove a parent build for. */
    setUnprovenGenerations(list: readonly UnprovenGeneration[]): void {
       this.unprovenGenerations = list;
@@ -1060,7 +1019,7 @@ export class PackageMaterialization {
    private lateRowWarnings(): ApiPackageWarning[] {
       return warnings.lateRowWarnings(
          this.plan.buildPlan,
-         this.boundLateRows(),
+         this.binding.boundLateRows(),
       );
    }
 

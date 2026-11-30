@@ -1941,12 +1941,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /** The host port's `boundLateRows` (PackageMaterialization.boundLateRows). */
    public boundLateRows(): ReadonlyMap<string, LateRows> {
-      return this.mz.boundLateRows();
+      return this.mz.boundTables().boundLateRows();
    }
 
    /** The host port's `boundParentReads` (PackageMaterialization.boundParentReads). */
    public boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]> {
-      return this.mz.boundParentReads();
+      return this.mz.boundTables().boundParentReads();
    }
 
    /** The host port's `boundIncrementalEntries` (PackageMaterialization.boundIncrementalEntries). */
@@ -1954,7 +1954,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       string,
       Pick<ManifestEntry, "builtAt" | "ledger">
    > {
-      return this.mz.boundIncrementalEntries();
+      return this.mz.boundTables().boundIncrementalEntries();
    }
 
    /** The host port's `setUnprovenGenerations`. */
@@ -1984,7 +1984,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const names = new Set<string>();
       for (const entries of [
          this.mz.getBuildManifestEntries(),
-         this.mz.boundDatabaseEntries(),
+         this.mz.boundTables().boundDatabaseEntries(),
       ]) {
          for (const entry of Object.values(entries ?? {})) {
             if (entry.tableName) names.add(entry.tableName);
@@ -3487,13 +3487,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public readonly boundStorageColumns: BoundStorageColumns = (
       sourceID,
       destination,
-   ) => this.mz.boundStorageColumns(sourceID, destination);
+   ) => this.mz.boundTables().boundStorageColumns(sourceID, destination);
 
    /** See {@link BuildPlanPackage.boundStorageContract}. */
    public readonly boundStorageContract: BoundStorageContract = (
       sourceID,
       destination,
-   ) => this.mz.boundStorageContract(sourceID, destination);
+   ) => this.mz.boundTables().boundStorageContract(sourceID, destination);
 
    /** See {@link BuildPlanPackage.upstreamStringCapability}. */
    public readonly upstreamStringCapability: UpstreamStringCapabilityOf = (
@@ -3504,7 +3504,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public readonly boundTableContract: BoundTableContract = (
       sourceID,
       storage,
-   ) => this.mz.boundTableContract(sourceID, storage);
+   ) => this.mz.boundTables().boundTableContract(sourceID, storage);
 
    /** See {@link BuildPlanPackage.planChainStringReads}. */
    public readonly planChainStringReads: PlanChainStringReads =
@@ -3987,7 +3987,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          quotedFrom: quoting.from,
          quoted: quoting.quoted,
          models: this.models,
-         database: this.mz.boundDatabaseEntries(),
+         database: this.mz.boundTables().boundDatabaseEntries(),
          buildPlan: this.mz.getBuildPlan(),
          connectionEdits: this.connectionEdits,
       };
@@ -4010,7 +4010,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return (
          last.compiledFor === compiledFor &&
          last.models === this.models &&
-         last.database === this.mz.boundDatabaseEntries() &&
+         last.database === this.mz.boundTables().boundDatabaseEntries() &&
          last.buildPlan === this.mz.getBuildPlan() &&
          last.connectionEdits === this.connectionEdits
       );

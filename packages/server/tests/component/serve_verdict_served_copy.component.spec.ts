@@ -525,7 +525,7 @@ describe("verdicts read the moment a bind's commit returns", () => {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
-      const database = mz.boundDatabaseEntries();
+      const database = mz.boundTables().boundDatabaseEntries();
       if (!database) throw new Error("no database tables bound");
       const model = pkg.getModel("m.malloy");
       if (!model) throw new Error("no model");
@@ -704,7 +704,7 @@ describe("a rebind whose served copy ends up off", () => {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
-      const database = mz.boundDatabaseEntries() ?? {};
+      const database = mz.boundTables().boundDatabaseEntries() ?? {};
       const stored = s.fixture!.stored;
       await mz.bindCompiled({ database: {} });
       await mz.bindCompiled({ storage: {} });
@@ -738,7 +738,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
          (e) => e.name === "acc_db",
       );
       if (!entry) throw new Error("acc_db is not planned");
-      const database = mz.boundDatabaseEntries() ?? {};
+      const database = mz.boundTables().boundDatabaseEntries() ?? {};
       // The model's served copy, whose compile a spec may watch or fail.
       const copy = (model as unknown as { servedCopy: object }).servedCopy as {
          compileWithFallbacks(...args: unknown[]): Promise<unknown>;

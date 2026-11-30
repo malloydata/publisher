@@ -106,6 +106,7 @@ import { STORED_COLUMN_TYPE_MISMATCH_CODE } from "./stored_column_types";
 import { tablePathParts } from "../quoting";
 import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
+import type { BoundTables } from "./host";
 import { SourceMap } from "./text/source_map";
 import type { LateRows } from "./domain/types";
 import type { LedgerParent } from "./run/incremental_apply";
@@ -358,7 +359,7 @@ export interface BindUpdate {
    models?: "installed";
 }
 
-export class BindingLifecycle {
+export class BindingLifecycle implements BoundTables {
    /**
     * The database manifest entries bound now, freshness fields and key
     * checks included: the snapshot's `entries`. Undefined when serving live.

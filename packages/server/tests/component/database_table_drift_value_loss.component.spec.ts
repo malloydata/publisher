@@ -418,7 +418,7 @@ function scenario(tier: Tier, bigTo: "double" | "text") {
          }
       }
       await f.pkg.reloadAllModels(
-         f.pkg.materialization().boundDatabaseEntries() ?? {},
+         f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
    }, 300_000);
    afterAll(async () => {
