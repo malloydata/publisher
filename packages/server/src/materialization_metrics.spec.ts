@@ -294,7 +294,10 @@ describe("materialization_metrics", () => {
          await harness.collectAttributes(
             "publisher_materialization_incremental_step_total",
          ),
-      ).toEqual([{ step: "seed", reason: "no_boundary" }, { step: "delta" }]);
+      ).toEqual([
+         { step: "seed", reason: "no_boundary" },
+         { step: "delta", reason: "none" },
+      ]);
    });
 
    it("labels an annotation finding by outcome in the warning suffixes' words", async () => {

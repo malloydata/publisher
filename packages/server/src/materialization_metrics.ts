@@ -375,11 +375,11 @@ type ChainedStorageBuildOutcome =
 
 const runCounter = lazyCounter(
    "publisher_materialization_runs_total",
-   "Materialization builds completed. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
+   "Materialization runs finished. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
 );
 const runDuration = lazyHistogram(
    "publisher_materialization_run_duration_ms",
-   "Wall-clock duration of a materialization build. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
+   "Wall-clock duration of a materialization run. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
 );
 const buildCounter = lazyCounter(
    "publisher_materialization_build_total",
@@ -411,14 +411,17 @@ const annotationFindingsCounter = lazyCounter(
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
    'Refreshes of a source declared refresh="incremental". Labels: step ' +
-      "('delta'|'seed'|'skip'), and for seed/skip a bounded reason code " +
-      "(IncrementalStepReasonCode). A 'seed' is a full rebuild the delta path " +
+      "('delta'|'seed'|'skip'), reason ('none' on a delta; for seed/skip a " +
+      "bounded reason code, IncrementalStepReasonCode). A 'seed' is a full rebuild the delta path " +
       "declined, so a rising seed rate means the feature is not engaging — and " +
       "the reason label says why without a log dive.",
 );
 const buildPlanComputeDuration = lazyHistogram(
    "publisher_materialization_build_plan_compute_duration_ms",
-   "Wall-clock duration of compiling a package's build plan (Package.buildPlan).",
+   "Wall-clock duration of compiling a package's build plan at load " +
+      "(Package.buildPlan). Label: computed_in ('worker': the package-load " +
+      "worker, from the compile it already ran; 'main_thread': compiled " +
+      "again on the event loop, when the worker left it).",
 );
 const buildPlanComputeFailedCounter = lazyCounter(
    "publisher_materialization_build_plan_compute_failed_total",
@@ -544,7 +547,7 @@ const queryRouteDuration = lazyHistogram(
 const keyCheckCounter = lazyCounter(
    "publisher_materialization_key_check_total",
    "Key checks a run made over the rows it read or wrote. Labels: kind " +
-      "('inline_join'|'rollup'|'parent'|'pair_leaf'|'stored'), outcome " +
+      "('inline_join'|'rollup'|'parent'|'grain_join'|'pair_leaf'|'stored'), outcome " +
       "('unique'|'not_unique'|'not_run'|'reused'). An inline_join that is " +
       "not_unique fails its build; every other not_unique or not_run leaves " +
       "the key unknown or repeated, so queries that need it unique are " +
@@ -772,7 +775,9 @@ export function recordIncrementalStep(
    step: "delta" | "seed" | "skip",
    reason?: IncrementalStepReason,
 ): void {
-   incrementalStepCounter().add(1, reason ? { step, reason } : { step });
+   // `none` on a delta, as build_total's failure_class is `none` unless
+   // failed: every series carries both labels.
+   incrementalStepCounter().add(1, { step, reason: reason ?? "none" });
 }
 
 /**
