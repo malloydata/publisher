@@ -371,6 +371,19 @@ function storedSide(
    return storedBinary(contract);
 }
 
+/** The name the entry's model declares the source with ID `sourceID` under. */
+function modelSourceNamed(entry: Entry, sourceID: string): string | undefined {
+   const contents = (
+      entry.modelDef as unknown as {
+         contents?: Record<string, { sourceID?: unknown }>;
+      }
+   ).contents;
+   for (const [name, def] of Object.entries(contents ?? {})) {
+      if (def?.sourceID === sourceID) return name;
+   }
+   return undefined;
+}
+
 /**
  * The collations the columns a result reads through a query-shaped base's
  * own pipeline (`GateReads.elsewhereColumns`) compare under, each from the
@@ -450,9 +463,13 @@ function elsewhereCollations(
       // bind read it, as an entry path is judged. The stored contracts say
       // what the tables hold; a source re-collated since their builds is
       // caught only here.
-      const fields = entry.capabilities?.sources.get(
-         upstream.sourceName,
-      )?.fields;
+      // By the entry model's own source the column resolved to (its
+      // sourceID), never the binding's name, which may name another source.
+      const upstreamName = modelSourceNamed(entry, c.upstream);
+      if (upstreamName === undefined) {
+         return "a column from elsewhere whose upstream the model does not name";
+      }
+      const fields = entry.capabilities?.sources.get(upstreamName)?.fields;
       const live = [...names].flatMap((n) => {
          const f = fields?.get(fieldKey([n]));
          return f?.identity === undefined

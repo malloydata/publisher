@@ -705,6 +705,7 @@ describe.skipIf(!url)(
       const MODEL = `
 source: up is pg.table('public.ew_src')
 source: ids is pg.table('public.ew_ids')
+source: shadow is pg.table('public.ew_shadow')
 source: base is up -> { group_by: region, id }
 source: base_upper is up -> { group_by: region_u is upper(region), id }
 source: base_join is ids extend { join_one: u is up on u.id = id } -> {
@@ -719,6 +720,7 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
          "ew_roll",
          "ew_roll_alt",
          "ew_roll_upper",
+         "ew_shadow",
       ];
 
       beforeAll(async () => {
@@ -738,6 +740,8 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
             `INSERT INTO ew_src VALUES (1,'a'),(2,'A'),(3,'b'),(4,'B')`,
          );
          await pg.runSQL(`CREATE TABLE ew_ids AS SELECT id FROM ew_src`);
+         // Another source with a same-named column, which no drift reaches.
+         await pg.runSQL(`CREATE TABLE ew_shadow AS SELECT * FROM ew_src`);
          // As builds write them: CREATE TABLE AS keeps each column's
          // collation, the upstream's table from its source and the rollup's
          // from the upstream's table.
@@ -770,6 +774,8 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
             resolveUpstream?: boolean;
             /** Runs before the bind's reads of the source: a change since the builds. */
             beforeBind?: () => Promise<void>;
+            /** The upstream binding's name, when it is not `up`'s. */
+            bindName?: string;
          } = {},
       ) => {
          const runtime = new SingleConnectionRuntime({ connection: pg });
@@ -812,7 +818,7 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
          const upstream: Binding = {
             kind: "persist",
             tier: "database",
-            sourceName: "up",
+            sourceName: options.bindName ?? "up",
             sourceIDs: [upID],
             destinationName: options.upstreamConnection ?? "pg",
             virtualHandle: "u",
@@ -916,6 +922,31 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
          }
          expect(
             await refusal("run: base -> { group_by: region }"),
+         ).toBeUndefined();
+      });
+
+      // The live field is the one the column resolved to (by its sourceID),
+      // whatever source the binding's name names.
+      it("judges the upstream by its sourceID, not by the binding's name", async () => {
+         try {
+            expect(
+               await refusal("run: base -> { group_by: region }", {
+                  bindName: "shadow",
+                  beforeBind: () =>
+                     pg.runSQL(
+                        `ALTER TABLE ew_src ALTER COLUMN region TYPE text COLLATE "C"`,
+                     ) as Promise<never>,
+               }),
+            ).toBeDefined();
+         } finally {
+            await pg.runSQL(
+               `ALTER TABLE ew_src ALTER COLUMN region TYPE text COLLATE gate_ci`,
+            );
+         }
+         expect(
+            await refusal("run: base -> { group_by: region }", {
+               bindName: "nope",
+            }),
          ).toBeUndefined();
       });
 
