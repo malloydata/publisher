@@ -509,3 +509,82 @@ describe("postgresJudged", () => {
       expect(postgresJudged(undefined)).toBe("unknown");
    });
 });
+
+/**
+ * A column a result reads through a query-shaped base's own pipeline has no
+ * path from the entry point: it is listed in `elsewhereColumns`, with the
+ * stored upstream it resolves to and whether every read of it is a plain
+ * read of its owner's column, which admission's stored side judges by that
+ * upstream's contract (`admission_lookup.ts`).
+ */
+describe("resultReadsOfQuery: a column read through a query-shaped base", () => {
+   const UP_MODEL = `
+source: up is duckdb.sql("SELECT 1 AS id, 'books' AS region") extend {
+  primary_key: id
+}
+source: ids is duckdb.sql("SELECT 1 AS id")
+source: base is up -> { group_by: region, id }
+source: base_upper is up -> { group_by: region_u is upper(region), id }
+source: base_join is ids extend { join_one: u is up on u.id = id } -> {
+  group_by: u.region, id
+}
+`;
+   let upModel: ModelMaterializer;
+   let upID: string;
+
+   beforeAll(async () => {
+      const runtime = new Runtime({
+         urlReader: new InMemoryURLReader(new Map()),
+         connections: new FixedConnectionMap(
+            new Map([["duckdb", conn]]),
+            "duckdb",
+         ),
+      });
+      upModel = runtime.loadModel(UP_MODEL);
+      const contents = (
+         (await upModel.getModel())._modelDef as {
+            contents: Record<string, { sourceID?: string }>;
+         }
+      ).contents;
+      upID = contents.up.sourceID!;
+   });
+
+   const elsewhere = async (query: string, upstreams?: string[]) => {
+      const r = await resultReadsOfQuery(
+         upModel.loadQuery(query),
+         new Set(["a_rollup@m"]),
+         {
+            fromStage: 0,
+            ...(upstreams ? { upstreams: new Set(upstreams) } : {}),
+         },
+      );
+      expect(r).toBeDefined();
+      expect(r!.grouped.entryPathsComplete).toBe(false);
+      return r!.grouped.elsewhereColumns;
+   };
+
+   it("lists a plain read of the base's column, resolved to an upstream the answer's tables were built over", async () => {
+      expect(
+         await elsewhere("run: base -> { group_by: region }", [upID]),
+      ).toEqual([
+         { names: ["region"], held: ["region"], upstream: upID, plain: true },
+      ]);
+   });
+
+   it("resolves no upstream the answer's tables were not built over", async () => {
+      const [c] = (await elsewhere("run: base -> { group_by: region }")) ?? [];
+      expect(c?.upstream).toBeUndefined();
+      expect(c?.plain).toBe(true);
+   });
+
+   it("is not plain when an expression computes it or a join reaches it", async () => {
+      for (const query of [
+         "run: base_upper -> { group_by: region_u }",
+         "run: base_join -> { group_by: region }",
+      ]) {
+         const listed = (await elsewhere(query, [upID])) ?? [];
+         expect(listed.length).toBeGreaterThan(0);
+         expect(listed.every((c) => c.plain === undefined)).toBe(true);
+      }
+   });
+});

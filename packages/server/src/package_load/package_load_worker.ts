@@ -123,6 +123,7 @@ import type { EligibilityRefusals } from "../service/materialization/domain/pack
 import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import {
    collectModelBuildPlan,
+   modelPlanArgs,
    collectPlanDiagnostics,
    derivePackagePlan,
    emptyBuildPlanParts,
@@ -1404,21 +1405,32 @@ async function prepareForMainThread(
       try {
          const parts = emptyBuildPlanParts();
          await collectPlanDiagnostics((load.planDiagnostics ??= []), () =>
-            collectModelBuildPlan(parts, {
-               modelPath,
-               packagePath: job.packagePath,
-               materializer,
-               malloyModel: model.model,
-               runtime: model.runtime,
-               getRuntime: companionRuntime,
-               crossFileCompanions: (load.crossFileCompanions ??=
-                  newCrossFileCompanions()),
-               chainBuildText: planChainBuildText(
-                  job.packagePath,
-                  malloyConfig,
+            collectModelBuildPlan(
+               parts,
+               modelPlanArgs(
+                  {
+                     modelPath,
+                     packagePath: job.packagePath,
+                     materializer,
+                     malloyModel: model.model,
+                     runtime: model.runtime,
+                     getRuntime: companionRuntime,
+                  },
+                  // A load has no bind, so it has no bound inputs: what an
+                  // absent one means is the plan's (`BuildPlanPackage`).
+                  {
+                     planChainBuildText: planChainBuildText(
+                        job.packagePath,
+                        malloyConfig,
+                     ),
+                     planChainStringReads: chainBuildStringReads,
+                  },
+                  {
+                     crossFileCompanions: (load.crossFileCompanions ??=
+                        newCrossFileCompanions()),
+                  },
                ),
-               stringReads: { read: chainBuildStringReads },
-            }),
+            ),
          );
          load.planParts?.set(modelPath, parts);
       } catch (error) {

@@ -18,6 +18,16 @@ export function instructionTier(instruction: { destination?: string }): Tier {
 }
 
 /**
+ * The tier a stored table is in: its entry's storage destination's when it
+ * names one, else its source's own database.
+ */
+export function entryStorageTier(entry: {
+   storageDestinationName?: string | null;
+}): Tier {
+   return entry.storageDestinationName ? "storage" : "database";
+}
+
+/**
  * The served copy re-roots a source on one table: of the bindings it may read
  * for that source (fresh ones), the storage table over the database one, as
  * the rollup, persisted view and persisted query legs read a fresh storage

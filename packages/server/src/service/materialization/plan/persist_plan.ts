@@ -188,23 +188,9 @@ export function nearestPersistUpstreams(
 ): string[] {
    const map = SourceMap.of(modelDef);
    /** The stored source `id` stands for, if any: itself, or what it is a chain over. */
-   const storedOf = (id: string): string | undefined => {
-      let at: string | undefined = id;
-      for (let hops = 0; at !== undefined && hops < 64; hops++) {
-         if (owns(at) !== undefined) return at;
-         const edge: { hop: string; sourceID: string | undefined } | undefined =
-            map.node(at)?.base;
-         if (!edge || edge.hop === "query") return undefined;
-         at = edge.sourceID;
-      }
-      return undefined;
-   };
-   let start = sourceID;
-   for (let hops = 0; hops < 64; hops++) {
-      const base = map.node(start)?.base;
-      if (!base || base.hop === "query" || base.sourceID === undefined) break;
-      start = base.sourceID;
-   }
+   const storedOf = (id: string): string | undefined =>
+      map.refinementChain(id).find((at) => owns(at) !== undefined);
+   const start = map.refinementChain(sourceID).at(-1)!;
    const ctx = authorModelReachContext(modelDef);
    const name =
       ctx.sourceNameById.get(start) ?? ctx.sourceNameById.get(sourceID);
@@ -244,18 +230,14 @@ export function persistOwnerAlongChain(
    const map = SourceMap.of(modelDef);
    const contents = ((modelDef as { contents?: unknown } | undefined)
       ?.contents ?? {}) as Readonly<Record<string, unknown>>;
-   let at: string | undefined = sourceID;
-   for (let hops = 0; at !== undefined && hops < 64; hops++) {
-      const node = map.node(at);
-      const def = node?.def as Parameters<typeof tableOwnerOf>[0] | undefined;
+   for (const at of map.refinementChain(sourceID)) {
+      const def = map.node(at)?.def as
+         | Parameters<typeof tableOwnerOf>[0]
+         | undefined;
       if (!def) return undefined;
       const owner = tableOwnerOf(def, contents);
       if (owner === "persist") return at;
       if (owner !== "none") return undefined;
-      const edge: { hop: string; sourceID: string | undefined } | undefined =
-         node?.base;
-      if (!edge || edge.hop === "query") return undefined;
-      at = edge.sourceID;
    }
    return undefined;
 }

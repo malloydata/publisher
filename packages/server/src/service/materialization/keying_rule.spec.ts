@@ -55,6 +55,8 @@ const ALLOWED: Record<string, Record<string, string>> = {
    "run/run_instructions.ts": {
       "if (include && !include.has(persistSource.name)) continue;":
          "a scoped run's sourceNames filter is a caller request by name",
+      "!plannedNames.has(prior.sourceName) &&":
+         "a manifest entry carries only its source's name beside its address: whether the plan still holds that name decides whether a carry re-stamps the entry under the address's holder",
    },
    "domain/source_aliases.ts": {
       "const named = byName.get(source.name) ?? [];":
@@ -69,10 +71,6 @@ const ALLOWED: Record<string, Record<string, string>> = {
          "the model's own namespace, resolving a name to its sourceID",
       "...(aliasesBySourceName[entry.sourceName] ?? []).filter(":
          "aliases grouped per address for rebinding by name in Malloy text",
-   },
-   "serve/bind.ts": {
-      "if (!entry.sourceName || names.has(entry.sourceName)) return [entry];":
-         "temporary: a manifest entry carries only its source's name, and the rule binds an entry whose name left the plan under the source at its address; deleted with the rule",
    },
    "serve/serve_verdict.ts": {
       "const storageBound = facts.boundStorageNames.has(source.name);":

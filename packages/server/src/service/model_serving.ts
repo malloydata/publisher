@@ -68,8 +68,8 @@ import {
    manifestUnderCompilerKey,
    readsUnderCompilerKeys,
    underCompilerKeys,
-   EMPTY_SNAPSHOT,
    pin,
+   pinNothing,
    type Pinned,
    readsByAddress,
    type Snapshot,
@@ -1006,9 +1006,7 @@ export class ModelServing {
       const unbuilt = await unbuiltIndexSource({
          runnable: prepared.liveRunnable,
          modelDef: this.host.modelDef(),
-         pinned: simulated
-            ? pin(EMPTY_SNAPSHOT, args.pinned.asOf)
-            : args.pinned,
+         pinned: simulated ? pinNothing(args.pinned.asOf) : args.pinned,
          plan: catalog && {
             plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
             refused: (id) => catalog.refused?.has(id) ?? false,

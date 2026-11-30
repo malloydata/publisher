@@ -474,7 +474,7 @@ annotations approved as a set, and any shape change individually with its diff; 
   - one line on the `#@ preaggregate` synonym (designed in #2069, shipped in the persist flip, #2085): it is read as `#(rollup)` and warns, so write
     `#(rollup)`.
 - `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
-  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/serve/result_reads.ts`) follows a
+  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/reads/result_reads.ts`) follows a
   field an inline extend declares through its expression to the named upstream's columns (the build
   side of #2073's `stringPaths` fix), so the rule and its shape-change approval now cover only reads
   still untraced, and the named-base remedy only an unnamed or ambiguous base.
@@ -561,9 +561,10 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   (`stringReadsVerdict`, `mat/domain/string_reads.ts`) still names neither the downstream, the
   upstream nor the named-base remedy, and the collation refusals there name the column but not the
   upstream or the destination.
-- **The simulated stacked-build contract:** a simulated build stacked on another does not carry the
-  upstream contract through `gateExactThrough` (`mat/run/column_contract_capture.ts`) as a real build
-  does. It goes to audit PR 3.
+- **The simulated stacked-build contract:** shipped. A simulated `storage=` build stacked on stored
+  tables applies `gateExactThrough` (`mat/domain/column_contract.ts`) to its stacked-on contracts as
+  a real build does, so it reports a gate kept only where the real build would. Its string verdicts
+  still come from the live read rather than from the stacked-on contracts (`weakestStringVerdict`).
 - **Later** ([out of scope](#later-out-of-scope)): `compare`, a SQL cost estimate (`estimate-sql`),
   build-cost calibration, and the open [DuckLake-branch question](#next-rung-a-draft-on-a-branch-future).
 
@@ -640,8 +641,7 @@ stats API (#2086, #2107, #2125) ─────────────┘      
 
 - **Shipped:** everything left of Credible's arrow, plus the dry-run summary (#2113), the CLI and
   `not_rerooted` (#2099), and the scaffolded simulate default (#2121).
-- **Next:** Credible's forwarding and lake proxy, which need nothing more from Publisher; the
-  simulated stacked-build contract (`gateExactThrough`), in audit PR 3.
+- **Next:** Credible's forwarding and lake proxy, which need nothing more from Publisher.
 - **After:** `compare`, `estimate-sql` and build-cost calibration; the draft rung needs DuckLake
   branches and an answer for the database tier.
 

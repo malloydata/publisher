@@ -470,7 +470,7 @@ for (const tier of tiers) {
             altered.push(unqualified);
          }
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          for (const c of CASES) after[c.name] = await ask(f, c.query);
       }, 300_000);

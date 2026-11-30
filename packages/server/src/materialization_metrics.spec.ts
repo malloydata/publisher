@@ -31,7 +31,6 @@ import {
    recordContractCapture,
    recordIncompatibleDetected,
    recordKeyCheck,
-   recordBindRenamedEntries,
    recordManifestBindDegraded,
    recordQueryRoute,
    recordQueryRouteDuration,
@@ -467,8 +466,6 @@ const EMISSIONS: Record<string, () => void> = {
       recordServedCopyOutcome("partial", "inline_join_kept"),
    publisher_materialization_manifest_bind_degraded_total: () =>
       recordManifestBindDegraded(),
-   publisher_materialization_bind_renamed_entries_total: () =>
-      recordBindRenamedEntries(1),
    publisher_materialization_shared_address_instructions_total: () =>
       recordSharedAddressInstructions(),
    publisher_materialization_table_collision_total: () =>

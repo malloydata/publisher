@@ -393,9 +393,18 @@ export interface ReadCast {
 
 const INTEGER_TYPES =
    /^(TINYINT|SMALLINT|INTEGER|INT|INT1|INT2|INT4|INT8|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|SHORT|LONG|SIGNED)$/;
-const TIMESTAMPTZ_TYPES = /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/;
 const NAIVE_TIMESTAMP_TYPES =
    /^(TIMESTAMP|TIMESTAMP_S|TIMESTAMP_MS|TIMESTAMP_NS|TIMESTAMP_US|DATETIME)$/;
+
+/**
+ * Whether a stored column's type is a timestamp with a zone, spelled either
+ * way, case aside and nothing around it: a STRUCT or a list holding one is
+ * not. Admission's gate rule (domain/admission.ts) reads a zone inside a
+ * nested type too, and keeps its own pattern.
+ */
+export function isZonedTimestamp(type: string): boolean {
+   return /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(type.trim());
+}
 
 /**
  * The DuckDB type a mismatched column can be CAST to with no value able to fail
@@ -425,7 +434,7 @@ function faithfulCastTarget(
    if (
       m.declaredType === "date" &&
       (NAIVE_TIMESTAMP_TYPES.test(base) ||
-         (TIMESTAMPTZ_TYPES.test(base) && !options.queryTimezone))
+         (isZonedTimestamp(base) && !options.queryTimezone))
    ) {
       return "DATE";
    }
@@ -1344,7 +1353,7 @@ function fitStoredType(
          if (
             live.type === "timestamptz" &&
             t.malloyType === "timestamp" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(t.raw.trim())
+            isZonedTimestamp(t.raw)
          ) {
             return "timestamptz";
          }
@@ -1560,9 +1569,7 @@ function storedClass(nativeType: string): string {
    if (/^(VARCHAR|TEXT|STRING|CHAR|BPCHAR)/.test(base)) return "string";
    if (base === "BOOLEAN" || base === "BOOL") return "boolean";
    if (base === "DATE") return "date";
-   if (base === "TIMESTAMPTZ" || base === "TIMESTAMP WITH TIME ZONE") {
-      return "timestamptz";
-   }
+   if (isZonedTimestamp(base)) return "timestamptz";
    if (base.startsWith("TIMESTAMP")) return "timestamp";
    if (/^U?(TINYINT|SMALLINT|INTEGER|INT|BIGINT|HUGEINT)$/.test(base)) {
       return "integer";

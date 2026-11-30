@@ -31,10 +31,8 @@ export { readUpstreamSchemas } from "./run/upstream_schema_read";
 export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
 export type { SynthesizedRuntimeFactory } from "./text/generated_files";
-export {
-   chainBuildStringReads,
-   planChainBuildText,
-} from "./serve/served_copy_serve";
+export { chainBuildStringReads } from "./reads/chain_string_reads";
+export { planChainBuildText } from "./serve/served_copy_serve";
 export { destinationOfAlias } from "./serve/served_copy_config";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
 export { SimulationCache, simulateBuild } from "./simulated_build";

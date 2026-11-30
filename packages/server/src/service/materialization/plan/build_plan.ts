@@ -67,7 +67,7 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { declares, tableOwnerOf } from "./declaration";
+import { declares, isQueryShaped, tableOwnerOf } from "./declaration";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -244,11 +244,11 @@ import {
    resolveConnectionDigests,
    withoutSourceIDs,
    sourceBuildsOf,
-   withDownstreamEdges,
    upstreamSchemasOfSource,
    upstreamTablesOf,
    type PlanAddresses,
 } from "./addressing";
+import { tableReadsOf, withReadEdges } from "./table_reads";
 import {
    columnOriginsOf,
    type UpstreamSchemaReadings,
@@ -263,6 +263,7 @@ import {
    type TargetContainerReadings,
 } from "../domain/target_containers";
 import {
+   edgesBySourceID,
    materializePlansOf,
    type CompiledBuildPlan as PlannedBuild,
    type ServedThroughFreshness,
@@ -323,7 +324,6 @@ export {
    materializePlansOf,
    type SourceBuild,
 } from "../domain/compiled_build_plan";
-export type { TableFolds } from "./addressing";
 export { sharedTables, tierGateInputs } from "./eligibility_collect";
 export {
    composeDeclaredQueryMetadata,
@@ -1439,9 +1439,10 @@ function inDestinationStringReads(
 
 /**
  * A chained `storage=` `#@ persist` source's compared strings: one that is
- * a query over upstreams stored in its own destination, which its build
- * stacks on there. Undefined for any other source, and for one that shares
- * the build of a stored upstream ({@link sharesStoredBuild}).
+ * query-shaped (a query or a `.sql()` source) over upstreams stored in its
+ * own destination, which its build stacks on there. Undefined for any other
+ * source, and for one that shares the build of a stored upstream
+ * ({@link sharesStoredBuild}).
  */
 async function chainedStringReads(
    source: PersistSource,
@@ -1456,11 +1457,12 @@ async function chainedStringReads(
    if (!destination) return undefined;
    const map = SourceMap.of(modelDef);
    const def = map.node(source.sourceID)?.def as { type?: unknown } | undefined;
-   if (def?.type !== "query_source") return undefined;
+   if (!isQueryShaped(def)) return undefined;
    // A persisted SQL source is a stored upstream here, as the chained build
    // stacks on its table: without it, a query over one recorded no reads and
    // its build refused ("its string reads were not recorded").
-   const stored = reachedUpstreams(def, modelDef, map)
+   const upstreams = reachedUpstreams(def, modelDef, map);
+   const stored = upstreams
       .filter(
          (u) => u.storage === destination && u.sourceID !== source.sourceID,
       )
@@ -1477,9 +1479,7 @@ async function chainedStringReads(
    if (!("refused" in reads) || !reads.unstored) return reads;
    // Name what it reads instead, as a run would: the warehouse table and the
    // source that reaches it (`regions` through `daily_regional`).
-   const persisted = new Set(
-      reachedUpstreams(def, modelDef, map).map((u) => u.sourceID),
-   );
+   const persisted = new Set(upstreams.map((u) => u.sourceID));
    const reached = reachPersisted(
       authorModelReachContext(modelDef),
       source.name,
@@ -1902,6 +1902,48 @@ export async function collectModelBuildPlan(
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
+
+/**
+ * One model's arguments to {@link collectModelBuildPlan}: its compile, the
+ * package's plan ports (`BuildPlanPackage`, `domain/plan_input.ts`, which
+ * says what each absent port means) and what the package's models share.
+ * The one place a port becomes an argument, so the load worker, the main
+ * thread and the corpus harness plan a model alike.
+ */
+export function modelPlanArgs(
+   model: Pick<
+      CollectArgs,
+      | "modelPath"
+      | "packagePath"
+      | "materializer"
+      | "malloyModel"
+      | "runtime"
+      | "getRuntime"
+   >,
+   ports: Pick<
+      BuildPlanPackage,
+      | "planChainBuildText"
+      | "planChainStringReads"
+      | "boundStorageColumns"
+      | "boundStorageContract"
+      | "boundTableContract"
+      | "upstreamStringCapability"
+   >,
+   shared: Pick<CollectArgs, "crossFileCompanions" | "keyCheckCompilers"> = {},
+): CollectArgs {
+   return {
+      ...model,
+      ...shared,
+      chainBuildText: ports.planChainBuildText,
+      boundStorageColumns: ports.boundStorageColumns,
+      boundTableContract: ports.boundTableContract,
+      stringReads: ports.planChainStringReads && {
+         read: ports.planChainStringReads,
+         boundContract: ports.boundStorageContract,
+         capability: ports.upstreamStringCapability,
+      },
+   };
+}
 
 /** The URL every source the model file declares carries after its `@`. */
 function authorModelHref(
@@ -3047,8 +3089,23 @@ export function finishBuildPlan(
       ...(ctx.versionScoped ? { versionScoped: true } : {}),
       ...kept,
       // A downstream's edges to the tables it is computed from, which its
-      // companion's own targets do not name.
-      builds: withDownstreamEdges(kept.builds, kept.tables),
+      // companion's own targets do not name, and a `#(materialize)` table's
+      // to each persisted table its build reads that Malloy's targets drop.
+      builds: withReadEdges(
+         kept.builds,
+         kept.tables,
+         (table, upstreamID, reads) =>
+            buildReadsTable(
+               {
+                  tables: kept.tables,
+                  connectionDigests: ctx.connectionDigests,
+                  upstreamSchemas: ctx.upstreamSchemas,
+               },
+               table,
+               upstreamID,
+               reads,
+            ),
+      ),
       connectionDigests: ctx.connectionDigests,
       ...(ctx.upstreamSchemas ? { upstreamSchemas: ctx.upstreamSchemas } : {}),
       connectionTypes: resolveConnectionTypes(ctx.connections),
@@ -3161,12 +3218,7 @@ function refuseUncomparableStrings<
 >(compiled: T): T {
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
-   const edges = new Map<string, string[]>();
-   for (const build of compiled.builds) {
-      for (const [id, reads] of Object.entries(build.dependsOn)) {
-         edges.set(id, [...(edges.get(id) ?? []), ...reads]);
-      }
-   }
+   const edges = edgesBySourceID(compiled.builds);
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       const reads = table.stringReads;
       // A persisted source stacks only when its build reads the table of
@@ -3215,10 +3267,73 @@ function refuseUncomparableStrings<
       : withoutSources(compiled, findings, dropped);
 }
 
+/** Each planned table's compiler key by sourceID, cached per tables record. */
+const twinCompilerKeys = new WeakMap<object, Map<string, string | undefined>>();
+
+/**
+ * Whether a same-SQL twin of the upstream at `upstreamID` (one compiler key,
+ * another place), which `table`'s definition also reaches, is placed where
+ * `table` builds while that upstream is not. The render cannot tell twins
+ * apart, since they share the key, but a run fills the key only with a source
+ * the build reaches, and never hands a warehouse build a `storage=` table
+ * (`manifestForCompiler`, run/source_build.ts), so the build reads the twin's
+ * table, never the upstream's. A twin the build does not reach never fills
+ * the key: a warehouse source over a `storage=` source alone is refused.
+ */
+function twinPlacedWhereBuilt(
+   tables: Readonly<
+      Record<string, Pick<TablePlan, "source" | "target"> | undefined>
+   >,
+   table: Pick<TablePlan, "source">,
+   upstreamID: string,
+): boolean {
+   try {
+      const placementOf = (source: PersistSource) =>
+         declaredStorage(source)?.trim() || undefined;
+      const upstream = tables[upstreamID]!;
+      const here = placementOf(table.source);
+      if (placementOf(upstream.source) === here) return false;
+      let keys = twinCompilerKeys.get(tables);
+      if (!keys) {
+         keys = new Map();
+         twinCompilerKeys.set(tables, keys);
+      }
+      const keyOf = (id: string): string | undefined => {
+         if (!keys.has(id)) {
+            const t = tables[id];
+            let key: string | undefined;
+            try {
+               key = t ? compilerBuildId(t.source, t.target) : undefined;
+            } catch {
+               key = undefined;
+            }
+            keys.set(id, key);
+         }
+         return keys.get(id);
+      };
+      const key = keyOf(upstreamID);
+      if (key === undefined) return false;
+      const twins = Object.entries(tables).filter(
+         ([id, twin]) =>
+            id !== upstreamID &&
+            twin !== undefined &&
+            placementOf(twin.source) === here &&
+            keyOf(id) === key,
+      );
+      if (twins.length === 0) return false;
+      const { reached } = tableReadsOf(table.source);
+      return reached !== undefined && twins.some(([id]) => reached.has(id));
+   } catch {
+      return false;
+   }
+}
+
 /**
  * Whether `table`'s build SQL reads the table of the planned upstream at
  * `upstreamID`, rendered with that upstream's table in its manifest. A
- * render that fails reads it (fail closed). A persisted source's edge may be
+ * render that fails reads it (fail closed); an upstream whose same-SQL twin
+ * is placed where `table` builds, while it is not, is never read
+ * ({@link twinPlacedWhereBuilt}). A persisted source's edge may be
  * a join only its read applies, which its build never reads: the plan's
  * refusals and simulation's prediction (simulated_build.ts) both ask this.
  */
@@ -3238,25 +3353,40 @@ export function buildReadsTable(
       "source" | "target"
    >,
    upstreamID: string,
+   /**
+    * Upstreams whose tables the manifest also holds, under another name: a
+    * build that stacks on one of them reads it, not `upstreamID`'s table
+    * beneath it.
+    */
+   alongside: readonly string[] = [],
 ): boolean {
    const upstream = compiled.tables[upstreamID];
    if (!upstream) return false;
+   if (twinPlacedWhereBuilt(compiled.tables, table, upstreamID)) return false;
    const probe = "publisher_placement_probe";
    try {
       const manifest = new Manifest();
-      manifest.update(
-         computeSourceEntityId(
-            upstream.source,
-            compiled.connectionDigests,
-            upstream.target,
-            compiled.tableFolds,
-            compiled.upstreamSchemas,
-         ),
-         { tableName: probe },
-      );
-      manifest.update(compilerBuildId(upstream.source, upstream.target), {
-         tableName: probe,
-      });
+      const enter = (id: string, tableName: string) => {
+         const entered = compiled.tables[id];
+         if (!entered) return;
+         manifest.update(
+            computeSourceEntityId(
+               entered.source,
+               compiled.connectionDigests,
+               entered.target,
+               compiled.tableFolds,
+               compiled.upstreamSchemas,
+            ),
+            { tableName },
+         );
+         manifest.update(compilerBuildId(entered.source, entered.target), {
+            tableName,
+         });
+      };
+      for (const id of alongside) {
+         if (id !== upstreamID) enter(id, "publisher_placement_alongside");
+      }
+      enter(upstreamID, probe);
       return readsTable(
          buildSQLOf(table.source, manifest.buildManifest, table.target),
          probe,
@@ -3286,12 +3416,7 @@ function refuseOverMissingUpstreams<
    const dropped = new Set<string>();
    // A persisted source's upstreams: the tables its build reads, as the
    // plan before any refusal had them.
-   const edges = new Map<string, string[]>();
-   for (const build of full.builds) {
-      for (const [id, reads] of Object.entries(build.dependsOn)) {
-         edges.set(id, [...(edges.get(id) ?? []), ...reads]);
-      }
-   }
+   const edges = edgesBySourceID(full.builds);
    // Refused by this pass or one above: in `full` but no longer planned.
    const gone = (id: string) =>
       dropped.has(id) ||
