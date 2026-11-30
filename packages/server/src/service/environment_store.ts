@@ -43,14 +43,22 @@ import {
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { formatDuration, logger } from "../logger";
 import { lazyCounter } from "../telemetry";
-import { assertSafePackageName, safeJoinUnderRoot } from "../path_safety";
+import {
+   assertBodyNamesPath,
+   assertNoCaseVariantEnvironment,
+   assertSafePackageName,
+   safeJoinUnderRoot,
+} from "../path_safety";
 import {
    type ConnectionRecord,
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
-import { validateConnectionSqlFields } from "./connection_config";
+import {
+   validateConnectionSqlFields,
+   validateReservedAttachNames,
+} from "./connection_config";
 import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
 import {
@@ -169,13 +177,20 @@ const connectionSaveFailureCounter = lazyCounter(
    "Environment syncs to the database whose connection rows did not all save, so the connections in memory will differ after a restart. Label: path ('request'|'boot'|'load'|'reload').",
 );
 
-/** Each connection's attached database names and S3 regions, as a 400 (connection_config.ts). */
+/**
+ * Each connection's attached database names and S3 regions, as a 400
+ * (connection_config.ts). On a request, also each name that would be attached
+ * under a catalog name DuckDB reserves; never at boot, where a config written
+ * before that check must still load (the attach refuses the name instead).
+ */
 function validateEnvironmentConnectionSqlFields(
    environment: ApiEnvironment,
+   { request }: { request: boolean },
 ): void {
    for (const conn of environment.connections || []) {
       try {
          validateConnectionSqlFields(conn);
+         if (request) validateReservedAttachNames(conn);
       } catch (error) {
          throw new BadRequestError((error as Error).message);
       }
@@ -2213,13 +2228,23 @@ export class EnvironmentStore
       if (!skipInitialization && this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
-      validateEnvironmentConnectionSqlFields(environment);
+      validateEnvironmentConnectionSqlFields(environment, {
+         request: syncPath === "request",
+      });
       assertSafePackageName(environment.name);
       const environmentName = environment.name;
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
       const existingEnvironment = this.environments.get(environmentName);
+      if (!existingEnvironment && syncPath === "request") {
+         // Refused on a create only: a configured pair that loads today keeps
+         // loading, with a warning (getProcessedPublisherConfig).
+         assertNoCaseVariantEnvironment(environmentName, [
+            ...this.environments.keys(),
+            ...this.failedEnvironments.keys(),
+         ]);
+      }
       if (existingEnvironment) {
          const updatedEnvironment =
             await existingEnvironment.update(environment);
@@ -2318,15 +2343,25 @@ export class EnvironmentStore
       return newEnvironment;
    }
 
-   public async updateEnvironment(environment: ApiEnvironment) {
+   /**
+    * Update the environment `environmentName` (the one the request's URL
+    * names) from `payload`. A payload naming another environment is refused
+    * before anything else, so an update never reaches an environment its URL
+    * does not name.
+    */
+   public async updateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ) {
+      assertSafePackageName(environmentName);
+      assertBodyNamesPath("environment", environmentName, payload);
+      const environment: ApiEnvironment = { ...payload, name: environmentName };
       await this.finishedInitialization;
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
       validateEnvironmentAzureUrls(environment);
-      validateEnvironmentConnectionSqlFields(environment);
-      assertSafePackageName(environment.name);
-      const environmentName = environment.name;
+      validateEnvironmentConnectionSqlFields(environment, { request: true });
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }

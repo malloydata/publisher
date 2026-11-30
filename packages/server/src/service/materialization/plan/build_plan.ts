@@ -75,8 +75,7 @@ import {
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
 import { MaterializationEligibilityError } from "../../../errors";
-import { logger } from "../../../logger";
-import { recordEligibilityRefused } from "../../../materialization_metrics";
+import { reportPlanDiagnostic } from "./plan_diagnostics";
 import { errMessage } from "../../../utils";
 import {
    createGateClassificationDeps,
@@ -127,7 +126,7 @@ import {
    rollupCompanionURLOf,
 } from "../text/read_text";
 import {
-   logCompanionFailure,
+   reportCompanionFailure,
    tryCompileMaterializeCompanion,
    type CrossFileCompanions,
 } from "./materialize_compile";
@@ -334,6 +333,10 @@ export {
 } from "./plan_layers";
 
 export { deriveAnnotationFields, deriveColumns } from "./persist_source_fields";
+export {
+   collectPlanDiagnostics,
+   observeUnscopedPlanDiagnostics,
+} from "./plan_diagnostics";
 import type { WirePackageMaterialization } from "./plan_layers";
 import type { BuildPlanPackage } from "../domain/plan_input";
 
@@ -479,7 +482,8 @@ function isNestedColumn(field: unknown): boolean {
  * both storage build paths.
  *
  * Fails CLOSED: an undeterminable column surface refuses the build before any
- * SQL runs, leaving the previous generation serving.
+ * SQL runs, leaving the previous generation serving. Records nothing: a run
+ * counts the refusal (`run/run_plan.ts`); a simulated build does not.
  *
  * @throws {MaterializationEligibilityError} (HTTP 422) naming the source.
  */
@@ -491,7 +495,6 @@ export function projectToStoredColumns(
    try {
       cols = storedColumnNames(persistSource);
    } catch (err) {
-      recordEligibilityRefused("public_surface_unknown");
       throw new MaterializationEligibilityError({
          reason: "public_surface_unknown",
          message:
@@ -528,9 +531,15 @@ export async function resolvePackageConnections(
       try {
          map.set(name, await pkg.getMalloyConnection(name));
       } catch (err) {
-         logger.warn(`Failed to resolve connection ${name}`, {
-            code: errorCodeOf(err),
-         });
+         reportPlanDiagnostic(
+            "warn",
+            "connection_unresolved",
+            `Failed to resolve connection ${name}`,
+            {
+               connectionName: name,
+               code: errorCodeOf(err),
+            },
+         );
       }
    }
    return map;
@@ -595,10 +604,15 @@ export async function classifyPersistSourceGate(
          ...(inheritedRowFilter ? { inheritedRowFilter } : {}),
       };
    } catch (err) {
-      logger.warn("Failed to classify persist source gate; refusing", {
-         sourceID: persistSource.sourceID,
-         code: errorCodeOf(err),
-      });
+      reportPlanDiagnostic(
+         "warn",
+         "persist_gate_unclassified",
+         "Failed to classify persist source gate; refusing",
+         {
+            sourceID: persistSource.sourceID,
+            code: errorCodeOf(err),
+         },
+      );
       return { classification: "rejected", attributed: false };
    }
 }
@@ -728,7 +742,8 @@ function addCompanionOutcome(
 ): void {
    for (const finding of findings) addAnnotationFinding(parts, finding);
    parts.omittedSources.push(...(omitted ?? []));
-   if (failed?.failure) logCompanionFailure(failed.failure, failed.modelPath);
+   if (failed?.failure)
+      reportCompanionFailure(failed.failure, failed.modelPath);
 }
 
 /**
@@ -2244,14 +2259,18 @@ async function planPersistFile(
       file.modelPath,
    );
    for (const finding of selection.findings) {
-      // Logged at debug, as Malloy's walk logged a line it could not parse:
-      // the finding is what an operator sees.
+      // Reported at debug: the finding is what an operator sees.
       if (finding.code === "persist-unparseable") {
-         logger.debug("Persist annotation issue", {
-            modelPath: file.modelPath,
-            code: finding.code,
-            severity: "error",
-         });
+         reportPlanDiagnostic(
+            "debug",
+            "persist_annotation_unparseable",
+            "Persist annotation issue",
+            {
+               modelPath: file.modelPath,
+               code: finding.code,
+               severity: "error",
+            },
+         );
       }
       if (
          file.only &&
@@ -2321,10 +2340,15 @@ async function planPersistFile(
       parts.omittedSources.push(
          ...omittedByID(omitted.keys(), "persist_companion_failed"),
       );
-      logger.warn("A #@ persist companion left sources out of the plan", {
-         modelPath: file.modelPath,
-         count: omitted.size,
-      });
+      reportPlanDiagnostic(
+         "warn",
+         "persist_companion_omitted",
+         "A #@ persist companion left sources out of the plan",
+         {
+            modelPath: file.modelPath,
+            count: omitted.size,
+         },
+      );
    }
    const planned = sources.filter((s) => built.has(s.sourceID));
    for (const s of planned) {
@@ -2400,7 +2424,9 @@ function addPersistLineFindings(
          });
       }
    } catch (err) {
-      logger.warn(
+      reportPlanDiagnostic(
+         "warn",
+         "persist_annotations_unread",
          "Failed to read a persist source's annotations; planned without their findings",
          {
             modelPath,
@@ -2772,12 +2798,17 @@ export function deriveBuildPlan(
             : err instanceof EligibilityCheckFailed
               ? "eligibility_check_failed"
               : "projection_failed";
-         logger.warn("Failed to project a persist source into the build plan", {
-            sourceID,
-            sourceName: source.name,
-            reason,
-            code: errorCodeOf(err),
-         });
+         reportPlanDiagnostic(
+            "warn",
+            "persist_projection_failed",
+            "Failed to project a persist source into the build plan",
+            {
+               sourceID,
+               sourceName: source.name,
+               reason,
+               code: errorCodeOf(err),
+            },
+         );
          omitted.push({ sourceID, reason });
       }
    }
@@ -3396,9 +3427,9 @@ function withoutFailedPersistLegSources(parts: BuildPlanParts): BuildPlanParts {
 /**
  * The one tail of every package plan, the load worker's and the main
  * thread's: each connection a build runs on resolved and its digest read,
- * then the parts finished ({@link finishBuildPlan}). Returns the connections
- * whose digest could not be read, for the caller to report; reports nothing
- * itself.
+ * then the parts finished ({@link finishBuildPlan}). A connection whose
+ * digest could not be read is reported as a `connection_digest_skipped`
+ * finding (`plan_diagnostics.ts`).
  */
 export async function finishPackagePlan(
    parts: BuildPlanParts,
@@ -3423,7 +3454,7 @@ export async function finishPackagePlan(
        */
       readTargetContainers?: TargetContainerPlanReader;
    },
-): Promise<{ compiled: FinishedBuildPlan; digestSkipped: string[] }> {
+): Promise<FinishedBuildPlan> {
    const {
       getMalloyConnection,
       readUpstreamSchemas,
@@ -3434,11 +3465,16 @@ export async function finishPackagePlan(
       { getMalloyConnection },
       parts.builds.map((b) => b.connectionName),
    );
-   const digestSkipped: string[] = [];
    const connectionDigests = await resolveConnectionDigests(
       connections,
       parts.builds,
-      (name) => digestSkipped.push(name),
+      (connectionName) =>
+         reportPlanDiagnostic(
+            "warn",
+            "connection_digest_skipped",
+            "Skipping connection digest; connection did not resolve",
+            { connectionName },
+         ),
    );
    const upstreamSchemas = readUpstreamSchemas
       ? await readUpstreamSchemas(planUpstreamTables(parts.tables))
@@ -3448,16 +3484,13 @@ export async function finishPackagePlan(
       readTargetContainers && containers.length > 0
          ? await readTargetContainers(containers)
          : undefined;
-   return {
-      compiled: finishBuildPlan(parts, {
-         ...finish,
-         connectionDigests,
-         ...(upstreamSchemas ? { upstreamSchemas } : {}),
-         ...(targetContainers ? { targetContainers } : {}),
-         connections,
-      }),
-      digestSkipped,
-   };
+   return finishBuildPlan(parts, {
+      ...finish,
+      connectionDigests,
+      ...(upstreamSchemas ? { upstreamSchemas } : {}),
+      ...(targetContainers ? { targetContainers } : {}),
+      connections,
+   });
 }
 
 /**
@@ -3607,6 +3640,10 @@ export function derivePackagePlan(
       ...(compiled.stringCapabilityReads &&
       Object.keys(compiled.stringCapabilityReads).length > 0
          ? { stringCapabilityReads: { ...compiled.stringCapabilityReads } }
+         : {}),
+      ...(compiled.missingContainers &&
+      Object.keys(compiled.missingContainers).length > 0
+         ? { missingContainers: { ...compiled.missingContainers } }
          : {}),
       eligibilityRefused: { ...counts },
    };
@@ -3828,6 +3865,7 @@ function refuseMissingContainers<
    const shared = sharedTables(compiled);
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
+   const missing: Record<string, TargetContainer> = {};
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
       if (shared.has(sourceID)) continue;
       const target = targetContainerOf(source);
@@ -3835,6 +3873,7 @@ function refuseMissingContainers<
       const reading = readings[targetContainerKey(target)];
       if (!reading || "found" in reading || "unread" in reading) continue;
       dropped.add(sourceID);
+      missing[sourceID] = target;
       findings.push(
          notBuiltFinding(
             compiled,
@@ -3844,7 +3883,13 @@ function refuseMissingContainers<
          ),
       );
    }
-   return withoutSources(compiled, findings, dropped);
+   const kept = withoutSources(compiled, findings, dropped);
+   return dropped.size === 0
+      ? kept
+      : {
+           ...kept,
+           missingContainers: { ...kept.missingContainers, ...missing },
+        };
 }
 
 /**
@@ -4073,10 +4118,15 @@ export function collectIncrementalDeclarations(
          // One unreadable source must not cost the package its plan. "No
          // declaration" is safe: the build path dispatches a delta only for a
          // declaration it can read.
-         logger.warn("Failed to resolve a source's incremental declaration", {
-            sourceID,
-            code: errorCodeOf(err),
-         });
+         reportPlanDiagnostic(
+            "warn",
+            "incremental_declaration_unread",
+            "Failed to resolve a source's incremental declaration",
+            {
+               sourceID,
+               code: errorCodeOf(err),
+            },
+         );
       }
    }
    return declarations;

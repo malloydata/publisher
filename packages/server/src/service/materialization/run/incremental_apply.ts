@@ -1374,7 +1374,7 @@ async function ownDeltaStart(
             {
                physicalTableName: lineage.physicalTableName,
                watermark: lineage.watermarkName,
-               errorCode: stored.errorCode,
+               code: stored.errorCode,
             },
          );
       }

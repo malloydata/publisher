@@ -49,7 +49,7 @@ import {
    MaterializationEligibilityError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import { recordEligibilityRefused } from "../../../materialization_metrics";
+import { recordEligibilityRefused } from "./run_telemetry";
 import {
    packageTableSuffix,
    versionedTableName,

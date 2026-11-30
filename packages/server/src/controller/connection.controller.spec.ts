@@ -1368,6 +1368,75 @@ describe("ConnectionController: a DuckLake storage S3 region off its shape is a 
    });
 });
 
+describe("ConnectionController: a name DuckDB reserves for its own catalogs is a 400 where it becomes an attach name", () => {
+   afterEach(() => sinon.restore());
+
+   const ducklake = {
+      type: "ducklake" as const,
+      ducklakeConnection: {
+         catalog: { postgresConnection: { host: "10.0.0.1", port: 5432 } },
+         storage: { bucketUrl: "s3://bucket/lake" },
+      },
+   };
+
+   function controllerWithService() {
+      const { controller } = buildController(sinon.stub().resolves());
+      const service = {
+         addConnection: sinon.stub().resolves(),
+         updateConnection: sinon.stub().resolves(),
+      };
+      (
+         controller as unknown as { connectionService: typeof service }
+      ).connectionService = service;
+      return { controller, service };
+   }
+
+   it("refuses a DuckLake connection created or updated under one, by the path's name", async () => {
+      const { controller, service } = controllerWithService();
+      for (const name of ["main", "System", "TEMP", "memory"]) {
+         // The body carries no name: the path's is the one stored.
+         await expect(
+            controller.addConnection("env", name, ducklake as never),
+         ).rejects.toBeInstanceOf(BadRequestError);
+         await expect(
+            controller.updateConnection("env", name, ducklake as never),
+         ).rejects.toThrow(/DuckDB reserves/);
+      }
+      expect(service.addConnection.called).toBe(false);
+      expect(service.updateConnection.called).toBe(false);
+   });
+
+   it("refuses an attached database named one", async () => {
+      const { controller, service } = controllerWithService();
+      const refused = controller.addConnection("env", "warehouse", {
+         name: "warehouse",
+         type: "duckdb",
+         duckdbConnection: {
+            attachedDatabases: [
+               {
+                  name: "Temp",
+                  type: "postgres",
+                  postgresConnection: { host: "10.0.0.1", port: 5432 },
+               },
+            ],
+         },
+      } as never);
+      await expect(refused).rejects.toBeInstanceOf(BadRequestError);
+      await expect(refused).rejects.toThrow("attachedDatabases[0].name");
+      expect(service.addConnection.called).toBe(false);
+   });
+
+   it("stores a Postgres connection named main, which nothing attaches by its name", async () => {
+      const { controller, service } = controllerWithService();
+      await controller.addConnection("env", "main", {
+         name: "main",
+         type: "postgres",
+         postgresConnection: { host: "10.0.0.1", port: 5432 },
+      } as never);
+      expect(service.addConnection.calledOnce).toBe(true);
+   });
+});
+
 describe("ConnectionController.testConnectionConfiguration name validation", () => {
    afterEach(() => sinon.restore());
 

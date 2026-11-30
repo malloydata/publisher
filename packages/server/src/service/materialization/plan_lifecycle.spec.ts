@@ -8,7 +8,9 @@
  * the spec controls.
  */
 
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { logger } from "../../logger";
+import * as compile from "./plan/build_plan_compile";
 import { BuildPlanRefreshingError } from "../../errors";
 import type { LoadPackageOutcome } from "../../package_load/package_load_pool";
 import {
@@ -284,6 +286,45 @@ describe("PlanLifecycle staleness and refresh", () => {
    });
 });
 
+describe("PlanLifecycle refresh with keepOnFailure", () => {
+   it("keeps the plan in force, current and not failed, when the re-derivation fails", async () => {
+      const { plan } = lifecycle();
+      const outcome = richOutcome();
+      await plan.load(okWorkerPlan(outcome));
+      const before = plan.buildPlan;
+      plan.markStale();
+      expect(
+         await plan.refresh(async () => failedWorkerPlan(), {
+            keepOnFailure: true,
+         }),
+      ).toBe(false);
+      expect(plan.failed).toBe(false);
+      expect(plan.isStale()).toBe(false);
+      expect(plan.buildPlan).toBe(before);
+   });
+
+   it("fails as any refresh does when a connection edit is marked while it derives", async () => {
+      const { plan } = lifecycle();
+      await plan.load(okWorkerPlan(richOutcome()));
+      plan.markStale();
+      const derive = deferred<WorkerPlan>();
+      const refreshing = plan.refresh(() => derive.promise, {
+         keepOnFailure: true,
+      });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      // The edit lands mid-derivation; its own refresh queues behind.
+      plan.markStale(["conn_a"]);
+      derive.resolve(failedWorkerPlan());
+      expect(await refreshing).toBe(false);
+      expect(plan.failed).toBe(true);
+      expect(plan.buildPlan).toBeNull();
+      // The edit is still pending: the plan stays stale until its refresh.
+      expect(plan.isStale()).toBe(true);
+      expect(await plan.refresh(async () => okWorkerPlan())).toBe(true);
+      expect(plan.failed).toBe(false);
+   });
+});
+
 describe("PlanLifecycle after a failed refresh", () => {
    /** A good plan loaded, an edit to `conn_a`, then a refresh that fails. */
    async function failedAfterEdit() {
@@ -444,5 +485,38 @@ describe("PlanLifecycle.withdraw", () => {
       await derivedAgain(plan);
       expect([...plan.withdrawn]).toEqual([]);
       expect([...plan.withdrawnUnread]).toEqual([]);
+   });
+});
+
+describe("a plan derived on this thread that throws", () => {
+   it("still logs what it found before it threw, with the package's name", async () => {
+      const derive = spyOn(compile, "computeLoadPlan").mockImplementation(
+         async (_pkg, _signal, into = []) => {
+            into.push({
+               code: "connection_unresolved",
+               level: "warn",
+               message: "Failed to resolve connection gone",
+               fields: { connectionName: "gone" },
+            });
+            throw new Error("the derivation failed");
+         },
+      );
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const { plan } = lifecycle();
+         // No worker plan: the load derives it on this thread.
+         expect(await plan.load(undefined)).toBeUndefined();
+         expect(warn.mock.calls as unknown[][]).toContainEqual([
+            "Failed to resolve connection gone",
+            { packageName: "pkg", connectionName: "gone" },
+         ]);
+         expect(warn.mock.calls as unknown[][]).toContainEqual([
+            "Failed to compute build plan",
+            expect.objectContaining({ packageName: "pkg" }),
+         ]);
+      } finally {
+         derive.mockRestore();
+         warn.mockRestore();
+      }
    });
 });

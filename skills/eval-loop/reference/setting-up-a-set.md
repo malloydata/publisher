@@ -41,7 +41,7 @@ is caught there, not in production.
   the published server through npx, at the release `[paths] publisher_version`
   pins (pin it, so every run of the set is answered by the same server). A
   built clone (`bun install && bun run build`) is used when there is one.
-- `EMBEDDING_API_KEY` exported, for semantic retrieval. Without it the model
+- `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` exported, for semantic retrieval. Without it the model
   server ranks lexically and says so on start.
 
 ## 1. Make the set directory
