@@ -228,6 +228,16 @@ function driverErrorToPublisherError(message: string): Error {
    return new ConnectionError(message);
 }
 
+/** Already classified (an exhausted pool, a DuckDB instance being replaced), with a message written for the caller. */
+function isRaisedRefusal(
+   error: unknown,
+): error is ConnectionError | ServiceUnavailableError {
+   return (
+      error instanceof ConnectionError ||
+      error instanceof ServiceUnavailableError
+   );
+}
+
 /**
  * Shared by the two schema-introspection catches. Both take a driver failure
  * that may be a thrown Error, a thrown string, or an already-classified error,
@@ -236,7 +246,8 @@ function driverErrorToPublisherError(message: string): Error {
 function classifyDriverFailure(error: unknown): Error {
    if (
       error instanceof TableNotFoundError ||
-      error instanceof InvalidArgumentError
+      error instanceof InvalidArgumentError ||
+      isRaisedRefusal(error)
    ) {
       return error;
    }
@@ -266,14 +277,7 @@ function sqlRunFailure(
    subject?: string,
    environment?: Pick<Environment, "isConfiguredStorageUrl">,
 ): Error {
-   // Already classified (an exhausted pool, a DuckDB instance being replaced),
-   // with a message written for the caller.
-   if (
-      error instanceof ConnectionError ||
-      error instanceof ServiceUnavailableError
-   ) {
-      return error;
-   }
+   if (isRaisedRefusal(error)) return error;
    return (
       databaseAccessFailure(error) ??
       // The storage behind a table refused the read: 403, as on the query
@@ -843,6 +847,8 @@ export class ConnectionController {
          }
          // A connection problem is logged once, at warn, where it is mapped.
          if (databaseAccessFailure(classified)) throw classified;
+         // Its cause chain can hold a DuckDB message, which must not be logged.
+         if (isRaisedRefusal(error)) throw classified;
          logger.error("fetchTableSchema error", {
             error,
             tableKey,

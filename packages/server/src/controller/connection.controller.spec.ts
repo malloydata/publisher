@@ -19,6 +19,7 @@ import {
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
    DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
    internalErrorToHttpError,
    InvalidArgumentError,
    PackageNotFoundError,
@@ -1841,6 +1842,82 @@ describe("ConnectionController getConnectionSqlSource error mapping", () => {
          "plain string failure",
       );
    });
+});
+
+/**
+ * A refusal the connection raises on purpose, with a message written for the
+ * caller (an instance being replaced, a pool with no free session), is the
+ * answer on the table and SQL-source routes too, not a generic 502, and its
+ * cause chain, which can hold a DuckDB message, is never logged.
+ */
+describe("ConnectionController table and SQL-source routes pass a refusal through", () => {
+   afterEach(() => sinon.restore());
+
+   const refusals: Array<[string, () => Error]> = [
+      [
+         "DuckDBInstanceReplacingError",
+         () =>
+            new DuckDBInstanceReplacingError({
+               cause: new Error("INTERNAL Error: a quoted 'value'"),
+            }),
+      ],
+      [
+         "DuckDBInstanceUnrecoverableError",
+         () => new DuckDBInstanceUnrecoverableError(),
+      ],
+      [
+         "ConnectionPoolExhaustedError",
+         () => new ConnectionPoolExhaustedError("no free database session"),
+      ],
+   ];
+
+   function buildController(error: Error): ConnectionController {
+      const fakeConnection = {
+         fetchTableSchema: sinon.stub().rejects(error),
+         fetchSelectSchema: sinon.stub().rejects(error),
+      } as unknown as Connection;
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            getApiConnection: sinon
+               .stub()
+               .returns({ name: "warehouse", type: "duckdb" }),
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      sinon
+         .stub(
+            controller as unknown as {
+               getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+            },
+            "getMalloyConnection",
+         )
+         .resolves(fakeConnection);
+      return controller;
+   }
+
+   it.each(refusals)(
+      "getTable answers %s unchanged and logs nothing at error",
+      async (_name, make) => {
+         const error = make();
+         const logError = sinon.stub(logger, "error");
+         const thrown = await buildController(error)
+            .getTable("env", "warehouse", "main", "main.orders")
+            .catch((e: unknown) => e);
+         expect(thrown).toBe(error);
+         expect(logError.called).toBe(false);
+      },
+   );
+
+   it.each(refusals)(
+      "getConnectionSqlSource answers %s unchanged",
+      async (_name, make) => {
+         const error = make();
+         const thrown = await buildController(error)
+            .getConnectionSqlSource("env", "warehouse", "SELECT 1")
+            .catch((e: unknown) => e);
+         expect(thrown).toBe(error);
+      },
+   );
 });
 
 describe("ConnectionController.getConnectionQueryData statement rejection", () => {
