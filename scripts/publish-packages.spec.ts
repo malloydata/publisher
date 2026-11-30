@@ -16,7 +16,7 @@
 // registry or git dependency of its own and is exercised by reading the
 // script, not by this harness.
 
-import { afterAll, afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -36,28 +36,17 @@ const REPO_ROOT = path.join(import.meta.dir, "..");
 const SCRIPT = path.join(REPO_ROOT, "scripts", "publish-packages.sh");
 
 // A synthetic empty-tree commit, so the skills diff against HEAD is "changed"
-// in any clone, shallow CI checkouts included. It is written to a temp object
-// store layered over the repo's, so the repo itself gains no objects.
-const GIT_OBJECTS = mkdtempSync(
-  path.join(tmpdir(), "publish-packages-objects-"),
-);
-const GIT_ENV: Record<string, string> = {
-  GIT_OBJECT_DIRECTORY: GIT_OBJECTS,
-  GIT_ALTERNATE_OBJECT_DIRECTORIES: path.resolve(
-    REPO_ROOT,
-    Bun.spawnSync(["git", "rev-parse", "--git-path", "objects"], {
-      cwd: REPO_ROOT,
-    })
-      .stdout.toString()
-      .trim(),
-  ),
-};
+// in any clone, shallow CI checkouts included. It goes into the repo's own
+// object store, as one loose object nothing refers to, which git's gc prunes.
+// (A temporary object store layered over the repo's, through
+// GIT_OBJECT_DIRECTORY and GIT_ALTERNATE_OBJECT_DIRECTORIES, kept the repo
+// clean but stopped reading HEAD's trees on the CI runners: "unable to read
+// tree".)
 function gitOut(args: string[], stdin?: string): string {
   const proc = Bun.spawnSync(["git", ...args], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
-      ...GIT_ENV,
       GIT_AUTHOR_NAME: "test",
       GIT_AUTHOR_EMAIL: "test@example.com",
       GIT_COMMITTER_NAME: "test",
@@ -70,7 +59,6 @@ function gitOut(args: string[], stdin?: string): string {
   return proc.stdout.toString().trim();
 }
 const OLD_SHA = gitOut(["commit-tree", gitOut(["mktree"], ""), "-m", "old"]);
-afterAll(() => rmSync(GIT_OBJECTS, { recursive: true, force: true }));
 
 // This checkout's own HEAD, used as a stand-in npm `gitHead` so the skills
 // content diff comes out "unchanged" (diffing HEAD against HEAD is always
@@ -202,7 +190,6 @@ function runPublishScript(
 
   const env: Record<string, string> = {
     ...process.env,
-    ...GIT_ENV,
     PATH: `${binDir}:${process.env.PATH}`,
     FAKE_NPM_CONFIG: npmConfigPath,
     FAKE_NPM_STATE: npmStatePath,
