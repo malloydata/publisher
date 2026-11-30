@@ -77,6 +77,41 @@ source: d is raw extend {
 }
 `,
    ],
+   // Shapes with build edges, so the two paths are held to one `dependsOn`
+   // and one address for a stacked source, not only for a flat one.
+   [
+      "a chain of #@ persist queries, each joining persisted sources",
+      `${RAW}source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""")
+#@ persist name="pz"
+source: pz is raw2 -> { group_by: id, e }
+#@ persist name="pa"
+source: pa is raw -> { group_by: id, c }
+#@ persist name="pq"
+source: pq is pa extend { join_one: pz on pz.id = id } -> { group_by: id, e is pz.e }
+#@ persist name="pr"
+source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id } -> { group_by: id, c is pa.c, e2 is pz.e }
+`,
+   ],
+   [
+      "a #(materialize) chain, a #(rollup) and a persisted view over #@ persist tables",
+      `${RAW}source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""")
+#@ persist name="pa"
+source: pa is raw -> { group_by: id, c }
+#@ persist name="pb"
+source: pb is raw2 -> { group_by: id, e }
+#(materialize) name="ma"
+source: ma is pa extend { where: id > 0 }
+#(materialize) name="mb"
+source: mb is ma extend { where: id > 1 }
+source: r is pb extend {
+  join_one: pa on pa.id = id
+  #(rollup) grain=["e"]
+  measure: n is count()
+  #@ persist name="vv"
+  view: by_c is { group_by: pa.c, aggregate: n2 is count() }
+}
+`,
+   ],
    [
       "a gated #@ persist source and a gated #(materialize) source",
       `${RAW.replace("composite_sources", "composite_sources givens")}given:
