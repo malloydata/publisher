@@ -851,7 +851,8 @@ most lines; the message stays on the run's record, and the release notes list th
 still carry error text), `environmentName` and `packageName`.
 
 With `OTEL_EXPORTER_OTLP_ENDPOINT` set, queries are traced as a `publisher.query` span (package,
-model path, the tier it was served from) with `publisher.query.execute` beneath it, and compiles as
+model path, and for a query that reached a stored table `malloy.model.query.served_from`,
+`malloy.materialization.mode` and `malloy.model.query.measured_on`, the query metrics' names) with `publisher.query.execute` beneath it, and compiles as
 `publisher.compile`. Every package load is a `publisher.package.load` span (environment, package,
 whether it was a dry run), and an in-place reload wraps its load in `publisher.package.reload`. Each
 MCP tool call is a `publisher.mcp.tool` span carrying `mcp.tool.name` and `mcp.tool.outcome` (`ok`,

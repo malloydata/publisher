@@ -29,7 +29,11 @@ import { AccessDeniedError, InvalidQueryRequestError } from "../errors";
 import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
-import { ModelServing, type ModelServingHost } from "./model_serving";
+import {
+   ModelServing,
+   type ModelServingHost,
+   querySpanAttributes,
+} from "./model_serving";
 import type { QueryPrivileges } from "./model_query_request";
 
 const runnable = (tag: string) => ({ tag }) as unknown as QueryMaterializer;
@@ -354,6 +358,32 @@ describe("the query pipeline over a fake leg list", () => {
          resetMaterializationTelemetryForTesting();
          await harness.shutdown();
       }
+   });
+
+   it("span: names how a query was served as the metrics do, with what it was measured on", () => {
+      expect(
+         querySpanAttributes({
+            servedFrom: "storage",
+            mode: "local",
+            measuredOn: "table",
+         }),
+      ).toEqual({
+         "malloy.model.query.served_from": "storage",
+         "malloy.materialization.mode": "local",
+         "malloy.model.query.measured_on": "table",
+      });
+      // A simulated answer is never a stored hit: no served_from.
+      expect(
+         querySpanAttributes({
+            servedFrom: "storage",
+            mode: "simulated",
+            measuredOn: "live",
+         }),
+      ).toEqual({
+         "malloy.materialization.mode": "simulated",
+         "malloy.model.query.measured_on": "live",
+      });
+      expect(querySpanAttributes({ measuredOn: "live" })).toEqual({});
    });
 
    it("run: a stored run that fails is retried live when every binding it read allows it", async () => {

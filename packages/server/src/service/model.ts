@@ -3616,12 +3616,9 @@ export class Model {
             "malloy.package": this.packageName,
             "malloy.model.path": this.modelPath,
          },
-         async (span) => {
-            const result = await this.serving.run(audit, request, privileges);
-            if (result.servedFrom)
-               span.setAttribute("publisher.served_from", result.servedFrom);
-            return result;
-         },
+         // How it was served is set on the span by the pipeline, under
+         // the query metrics' names (model_serving.ts querySpanAttributes).
+         () => this.serving.run(audit, request, privileges),
       );
    }
 

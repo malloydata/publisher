@@ -34,6 +34,7 @@ import {
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { DataStyles } from "@malloydata/render";
 import { lazyCounter, lazyHistogram } from "../telemetry";
+import { trace } from "@opentelemetry/api";
 import {
    recordRouteDenied,
    recordVariantRouting,
@@ -222,6 +223,45 @@ export interface ModelQueryResults {
     * which it carries verbatim.
     */
    queryCostBytes: number | null;
+}
+
+/**
+ * How a query reached its stored answer, as the query metrics and the query
+ * span both name it: `malloy.model.query.served_from` and, beside it,
+ * `malloy.materialization.mode`. A simulated table's answer is never a
+ * stored hit (its rows came from live), so it carries no `served_from`, only
+ * its mode.
+ */
+function servedFromAttributes(args: {
+   servedFrom?: ServedFrom;
+   mode?: Snapshot["mode"];
+}): Record<string, string> {
+   return {
+      ...(args.servedFrom && args.mode !== "simulated"
+         ? { "malloy.model.query.served_from": args.servedFrom }
+         : {}),
+      ...(args.servedFrom && args.mode
+         ? { "malloy.materialization.mode": args.mode }
+         : {}),
+   };
+}
+
+/**
+ * The query span's attributes for an answered query: the metrics' (see
+ * {@link servedFromAttributes}) and what the answer was measured on, which
+ * the metrics leave out.
+ */
+export function querySpanAttributes(args: {
+   servedFrom?: ServedFrom;
+   mode?: Snapshot["mode"];
+   measuredOn?: "table" | "live";
+}): Record<string, string> {
+   return {
+      ...servedFromAttributes(args),
+      ...(args.servedFrom && args.measuredOn
+         ? { "malloy.model.query.measured_on": args.measuredOn }
+         : {}),
+   };
 }
 
 /** What the pipeline reads from the model that owns the query. */
@@ -1431,6 +1471,14 @@ export class ModelServing {
          mode: ctx.mode,
       });
       queryExecutionHistogram().record(executionTime, metricAttributes);
+      // The query's span (`publisher.query`, model.ts) under the same names.
+      trace.getActiveSpan()?.setAttributes(
+         querySpanAttributes({
+            servedFrom: servedFromOf(answer),
+            mode: ctx.mode,
+            measuredOn: ran.measuredOn,
+         }),
+      );
       // Only when reported, so the counter is absent rather than a false zero.
       const queryCostBytes = queryResults.runStats?.queryCostBytes;
       if (queryCostBytes !== undefined) {
@@ -1560,19 +1608,10 @@ export class ModelServing {
          ...(args.connection
             ? { "malloy.model.query.connection": args.connection }
             : {}),
-         // A simulated table's answer is never a stored hit: its rows came
-         // from live, so it carries no `served_from`, only its mode.
-         ...(args.servedFrom && args.mode !== "simulated"
-            ? { "malloy.model.query.served_from": args.servedFrom }
-            : {}),
-         // Only beside a stored answer: a simulated table's is never a
-         // stored hit.
-         ...(args.servedFrom && args.mode
-            ? { "malloy.materialization.mode": args.mode }
-            : {}),
          // No `measured_on`: on this histogram it follows from `served_from`
          // and `mode` (live exactly when live_fallback or simulated), and
          // would double its series. The query's span carries it.
+         ...servedFromAttributes(args),
       };
    }
 
