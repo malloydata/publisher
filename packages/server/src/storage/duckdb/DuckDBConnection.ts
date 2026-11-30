@@ -8,6 +8,8 @@ import {
    type DuckDBValue,
 } from "@duckdb/node-api";
 import * as path from "path";
+import { errorCodeOf } from "../../error_code";
+import { DuckDBInstanceUnrecoverableError } from "../../errors";
 import { logger } from "../../logger";
 import { markUnrecoverable } from "../../liveness";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../service/duckdb_fatal";
@@ -87,6 +89,8 @@ export class DuckDBConnection {
    private invalidatedBy: "INTERNAL" | "FATAL" | null = null;
    /** A replacement failed to open; the next call retries once. */
    private reopenPending = false;
+   /** The instance's native state is unknown, so no statement runs until a restart. */
+   private unrecoverable = false;
 
    constructor(dbPath?: string) {
       this.dbPath = dbPath || path.join(process.cwd(), "publisher.db");
@@ -120,9 +124,14 @@ export class DuckDBConnection {
       } catch (err) {
          // A half-opened connection or instance would keep the file locked against the retry.
          try {
-            connection?.closeSync();
-         } finally {
-            instance.closeSync();
+            try {
+               connection?.closeSync();
+            } finally {
+               instance.closeSync();
+            }
+         } catch {
+            // A failed close leaves native state unknown: reopening the file could open it twice.
+            this.markStoreUnrecoverable();
          }
          throw err;
       }
@@ -255,16 +264,22 @@ export class DuckDBConnection {
       });
    }
 
+   private markStoreUnrecoverable(): void {
+      this.unrecoverable = true;
+      markUnrecoverable("store");
+   }
+
    /** The open connection; call under the mutex, so a queued call sees a replacement. */
    private async liveConnection(): Promise<NeoConnection> {
+      if (this.unrecoverable) throw new DuckDBInstanceUnrecoverableError();
       if (!this.connection && this.reopenPending) {
          this.reopenPending = false;
          try {
             await this.open();
          } catch {
             // Two failed opens in a row: restarting the pod is the recovery.
-            markUnrecoverable("store");
-            throw new Error("Database could not be reopened");
+            this.markStoreUnrecoverable();
+            throw new DuckDBInstanceUnrecoverableError();
          }
       }
       if (!this.connection) {
@@ -288,7 +303,7 @@ export class DuckDBConnection {
          this.instance?.closeSync();
       } catch {
          // A failed close leaves native state unknown: reopening the file could open it twice, so only a restart recovers.
-         markUnrecoverable("store");
+         this.markStoreUnrecoverable();
          return;
       }
       this.connection = null;
@@ -296,10 +311,11 @@ export class DuckDBConnection {
       try {
          await this.open();
       } catch (err) {
-         this.reopenPending = true;
+         // A cleanup that failed inside open() already gave up: another open would race the unknown native state.
+         if (!this.unrecoverable) this.reopenPending = true;
          logger.error("The publisher.db DuckDB instance did not reopen", {
             code: "duckdb_store_reopen_failed",
-            error: err instanceof Error ? err.name : typeof err,
+            errorCode: errorCodeOf(err),
          });
       }
    }

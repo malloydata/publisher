@@ -537,7 +537,7 @@ describe("a package's DuckDB sandbox whose instance died", () => {
                connection: "duckdb",
                reason: "invalidated",
                instance,
-               errorName: "TypeError",
+               errorCode: "TypeError",
             },
          ]);
       } finally {

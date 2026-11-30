@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import { DuckDBInstanceUnrecoverableError } from "../../errors";
 import { livenessFault, resetLivenessForTests } from "../../liveness";
 import { logger } from "../../logger";
 import { DuckDBConnection } from "./DuckDBConnection";
@@ -290,8 +291,8 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
 
             await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
             expect(livenessFault()).toBe(false);
-            await expect(conn.all("SELECT 1")).rejects.toThrow(
-               "could not be reopened",
+            await expect(conn.all("SELECT 1")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
             );
             expect(livenessFault()).toBe(true);
             expect(create).toHaveBeenCalledTimes(2);
@@ -318,6 +319,64 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
             expect(create).not.toHaveBeenCalled();
          } finally {
             close.mockRestore();
+            create.mockRestore();
+            resetLivenessForTests();
+         }
+      });
+
+      it("once the store has marked itself unrecoverable, a statement answers the 503 refusal and runs nothing", async () => {
+         resetLivenessForTests();
+         const native = internals().connection as unknown as {
+            closeSync(): void;
+         };
+         const close = spyOn(native, "closeSync").mockImplementation(() => {
+            throw new Error("close failed");
+         });
+         const run = spyOn(internals().connection, "run");
+         const read = spyOn(internals().connection, "runAndReadAll");
+         try {
+            run.mockRejectedValueOnce(fatal());
+            await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
+            expect(livenessFault()).toBe(true);
+
+            const ran = run.mock.calls.length;
+            await expect(conn.run("SELECT 2")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+            await expect(conn.all("SELECT 3")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+            await expect(
+               conn.transaction(async (tx) => tx.run("SELECT 4")),
+            ).rejects.toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+            expect(run.mock.calls.length).toBe(ran);
+            expect(read).not.toHaveBeenCalled();
+         } finally {
+            close.mockRestore();
+            resetLivenessForTests();
+         }
+      });
+
+      it("a replacement whose cleanup throws gives up and never schedules a reopen", async () => {
+         resetLivenessForTests();
+         const create = spyOn(DuckDBInstance, "create");
+         try {
+            // A half-opened instance whose own close fails: its native state is unknown.
+            create.mockResolvedValueOnce({
+               connect: () => Promise.reject(new Error("cannot connect")),
+               closeSync: () => {
+                  throw new Error("close failed");
+               },
+            } as unknown as DuckDBInstance);
+            spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
+
+            await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
+            expect(livenessFault()).toBe(true);
+            await expect(conn.all("SELECT 2")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+            expect(create).toHaveBeenCalledTimes(1);
+         } finally {
             create.mockRestore();
             resetLivenessForTests();
          }

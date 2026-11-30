@@ -168,12 +168,12 @@ import { underCompilerKeys } from "./materialization/domain/binding";
 import {
    confinedPackagePath,
    errMessage,
-   errName,
    listPackageTree,
    readPackageURL,
    recordCompiledTexts,
 } from "../utils";
 import { packageResource } from "../api_resource";
+import { errorCodeOf } from "../error_code";
 import { isPackageInlineFieldsEnabled } from "../config";
 import type {
    DatabaseSourceEligibility,
@@ -5051,7 +5051,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                         .catch((error: unknown) =>
                            logger.warn(
                               "Failed to close an evicted DuckDB connection",
-                              { ...logged, errorName: errName(error) },
+                              { ...logged, errorCode: errorCodeOf(error) },
                            ),
                         );
                      hardCloseWhenIdle(dead);

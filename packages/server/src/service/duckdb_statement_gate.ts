@@ -33,7 +33,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Mutex } from "async-mutex";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { logger } from "../logger";
-import { dbDuckDBHardCloseInternalsMatch } from "./duckdb_hard_close";
+import { dbDuckDBConnectionMembersMatch } from "./duckdb_hard_close";
 
 interface Internals {
    setup(): Promise<void>;
@@ -120,7 +120,7 @@ export async function withStatementGate<T>(
 export function installDuckDBStatementGate(): void {
    if (installed) return;
    installed = true;
-   if (!dbDuckDBHardCloseInternalsMatch()) {
+   if (!dbDuckDBConnectionMembersMatch()) {
       logger.warn(
          "DuckDB statement gate is off (parallel statements on one connection can truncate a stream): @malloydata/db-duckdb's internals changed shape",
       );

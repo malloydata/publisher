@@ -219,7 +219,7 @@ describe("DuckDB hard close", () => {
 const INTERNAL_ERROR =
    "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
 const INVALIDATED_ERROR =
-   "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
+   'FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.\nOriginal error: "Attempted to dereference shared_ptr that is NULL!"';
 
 /** `error` is the retryable refusal a sibling gets when its instance dies under it, caused by what DuckDB said and never quoting it. */
 function expectReplacingFor(error: unknown, cause: RegExp): void {
@@ -520,6 +520,72 @@ describe("DuckDB instance death", () => {
          hardCloseWhenIdle(old);
          hardCloseWhenIdle(sibling);
          await retire(fresh);
+      });
+   });
+
+   it("a wrapper the death closed answers the retryable refusal to runSQL and runSQLStream, and one a release closed still says it is closed", async () => {
+      const releasedDir = fs.mkdtempSync(path.join(os.tmpdir(), "hard-close-"));
+      try {
+         await inTempDir(async (dir) => {
+            const killer = await openIn(dir);
+            const holder = await openIn(dir);
+            const released = await openIn(releasedDir);
+            await released.close();
+            failOn(killer, INTERNAL_ERROR);
+            await expect(killer.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+            await settle();
+            expect((holder as unknown as { closed: boolean }).closed).toBe(
+               true,
+            );
+
+            await expect(holder.runSQL("SELECT 1")).rejects.toBeInstanceOf(
+               DuckDBInstanceReplacingError,
+            );
+            await expect(
+               (async () => {
+                  for await (const row of holder.runSQLStream("SELECT 1")) {
+                     void row;
+                  }
+               })(),
+            ).rejects.toBeInstanceOf(DuckDBInstanceReplacingError);
+
+            await expect(released.runSQL("SELECT 1")).rejects.toThrow(
+               /is closed/,
+            );
+            await retire(killer);
+         });
+      } finally {
+         fs.rmSync(releasedDir, { recursive: true, force: true });
+      }
+   });
+
+   it("a failing death listener is logged by its instance and error code, never its message", async () => {
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         const activeDB = activeDBOf(connection);
+         const unsubscribe = onDuckDBInstanceDead(() => {
+            throw new TypeError("listener quoted 'a value'");
+         });
+         try {
+            failOn(connection, INTERNAL_ERROR);
+            await expect(connection.runSQL("SELECT 2")).rejects.toThrow();
+            expect(warn.mock.calls as unknown[][]).toContainEqual([
+               "A DuckDB instance death listener failed",
+               {
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     activeDB.instance,
+                  ),
+                  errorCode: "TypeError",
+               },
+            ]);
+         } finally {
+            unsubscribe();
+            warn.mockRestore();
+         }
       });
    });
 
@@ -916,6 +982,83 @@ describe("DuckDB instance death", () => {
 
             fail(new Error("INTERRUPT Error: Interrupted!"));
             expectReplacingFor(await reading, /^INTERRUPT Error:/);
+            expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+            expect(hardCloseOutcome(streaming)).toBe("abandoned");
+            expect(abandonLogs(error)).toEqual([
+               {
+                  code: "duckdb_instance_abandoned",
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     activeDB.instance,
+                  ),
+                  cause: "catalog_transaction",
+               },
+            ]);
+            expect(failingProbe.disconnects).toBe(1);
+            expect(streamingProbe.disconnects).toBe(0);
+            // No real transaction was ever opened, so the test can free it.
+            streamingProbe.disconnect();
+         });
+      } finally {
+         error.mockRestore();
+      }
+   });
+
+   it("a stream on a wrapper that had no handle when it started and opens a transaction without a row abandons the instance when a sibling's death closes it before it completes", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await inTempDir(async (dir) => {
+            const failing = await openIn(dir);
+            const activeDB = activeDBOf(failing);
+            await failing.runSQL("ATTACH ':memory:' AS x");
+            const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
+               sql.includes("SELECT 2"),
+            );
+            // The next handle the instance hands out is the stream wrapper's, opened inside its first read; its BEGIN answers no rows once the test lets it.
+            let finish!: () => void;
+            let reached!: () => void;
+            const gate = new Promise<unknown>(
+               (resolve) =>
+                  (finish = () =>
+                     resolve({
+                        async *yieldRowObjectJson() {
+                           // No chunk: BEGIN returns no rows.
+                        },
+                     })),
+            );
+            const started = new Promise<void>((resolve) => (reached = resolve));
+            const instance = activeDB.instance as {
+               connect(): Promise<Handle>;
+            };
+            const connect = instance.connect.bind(instance);
+            instance.connect = async () => {
+               instance.connect = connect;
+               const handle = await connect();
+               handle.stream = () => {
+                  reached();
+                  return gate;
+               };
+               return handle;
+            };
+            const streaming = connectionIn(dir);
+            const reading = (async () => {
+               for await (const row of streaming.runSQLStream("BEGIN")) {
+                  void row;
+               }
+            })();
+            await started;
+            const streamingProbe = failOn(streaming, "", () => false);
+
+            await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+            await settle();
+            expect(
+               (streaming as unknown as { connection: unknown }).connection,
+            ).toBeNull();
+
+            finish();
+            await reading;
             expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
             expect(hardCloseOutcome(streaming)).toBe("abandoned");
             expect(abandonLogs(error)).toEqual([
@@ -1772,6 +1915,64 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          );
          expect(await deadInstanceClosed(attachedDB)).toBe("abandoned");
          attachedProbe.disconnect();
+      });
+   });
+
+   it("a streamed text whose fatal statement is in an earlier part keeps its own error, which two hard-close layers both see", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         failOn(connection, INTERNAL_ERROR, (sql) => sql.includes("dying"));
+         const error = await (async () => {
+            for await (const row of connection.runSQLStream(
+               "SELECT 1 AS dying\n-- hack: split on this\nSELECT 2",
+            )) {
+               void row;
+            }
+         })().catch((caught: unknown) => caught);
+         expect(error).not.toBeInstanceOf(DuckDBInstanceReplacingError);
+         expect((error as Error).message).toMatch(/^INTERNAL Error:/);
+         expect(isInvalidatedDuckDBConnection(connection)).toBe(true);
+      });
+   });
+
+   it("DuckDB's invalidation answer reaching a sibling before the real killer is the sibling's refusal, and the killer keeps its own error", async () => {
+      await inTempDir(async (dir) => {
+         const killer = await openIn(dir);
+         const sibling = await openIn(dir);
+         const racing = await openIn(dir);
+         const activeDB = activeDBOf(killer);
+         // Both are already in native code when the instance dies; their errors reach JS after the sibling's answer.
+         const heldKiller = holdStatement(killer, () => {
+            throw new Error(INTERNAL_ERROR);
+         });
+         const heldRacing = holdStatement(racing, () => {
+            throw new Error(INTERNAL_ERROR);
+         });
+         const killing = killer
+            .runSQL("SELECT 2")
+            .catch((error: unknown) => error);
+         const second = racing
+            .runSQL("SELECT 3")
+            .catch((error: unknown) => error);
+         await heldKiller.started;
+         await heldRacing.started;
+
+         // The sibling's native call started after the invalidation, and its answer reaches JS first.
+         failOn(sibling, INVALIDATED_ERROR);
+         const refusal = await sibling
+            .runSQL("SELECT 1")
+            .catch((error: unknown) => error);
+         expectReplacingFor(refusal, /^FATAL Error:/);
+         expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+
+         heldKiller.release();
+         const own = await killing;
+         expect(own).not.toBeInstanceOf(DuckDBInstanceReplacingError);
+         expect((own as Error).message).toMatch(/^INTERNAL Error:/);
+
+         // Only the first fatal error that is not the invalidation answer is the killer.
+         heldRacing.release();
+         expectReplacingFor(await second, /^INTERNAL Error:/);
       });
    });
 

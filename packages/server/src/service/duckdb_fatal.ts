@@ -10,6 +10,10 @@
 /** The two error types that invalidate a DuckDB instance; DuckDB puts the type first, so a quoted value never matches. */
 export const DUCKDB_FATAL_ERROR = /^(INTERNAL|FATAL) Error:/;
 
+/** DuckDB's answer to any statement on an instance a fatal error already invalidated: it names the dead instance, never the statement that killed it. */
+export const DUCKDB_INVALIDATED_ERROR =
+   /^FATAL Error: Failed: database has been invalidated because of a previous fatal error\. The database must be restarted prior to being used again\./;
+
 /** The type of an error that matched {@link DUCKDB_FATAL_ERROR}: the only part of its message that is safe to log. */
 export function fatalErrorType(error: Error): "INTERNAL" | "FATAL" {
    return error.message.startsWith("INTERNAL") ? "INTERNAL" : "FATAL";

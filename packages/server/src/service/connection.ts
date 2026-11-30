@@ -6,7 +6,8 @@ import "@malloydata/db-bigquery";
 import type { BigQueryConnection } from "@malloydata/db-bigquery";
 import "@malloydata/db-databricks";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { errMessage, errName } from "../utils";
+import { errorCodeOf } from "../error_code";
+import { errMessage } from "../utils";
 import {
    installDuckDBInstanceSharing,
    mayHoldAttachments,
@@ -1919,7 +1920,7 @@ export function buildEnvironmentMalloyConfig(
                connection: name,
                reason,
                instance: instanceId,
-               errorName: errName(error),
+               errorCode: errorCodeOf(error),
             }),
          )
          .then(() => {
