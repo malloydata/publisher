@@ -155,6 +155,7 @@ export class PublisherBridgeError extends Error {
 }
 
 const SEND_TIMEOUT_MS = 5000;
+const TOKEN_WAIT_MS = 10000;
 const SEND_TYPES = ["givens.set"];
 const ON_TYPES = [
    "query.ran",
@@ -270,8 +271,10 @@ export function createDataAppBridge(
          "createDataAppBridge: opts.src or opts.origin is required, and not blank",
       );
    }
-   const pageOrigin = new URL(opts.origin ?? opts.src!, win.location.href)
-      .origin;
+   const pageOrigin = new URL(
+      opts.origin ?? opts.src!,
+      iframe.ownerDocument.baseURI,
+   ).origin;
    if (pageOrigin === "null") {
       throw new TypeError(
          "createDataAppBridge: the page needs an http(s) origin",
@@ -292,11 +295,12 @@ export function createDataAppBridge(
    let seq = 0;
    // The host's end of the latest hello's channel, until its proof arrives.
    let candidate: MessagePort | null = null;
-   // The document that proved last: its ports (kept until another proves), its handles, and whether it has had the held givens.
+   // The document that proved last: its ports (kept until another proves), its handles, whether its bind has gone out, and whether it has had the held givens.
    let doc: {
       id: string;
       ports: MessagePort[];
       handles: string[];
+      bound: boolean;
       delivered: boolean;
    } | null = null;
    // The givens the page should hold: what the host last sent with givens.set (merged) or the page last reported.
@@ -377,19 +381,41 @@ export function createDataAppBridge(
 
    function setHandles(handles: string[]) {
       doc!.handles = handles;
+      // A bind still waiting takes the givens itself when it is built.
+      if (!doc!.bound) return;
       const givens = takeGivens();
       if (givens) hostPost(newestPort(), "givens.set", { givens });
    }
 
-   // One getToken at a time, shared by the bind and the page's auth.token.request.
+   // One getToken at a time, shared by the bind and the page's auth.token.request. One that has not settled in
+   // TOKEN_WAIT_MS is dropped and its late result ignored, so a hung getToken does not block the next ask.
    function fetchToken(): Promise<unknown> {
       if (!tokenFlight) {
-         // Called through the options, not detached from them, so a host that swaps getToken is heard.
-         tokenFlight = Promise.resolve().then(() => opts.getToken?.());
+         const flight = (tokenFlight = new Promise<unknown>(
+            (resolve, reject) => {
+               const timer = setTimeout(
+                  () => reject(new Error("getToken did not settle")),
+                  TOKEN_WAIT_MS,
+               );
+               // Called through the options, not detached from them, so a host that swaps getToken is heard.
+               Promise.resolve()
+                  .then(() => opts.getToken?.())
+                  .then(
+                     (token) => {
+                        clearTimeout(timer);
+                        resolve(token);
+                     },
+                     (err) => {
+                        clearTimeout(timer);
+                        reject(err);
+                     },
+                  );
+            },
+         ));
          const done = () => {
-            tokenFlight = null;
+            if (tokenFlight === flight) tokenFlight = null;
          };
-         tokenFlight.then(done, done);
+         flight.then(done, done);
       }
       return tokenFlight;
    }
@@ -416,6 +442,7 @@ export function createDataAppBridge(
          if (token) state.token = String(token);
          const givens = takeGivens();
          if (givens) state.givens = givens;
+         forDoc.bound = true;
          hostPost(port, "hello", state, { id, reply: true });
       });
    }
@@ -451,6 +478,7 @@ export function createDataAppBridge(
             id: p.doc,
             ports: [port],
             handles: handlesOf(p),
+            bound: false,
             delivered: false,
          };
       } else {
@@ -464,7 +492,13 @@ export function createDataAppBridge(
       if (fresh) {
          bindReply(port, m.id, doc!);
       } else {
-         hostPost(port, "hello", {}, { id: m.id, reply: true });
+         // Not the bind, which goes once per document: only the page's word that the host holds this port too.
+         hostPost(
+            port,
+            "hello",
+            { alreadyBound: true },
+            { id: m.id, reply: true },
+         );
          setHandles(handlesOf(p));
       }
    }
@@ -544,8 +578,13 @@ export function createDataAppBridge(
       }
       const isRequest = m.id !== undefined;
       if (m.type === "givens.changed") {
-         const held = givensOf(m.payload);
-         if (held) heldGivens = { ...held };
+         const report = givensOf(m.payload);
+         // Until the document has been given the held givens, its report is only its startup defaults, and they lose to them.
+         if (report) {
+            heldGivens = doc.delivered
+               ? { ...report }
+               : { ...report, ...heldGivens };
+         }
       }
       if (m.type === "handles.changed") setHandles(handlesOf(m.payload));
       const list = (handlers.get(m.type) ?? []).slice();
