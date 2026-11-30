@@ -2480,13 +2480,8 @@ function carriesAlike(
    // file between's from the plan's path.
    const chainIDs = new Set<string>([parent.sourceID]);
    const map = SourceMap.of({ contents: ownContents });
-   let node = map.node(extensionID);
-   for (let hops = 0; node && hops < 64; hops++) {
-      chainIDs.add(node.sourceID);
-      const base = node.base;
-      if (!base || base.hop === "query" || base.sourceID === undefined) break;
-      chainIDs.add(base.sourceID);
-      node = map.node(base.sourceID);
+   if (map.node(extensionID)) {
+      for (const id of map.refinementChain(extensionID)) chainIDs.add(id);
    }
    for (const file of chainFiles) {
       const href = pathToFileURL(file.modelFile).href;

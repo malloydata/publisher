@@ -4,8 +4,8 @@
 /**
  * A package's compiled build plan as the run receives it: each connection's
  * build order (`SourceBuild`), the table planned for every source, the
- * connection digests and connections a build runs on, and the two pure
- * readers the run walks it with.
+ * connection digests and connections a build runs on, and the pure readers
+ * that walk it: in build order, in dependency order, and its edges by source.
  *
  * Compiled in `plan/` (`build_plan_compile.ts`); read by the run's builds,
  * its instructions, its ownership checks and its telemetry.
@@ -174,15 +174,35 @@ export function stringCapabilityKeyParts(key: string): {
  */
 export const EVERY_SOURCE = "*";
 
-/** The planned sources of `build` in build order, skipping any not in `tables`. */
+/**
+ * The planned sources of `build` in build order, each with the sourceID it
+ * is planned under, skipping any not in `tables`.
+ */
 export function* sourcesInBuildOrder(
    build: SourceBuild,
    tables: Readonly<Record<string, { source: PersistSource }>>,
-): Iterable<PersistSource> {
+): Iterable<{ sourceID: string; source: PersistSource }> {
    for (const sourceID of build.order) {
       const source = tables[sourceID]?.source;
-      if (source) yield source;
+      if (source) yield { sourceID, source };
    }
+}
+
+/**
+ * Each source's edges, by sourceID: every build that lists it, its edges
+ * concatenated in the builds' order. The plan's edges as its refusals, a run
+ * and a simulation read them.
+ */
+export function edgesBySourceID(
+   builds: readonly SourceBuild[],
+): Map<string, string[]> {
+   const out = new Map<string, string[]>();
+   for (const build of builds) {
+      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
+         out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
+      }
+   }
+   return out;
 }
 
 /**

@@ -64,7 +64,6 @@ import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
 import {
-   recordBindRenamedEntries,
    recordIncompatibleDetected,
    recordReadRetry,
    recordRebind,
@@ -652,7 +651,7 @@ export class PackageMaterialization {
     * stale under `stale_ok`), as table names: what /compile reads. Undefined
     * when nothing is bound.
     */
-   getFreshBuildManifest(
+   private getFreshBuildManifest(
       now: number = Date.now(),
    ): BuildManifest["entries"] | undefined {
       if (!this.databaseEntries) return undefined;
@@ -1055,7 +1054,7 @@ export class PackageMaterialization {
     * `origin` (never the rollup naming convention, which an author's source
     * could share). Memoized on plan identity; the plan is replaced wholesale.
     */
-   getPreaggregateEntityIds(): ReadonlySet<string> {
+   private getPreaggregateEntityIds(): ReadonlySet<string> {
       const plan = this.plan.buildPlan;
       if (this.preaggregateEntityIdCache?.plan === plan) {
          return this.preaggregateEntityIdCache.ids;
@@ -2193,7 +2192,6 @@ export class PackageMaterialization {
          admitted.bindings.map((b) => b.virtualHandle),
       ))
          recordSourceBound();
-      recordBindRenamedEntries(admitted.renamed);
       // A source the plan refused has no address to match: its entry was
       // built under a plan that planned it (a run's own, a host's), not
       // from another definition. A manifest entry names its source only by
@@ -2858,6 +2856,35 @@ export class PackageMaterialization {
 
    // ---- Warnings and publish rejections (package_warnings.ts) -------------
 
+   /**
+    * Every materialization warning family the package's warnings list, in
+    * the order they ride there, with the package's own annotation near-misses
+    * (`nearMisses`, Package.annotationNearMissWarnings) right after the
+    * annotation findings, where they always rode.
+    */
+   warnings(nearMisses: readonly ApiPackageWarning[]): ApiPackageWarning[] {
+      return [
+         ...this.dataInliningWarnings(),
+         ...this.storedColumnTypeWarnings(),
+         ...this.nativeSchemaWarnings(),
+         ...this.databaseTableUnreadWarnings(),
+         ...this.servedCopyWarnings(),
+         ...this.gateJoinFreshnessWarnings(),
+         ...this.repeatedJoinOneKeyWarnings(),
+         ...this.lateRowWarnings(),
+         ...this.simulationManifestWarnings(),
+         ...this.incrementalCheckWarnings(),
+         ...this.unprovenGenerationWarnings(),
+         ...this.keptTableWarnings(),
+         ...this.annotationFindingWarnings(),
+         ...nearMisses,
+         ...this.persistRefusalWarnings(),
+         ...this.asOfBuildWarnings(),
+         // One verdict pass: unreachable, and the deployment facts.
+         ...this.verdictWarnings(),
+      ];
+   }
+
    annotationFindingWarnings(): ApiPackageWarning[] {
       return warnings.annotationFindingWarnings(this.plan.annotationFindings);
    }
@@ -2874,7 +2901,7 @@ export class PackageMaterialization {
       this.keptTables = tables;
    }
 
-   keptTableWarnings(): ApiPackageWarning[] {
+   private keptTableWarnings(): ApiPackageWarning[] {
       return warnings.keptTableWarnings(this.plan.buildPlan, this.keptTables);
    }
 
@@ -2897,7 +2924,7 @@ export class PackageMaterialization {
    }
 
    /** See package_warnings.ts, `incrementalCheckWarnings`. */
-   incrementalCheckWarnings(): ApiPackageWarning[] {
+   private incrementalCheckWarnings(): ApiPackageWarning[] {
       return warnings.incrementalCheckWarnings(
          this.plan.buildPlan,
          this.incrementalChecks,
@@ -2957,7 +2984,7 @@ export class PackageMaterialization {
    }
 
    /** See package_warnings.ts, `lateRowWarnings`. */
-   lateRowWarnings(): ApiPackageWarning[] {
+   private lateRowWarnings(): ApiPackageWarning[] {
       return warnings.lateRowWarnings(
          this.plan.buildPlan,
          this.boundLateRows(),
@@ -2985,7 +3012,7 @@ export class PackageMaterialization {
    }
 
    /** See package_warnings.ts, `asOfBuildWarnings`. */
-   asOfBuildWarnings(): ApiPackageWarning[] {
+   private asOfBuildWarnings(): ApiPackageWarning[] {
       return warnings.asOfBuildWarnings(
          this.plan.asOfBuild,
          this.plan.persistedViews,
@@ -2993,7 +3020,7 @@ export class PackageMaterialization {
    }
 
    /** The `ducklake-data-inlining-on` warnings, read live from the facts. */
-   dataInliningWarnings(): ApiPackageWarning[] {
+   private dataInliningWarnings(): ApiPackageWarning[] {
       const facts = this.deploymentFacts;
       if (!facts?.dataInliningLimit) return [];
       return warnings.dataInliningWarnings(this.plan.buildPlan, (name) =>
@@ -3013,7 +3040,7 @@ export class PackageMaterialization {
     * (`plan/gate_join_freshness.ts`). Memoized per plan: the status poll
     * reads it.
     */
-   gateJoinFreshnessWarnings(): ApiPackageWarning[] {
+   private gateJoinFreshnessWarnings(): ApiPackageWarning[] {
       const plan = this.plan.buildPlan;
       const eligibility = this.plan.databaseSourceEligibility;
       const memo = this.gateJoinFreshnessMemo;
@@ -3123,7 +3150,7 @@ export class PackageMaterialization {
       );
    }
 
-   nativeSchemaWarnings(): ApiPackageWarning[] {
+   private nativeSchemaWarnings(): ApiPackageWarning[] {
       return warnings.nativeSchemaWarnings(
          this.snapshot().bindings,
          this.owner.models(),

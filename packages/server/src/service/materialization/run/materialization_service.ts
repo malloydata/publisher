@@ -16,6 +16,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
+import { entryStorageTier } from "../domain/placement";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -34,10 +35,7 @@ import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
 import type { MaterializationMode } from "../../../materialization_metrics";
-import {
-   Materialization,
-   ResourceRepository,
-} from "../../../storage/DatabaseInterface";
+import { Materialization } from "../../../storage/DatabaseInterface";
 import { DuplicateActiveMaterializationError } from "../../../storage/duckdb/MaterializationRepository";
 import type { components } from "../../../api";
 import { withSpan } from "../../../telemetry";
@@ -54,7 +52,7 @@ import {
    tableNamesIn,
    WRITES_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationHost } from "../host";
+import type { MaterializationHost, RunStore } from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import {
    BuildInstruction,
@@ -468,7 +466,7 @@ export class MaterializationService {
       };
    }
 
-   private get repository(): ResourceRepository {
+   private get repository(): RunStore {
       return this.host.storageManager.getRepository();
    }
 
@@ -2036,7 +2034,7 @@ export class MaterializationService {
          reportSourceReused(
             kindByAddress.get(address) ??
                (isRollupOrigin(entry.origin) ? "rollup" : "persist"),
-            entry.storageDestinationName ? "storage" : "database",
+            entryStorageTier(entry),
          );
       }
       // A run that lost sources is partial: its manifest is missing tables a

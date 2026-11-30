@@ -24,6 +24,15 @@ export const UNNAMED_BASE =
    "its own and build this one over it by name";
 
 /**
+ * The refusal of a `.sql()` downstream: its SQL is text, so no walk reads
+ * what it compares, and a build stacking it on its upstreams' tables cannot
+ * be judged as comparing them as live does.
+ */
+export const SQL_SOURCE =
+   "a `.sql()` source's compared strings cannot be read through its " +
+   "upstreams' tables: its SQL is text, which no walk reads";
+
+/**
  * The refusal of a downstream over an inline `extend` that declares raw
  * SQL: no build over a stored table carries it, named base or not.
  */
@@ -75,6 +84,7 @@ export async function chainBuildStringReads(
             downstream,
          );
          if (found && "rawSql" in found) return { refused: INLINE_RAW_SQL };
+         if (found && "sqlSource" in found) return { refused: SQL_SOURCE };
          base = found?.name;
          inline = found?.inline ?? false;
       }

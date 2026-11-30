@@ -8,8 +8,8 @@ this file is the map.
 
 ## Layers
 
-Five layers, one direction. An arrow is "may import", type-only imports
-included. `plan/`, `run/` and `serve/` are siblings over the two pure layers
+Six layers, one direction. An arrow is "may import", type-only imports
+included. `plan/`, `run/` and `serve/` are siblings over the pure layers
 and never import one another; only the facade composes them. Outside this
 directory, code imports only `index.ts` and `domain/`.
 
@@ -18,6 +18,7 @@ flowchart BT
   subgraph pure["Pure: no I/O, logger, metrics, config or clock"]
     D["domain/<br/>the vocabulary and its rules"]
     T["text/<br/>Malloy text in and out"]
+    X["reads/<br/>what an expression reads"]
   end
   IR["governance/ir<br/>the one reader of Malloy's IR"]
   P["plan/<br/>declarations to table plans;<br/>compiles, never runs"]
@@ -28,6 +29,8 @@ flowchart BT
   Q["query pipeline<br/>ModelServing, query_router"]
   T --> D
   T --> IR
+  X --> D
+  X --> IR
   P --> T
   P --> D
   P --> IR
@@ -35,6 +38,7 @@ flowchart BT
   R --> D
   S --> T
   S --> D
+  S --> X
   S --> G
   F --> P
   F --> R
@@ -44,7 +48,7 @@ flowchart BT
   Q --> G
 ```
 
-The rules are checked mechanically: rows R5 to R10, H5 and H7 of the
+The rules are checked mechanically: rows R5 to R11, H5 and H7 of the
 import-direction lint (`eslint.config.mjs`), the module-header and
 history-comment rules H1 and H2, `layer_rules.spec.ts` (H3: each README
 lists its directory's modules; H4: every export has an importer; and five
@@ -63,6 +67,7 @@ still bypass `index.ts` are listed there too.
 | ----------------------------- | --------------------------------------------------------- |
 | [`domain/`](domain/README.md) | The types and pure rules two layers share                 |
 | [`text/`](text/README.md)     | Malloy text: the lexer, readers, edits and the source map |
+| [`reads/`](reads/README.md)   | What a compiled expression reads: gates, results, strings |
 | [`plan/`](plan/README.md)     | Declarations to table plans, refusals and omissions       |
 | [`run/`](run/README.md)       | Builds, the run's commit, reclaim, the scheduler          |
 | [`serve/`](serve/README.md)   | Bindings, the serving legs, verdicts, the path report     |
