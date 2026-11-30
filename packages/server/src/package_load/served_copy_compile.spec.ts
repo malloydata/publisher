@@ -215,6 +215,39 @@ describe("a served copy's pass on the load worker", () => {
       }
    });
 
+   it("reads a table the database refused at once only once, as the inline pass does", async () => {
+      // A load retries a refused read; a served copy's pass must not, or the
+      // same query could succeed or fail depending on whether a worker was
+      // idle when it came in.
+      const realFetch = duckdb.fetchSchemaForTables.bind(duckdb);
+      let reads = 0;
+      duckdb.fetchSchemaForTables = async (tables) => {
+         reads += 1;
+         return {
+            schemas: {},
+            errors: Object.fromEntries(
+               Object.keys(tables).map((key) => [
+                  key,
+                  "Error fetching schema for refused: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15",
+               ]),
+            ),
+         };
+      };
+      try {
+         // A table no earlier pass read, so the worker's schema cache cannot answer it.
+         const text = `source: nums is duckdb.table("refused_once_t")`;
+         const onWorker = await compileServedCopyOnWorker(pool, job(text)).then(
+            (result) => result,
+            (e: unknown) => e,
+         );
+         expect(onWorker).toBeInstanceOf(MalloyError);
+         expect((onWorker as MalloyError).message).toContain("EMAXCONNSESSION");
+         expect(reads).toBe(1);
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+      }
+   });
+
    it("is not taken once the pool shuts down", async () => {
       const other = new PackageLoadPool(1);
       await other.shutdown();
