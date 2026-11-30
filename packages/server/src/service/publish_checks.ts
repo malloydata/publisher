@@ -9,16 +9,13 @@
  * invalid incremental refresh and pre-aggregation). At startup/reload the explores and manifest
  * policy only warn (fail-safe); the rest fail the load too (package_load_gates).
  */
-export function formatPublishRejections(
-   pkg: {
-      formatInvalidExplores(exploresOverride?: string[]): string;
-      formatInvalidPersistencePolicy(): string;
-      formatLoadGateText(): string;
-   },
-   exploresOverride?: string[],
-): string | undefined {
+export function formatPublishRejections(pkg: {
+   formatInvalidExplores(): string;
+   formatInvalidPersistencePolicy(): string;
+   formatLoadGateText(): string;
+}): string | undefined {
    const message = [
-      pkg.formatInvalidExplores(exploresOverride),
+      pkg.formatInvalidExplores(),
       pkg.formatInvalidPersistencePolicy(),
       pkg.formatLoadGateText(),
    ]

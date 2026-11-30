@@ -9,6 +9,7 @@ import { isUnderPublicDir, reportWritePathProblem } from "./report";
 import {
    lazyCounter,
    resetInstrumentsForTesting,
+   withoutMetrics,
    withSpan,
 } from "../telemetry";
 import { measurePackageOperation } from "../package_load_metrics";
@@ -27,20 +28,21 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   BuildPlanRefreshingError,
    ConnectionNotFoundError,
    DatabaseBusyError,
    DestinationNotFoundError,
+   DryRunCapacityError,
    EnvironmentNotFoundError,
    InvalidModelPathError,
    ManifestBindFailedError,
+   PackageAdmissionRefusedError,
    PackageNotFoundError,
    PackageVersionError,
    ServiceUnavailableError,
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
-   DryRunCapacityError,
-   PackageAdmissionRefusedError,
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
@@ -100,6 +102,7 @@ import {
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import {
+   BUILD_PLAN_REFRESH_WAIT_MS,
    destinationOfAlias,
    type PackageMaterialization,
    SimulationCache,
@@ -145,6 +148,8 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import { StatusSnapshot } from "./status_snapshot";
+import { type MeteredSource, usageCatalog } from "./statement_usage";
+import { registerDestinationGeneration } from "./served_copy_metering";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";
@@ -220,15 +225,10 @@ export function resetAdmissionTelemetryForTesting(): void {
 
 /**
  * Judges a metadata PATCH under the package lock: `body` against `target`,
- * the metadata of the tree it is applied to, and `previous`, that of the
- * package an install replaces (absent for a metadata update, and when nothing
- * was resident). Returns the body to apply, or throws to refuse it.
+ * the metadata of the package it is applied to. Returns the body to apply, or
+ * throws to refuse it.
  */
-export type AdmitUpdate = (
-   body: ApiPackage,
-   target: ApiPackage,
-   previous: ApiPackage | undefined,
-) => ApiPackage;
+export type AdmitUpdate = (body: ApiPackage, target: ApiPackage) => ApiPackage;
 
 /** The publisher.json fields a metadata write may set. */
 type PackageManifestUpdate = {
@@ -1099,6 +1099,23 @@ export class Environment {
                onDuckLakeReopened: () => this.invalidateCompiledLegs(),
             },
          );
+         // Where a read through this generation is metered, fixed with the
+         // configs its attaches are built from: a statement compiled over it
+         // runs on it (draining, once retired), so its record names this
+         // catalog even after a cutover or a removal (query_execution.ts).
+         const sources = new Map<string, MeteredSource>();
+         for (const d of named) {
+            if (d.name) {
+               sources.set(d.name, {
+                  connection: d.name,
+                  catalog: usageCatalog(d),
+               });
+            }
+         }
+         registerDestinationGeneration(
+            this.destinationMalloyConfig.malloyConfig,
+            sources,
+         );
       } catch (error) {
          logger.error(
             `Failed to assemble storage destinations for environment ${this.environmentName}; serving without them`,
@@ -1232,9 +1249,7 @@ export class Environment {
                retryFailed,
                // A version's files never change; only the unversioned package
                // a reload replaces can serve an older model than its files.
-               isStale: () =>
-                  next.getVersionId() === undefined &&
-                  this.getRefusedReloads().has(next.getPackageName()),
+               isStale: () => this.servesOlderModel(next),
             })
             .then((derived) => {
                if (derived) {
@@ -2536,8 +2551,18 @@ export class Environment {
     * (`PackageMaterialization.applySimulation`). Nothing is written. A
     * simulation that fails leaves the package serving live, still
     * `simulated`. Caller holds the package lock.
+    *
+    * Records no metric: the build, its reads, the plan it derives, and the
+    * bind and recompile over its predicted tables run under
+    * {@link withoutMetrics}, so a dashboard of builds, refusals, binds and
+    * served-copy outcomes never counts a table that does not exist.
     */
-   private async bindSimulation(pkg: Package): Promise<void> {
+   private bindSimulation(pkg: Package): Promise<void> {
+      return withoutMetrics(() => this.simulateAndBind(pkg));
+   }
+
+   /** {@link bindSimulation}'s work; it records no metric only under that wrapper. */
+   private async simulateAndBind(pkg: Package): Promise<void> {
       const packageName = pkg.getPackageName();
       const mz = pkg.materialization();
       let cache = this.simulationCaches.get(packageName);
@@ -3580,6 +3605,7 @@ export class Environment {
          signature,
       }: ReturnType<Environment["splitStoreEntries"]>,
    ): Promise<boolean> {
+      await this.replanIfContainersAppeared(pkg, { bind: true });
       let reloaded = false;
       if (
          Object.keys(tableNameManifest).length > 0 ||
@@ -4166,7 +4192,6 @@ export class Environment {
    public async installPackage(
       packageName: string,
       downloader: (stagingPath: string) => Promise<void>,
-      validate?: (pkg: Package) => string | undefined,
       options: {
          allowAdmission?: boolean;
          /**
@@ -4175,12 +4200,6 @@ export class Environment {
           * record one).
           */
          update?: ApiPackage;
-         /**
-          * Judges `update` under the lock, against the tree just loaded and
-          * the package it replaces, as the lock holder sees them: returns the
-          * body to apply, or throws to refuse it (the swap rolls back).
-          */
-         admit?: AdmitUpdate;
       } = {},
    ): Promise<Package> {
       assertSafePackageName(packageName);
@@ -4195,12 +4214,7 @@ export class Environment {
       );
       return measurePackageOperation("install", () =>
          this.trackPackageLoad(packageName, () =>
-            this._installPackageTracked(
-               packageName,
-               downloader,
-               validate,
-               options,
-            ),
+            this._installPackageTracked(packageName, downloader, options),
          ),
       );
    }
@@ -4358,14 +4372,14 @@ export class Environment {
             ...(options.versionId !== undefined
                ? { versionId: options.versionId }
                : {}),
-            // A publish, a PATCH that reinstalls, a reload from a location
-            // and their dry run are all explicit, so each reads its tables'
+            // A publish, a reload from a location and a publish's dry run
+            // are all explicit, so each reads its tables'
             // columns as the warehouse holds them now.
             refreshSchemas: true,
          },
       );
       this.attachDestinationServeConfig(pkg);
-      // Publish, update and dry run only (reload passes no validator). A
+      // Publish and dry run only (an install passes no validator). A
       // validator refuses by returning why (400) or by throwing its own error.
       let validationMsg: string | undefined;
       try {
@@ -4404,8 +4418,7 @@ export class Environment {
    private async _installPackageTracked(
       packageName: string,
       downloader: (stagingPath: string) => Promise<void>,
-      validate: ((pkg: Package) => string | undefined) | undefined,
-      options: { update?: ApiPackage; admit?: AdmitUpdate },
+      options: { update?: ApiPackage },
    ): Promise<Package> {
       const stagingPath = await this.stageDownload(packageName, downloader);
 
@@ -4450,22 +4463,7 @@ export class Environment {
             });
          }
 
-         // The body as admitted under this lock hold, against the tree just
-         // loaded and the package it replaces: after the validator, so a
-         // request the publish checks refuse is answered 400 first.
-         let update = options.update;
-         const validateAndAdmit = (pkg: Package): string | undefined => {
-            const refused = validate?.(pkg);
-            if (refused) return refused;
-            if (update !== undefined && options.admit) {
-               update = options.admit(
-                  update,
-                  pkg.getPackageMetadata(),
-                  oldPackage?.getPackageMetadata(),
-               );
-            }
-            return undefined;
-         };
+         const update = options.update;
 
          let newPackage: Package;
          try {
@@ -4476,7 +4474,7 @@ export class Environment {
             newPackage = await this.loadStagedTree(
                packageName,
                canonicalPath,
-               validateAndAdmit,
+               undefined,
                { dryRun: false },
             );
             // The body's listing decides what the gates judge, so a refusal
@@ -4863,6 +4861,46 @@ export class Environment {
    }
 
    /**
+    * {@link Package.replanIfContainersAppeared} for `pkg`, judged stale as a
+    * connection edit's re-derivation is: an unversioned package whose last
+    * reload refused its files keeps the plan it has. Before a bind of
+    * entries a run elsewhere built (a host's manifest, the store), and before
+    * a host reads or is checked against the plan. `bind` reuses only a
+    * check in flight, never a finished one, so a bind does not admit against
+    * a stale finished read (a check in flight may still have started just
+    * before the container was created). `bounded` (a request's)
+    * waits at most BUILD_PLAN_REFRESH_WAIT_MS, then rejects with
+    * BuildPlanRefreshingError (a 503 with Retry-After); nothing else throws.
+    */
+   public replanIfContainersAppeared(
+      pkg: Package,
+      options: { bind?: boolean; bounded?: boolean } = {},
+   ): Promise<boolean> {
+      return pkg
+         .replanIfContainersAppeared({
+            isStale: () => this.servesOlderModel(pkg),
+            ...(options.bind ? { reuse: "pending" as const } : {}),
+            ...(options.bounded ? { waitMs: BUILD_PLAN_REFRESH_WAIT_MS } : {}),
+         })
+         .catch((err: unknown) => {
+            if (err instanceof BuildPlanRefreshingError) throw err;
+            return false;
+         });
+   }
+
+   /**
+    * Whether `pkg` serves an older model than its files: an unversioned
+    * package whose last reload refused them. A plan derived from its files
+    * then is not the package's.
+    */
+   public servesOlderModel(pkg: Package): boolean {
+      return (
+         pkg.getVersionId() === undefined &&
+         this.getRefusedReloads().has(pkg.getPackageName())
+      );
+   }
+
+   /**
     * Rebind an unversioned package from the store: `read` answers what the
     * store says it serves, and is called under the package's lock, which
     * the bind holds too, so nothing created under the same lock (a load, a
@@ -4910,6 +4948,7 @@ export class Environment {
                return;
             }
             const { database, storage } = await read();
+            await this.replanIfContainersAppeared(pkg, { bind: true });
             if (
                Object.keys(database).length > 0 ||
                pkg.materialization().hasBoundTableNameManifest()
@@ -4984,6 +5023,9 @@ export class Environment {
          const { tableNameManifest, storageEntries } = await (fetched ??
             this.fetchManifestEntriesWithTimeout(manifestLocation));
          applying = true;
+         // A table the host built once a container this plan refused for
+         // was created: the plan must plan it before the bind can admit it.
+         await this.replanIfContainersAppeared(pkg, { bind: true });
 
          // Storage entries bind without a recompile. Bind when there are any
          // or were any, so vanished entries drop their old bindings. Take both
@@ -5384,7 +5426,8 @@ export class Environment {
          admit?: AdmitUpdate;
          /**
           * Record the body's `location` as the install location. True only
-          * for an install; a PATCH naming a new location is a reinstall.
+          * for an install; a PATCH never names a new location here (the
+          * controller refuses one, PACKAGE_NOT_VERSIONED).
           */
          recordLocation: boolean;
          /** The install already ran the gates under this body's listing, inside its swap. */
@@ -5401,7 +5444,7 @@ export class Environment {
       // Under the lock and against this metadata, so a PATCH racing another
       // is judged against what the first one left, not what it read before.
       const body = options.admit
-         ? options.admit(requested, existing, undefined)
+         ? options.admit(requested, existing)
          : requested;
       // Normalized as the worker normalizes on-disk explores, so publish and
       // reload agree.

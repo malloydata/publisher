@@ -2459,6 +2459,27 @@ describe("EnvironmentStore path-injection guards", () => {
          await expect(refused).rejects.toThrow("attachedDatabases[0].name");
       });
 
+      it("is a 400 for a catalog name DuckDB reserves when a request creates an environment", async () => {
+         const refused = environmentStore.addEnvironment(
+            {
+               name: "ok-env",
+               connections: [
+                  {
+                     name: "lake",
+                     type: "duckdb",
+                     duckdbConnection: {
+                        attachedDatabases: [{ name: "Temp", type: "postgres" }],
+                     },
+                  },
+               ],
+            } as never,
+            true,
+            { syncPath: "request" },
+         );
+         await expect(refused).rejects.toBeInstanceOf(BadRequestError);
+         await expect(refused).rejects.toThrow(/DuckDB reserves/);
+      });
+
       it("is a 400 for an S3 region off its shape when an environment is created", async () => {
          await expect(
             environmentStore.addEnvironment(
