@@ -370,9 +370,10 @@ describe("stringReadsVerdict", () => {
       });
       // Callers that cannot have it rebuilt still refuse, saying why.
       expect(stringReadsRefusal(reads("equality"), over(["up", unread]))).toBe(
-         "it compares 'permission', which its upstream's table records as " +
+         "it compares 'permission', which the table of 'up' records as " +
             "compared unlike live only because the catalog read of its build " +
-            "did not complete; a rebuild of that upstream records a real verdict",
+            "did not complete; rebuild 'up' (with forceRefresh) so its " +
+            "contract records a real verdict, then build this source",
       );
    });
 
@@ -385,8 +386,13 @@ describe("stringReadsVerdict", () => {
          expect(stringReadsVerdict(reads("equality"), over(["up", c]))).toEqual(
             {
                refused:
-                  "it groups or compares 'permission', which its upstream's " +
-                  "table records as compared unlike live",
+                  "it groups or compares 'permission', which the table of its " +
+                  "upstream 'up' records as compared unlike byte order (a " +
+                  "case-insensitive or unknown collation), so the " +
+                  "destination would hold other groups or rows than live " +
+                  "computes; give that column a binary collation in 'up''s " +
+                  "source and rebuild 'up', or drop storage= here and on " +
+                  "'up' so the chain builds in the warehouse",
             },
          );
       }
@@ -408,8 +414,12 @@ describe("stringReadsVerdict", () => {
       );
       expect(verdict).toEqual({
          refused:
-            "it orders 'permission', which its upstream's table records as " +
-            "compared by equality only",
+            "it orders 'permission', which the table of its upstream 'b' " +
+            "records as compared by equality only, so the destination " +
+            "would order its rows otherwise than live does; give that " +
+            "column a binary collation in 'b''s source and rebuild 'b', or " +
+            "drop storage= here and on 'b' so the chain builds in the " +
+            "warehouse",
       });
    });
 

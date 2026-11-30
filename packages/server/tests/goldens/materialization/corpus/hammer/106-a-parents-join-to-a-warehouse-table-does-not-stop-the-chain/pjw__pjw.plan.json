@@ -3,7 +3,7 @@
     "annotationFindings": [
       {
         "code": "persist-not-built",
-        "message": "#@ persist source \"by_name\" is not built, so it is answered live: it reads 'region_name' from a table no stored upstream holds (the source warehouse, through a join or a source nothing stores), which no stored table can stand in for; a downstream is never built by recomputing its upstreams from raw.",
+        "message": "#@ persist source \"by_name\" is not built, so it is answered live: a downstream is never built by recomputing its upstreams from raw, and it reads 'region_name' from a warehouse table that no upstream stored in its storage= destination holds (reached through a join, or through a source nothing stores), so no stored table can stand in for it; materialize the source over that table in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse.",
         "model": "pjw.malloy",
         "refused": {
           "name": "by_name",
@@ -77,7 +77,7 @@
     "omittedSources": [],
     "refusedSources": {
       "by_name@<hammer>/pjw/pjw.malloy": {
-        "message": "#@ persist source \"by_name\" is not built, so it is answered live: it reads 'region_name' from a table no stored upstream holds (the source warehouse, through a join or a source nothing stores), which no stored table can stand in for; a downstream is never built by recomputing its upstreams from raw.",
+        "message": "#@ persist source \"by_name\" is not built, so it is answered live: a downstream is never built by recomputing its upstreams from raw, and it reads 'region_name' from a warehouse table that no upstream stored in its storage= destination holds (reached through a join, or through a source nothing stores), so no stored table can stand in for it; materialize the source over that table in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse.",
         "modelPath": "pjw.malloy",
         "name": "by_name",
         "origin": "persist",

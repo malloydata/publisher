@@ -162,8 +162,15 @@ describe("a rollup over its stored base, and a view over upstreams in its destin
       for (const err of await failures(upstream({ compareFrom: "read" }))) {
          expect(err).toBeInstanceOf(ChainedShapeNotCarriedError);
          expect((err as Error).message).toContain(
-            "it groups or compares 'cat', which its upstream's table records " +
-               "as compared unlike live",
+            "is never built by recomputing its upstreams from " +
+               "raw, and the destination compares strings byte-exact: it " +
+               "groups or compares 'cat', which the table of its upstream " +
+               "'up' records as compared unlike byte order (a " +
+               "case-insensitive or unknown collation), so the destination " +
+               "would hold other groups or rows than live computes; give " +
+               "that column a binary collation in 'up''s source and rebuild " +
+               "'up', or drop storage= here and on 'up' so the chain builds " +
+               "in the warehouse",
          );
       }
    });

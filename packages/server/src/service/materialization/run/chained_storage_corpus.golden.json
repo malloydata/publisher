@@ -48,7 +48,7 @@
       "upstreams": [
         "grants"
       ],
-      "outcome": "MaterializationEligibilityError: 'opps' reads the source warehouse (raw_opps) through 'opps', which no stored table can stand in for"
+      "outcome": "MaterializationEligibilityError: 'opps' reads 'raw_opps' from the warehouse through 'opps', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'raw_opps' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse"
     },
     {
       "model": "hammer/100-an-unused-join-to-an-unsupplied-persisted-source-does-not-refuse/ujp/ujp.malloy",
@@ -330,7 +330,7 @@
       "upstreams": [
         "daily"
       ],
-      "outcome": "MaterializationEligibilityError: 'rollup' reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for"
+      "outcome": "MaterializationEligibilityError: 'rollup' reads 'regions' from the warehouse through 'daily_regional', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'regions' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse"
     },
     {
       "model": "hammer/14-chained-visibility-leak-guard/chv/chv.malloy",
@@ -360,7 +360,7 @@
       "upstreams": [
         "regions"
       ],
-      "outcome": "MaterializationEligibilityError: 'orders' reads the source warehouse (orders) through 'orders', which no stored table can stand in for"
+      "outcome": "MaterializationEligibilityError: 'orders' reads 'orders' from the warehouse through 'orders', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'orders' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse"
     },
     {
       "model": "hammer/31-reference-manifest-reuse/rmr/rmr.malloy",
@@ -514,7 +514,7 @@
       "upstreams": [
         "daily"
       ],
-      "outcome": "MaterializationEligibilityError: 'rollup' reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for"
+      "outcome": "MaterializationEligibilityError: 'rollup' reads 'regions' from the warehouse through 'daily_regional', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'regions' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse"
     },
     {
       "model": "hammer/87-strict-still-refuses-an-upstream-never-built-through-an-intermediate/snb/snb.malloy",
@@ -587,7 +587,7 @@
       "upstreams": [
         "daily"
       ],
-      "outcome": "MaterializationEligibilityError: 'regional' reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for"
+      "outcome": "MaterializationEligibilityError: 'regional' reads 'regions' from the warehouse through 'daily_regional', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'regions' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse"
     },
     {
       "model": "hammer/91-a-chain-mixing-reused-and-recomputed-sources-builds-in-one-strict-run/cmx/cmx.malloy",

@@ -659,8 +659,11 @@ source: mixed is daily extend {
          );
          expect(error).toBeInstanceOf(MaterializationEligibilityError);
          expect((error as Error).message).toBe(
-            "'mixed' reads the source warehouse (raw) through 'mixed', which " +
-               "no stored table can stand in for",
+            "'mixed' reads 'raw' from the warehouse through 'mixed', which " +
+               "nothing stores in its storage= destination, so no stored " +
+               "table can stand in for it; materialize 'raw' in the same " +
+               "storage= destination, or drop storage= here and on the " +
+               "upstreams it reads so the chain builds in the warehouse",
          );
          expect(models).toEqual([]);
       });
@@ -698,10 +701,15 @@ source: mixed is daily extend {
          // built from raw.
          expect(refused.error).toBeInstanceOf(MaterializationEligibilityError);
          expect((refused.error as Error).message).toBe(
-            "'monthly' compares a string over its stored upstreams ('daily') " +
-               "that the destination, byte-exact, would compare otherwise " +
-               "than its source does: it groups or compares 'cat', which its " +
-               "upstream's table records as compared unlike live",
+            "'monthly' was not built over its stored upstreams ('daily') in " +
+               "a destination that compares strings byte-exact: it groups " +
+               "or compares 'cat', which the table of its upstream " +
+               "'daily' records as compared unlike byte order (a " +
+               "case-insensitive or unknown collation), so the destination " +
+               "would hold other groups or rows than live computes; give " +
+               "that column a binary collation in 'daily''s source and " +
+               "rebuild 'daily', or drop storage= here and on 'daily' so the " +
+               "chain builds in the warehouse",
          );
          expect(refused.models).toEqual([]);
          // Nothing recorded at plan: it never stacks.
@@ -710,7 +718,10 @@ source: mixed is daily extend {
             MaterializationEligibilityError,
          );
          expect((unrecorded.error as Error).message).toEndWith(
-            "its string reads were not recorded",
+            "in a destination that compares strings byte-exact: the strings it " +
+               "compares were not recorded when its build was planned, so " +
+               "nothing shows they compare there as live does; run the " +
+               "whole package's build, which plans it again and records them",
          );
          expect(unrecorded.models).toEqual([]);
       });
@@ -795,8 +806,13 @@ source: mixed is daily extend {
                MaterializationEligibilityError,
             );
             expect((refused.error as Error).message).toEndWith(
-               "it groups or compares 'cat', which its upstream's table " +
-                  "records as compared unlike live",
+               "it groups or compares 'cat', which the table of its upstream " +
+                  "'daily' records as compared unlike byte order (a " +
+                  "case-insensitive or unknown collation), so the " +
+                  "destination would hold other groups or rows than live " +
+                  "computes; give that column a binary collation in " +
+                  "'daily''s source and rebuild 'daily', or drop storage= " +
+                  "here and on 'daily' so the chain builds in the warehouse",
             );
          }
       });

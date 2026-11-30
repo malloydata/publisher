@@ -56,7 +56,10 @@ describe("unboundStringReadsRefusal", () => {
       expect(unboundStringReadsRefusal(reads("equality"), det)).toBeUndefined();
       expect(unboundStringReadsRefusal(reads("exact"), det)).toBe(
          "it orders 'cat' from 'm', whose table is not bound yet and whose " +
-            "source compares it by equality only",
+            "source compares it by equality only, so the destination would " +
+            "order its rows otherwise than live does; give that column a " +
+            "binary collation in 'm''s source and rebuild 'm', or drop " +
+            "storage= here and on 'm' so the chain builds in the warehouse",
       );
    });
 
@@ -68,7 +71,11 @@ describe("unboundStringReadsRefusal", () => {
          ),
       ).toBe(
          "it groups or compares 'cat' from 'm', whose table is not bound yet " +
-            "and whose source compares it unlike byte order",
+            "and whose source compares it unlike byte order, so the " +
+            "destination would hold other groups or rows than live computes; " +
+            "give that column a binary collation in 'm''s source and rebuild " +
+            "'m', or drop storage= here and on 'm' so the chain builds in " +
+            "the warehouse",
       );
       expect(
          unboundStringReadsRefusal(reads("equality"), unbound(read({}))),
@@ -80,7 +87,10 @@ describe("unboundStringReadsRefusal", () => {
          unboundStringReadsRefusal(reads("equality"), unbound("unread")),
       ).toBe(
          "it groups or compares 'cat' from 'm', whose table is not bound yet " +
-            "and whose source's string comparison has not been read yet",
+            "and whose source's collation for it has not been read yet, so " +
+            "nothing shows it compares there as live does; nothing is " +
+            "needed: the plan is derived again once that read lands and " +
+            "once 'm' is built",
       );
    });
 

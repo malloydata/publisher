@@ -557,10 +557,14 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   ([above](#the-hosts-ducklake-as-a-metadata-only-proxy)); forward the stats GETs; and turn `cred dev`
   simulation on by default from the release that ships #2097. Until each lands, its facts are
   `not_knowable_locally`.
-- **Refusals that say what, why and what to do:** not shipped. "its string reads were not recorded"
-  (`stringReadsVerdict`, `mat/domain/string_reads.ts`) still names neither the downstream, the
-  upstream nor the named-base remedy, and the collation refusals there name the column but not the
-  upstream or the destination.
+- **Refusals that say what, why and what to do:** shipped for the string-read refusals
+  (`mat/domain/string_reads.ts` and its callers in `plan/build_plan.ts` and
+  `run/storage_build_strategy.ts`). Each names the column and the upstream whose table records it,
+  says why the byte-exact destination cannot answer as live does (a collation the table records,
+  reads never recorded, no contract on record, a warehouse table nothing stores), and ends in the
+  author's action: rebuild the upstream, give the column a binary collation, run the whole package,
+  materialize the warehouse source, or drop `storage=` so the chain builds in the warehouse; one
+  awaiting a capability read says nothing is needed.
 - **The simulated stacked-build contract:** shipped. A simulated `storage=` build stacked on stored
   tables applies `gateExactThrough` (`mat/domain/column_contract.ts`) to its stacked-on contracts as
   a real build does, so it reports a gate kept only where the real build would. Its string verdicts

@@ -171,7 +171,9 @@ import {
    stringReadsVerdict,
    unboundStringReadsRefusal,
    type UpstreamStringCapability,
+   unreadableStringsRefusal,
    unstoredReadRefusal,
+   warehouseReachRefusal,
 } from "../domain/string_reads";
 import { capabilitiesOf } from "../domain/dialect";
 import {
@@ -1165,7 +1167,11 @@ async function planStringReads(
    upstreams: StringReadsUpstreams,
 ): Promise<StringReads> {
    if (!ports) {
-      return { refused: "this package reads no string a build compares" };
+      return {
+         refused: unreadableStringsRefusal(
+            "this host does not read the strings a build over stored tables compares",
+         ),
+      };
    }
    let reads: StringReads;
    try {
@@ -1174,7 +1180,11 @@ async function planStringReads(
          request,
       );
    } catch {
-      return { refused: "the strings it compares could not be read" };
+      return {
+         refused: unreadableStringsRefusal(
+            "the strings it compares could not be read from its query",
+         ),
+      };
    }
    // A string read from no stored upstream's table refuses whatever is
    // bound: the build would read the warehouse, which no contract changes.
@@ -1487,10 +1497,7 @@ async function chainedStringReads(
    );
    return reached.raw
       ? {
-           refused:
-              `it reads the source warehouse (${reached.rawLeaves.join(", ")}) ` +
-              `through ${reached.rawVia.map((n) => `'${n}'`).join(", ")}, ` +
-              `which no stored table can stand in for`,
+           refused: `it ${warehouseReachRefusal(reached.rawLeaves, reached.rawVia)}`,
            unstored: true,
         }
       : reads;
@@ -3239,17 +3246,21 @@ function refuseUncomparableStrings<
       // Judged from a pair-table parent's bound contract: applied by the
       // run, which refuses it unless it rebuilds the parent first
       // (instructed_build.ts, `assertPairLeafKeysOfParent`).
+      // A string refusal ends in what the author can do, so the rule that
+      // rules out recomputing comes first; any other reason ends with it.
+      const unusable = table.unusableUnlessParentRebuilt
+         ? undefined
+         : table.unusableUpstream;
       const why =
-         (table.unusableUnlessParentRebuilt
-            ? undefined
-            : table.unusableUpstream) ??
-         (stacks && reads !== undefined && "refused" in reads
-            ? reads.unstored
-               ? reads.refused
-               : `it is built over its upstreams' tables in its storage= ` +
-                 `destination, which compares strings byte-exact, and ` +
-                 reads.refused
-            : undefined);
+         unusable !== undefined
+            ? `${unusable}; ${NEVER_RECOMPUTED}`
+            : stacks && reads !== undefined && "refused" in reads
+              ? `${NEVER_RECOMPUTED}, and ` +
+                (reads.unstored
+                   ? reads.refused
+                   : `its storage= destination compares strings ` +
+                     `byte-exact: ${reads.refused}`)
+              : undefined;
       if (why === undefined) continue;
       dropped.add(sourceID);
       findings.push(
@@ -3257,8 +3268,7 @@ function refuseUncomparableStrings<
             compiled,
             sourceID,
             UPSTREAM_TABLE_UNUSABLE_REASON,
-            `${why}; a downstream is never built by recomputing its ` +
-               `upstreams from raw`,
+            why,
          ),
       );
    }
@@ -3266,6 +3276,10 @@ function refuseUncomparableStrings<
       ? compiled
       : withoutSources(compiled, findings, dropped);
 }
+
+/** Why a downstream refused over its upstreams' tables is not built otherwise. */
+const NEVER_RECOMPUTED =
+   "a downstream is never built by recomputing its upstreams from raw";
 
 /** Each planned table's compiler key by sourceID, cached per tables record. */
 const twinCompilerKeys = new WeakMap<object, Map<string, string | undefined>>();

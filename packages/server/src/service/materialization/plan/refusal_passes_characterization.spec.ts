@@ -104,13 +104,15 @@ function contractOf(compare: Record<string, "exact" | "equality" | "none">) {
 const NOT_BUILT = (name: string) =>
    `#@ persist source "${name}" is not built, so it is answered live: `;
 const NEVER_RAW =
-   "; a downstream is never built by recomputing its upstreams from raw.";
-const BYTE_EXACT =
-   "it is built over its upstreams' tables in its storage= destination, " +
-   "which compares strings byte-exact, and ";
+   "a downstream is never built by recomputing its upstreams from raw, and ";
+const BYTE_EXACT = "its storage= destination compares strings byte-exact: ";
 const unlikeLive = (column: string) =>
-   `it groups or compares '${column}', which its upstream's table records ` +
-   `as compared unlike live`;
+   `it groups or compares '${column}', which the table of its upstream 'a' ` +
+   `records as compared unlike byte order (a case-insensitive or unknown ` +
+   `collation), so the destination would hold other groups or rows than ` +
+   `live computes; give that column a binary collation in 'a''s source and ` +
+   `rebuild 'a', or drop storage= here and on 'a' so the chain builds in ` +
+   `the warehouse.`;
 
 interface Row {
    label: string;
@@ -148,7 +150,7 @@ const ROWS: Row[] = [
          {
             name: "b",
             reason: "upstream_table_unusable",
-            message: `${NOT_BUILT("b")}${BYTE_EXACT}${unlikeLive("cat")}${NEVER_RAW}`,
+            message: `${NOT_BUILT("b")}${NEVER_RAW}${BYTE_EXACT}${unlikeLive("cat")}`,
          },
       ],
    },
@@ -172,7 +174,7 @@ const ROWS: Row[] = [
          {
             name: "b",
             reason: "upstream_table_unusable",
-            message: `${NOT_BUILT("b")}${BYTE_EXACT}${unlikeLive("region")}${NEVER_RAW}`,
+            message: `${NOT_BUILT("b")}${NEVER_RAW}${BYTE_EXACT}${unlikeLive("region")}`,
          },
       ],
    },
@@ -186,7 +188,7 @@ const ROWS: Row[] = [
          {
             name: "b",
             reason: "upstream_table_unusable",
-            message: `${NOT_BUILT("b")}${BYTE_EXACT}${unlikeLive("cat")}${NEVER_RAW}`,
+            message: `${NOT_BUILT("b")}${NEVER_RAW}${BYTE_EXACT}${unlikeLive("cat")}`,
          },
          {
             name: "c",
@@ -208,9 +210,12 @@ const ROWS: Row[] = [
             name: "deals11",
             reason: "upstream_table_unusable",
             message:
-               `${NOT_BUILT("deals11")}it reads the source warehouse (d_raw) ` +
-               `through 'd11_incl', which no stored table can stand in for` +
-               NEVER_RAW,
+               `${NOT_BUILT("deals11")}${NEVER_RAW}it reads 'd_raw' from the ` +
+               `warehouse through 'd11_incl', which nothing stores in its ` +
+               `storage= destination, so no stored table can stand in for ` +
+               `it; materialize 'd_raw' in the same storage= destination, or ` +
+               `drop storage= here and on the upstreams it reads so the chain ` +
+               `builds in the warehouse.`,
          },
       ],
    },
