@@ -37,27 +37,28 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "publish-packages.sh");
 
 // A synthetic empty-tree commit, so the skills diff against HEAD is "changed"
 // in any clone, shallow CI checkouts included. It is written to a temp object
-// store layered over the repo's, so the repo itself gains no objects.
+// store, so the repo itself gains no objects, and the script reads it as one
+// more alternate. The script keeps the repo's own object store and every
+// alternate the environment already names: a checkout can take objects from
+// one (a runner's shared object cache), and replacing it leaves the script
+// unable to read HEAD's trees ("fatal: unable to read tree").
 const GIT_OBJECTS = mkdtempSync(
   path.join(tmpdir(), "publish-packages-objects-"),
 );
+const INHERITED_ALTERNATES = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
 const GIT_ENV: Record<string, string> = {
-  GIT_OBJECT_DIRECTORY: GIT_OBJECTS,
-  GIT_ALTERNATE_OBJECT_DIRECTORIES: path.resolve(
-    REPO_ROOT,
-    Bun.spawnSync(["git", "rev-parse", "--git-path", "objects"], {
-      cwd: REPO_ROOT,
-    })
-      .stdout.toString()
-      .trim(),
-  ),
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: [INHERITED_ALTERNATES, GIT_OBJECTS]
+    .filter(Boolean)
+    .join(path.delimiter),
 };
+// Only the commit is written with the temp store as the object directory:
+// `mktree` of nothing and `commit-tree` of that tree read no repo object.
 function gitOut(args: string[], stdin?: string): string {
   const proc = Bun.spawnSync(["git", ...args], {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
-      ...GIT_ENV,
+      GIT_OBJECT_DIRECTORY: GIT_OBJECTS,
       GIT_AUTHOR_NAME: "test",
       GIT_AUTHOR_EMAIL: "test@example.com",
       GIT_COMMITTER_NAME: "test",
