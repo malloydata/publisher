@@ -141,6 +141,14 @@ once, through `pull_request`. Path filters are not used on `build.yml` or `app-p
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever. A docs-only skip needs an always-run gate job first.
 
+The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
+queued ahead and the PR itself, before it merges. So every workflow behind a required check
+(`build.yml`, `app-playwright.yml`) also triggers on `merge_group:`, and a new required check
+needs that trigger too, or the queue waits on it until it times out. A queue run is grouped by
+its run id, like a push to `main`, so it is never cancelled by a PR push. `DCO` is a GitHub App
+that reads a PR's commits and reports nothing on the queue's commit; `merge-queue-dco.yml`
+reports `DCO` there instead, passing only when the queued PR's own `DCO` check passed.
+
 ### Credible's donated runners
 
 Credible runs self-hosted Ubuntu 24.04 x64 runners for the `malloydata` organization (4 vCPU / 16 GB,
