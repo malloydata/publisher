@@ -23,7 +23,6 @@ import {
    MATERIALIZE_ROUTE,
    PAIR_PARENT_ROW,
    PAIR_WATERMARK,
-   pairLevelRowColumn,
    PAIR_LANE_COLUMN,
    PAIR_BLOCK_WATERMARK,
    buildSourceName,
@@ -72,6 +71,8 @@ import {
    type SourceJoin,
 } from "../text/source_map";
 import {
+   pairLeafContractKeys,
+   pairLevelRowColumn,
    splitSourceID,
    type MaterializeColumn,
    type LeftOutDimension,
@@ -85,7 +86,6 @@ import {
    type PersistRerootParent,
 } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
-import { pairLeafContractKeys } from "./pair_reroot";
 import {
    currentTimeFields,
    givenReadingFields,
@@ -2401,7 +2401,7 @@ export function persistParentOf(
  * side as {@link chainIncremental} coordinates it, and the parent with no
  * given-reading `where:` and no current-time `where:` its build leaves out.
  * A pair-table parent (an inlined join_many, a path, or blocks) links with
- * `pair`: the build reads it back one row per parent (plan/pair_reroot.ts),
+ * `pair`: the build reads it back one row per parent (text/pair_reroot.ts),
  * relying on its leaf key checks; it stays refused with an incremental side,
  * as does a `storage=` extension of several inlined paths. Every other pair
  * is refused, each with why.

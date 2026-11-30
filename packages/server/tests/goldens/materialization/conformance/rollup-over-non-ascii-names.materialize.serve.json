@@ -78,8 +78,11 @@
         },
         "servedBy": {
           "kind": "rollup",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "rollup",
           "tableId": "d670287e216cd08c509b60bdc2522c5aca3f578822c264f6556c51d147200323",
+          "tableSql": "sha256:16b19d3c89bab135",
           "tier": "storage"
         },
         "warnings": []

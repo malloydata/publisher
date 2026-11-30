@@ -40,8 +40,16 @@ export function chainBuildFileSet(args: {
    /** More declarations, by name, to keep as written (a named query). */
    keepAlso?: readonly string[];
    bindings: readonly { sourceName: string; sourceIDs?: readonly string[] }[];
-   /** Each upstream the served copy re-roots, where it is declared. */
-   reroots: readonly { sourceID: string; url?: string; range?: unknown }[];
+   /**
+    * Each upstream the served copy re-roots, where it is declared, and the
+    * joins its table holds (a pair table's join_manys, put back over it).
+    */
+   reroots: readonly {
+      sourceID: string;
+      url?: string;
+      range?: unknown;
+      storedJoins?: readonly string[];
+   }[];
    /** The files a file imports, as the compile resolved them. */
    importsOf(url: string): string[];
 }):
@@ -82,7 +90,12 @@ export function chainBuildFileSet(args: {
       typeof own?.sourceID === "string" &&
       isStored(downstreamName, own.sourceID)
          ? { raw: false, rawLeaves: [] as string[], visited: [] as string[] }
-         : reachPersisted(lift, downstreamName, isStored);
+         : reachPersisted(lift, downstreamName, isStored, (sourceID) => {
+              const joins = args.reroots.find(
+                 (r) => r.sourceID === sourceID,
+              )?.storedJoins;
+              return joins ? new Set(joins) : undefined;
+           });
    if (reached.raw) {
       return why(
          `it reads ${reached.rawLeaves.join(", ")}, which no re-rooted upstream stands in for`,

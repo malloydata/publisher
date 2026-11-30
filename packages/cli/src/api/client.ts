@@ -124,6 +124,22 @@ export class PublisherClient {
     }
   }
 
+  /** `GET …/packages/{pkg}/status`: how the server holds the package now. */
+  async getPackageStatus(
+    environmentName: string,
+    packageName: string,
+  ): Promise<any> {
+    try {
+      const response = await this.packagesApi.getPackageStatus(
+        environmentName,
+        packageName,
+      );
+      return response.data;
+    } catch (error) {
+      throw this.handleError(error as AxiosError);
+    }
+  }
+
   async createPackage(
     environmentName: string,
     packageName: string,

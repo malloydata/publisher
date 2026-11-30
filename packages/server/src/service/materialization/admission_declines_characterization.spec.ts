@@ -10,13 +10,12 @@
  * own decision is stubbed (`ReadAdmission.decide`); everything after it is
  * the code that ships.
  *
- * These rows pin the CURRENT mapping, mislabels included: before the gate,
- * every admission decline on a leg collapses to that leg's one code (on the
- * rollup leg a collation or result-order decline reads `ROW_LEVEL_GATE`);
- * past an entry-point gate, any decline on any leg reads `ROW_LEVEL_GATE`,
- * since only whether the answer was used survives. The planned change to
- * admission decline reasons is expected to change exactly these rows, and
- * no other.
+ * Each admission decline has its own code on each leg, before the gate and
+ * past it alike: an access or row-scope decline reads `ROW_LEVEL_GATE`, a
+ * filter or result-order decline `COMPARISON_SEMANTICS`, and every one on
+ * the served copy `NOT_SERVED` with candidate code `served_copy`. Past an
+ * entry-point gate, only a gate the answer does not keep is the router's
+ * `row_level_gate`.
  */
 
 import type { QueryMaterializer } from "@malloydata/malloy";
@@ -131,12 +130,11 @@ async function route(
 
 /** The route metric's reason label for `kind`'s one skipped candidate. */
 async function metricReason(kind: LegKind): Promise<string | undefined> {
-   const leg = kind === "served" ? "materialized" : kind;
    const points = await harness.collectAttributes(
       "publisher_query_route_total",
    );
    const skipped = points.filter(
-      (p) => p.leg === leg && p.outcome === "skipped",
+      (p) => p.leg === kind && p.outcome === "skipped",
    );
    expect(skipped).toHaveLength(1);
    return skipped[0].reason as string | undefined;
@@ -161,26 +159,79 @@ function declinedTables(leg: LegKind, reason: Decline): string[] | undefined {
    ];
 }
 
-/** Today's code per leg, whatever admission declined for. */
-const CODE: Record<LegKind, string> = {
-   served: "served_copy_not_served",
+/** Each leg's code for each admission decline. */
+const CODE: Record<LegKind, Record<Decline, string>> = {
+   served: {
+      as_of_build_access: "served_copy_as_of_build_access",
+      row_scope_inexact: "served_copy_row_scope_inexact",
+      row_scope_comparison: "served_copy_row_scope_comparison",
+      query_filter_comparison: "served_copy_filter_comparison",
+      result_order_comparison: "served_copy_result_order_comparison",
+   },
+   rollup: {
+      as_of_build_access: "rollup_as_of_build_access",
+      row_scope_inexact: "rollup_row_scope_inexact",
+      row_scope_comparison: "rollup_row_scope_comparison",
+      query_filter_comparison: "rollup_filter_comparison",
+      result_order_comparison: "rollup_result_order_comparison",
+   },
+   view: {
+      as_of_build_access: "view_as_of_build_access",
+      row_scope_inexact: "view_row_scope_inexact",
+      row_scope_comparison: "view_row_scope_comparison",
+      query_filter_comparison: "view_filter_comparison",
+      result_order_comparison: "view_result_order_comparison",
+   },
+   query: {
+      as_of_build_access: "query_as_of_build_access",
+      row_scope_inexact: "query_row_scope_inexact",
+      row_scope_comparison: "query_row_scope_comparison",
+      query_filter_comparison: "query_filter_comparison",
+      result_order_comparison: "query_result_order_comparison",
+   },
+};
+/**
+ * The caller detail per decline: fixed text, never admission's own detail
+ * (`detail: <reason>` here), which stays internal.
+ */
+const CALLER_DETAIL: Record<Decline, string> = {
+   as_of_build_access:
+      "the query carries a gate or reads a given, and reads a table stored as of its build",
+   row_scope_inexact:
+      "the query's source scopes its rows by a column a stored table does not hold exactly",
+   row_scope_comparison:
+      "the query's source scopes its rows by a column a stored table does not compare as its source does",
+   query_filter_comparison:
+      "the query filters on a column a stored table does not compare as its source does",
+   result_order_comparison:
+      "the result orders or groups by a string a stored table does not compare as its source does",
+};
+/** Each leg's gate decline, for a gate verdict on the answer's own read. */
+const GATE_CODE: Record<LegKind, string> = {
+   served: "served_copy_row_level_gate",
    rollup: "rollup_row_level_gate",
-   view: "view_missing_field",
-   query: "query_missing_field",
+   view: "view_row_level_gate",
+   query: "query_row_level_gate",
 };
-const REASON: Record<LegKind, string> = {
-   served: "NOT_SERVED",
-   rollup: "ROW_LEVEL_GATE",
-   view: "MISSING_FIELD",
-   query: "MISSING_FIELD",
-};
+/**
+ * The public reason: the served copy's documented `NOT_SERVED`; elsewhere
+ * `ROW_LEVEL_GATE` for an access or row-scope decline, and
+ * `COMPARISON_SEMANTICS` for a filter or result-order decline.
+ */
+function reasonOf(leg: LegKind, decline: Decline): string {
+   if (leg === "served") return "NOT_SERVED";
+   return decline === "query_filter_comparison" ||
+      decline === "result_order_comparison"
+      ? "COMPARISON_SEMANTICS"
+      : "ROW_LEVEL_GATE";
+}
 
-describe("an admission decline before the gate, as reported today", () => {
+describe("an admission decline before the gate", () => {
    const rows = LEGS.flatMap((leg) =>
       DECLINES.map((reason) => [leg, reason] as const),
    );
 
-   it.each(rows)("%s leg, %s: the leg's one code", async (leg, reason) => {
+   it.each(rows)("%s leg, %s: its own code", async (leg, reason) => {
       stubDecision(reason);
       const { considered, served } = await route(leg, false);
       expect(served).toBe("live");
@@ -189,48 +240,91 @@ describe("an admission decline before the gate, as reported today", () => {
          reason: considered.reason,
          code: considered.code,
          callerDetail: considered.callerDetail,
+         detail: considered.detail,
          tableIds: considered.tableIds,
          public: pathReason(considered),
       }).toEqual({
          outcome: "skipped",
          reason: "does_not_answer",
-         code: CODE[leg],
-         callerDetail: `detail: ${reason}`,
+         code: CODE[leg][reason],
+         callerDetail: CALLER_DETAIL[reason],
+         detail: `detail: ${reason}`,
          tableIds: declinedTables(leg, reason),
-         public: REASON[leg],
+         public: reasonOf(leg, reason),
       });
-      expect(await metricReason(leg)).toBe(REASON[leg]);
+      expect(await metricReason(leg)).toBe(reasonOf(leg, reason));
    });
 
-   it("names the served leg's decline by the serve verdict's candidate code", () => {
-      expect(declineOfCode("served_copy_not_served")).toEqual({
-         reason: "NOT_SERVED",
-         code: "served_copy",
-      });
-   });
+   it.each(DECLINES)(
+      "names the served leg's %s decline by the serve verdict's candidate code",
+      (reason) => {
+         expect(declineOfCode(CODE.served[reason])).toEqual({
+            reason: "NOT_SERVED",
+            code: "served_copy",
+         });
+      },
+   );
 
+   // Fail closed: `admitRead` returns no gate verdict before the gate today,
+   // but if it did, the answer is declined as the leg's gate, not used.
    it.each(LEGS)(
-      "%s leg: a gate verdict before the gate is not a decline, so the answer is used",
+      "%s leg: a gate verdict before the gate declines the leg, which answers live",
       async (leg) => {
          stubDecision("row_level_gate");
          const { considered, served } = await route(leg, false);
-         expect(served).toBe("variant");
-         expect(considered.outcome).toBe("used");
+         expect(served).toBe("live");
+         expect({
+            outcome: considered.outcome,
+            reason: considered.reason,
+            code: considered.code,
+            public: pathReason(considered),
+         }).toEqual({
+            outcome: "skipped",
+            reason: "does_not_answer",
+            code: GATE_CODE[leg],
+            public: "ROW_LEVEL_GATE",
+         });
+         expect(await metricReason(leg)).toBe("ROW_LEVEL_GATE");
       },
    );
 });
 
-describe("an admission decline past an entry-point gate, as reported today", () => {
+describe("an admission decline past an entry-point gate", () => {
    const rows = (["served", "rollup"] as const).flatMap((leg) =>
-      [...DECLINES, "row_level_gate" as const].map(
-         (reason) => [leg, reason] as const,
-      ),
+      DECLINES.map((reason) => [leg, reason] as const),
    );
 
    it.each(rows)(
-      "%s leg, %s past the gate: reported ROW_LEVEL_GATE, the reason lost",
+      "%s leg, %s past the gate: its own code and reason",
       async (leg, reason) => {
          stubDecision("admit", reason);
+         const { considered, served } = await route(leg, "entry_point");
+         expect(served).toBe("live");
+         expect({
+            outcome: considered.outcome,
+            reason: considered.reason,
+            code: considered.code,
+            callerDetail: considered.callerDetail,
+            detail: considered.detail,
+            tableIds: considered.tableIds,
+            public: pathReason(considered),
+         }).toEqual({
+            outcome: "skipped",
+            reason: "does_not_answer",
+            code: CODE[leg][reason],
+            callerDetail: CALLER_DETAIL[reason],
+            detail: `detail: ${reason}`,
+            tableIds: declinedTables(leg, reason),
+            public: reasonOf(leg, reason),
+         });
+         expect(await metricReason(leg)).toBe(reasonOf(leg, reason));
+      },
+   );
+
+   it.each(["served", "rollup"] as const)(
+      "%s leg, a gate the answer does not keep past the gate: ROW_LEVEL_GATE",
+      async (leg) => {
+         stubDecision("admit", "row_level_gate");
          const { considered, served } = await route(leg, "entry_point");
          expect(served).toBe("live");
          expect(considered).toEqual({
@@ -288,8 +382,10 @@ describe("an admission decline past an entry-point gate, as reported today", () 
       async (leg) => {
          stubDecision("row_scope_comparison", "admit");
          const { considered } = await route(leg, "entry_point");
-         expect(considered.code).toBe(CODE[leg]);
-         expect(pathReason(considered)).toBe(REASON[leg]);
+         expect(considered.code).toBe(CODE[leg].row_scope_comparison);
+         expect(pathReason(considered)).toBe(
+            reasonOf(leg, "row_scope_comparison"),
+         );
       },
    );
 });

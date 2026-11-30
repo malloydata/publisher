@@ -304,7 +304,7 @@ program
   .option("--environment <n>", "Environment name")
   .option("--package <n>", "Package name")
   .option("--readme <text>", "Environment readme")
-  .option("--location <path>", "Location")
+  .option("--location <path>", "Location (environments only)")
   .option("--description <text>", "Description")
   .option("--file <path>", "JSON file (for connections)")
   .option("--json <string>", "JSON string (for connections)")
@@ -432,12 +432,17 @@ program
     "Rebuild incremental sources from scratch, discarding their covered_through boundary (--force-refresh does NOT do this)",
   )
   .option(
+    "--source <name>",
+    "Build only this persist source (repeatable); default: every source",
+    (value: string, previous: string[] = []) => [...previous, value],
+  )
+  .option(
     "--wait",
-    "Poll until the run settles (built and served, built but not served (exit 2), or failed)",
+    "Poll until the run settles, then print the package's materialization summary, one line per item; exit 0 when built and served, 2 when built but not served (its manifest did not load, or an item it built answers live for a reason that is not by design), 1 when failed",
   )
   .option(
     "--timeout <seconds>",
-    "With --wait, seconds to wait before giving up (default 120)",
+    "With --wait, seconds to wait before giving up (default 900)",
   )
   .option(
     "--poll-interval <seconds>",
@@ -458,6 +463,7 @@ program
         {
           forceRefresh: options.forceRefresh,
           reseed: options.reseed,
+          sourceNames: options.source,
           wait: options.wait,
           timeoutMs: timeoutSec !== undefined ? timeoutSec * 1000 : undefined,
           pollIntervalMs: pollSec !== undefined ? pollSec * 1000 : undefined,

@@ -65,7 +65,7 @@ server that cannot be reached as unreachable (502, `CONNECTION_FAILED`). Two lim
 
 The dialect is **experimental** upstream. Publisher accepts it on the author's behalf, so a model
 needs no `##! experimental.dialect.sqlserver` pragma. The connection is **read-only**: a database
-`#@ persist` on a SQL Server source is refused at load with reason `connection_cannot_hold_table` and the
+`#(materialize)` on a SQL Server source is refused at load with reason `connection_cannot_hold_table` and the
 source serves live. The connector's README lists what the dialect does not translate yet (`nest:`,
 a boolean used as a condition, `all()`/`exclude()`, regular expressions before SQL Server 2025).
 
@@ -160,7 +160,7 @@ An env-level DuckDB connection must declare at least one of the two. If you need
 
 ### `setupSQL`
 
-`setupSQL` runs arbitrary DuckDB statements on the server, which can write files on the host and install and load extensions, so a deployment has to turn it on. Set `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true` ([configuration.md](configuration.md)) to accept it. Unset, a connection carrying `setupSQL` is refused at config load, on create and update, and by the connection test. Under `EXTENSION_FETCH_POLICY=local-only` it is refused either way.
+`setupSQL` runs arbitrary DuckDB statements on the server, which can write files on the host and install and load extensions, so a deployment has to turn it on. Set `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true` ([configuration.md](configuration.md)) to accept it. Unset, a connection carrying `setupSQL` is refused at config load, on create and update, and by the connection test. Under `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only` it is refused either way.
 
 ```json
 {
@@ -183,7 +183,7 @@ The script runs whenever the connection is opened, and again after it has been i
 
 A `ducklake` connection attaches a [DuckLake](https://ducklake.select) lakehouse — a Postgres catalog plus an object-storage (S3/GCS) data path. Publisher attaches it lazily (on first use, never on the startup path), guarantees a derived catalog-format compatibility range, and can run fully offline. See **[ducklake.md](ducklake.md)** for the connection shape, the compatibility contract, and the DuckDB extension-provisioning / air-gapped story.
 
-The same shape also describes a storage **destination** — where a `#@ persist storage=<name>` source is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [persist-storage-tutorial.md](persist-storage-tutorial.md).
+The same shape also describes a storage **destination** — where a `#(materialize) storage="<name>"` source is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [persist-storage-tutorial.md](persist-storage-tutorial.md).
 
 A `ducklake` connection pairs a **catalog** — a metadata database, typically Postgres — with **storage** — a `bucketUrl` for the Parquet data (an `s3://`/`gs://` URL in the cloud, or a local directory for dev):
 
@@ -212,7 +212,7 @@ The storage credential reaches only the catalog's data path. Publisher scopes th
 
 ## Storage destinations
 
-A `#@ persist storage=<name>` source is built into, and served from, a
+A `#(materialize) storage="<name>"` source is built into, and served from, a
 **storage destination**. Destinations are declared in
 `storageDestinations`, a sibling of `connections`:
 
@@ -355,8 +355,9 @@ Both also answer under `…/packages/{pkg}/connections/{conn}/…` (the
 per-package `duckdb` sandbox) and on the legacy
 `/api/v0/projects/{p}/connections/{c}/…` path. The `search_database_schema` MCP
 tool returns both when given a `tableName`, but never counts rows: on DuckDB and
-MotherDuck its stats answer `unsupported`, and the stats route counts on
-request. DuckLake's stats never count, so the tool answers them too.
+MotherDuck its stats answer DuckDB's own row estimate as a band from 0 to the
+estimate (`unsupported` for a view or a foreign catalog), and the stats route
+counts on request. DuckLake's stats never count, so the tool answers them too.
 
 ### Collations on the table read
 
@@ -423,7 +424,9 @@ one of DuckDB's own relations.
   the spread of `reltuples`, that value scaled to the table's current pages, and
   the statistics collector's live-row count; on DuckLake, where the catalog
   leaves deletes unaccounted, `rowCount` (those deletes counted as nothing) down
-  to the most they could remove. It is not a confidence interval.
+  to the most they could remove; on DuckDB and MotherDuck where the count is
+  declined (`search_database_schema`), DuckDB's `estimated_size`, which no
+  delete lowers, down to 0. It is not a confidence interval.
 - **`status: "unsupported"`** with a `reason` answers what the connection
   cannot give: another dialect, or a relation with no size of its own (a view,
   an index, an external table). There is no separate capabilities call.
@@ -457,7 +460,7 @@ never replaced by a later snapshot that may be another table's.
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
 | BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
-| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists                                                                            |
+| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists; declined, `estimated_size` (`method: "catalog"`, banded from 0)           |
 | DuckLake                     | as DuckDB                                                                                           | the catalog's metadata tables (`method: "catalog"`): live rows net of deletes, file bytes, last row change; never a count                |
 | Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |
 | `publisher` proxy            | the remote's table read with `include=collations`, `method: "host"`                                 | the remote's stats route, `method: "host"`                                                                                               |
@@ -594,7 +597,7 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
   already in them is replaced by this field, with a warning logged. A connection pooler in
   transaction mode may not carry a session setting from one statement to the next. The timeout
   bounds every statement on the connection, including persisted-source builds: a database
-  `#@ persist` build and a federated `storage=` build run on sessions that carry it, so size it
+  materialization build and a federated `storage=` build run on sessions that carry it, so size it
   for the longest build, not only for interactive queries. It bounds a package load's schema
   reads too, and a schema read it cancels counts as a busy database (below).
 

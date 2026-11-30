@@ -58,7 +58,13 @@ Raise a shard count (the matrix and the `/M` in the same job) when a group's slo
 about ten minutes of tests; the build in front of it is about two more.
 
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
-run against real services in `connection-integration-tests.yml`.
+run against real services in `connection-integration-tests.yml`. That workflow runs as three
+parallel jobs, each with its own services, setup and 15-minute limit, because one job kept hitting
+its limit on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the
+admin catalog specs, and the Postgres-gated materialization specs, each on a Postgres of its own. A
+final `Connection Integration Tests` job passes only when all three passed (or all were skipped, on a
+fork PR). Every spec runs in exactly one job; a new Postgres-gated spec goes in the job whose step it
+fits, and a part that again nears 15 minutes is split the same way.
 
 A nightly failure is reported the way every scheduled run is today, by GitHub's own notification of
 the failed run. Slack reporting for the nightly workflows is tracked separately and will be a step of
@@ -69,8 +75,8 @@ published, because a PR run proves nothing about the ref a dispatch actually tar
 not repeat is the server suites and the Linux-only e2e suite.
 
 `app-playwright.yml` runs the browser suite on every PR, whatever its base (a PR stacked on another
-PR's branch included), against a server with package versioning on (playwright.config.ts starts it
-with `PUBLISHER_PACKAGE_VERSIONING=on`). The model viewer's specs get a pass of their own, against a server started
+PR's branch included), against a server where every package outside the authoring environments is a
+published version. The model viewer's specs get a pass of their own, against a server started
 with `PUBLISHER_MODEL_PAGE=viewer` (`EXPECT_MODEL_PAGE=viewer`),
 because the suite's server shows the default model page, the Explorer.
 

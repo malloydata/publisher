@@ -26,7 +26,11 @@ import {
    ReadAdmission,
    reportQueryWalk,
 } from "./materialization/serve/read_admission";
-import { recordQueryWalk } from "../materialization_metrics";
+import {
+   recordQueryWalk,
+   recordServedCopyCompile,
+} from "../materialization_metrics";
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { SourceMap, sourceChain } from "./materialization/text/source_map";
 import {
@@ -58,10 +62,10 @@ import {
    type LegContext,
    type LegKind,
    LIVE_ANSWER,
+   observeCompiles,
    type QueryFacts,
 } from "./materialization/serve/leg";
 import { originOfTable } from "./materialization/domain/table_plans";
-import { DEPLOYED_GATE_SWITCHES } from "./materialization/domain/gate_policy";
 import {
    readPreparedQuery,
    resolveStructRefSource,
@@ -106,6 +110,18 @@ const STALE_DECLINE = {
 } as const satisfies Record<LegKind, LegDecline["code"]>;
 
 /**
+ * Each leg's `ROW_LEVEL_GATE` decline, for an answer admission did not use
+ * whose verdict carries no decline of its own (a gate verdict on the
+ * answer's own read): it fails closed, so the query answers live.
+ */
+const GATE_DECLINE = {
+   served: "served_copy_row_level_gate",
+   rollup: "rollup_row_level_gate",
+   view: "view_row_level_gate",
+   query: "query_row_level_gate",
+} as const satisfies Record<LegKind, LegDecline["code"]>;
+
+/**
  * A leg's skip, at debug: it repeats on every query of a dashboard, and the
  * path report and `publisher_query_route_total` already say why.
  */
@@ -121,7 +137,7 @@ function logSkip(kind: LegKind, modelPath: string, err: unknown): void {
 /**
  * The router's candidates for one query: one per leg, in the legs' order.
  * Read admission (`serve/read_admission.ts`, deciding by the pure
- * `admitRead`), under the deployed gate switches, decides whether a leg
+ * `admitRead`), decides whether a leg
  * may be tried past an entry-point gate (R3: the leg compiles the author's
  * own text, gates included, so `govern()` grafts and proves the gate on it),
  * and whether the answer it produced is used: before the gate, by the row
@@ -133,18 +149,21 @@ export function variantsOf(
    pinned: Pinned,
    args: { modelPath: string; collation?: CollationLookup },
 ): Variant<LegAnswer>[] {
-   const admission = new ReadAdmission(
-      facts,
-      DEPLOYED_GATE_SWITCHES,
-      pinned.snapshot,
-      args.collation,
-   );
+   const admission = new ReadAdmission(facts, pinned.snapshot, args.collation);
    return legs.map((leg) => ({
       kind: leg.kind,
       applicable: leg.applies(facts, pinned),
       keepsContracts: admission.mayAttempt(leg.kind),
-      keepsContractsFor: async (answer: LegAnswer) =>
-         (await admission.admit(leg.kind, answer, true)).used,
+      // Past the gate: a gate the answer does not keep is the router's
+      // `row_level_gate`; any other decline is thrown, so the path report
+      // and the route metric give its own reason.
+      keepsContractsFor: async (answer: LegAnswer) => {
+         const outcome = await admission.admit(leg.kind, answer, true);
+         // Only a literal `true` keeps the gates.
+         if (outcome.used === true) return true;
+         if ("decline" in outcome) throw outcome.decline;
+         return false;
+      },
       attempt: async () => {
          const answer = await leg.attempt(facts, pinned);
          // A table a failed reload found built from a changed upstream
@@ -162,7 +181,18 @@ export function variantsOf(
             );
          }
          const outcome = await admission.admit(leg.kind, answer, false);
-         if (!outcome.used && "decline" in outcome) throw outcome.decline;
+         // Fail closed: an answer admission did not use is never served,
+         // whether or not its verdict carries a decline of its own; only a
+         // literal `true` is used.
+         if (outcome.used !== true) {
+            throw "decline" in outcome
+               ? outcome.decline
+               : new LegDecline(
+                    GATE_DECLINE[leg.kind],
+                    "the answer does not keep the gates",
+                    { shapeCheck: leg.kind === "rollup" },
+                 );
+         }
          if (leg.kind === "served") {
             logger.debug("Serving query from the served copy (virtual)", {
                modelPath: args.modelPath,
@@ -180,6 +210,19 @@ export function variantsOf(
 // What read admission reports, counted and logged here, outside its layer.
 observeAdmission({
    queryWalk: recordQueryWalk,
+});
+// How long the legs' compiles take, timed and counted here likewise.
+observeCompiles({
+   started: (leg) => {
+      const start = performance.now();
+      return (where, outcome) =>
+         recordServedCopyCompile(
+            leg,
+            where,
+            outcome,
+            performance.now() - start,
+         );
+   },
 });
 
 /** The answer the router's decision describes, before anything runs. */
@@ -436,7 +479,7 @@ export async function queryPathFor(
    } catch (err) {
       logger.debug("Path report unavailable", {
          modelPath: host.modelPath,
-         error: err instanceof Error ? err.message : String(err),
+         code: errorCodeOf(err),
       });
       return undefined;
    }

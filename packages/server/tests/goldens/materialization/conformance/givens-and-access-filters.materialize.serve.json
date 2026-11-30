@@ -93,8 +93,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
+          "tableSql": "sha256:fb6011f2e4b19741",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -180,8 +183,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
+          "tableSql": "sha256:eaf2ddc9a912fa2f",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -273,8 +279,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
+          "tableSql": "sha256:f2da608c931588ec",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -364,8 +373,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
+          "tableSql": "sha256:b587733aeadc9586",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -455,8 +467,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3b625670efbda19b4da2",
+          "tableSql": "sha256:5d7652e2708e1f7a",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -548,8 +563,11 @@
         },
         "servedBy": {
           "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "materialize",
           "tableId": "2b69286cf457bf6f154b27617edc214250de12c556ee4d57f1384435ad553a5e",
+          "tableSql": "sha256:c39d09da9df56542",
           "tier": "storage",
           "via": "served_copy"
         },

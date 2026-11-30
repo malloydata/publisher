@@ -253,6 +253,8 @@ paths:
         Creates a new Malloy environment with the specified configuration. An environment serves as a
         container for packages, connections, and other resources. The environment will be initialized
         with the provided metadata and can immediately accept packages and connections.
+        A name that differs only in letter case from an existing environment's is refused with a
+        400: on a case-insensitive file system both would resolve to one directory.
       requestBody:
         required: true
         content:
@@ -338,6 +340,8 @@ paths:
         Updates the configuration and metadata of an existing environment. This allows you to
         modify environment settings, update the README, change the location, or update other
         environment-level properties. The environment must exist and be accessible.
+        The update applies only to the environment the path names: a body whose `name` names
+        another environment is refused with a 400.
       parameters:
         - name: environmentName
           in: path
@@ -477,7 +481,8 @@ paths:
       operationId: create-connection
       summary: Create a new database connection
       description: |
-        Creates a new database connection in the specified environment.
+        Creates a new database connection in the specified environment, named as the path names
+        it: a body whose `name` names another connection is refused with a 400.
       parameters:
         - name: environmentName
           in: path
@@ -844,7 +849,10 @@ paths:
         partitions summed, or a materialized view too); a view, an index or
         an external table answers `unsupported`. On DuckDB and MotherDuck the
         row count is counted, and that answer writes an access record with
-        `decision: "ungated"`. A DuckLake connection reads its catalog's
+        `decision: "ungated"`. A caller that declines the count (the MCP
+        `search_database_schema` tool) is answered DuckDB's row-group
+        estimate instead: `method` `catalog`, with a `rowCountBand`, and no
+        access record. A DuckLake connection reads its catalog's
         metadata tables and never counts: `method` `catalog`, no access
         record. Every stats read holds a query slot while it runs, a DuckLake
         one included, since it loads the catalog's shared metadata database.
@@ -1699,7 +1707,12 @@ paths:
         424 refusal, or 200 with the package as it would load, its `warnings` included, plus the
         `location` it was loaded from. The 200 also carries what a publish would build and serve:
         the `buildPlan`, and `serveVerdicts`, each materialized source's serve verdict with each
-        stored source's named views compiled against a compile-only served copy (no table is built). With package versioning on, the tree's `publisher.json`
+        stored source's named views compiled against a compile-only served copy (no table is built),
+        and `materializationSummary`, one line per materialized item as the publish would leave
+        it, in the shape a package's serving state carries. Since the dry run builds and binds
+        nothing, no item is `built` and none `serves`: each is `awaiting_build` (with `serves`
+        `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
+        `refused` with its reason. The tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
         `MANIFEST_VERSION_MISSING` or `MANIFEST_VERSION_INVALID`), and the 200 names it as
         `versionId`. Version lifecycle checks (a version that already exists, `latest`) are not
@@ -1707,24 +1720,14 @@ paths:
         package being served. A frozen configuration refuses a dry run as it refuses a publish,
         since the server still downloads and loads the caller's content; so does memory
         backpressure (503).
-        A server runs at most 2 dry runs at once and refuses more with 503. With package
-        versioning on, a `description` that is not a string or a
+        A server runs at most 2 dry runs at once and refuses more with 503. A
+        `description` that is not a string or a
         `manifestLocation` that names no manifest is the 400 a versioned
         publish answers.
 
         ## Versioned publish
 
-        Package versioning is a server setting, `PUBLISHER_PACKAGE_VERSIONING` (`on` by
-        default; `ServerStatus.packageVersioning` reports it), and a transition: a later release
-        removes the setting and always publishes versions.
-
-        With it off, a request that carries a `location` installs the package in place,
-        replacing the previous publish, as before versions, whatever its `publisher.json`
-        declares; the package has no versions, and the server logs a warning that names it. A
-        package that already has published versions refuses that with 409 (`reason`
-        `PACKAGE_IS_VERSIONED`).
-
-        With it on, a request that carries a `location` publishes an immutable version of the
+        A request that carries a `location` publishes an immutable version of the
         package: the one its own `publisher.json` declares. The request takes no version
         parameter: the version is that field, the way `npm publish` reads `package.json`, so
         bumping it is the release action.
@@ -1749,10 +1752,12 @@ paths:
           hold immutable versions: publishing a version of it is refused with 400.
         - The request's `description`, when sent, is the package's description. Each version
           keeps the `description` from its own publisher.json.
+        - An environment whose version registry is not bound yet (its database row was not
+          written) refuses a publish, and a dry run, with 503 naming the environment. It never
+          installs the package in place instead.
 
         A request without a `location` registers a directory already in the environment as a
-        single unversioned package, as packages loaded from `publisher.config.json` are with
-        versioning off. A
+        single unversioned package. A
         package that already has versions refuses that with 409 (`reason`
         `PACKAGE_IS_VERSIONED`).
       parameters:
@@ -1894,8 +1899,16 @@ paths:
         naming the route that replaces it.
 
         Updates the configuration and metadata of an existing package. This allows you to
-        modify package settings, update the description, change the location, or update other
-        package-level properties. The package must exist and be accessible.
+        modify package settings, update the description, or update other package-level
+        properties. The package must exist and be accessible.
+
+        It does not install new content. A `location` other than the one the package was
+        installed from (on a package with no versions: one an earlier release installed in
+        place, or a directory registered without a location) is refused with 409 (`reason`
+        `PACKAGE_NOT_VERSIONED`), and nothing of the request is applied: publish that location
+        as a version instead (`create-package` with the `location`, and a semantic `version` in
+        its publisher.json). A `location` equal to the installed one is a metadata update, and a
+        reload fetches that location again.
 
         A supplied `materialization` block REPLACES the one on disk, so re-send every
         field of it you want to keep. Two exceptions are preserved when omitted:
@@ -1914,20 +1927,13 @@ paths:
 
         A package fetched from a `location` keeps none of these on reload: a reload fetches
         it again and replaces its files, `publisher.json` included, keeping only its
-        `location` and manifest binding. So when the package will be fetched from a
-        location once this request is applied (the `location` it sends, or else the one it
-        was installed from), a change to `description`, `explores`, `queryableSources`,
-        `scope`, `queryMetadata` or `materialization` is refused with 409 (`reason`
+        `location` and manifest binding. So on a package installed from a location, a
+        change to `description`, `explores`, `queryableSources`, `scope`, `queryMetadata`
+        or `materialization` is refused with 409 (`reason`
         `PACKAGE_INSTALLED_FROM_LOCATION`). A change is judged by the value the request
         would leave in force: clearing a set field is a change, a null is omitted, and a
-        value equal to the current one (`explores` normalized as stored) is not. A request
-        that names a new `location` is judged against the tree fetched from it, and a
-        refusal leaves the previous install serving. When the package it replaces was
-        itself installed from a location, a field sent with that package's value is the
-        package sent back, not a change: it is left out and the new tree's value serves,
-        so a whole package read back with only its `location` changed is accepted.
-        Make the change in the package's
-        source and reload it, or publish it as a version.
+        value equal to the current one (`explores` normalized as stored) is not. Make the
+        change in the package's source and reload it, or publish it as a version.
       parameters:
         - name: environmentName
           in: path
@@ -2039,7 +2045,7 @@ paths:
         Lists every version published to the package, highest version first, including archived
         ones (marked by `archiveStatus`). The entry marked `latest` is the version served when a
         request names no `versionId`. An unversioned package (one registered from a directory,
-        mounted in a watched environment, or loaded or published with versioning off) has no
+        mounted in a watched environment, or installed by an earlier release with versioning off) has no
         versions and returns an empty list.
       parameters:
         - $ref: "#/components/parameters/environmentName"
@@ -3211,7 +3217,8 @@ paths:
         BUILD_PLAN_UNAVAILABLE; reloading the package derives it again, and
         retrying the read does not. After an edit to a connection the
         package's persisted sources build on, the plan is re-derived (a
-        content address folds in its connection's digest) and the read waits
+        content address folds in its connection's digest), or once a
+        container it refused sources for now exists, and the read waits
         for it; past 10 seconds it answers 503 with `reason`
         BUILD_PLAN_REFRESHING and a `Retry-After` header. A failed
         re-derivation answers 409 BUILD_PLAN_UNAVAILABLE, as at load, and run
@@ -4399,6 +4406,9 @@ components:
             content. Bump the `version` in publisher.json and publish again.
           * PACKAGE_IS_VERSIONED: the package has published versions, which are
             immutable, so it cannot be changed in place.
+          * PACKAGE_NOT_VERSIONED: a package update named a new `location` for a
+            package with no versions, which is not installed in place. Publish the
+            location as a version instead.
           * PACKAGE_INSTALLED_FROM_LOCATION: the package is fetched again from
             the location it was installed from on reload, which would discard
             the change. Make it in the package's source and reload.
@@ -4849,18 +4859,6 @@ components:
             This server's release version, for example "0.8.2". Use it to tell
             which build answered, for instance to rule out an old copy served
             from the npx cache.
-        packageVersioning:
-          type: string
-          enum: ["off", "on"]
-          readOnly: true
-          description: >-
-            "on" when a publish from a location publishes an immutable
-            version (`PUBLISHER_PACKAGE_VERSIONING=on`, the default); "off" when
-            it installs the package in place, as before versions
-            (`PUBLISHER_PACKAGE_VERSIONING=off`). Reads and the versions
-            routes answer in both. Absent from a server that predates
-            versions, which reads as "off": how an orchestrator talking to
-            servers mid-rollout tells which ones publish native versions.
         versionPromotion:
           type: string
           enum: ["on-publish", "explicit"]
@@ -5260,7 +5258,8 @@ components:
         installed in place) whose tables this server builds itself.
         `published`: a published version, or a package whose tables a host's
         manifest bound. `simulated`: a package simulated materialization
-        serves, its tables predicted and never built; not produced yet.
+        serves, its tables predicted and never built, every query routed to
+        one answered from live.
         `draft` is reserved for a later release. A client must accept a value
         it does not know.
 
@@ -5284,22 +5283,52 @@ components:
       type: object
       description: >-
         One fact about an item's table, and how it is known. `basis` is
-        `exact` for a fact read off a table that exists; `predicted` and
-        `not_knowable_locally` are reserved for facts a later release
-        predicts without building.
+        `exact` for a fact read off a table that exists, or off column
+        metadata; `predicted` for one simulated materialization predicts
+        without building; `not_knowable_locally` for one that depends on what
+        only the host knows (its build times, limits, catalogs), for which
+        `value` says why.
       required: [fact, value, basis]
       properties:
         fact:
           type: string
           description: >-
             Which fact: `table` (the physical table a query reads, present
-            once built) or `builtAt` (when that table was built). An open
+            once built) or `builtAt` (when that table was built). Under
+            simulated materialization also `storedTypes`, `collation`,
+            `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open
             string: a client must skip a fact it does not know.
         value:
           type: string
         basis:
           type: string
           enum: [exact, predicted, not_knowable_locally]
+        method:
+          type: string
+          description: >-
+            How the fact was obtained, where that is more than reading a
+            built table: `described` (the build SQL's output as the warehouse
+            describes it, never run), `declared` (the build source's declared
+            output), `catalog`, `estimated` or `counted` (the table stats
+            route's methods), `build_sql` (read off the build SQL without
+            running it), `aggregate` (one aggregate per key check: the
+            `COUNT(*)` of the rows the build's own check SQL finds, or, for a
+            `storage=` table's own key, `count()` against `count(distinct
+            key)` over the rows its build SQL selects; only counts come back),
+            `address` (the content address).
+            Metadata is read with the author's own credentials. An open
+            string.
+        band:
+          type: object
+          description: >-
+            Where a fact is approximate, its spread; an upper bound sets
+            only `high`.
+          properties:
+            low:
+              type: string
+            high:
+              type: string
 
     MaterializationItem:
       type: object
@@ -5335,6 +5364,13 @@ components:
             `sourceName@modelPath`, package-relative: the `BuildPlan.sources`
             key with its file URL read relative to the package, so it names no
             place the server keeps files.
+        sourceEntityId:
+          type: string
+          description: >-
+            The content address its table is built under: the key of a build
+            manifest's `entries` and `failures`, so a run's manifest can be
+            matched to its items. Absent for an item the plan never addressed
+            (a refused one).
         modelPath:
           type: string
           description: The package-relative model that declares it.
@@ -5405,6 +5441,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MaterializationFact"
+        readsThrough:
+          $ref: "#/components/schemas/ReadsThrough"
+          description: >-
+            On a `refused` item, as `ServeVerdict.readsThrough`: the stored
+            source whose table answers its queries through the served copy.
 
     MaterializationSummary:
       type: object
@@ -5422,6 +5463,13 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MaterializationItem"
+        hiddenItems:
+          type: integer
+          description: >-
+            Set only on `GET …/packages/{packageName}/status`: the items
+            `items` leaves out because they are not on the package's
+            published surface, by the rule `MaterializationDigest.hiddenNotServed`
+            follows. Counted, never named; `counts` still counts them.
 
     MaterializationDigest:
       type: object
@@ -5660,19 +5708,8 @@ components:
             the like), the verdict's own `reason`, or `not_rerooted` when none
             names one. With a `served_copy` `servePath`: `through_base` (an
             extension of a re-rooted source, left as written, which reads that
-            source's table by name). An open string.
-        cutoverPath:
-          type: string
-          deprecated: true
-          description: >-
-            Deprecated: the same value as `servePath`, under its old name.
-            Emitted beside it for this release only.
-        cutoverReason:
-          type: string
-          deprecated: true
-          description: >-
-            Deprecated: the same value as `servePathReason`, under its old
-            name. Emitted beside it for this release only.
+            source's table by name, a plan-refused one with `readsThrough`
+            included). An open string.
         views:
           type: array
           description: >-
@@ -5683,6 +5720,47 @@ components:
             reproduce).
           items:
             $ref: "#/components/schemas/ViewServeVerdict"
+        readsThrough:
+          $ref: "#/components/schemas/ReadsThrough"
+          description: >-
+            With a `refused` reason: present when the source has no table of
+            its own but the served copy answers its queries from the table of
+            a stored source it refines (by `extend` or rename, never across a
+            query), with that source's row-level gate applied, so a query on
+            it reports `path.servedBy.kind: materialized` with
+            `via: served_copy`. `verdict` and `reason` still describe its own
+            table, which is never built. Read off the compiled served copies
+            and the build plan as they stand, never by running a query; absent
+            when no served copy reads it through a base (the base is reached
+            across a query, the served copy declines the base or the source
+            itself for a gate, or the copy has yet to compile). On a dry run
+            it is judged from the preview's served copy, compiled over
+            bindings declared from the plan, as `servePath` is, and such a
+            source's `servePath` is `served_copy` with `servePathReason`
+            `through_base`.
+
+    ReadsThrough:
+      type: object
+      description: >-
+        The stored source a refused refinement is read through, and the table
+        that answers its queries.
+      required: [sourceName, sourceID]
+      properties:
+        sourceName:
+          type: string
+          description: The stored source it refines, by name.
+        sourceID:
+          type: string
+          description: >-
+            That source's identity, as `ServeVerdict.sourceID` gives one
+            (package-relative on a `MaterializationItem`, as its own
+            `sourceID` is): a name alone is ambiguous across models.
+        tableId:
+          type: string
+          description: >-
+            That source's table: its `sourceEntityId` in the build plan, the
+            `tableId` a query's `path.servedBy` names when this table answers
+            it. Absent when the plan does not address the source.
 
     NotServedIn:
       type: object
@@ -5702,7 +5780,7 @@ components:
             Every reason the served copy gives for not reading the source's
             table in this model: the `reason` of each `served-copy-not-served`
             package warning on that model that names the source or the model's
-            whole copy, the codes `publisher_served_copy_bind_total` counts,
+            whole copy, the codes `publisher_served_copy_outcome_total` counts,
             most actionable first (for example `cross_connection_join` before
             `fields_not_carried`): `cross_connection_join`,
             `cross_connection_unbuilt`, `sql_embed_cross_connection` (a
@@ -5711,13 +5789,22 @@ components:
             catalog read through one), `sql_embed_bare` (a `.sql()`
             source embeds it bare, `%{ x }`, which its stored table cannot be
             embedded as), `inline_join_kept`,
-            `read_terms_not_kept`, `fields_not_carried`, `column_types`,
-            `classification_not_kept`, `pair_join_not_found`,
+            `read_terms_not_kept`, `refinement_left_as_written` (declared by
+            refinement alone over a base whose filter or gate its table does
+            not hold, and reading no re-rooted base), `fields_not_carried`,
+            `column_types`, `classification_not_kept`, `pair_join_not_found`,
             `pair_not_compiled`, `definition_not_parsed`, `compile_failed`,
-            `no_declaration`, `reroot_not_compiled`. `not_rerooted` alone when
-            no warning names one (also `servePathReason`'s value for that
-            case). Never empty. An open set: treat an unknown value as
-            `not_rerooted`.
+            `no_declaration`, `reroot_not_compiled`. With no warning naming
+            one, `inherited_gate` alone (it is re-rooted, or read through a
+            re-rooted base, but a row-level gate declared on a source the
+            re-root replaces cannot be grafted on the copy, so its queries
+            are answered live, under that gate), `through_base` alone (a
+            refinement left as written by design, which reads the re-rooted
+            source it refines by name, so that source's table answers its
+            queries and its own is unread), or `not_rerooted` alone (no
+            reason at all, a Publisher defect; also `servePathReason`'s
+            value for that case). Never empty. An open set: treat an
+            unknown value as `not_rerooted`.
     ViewServeVerdict:
       type: object
       required: [view, verdict]
@@ -5971,6 +6058,18 @@ components:
             views checked as well.
           items:
             $ref: "#/components/schemas/ServeVerdict"
+        materializationSummary:
+          readOnly: true
+          $ref: "#/components/schemas/MaterializationSummary"
+          description: >-
+            Server-computed, read-only: each materialized item of the loaded
+            copy on the package's published surface, with its tier,
+            destination, state, whether queries are answered from it, and why
+            not, as a reload's response carries it. An item off that surface
+            is counted in `hiddenItems`, never named, as the `/status` digest
+            counts it. Recomputed on every read, like `serveVerdicts`. Absent
+            when the package materializes nothing or no copy is loaded.
+            `malloy-pub materialize --wait` prints it when a run settles.
 
     PackageStatusEntry:
       description: |
@@ -6062,8 +6161,9 @@ components:
             Set on a loaded copy that materializes anything: counts of its
             materialized items by state, and the ones not answered from a
             table, with reason codes. Recomputed at most every few seconds.
-            The full rows are on the reload response and `compile` at scope
-            `package` (`materializationSummary`).
+            The full rows are on the reload response, `compile` at scope
+            `package`, and `GET …/packages/{packageName}/status`
+            (`materializationSummary`).
 
     ServerStatusEnvironment:
       type: object
@@ -6236,10 +6336,12 @@ components:
           readOnly: true
           $ref: "#/components/schemas/MaterializationSummary"
           description: >-
-            Set only on the response of a reload (`?reload=true`), when the
-            package materializes anything: each materialized item, with its
-            tier, destination, state, whether queries are answered from it,
-            and why not. Ignored on create and update requests.
+            Set only on the response of a reload (`?reload=true`) or a dry-run
+            publish (`?dryRun=true`), when the package materializes anything:
+            each materialized item, with its tier, destination, state, whether
+            queries are answered from it, and why not. A dry run builds and
+            binds nothing, so none of its items is `built` or `serves`.
+            Ignored on create and update requests.
         warnings:
           type: array
           readOnly: true
@@ -6602,6 +6704,7 @@ components:
                   `column_types`, `no_declaration`, `definition_not_parsed`,
                   `pair_join_not_found`, `pair_not_compiled`,
                   `fields_not_carried`, `read_terms_not_kept`,
+                  `refinement_left_as_written`,
                   `cross_connection_join`, `inline_join_kept`,
                   `reroot_not_compiled`, `classification_not_kept`,
                   `sql_embed_cross_connection`, `sql_embed_bare`; an
@@ -9483,6 +9586,27 @@ components:
             author's own files with each stored source re-rooted on its
             table). An open string; absent
             otherwise.
+        mode:
+          $ref: "#/components/schemas/MaterializationMode"
+        tableSql:
+          type: string
+          description: >-
+            The SQL that reads the table that answered, in every mode. Under
+            simulated materialization it is what would have run, since the
+            table does not exist and the rows came from live. Given only in
+            the full response, beside the result's own `sql`: a
+            `compactJson` response carries no SQL, so it leaves this out.
+            Absent too when `kind` is `live`, or when the SQL could not be
+            prepared.
+        measuredOn:
+          type: string
+          enum: [table, live]
+          description: >-
+            What the query's rows, latency and cost were measured on: `table`,
+            the table that answered; `live`, the warehouse (a simulated
+            table, or a stored run that fell back to live). A latency or cost
+            measured on `live` is never the table's. Absent when `kind` is
+            `live`.
 
     QueryPathCandidate:
       type: object
@@ -9589,11 +9713,9 @@ components:
         - TIME_ZONE
         - CROSS_CONNECTION
         - COUNT_SEMANTICS
+        - COMPARISON_SEMANTICS
         - STALE
         - READ_FAILED
-        - WARNED
-        - CONTRACT
-        - RUN_FAILED
       description: >-
         Why a table could not answer a query. `NOT_BUILT`, it is not bound to
         this package yet; `NOT_SERVED`, either its serve verdict is `live`,
@@ -9609,18 +9731,31 @@ components:
         than live, or the source's ungated `where:` reads a column the table
         does not hold exactly or does not compare as its source does (a
         zoned timestamp, or a collation: on Postgres a database table's
-        stored collation that differs from its source's or cannot be read).
-        A database table is `NOT_SERVED` this way only for that last case,
-        with a `detail` and no `code`. A query that itself names a column a
-        stored table leaves out is `MISSING_FIELD`, and a gate the table
-        cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
+        stored collation that differs from its source's or cannot be read),
+        the caller's own filters or the result's string ordering or grouping
+        compare a string the table does not compare as its source does, or
+        an access decision (a gate, or a given) would read a table stored as
+        of its build. A database table is `NOT_SERVED` this way only for
+        those last cases, with a `detail` and no `code`. A query that itself
+        names a column a stored table leaves out is `MISSING_FIELD`, and a
+        gate the table cannot keep is `ROW_LEVEL_GATE`; `OPTED_OUT`, the queried source opts out of its tables with
         `#@ -persist`; `MISSING_FIELD`, the query reads a field the table
         lacks (or otherwise does not compile against it); `SHAPE_MISMATCH`,
         the query is not the shape the stored result answers: it is not a
         call of the persisted view or query, it refines the call, or its text
         names beside the call a name the stored result's variant takes over;
         `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on
-        the queried source; `GRAIN_TOO_COARSE`, a rollup's grain does not
+        the queried source, or, from a rollup, persisted view or persisted
+        query, the source's ungated `where:` reads a column the table does
+        not hold exactly or does not compare as its source does, or an
+        access decision (a gate, or a given) would read a table stored as of
+        its build; `COMPARISON_SEMANTICS`, from a rollup, persisted view or
+        persisted query, the caller's own filters, or the string the result
+        orders or groups by, compare a string the table does not compare as
+        the source does (a collation, or a zoned timestamp), or could not be
+        read to tell (releases through 0.18.7 said `ROW_LEVEL_GATE` for
+        these on a rollup or past a gate, and `MISSING_FIELD` on a persisted
+        view or query); `GRAIN_TOO_COARSE`, a rollup's grain does not
         cover the query's groups or filters; `TIME_ZONE`, it was built in
         another time zone than the query's; `CROSS_CONNECTION`, the query
         needs a join the table's connection cannot reach; `COUNT_SEMANTICS`,
@@ -9632,11 +9767,8 @@ components:
         destination holds, or a destination catalog missing on the worker).
 
 
-        Retained, no longer produced (shipped in 0.14.0): `WARNED`, now
-        `NOT_SERVED` (or `OPTED_OUT` for `#@ -persist`); `CONTRACT`, now
-        `ROW_LEVEL_GATE`; `RUN_FAILED`, now `READ_FAILED`. A closed list to
-        which codes may be added, so a client treats an unknown one as a
-        skip it cannot explain.
+        A closed list to which codes may be added, so a client treats an
+        unknown one as a skip it cannot explain.
 
     LogMessage:
       type: object
@@ -10930,15 +11062,18 @@ components:
             The package-version values let a caller tell "forgot to bump the
             version" from "the model is broken", which share a status code:
 
-              * MANIFEST_VERSION_MISSING (400): with package versioning on, a
-                publish whose publisher.json has no `version`.
+              * MANIFEST_VERSION_MISSING (400): a publish whose publisher.json
+                has no `version`.
               * MANIFEST_VERSION_INVALID (400): such a publish whose `version`
                 is not a semantic version.
               * VERSION_CONFLICT (409): that version is already published with
                 different content.
               * PACKAGE_IS_VERSIONED (409): the package has published versions,
-                so it cannot be changed in place (a write, or a publish with
-                package versioning off).
+                so it cannot be changed in place (a write, or registering a
+                directory under its name).
+              * PACKAGE_NOT_VERSIONED (409): a package update named a new
+                `location` for a package with no versions; new content from a
+                location is published as a version, not installed in place.
               * PACKAGE_INSTALLED_FROM_LOCATION (409): the package is fetched
                 again from a `location` on reload, which would discard a report
                 write or a package update's change to its settings.
@@ -10968,7 +11103,7 @@ components:
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
-            VERSION_CONFLICT, PACKAGE_IS_VERSIONED,
+            VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
             PACKAGE_INSTALLED_FROM_LOCATION, FILE_EXISTS, VERSION_IS_LATEST,
             VERSION_IS_LAST_ACTIVE, VERSION_BUILDING, VERSION_ID_INVALID,
             VERSION_NOT_LATEST, VERSION_NOT_FOUND, VERSION_ARCHIVED,
@@ -11036,7 +11171,10 @@ components:
             the table's current pages, and the statistics collector's live-row
             count). DuckLake, where its catalog leaves deletes unaccounted:
             `high` is `rowCount`, which counts them as nothing, and `low` takes
-            off the most they could remove. It is not a confidence interval.
+            off the most they could remove. DuckDB and MotherDuck, where the
+            count is declined: `high` is `rowCount`, DuckDB's `estimated_size`
+            (the rows its row groups hold, which a delete does not lower),
+            and `low` is 0. It is not a confidence interval.
           required:
             - low
             - high
@@ -11778,17 +11916,10 @@ components:
             set aside); `materialize_companion_failed` (the generated
             `#(materialize)` companion did not plan or compile);
             `persisted_view_companion_failed` (the persisted-view companion
-            did not plan or compile); `v1_build_companion_failed` (the build
-            copy of a model file without
-            `##! experimental.persistence` did not compile, so none of its
-            `#@ persist` sources were planned);
-            `persist_companion_failed` (planning a model file's `#@ persist`
-            sources failed, so none of the ones it declares were planned; the
-            file's other legs and the package's other files still plan);
-            `persist_annotation_unparseable` is retained and no longer
-            produced: a `#@` line that does not parse is an invalid annotation
-            (`persist-unparseable`), which fails the publish and the load, so
-            no served plan carries it.
+            did not plan or compile); `persist_companion_failed` (planning a
+            model file's `#@ persist` sources failed, so none of the ones it
+            declares were planned; the file's other legs and the package's
+            other files still plan).
 
     OmittedFile:
       type: object
@@ -11884,9 +12015,6 @@ components:
               free_parameter,
               given,
               given_in_persisted_query,
-              dynamic_projection,
-              dynamic_join,
-              dynamic_joined_where,
               inherited_where_with_given,
               partition_without_storage,
               partition_column_unknown,
@@ -12075,11 +12203,7 @@ components:
             `preaggregate_over_dynamic_source` (shipped in 0.14.0: a rollup
             over a caller-scoped source, now `reads_given`,
             `given_where_over_unstored_field` or `inherited_where_with_given`,
-            as every mechanism names the same case), `dynamic_projection`,
-            `dynamic_join` and `dynamic_joined_where` (a `storage=`
-            `#@ persist` source's given in a field it declares, in a join's
-            `on:` condition, or in a source it joins; now `reads_given`,
-            whose `message` still names the position), `not_duckdb_portable` (a `storage=` table no
+            as every mechanism names the same case), `not_duckdb_portable` (a `storage=` table no
             column of which Malloy can type is now built, and its source is
             answered live), the three `partition_*` reasons (`partition=` is a
             retired key, which fails the publish and the load as
@@ -12780,13 +12904,12 @@ components:
             table in place of its source, it reads the table's columns from
             the warehouse and compares each with this type (case and spacing
             aside). If a column was retyped or dropped since, or cannot be
-            read, a strict build is refused and any other build recomputes
-            the upstream from its definition. Without it nothing can be
-            checked: a strict build reads the table unchecked, with a warning
-            and a count (`publisher_materialization_upstream_recompute_total`,
-            `reason="reference_types_unrecorded"`), and any other build
-            recomputes the upstream. Ignored for a `storage=` upstream: omit
-            it there. Optional and additive.
+            read, the build is refused; no build recomputes the upstream from
+            its definition. Without it nothing can be checked: the build
+            reads the table unchecked, with a warning and a count
+            (`publisher_materialization_upstream_read_unchecked_total`).
+            Ignored for a `storage=` upstream: omit it there. Optional and
+            additive.
           items:
             $ref: "#/components/schemas/Column"
         schema:
@@ -13575,6 +13698,15 @@ components:
             manifest travels without its build plan, and a consumer holding only
             the manifest otherwise cannot tell why it holds a table for a source
             that does not appear in the package.
+        mode:
+          type: string
+          enum: [simulated]
+          description: >-
+            `simulated`: an entry simulated materialization predicted, for a
+            table it never creates. Its address, physical name, schema and
+            contract are those a build would record, and `builtAt` is the
+            simulated build's time. Absent on an entry a build wrote. Never
+            stored, and never on a manifest a run commits.
         materializedTableId:
           type: string
           description: Echoes the caller-assigned id from the BuildInstruction.

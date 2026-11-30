@@ -175,6 +175,7 @@ import {
 } from "./materialization/serve/storage_bindings";
 import type { MaterializePlan } from "./materialization/domain/table_plans";
 import { RollupVariantServe } from "./materialization/serve/rollup_variants";
+import type { CapabilityRound } from "./materialization/domain/collation";
 import {
    planSourceRollups,
    rollupGateEnforcedAtRead,
@@ -382,6 +383,7 @@ export class Model {
               load: (query: string) => QueryMaterializer;
               connection: (name: string) => Promise<Connection>;
               givens?: Record<string, unknown>;
+              round?: CapabilityRound;
            },
         ) => Promise<void>)
       | undefined;
@@ -3125,13 +3127,13 @@ export class Model {
    /**
     * Read this model's tables now, so their warnings exist before any query:
     * the stored columns' types, and, when it is enabled, the served copy's
-    * compile.
+    * compile. `round` is as {@link refreshStringCapabilities} takes it.
     */
-   public async prepareServedCopy(): Promise<void> {
+   public async prepareServedCopy(round?: CapabilityRound): Promise<void> {
       // Each source's chain, for the path report: recorded once per
       // compile, so a query looks its source's up.
       this.sourceChains();
-      await this.refreshStringCapabilities();
+      await this.refreshStringCapabilities(round);
       const snapshot = this.servingSnapshot();
       await this.prepareServedCopyOver(snapshot);
       await this.recordScopeFactsOver(snapshot);
@@ -3152,9 +3154,12 @@ export class Model {
     * keep it with the model's runtime, for read admission's lookups
     * (`serve/source_capability.ts`). Every bind commit calls it, so a
     * collation altered in the warehouse is seen at the next bind. Never
-    * throws; a model with no compile reads nothing.
+    * throws; a model with no compile reads nothing. `round` shares the
+    * package's sessions and answers with its other models' reads.
     */
-   public async refreshStringCapabilities(): Promise<void> {
+   public async refreshStringCapabilities(
+      round?: CapabilityRound,
+   ): Promise<void> {
       const refresh = this.stringCapabilityReader;
       const materializer = this.modelMaterializer;
       const load =
@@ -3176,6 +3181,7 @@ export class Model {
             load,
             connection: (name) => runtime.connections.lookupConnection(name),
             givens: placeholderGivens(this.givens),
+            ...(round ? { round } : {}),
          });
       } catch (err) {
          logger.warn(
@@ -3292,6 +3298,37 @@ export class Model {
    public servedCopyThroughBaseIDs(): ReadonlySet<string> {
       if (!this.servedCopyEnabled()) return new Set();
       return this.servedCopy.servedThroughBaseSourceIDs(Date.now());
+   }
+
+   /**
+    * The sources this model's served copy re-roots, or serves through a
+    * re-rooted base, whose row-level gate it cannot graft, so their queries
+    * are declined and answered live, by author `sourceID` (empty when off or
+    * not yet compiled).
+    */
+   public servedCopyGateDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.gateDeclinedSourceIDs();
+   }
+
+   /**
+    * The sources whose presence on a query's chain makes this model's served
+    * copy decline it (opted out of persist, or exposing an uncarried field),
+    * by author `sourceID` (empty when off or not yet compiled).
+    */
+   public servedCopyChainDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.chainDeclinedSourceIDs();
+   }
+
+   /**
+    * Whether this model's served copy would decline a query on the source of
+    * this name for a row-level gate it cannot graft (false when off or not
+    * yet compiled).
+    */
+   public servedCopyGateDeclinesSource(name: string): boolean {
+      if (!this.servedCopyEnabled()) return false;
+      return this.servedCopy.gateDeclinesSource(name);
    }
 
    /**
@@ -3448,6 +3485,8 @@ export class Model {
            rerooted: ReadonlySet<string>;
            throughBase: ReadonlySet<string>;
            gateDeclined: ReadonlySet<string>;
+           gateDeclinesSource: (name: string) => boolean;
+           chainDeclined: ReadonlySet<string>;
            problems: readonly ServedCopyProblem[];
         }
       | undefined
@@ -3483,6 +3522,8 @@ export class Model {
          rerooted: copy.rerootedSourceIDs() ?? new Set<string>(),
          throughBase: copy.servedThroughBaseSourceIDs(),
          gateDeclined: copy.gateDeclinedSourceIDs(),
+         gateDeclinesSource: (name: string) => copy.gateDeclinesSource(name),
+         chainDeclined: copy.chainDeclinedSourceIDs(),
          problems: copy.problems(),
       };
    }
@@ -3610,12 +3651,9 @@ export class Model {
             "malloy.package": this.packageName,
             "malloy.model.path": this.modelPath,
          },
-         async (span) => {
-            const result = await this.serving.run(audit, request, privileges);
-            if (result.servedFrom)
-               span.setAttribute("publisher.served_from", result.servedFrom);
-            return result;
-         },
+         // How it was served is set on the span by the pipeline, under
+         // the query metrics' names (model_serving.ts querySpanAttributes).
+         () => this.serving.run(audit, request, privileges),
       );
    }
 

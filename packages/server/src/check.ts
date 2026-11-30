@@ -171,12 +171,23 @@ function escapeProperty(text: string): string {
 /**
  * One finding as a GitHub Actions workflow command, `::error file=…,line=…,
  * col=…::message`, so the annotation lands on the file in the pull request.
- * A finding with no file is titled with its package instead.
+ * A finding with no file is titled with its package instead. The file is
+ * written with `/` separators whatever the platform: GitHub documents `file`
+ * only as a filename and shows no Windows form, so a `\`-separated path from a
+ * Windows runner is not known to attach. The human-readable line keeps the
+ * native separator.
  */
-export function githubAnnotation(finding: CheckFinding): string {
+export function githubAnnotation(
+   finding: CheckFinding,
+   separator: string = path.sep,
+): string {
    const properties: string[] = [];
    if (finding.file !== undefined) {
-      properties.push(`file=${escapeProperty(finding.file)}`);
+      const file =
+         separator === "/"
+            ? finding.file
+            : finding.file.split(separator).join("/");
+      properties.push(`file=${escapeProperty(file)}`);
       if (finding.line !== undefined) properties.push(`line=${finding.line}`);
       if (finding.column !== undefined) {
          properties.push(`col=${finding.column}`);

@@ -14,8 +14,8 @@ import {
    materializePlanNamed,
    planPackages,
 } from "../../../test_helpers/materialization_fixture";
+import { pairLeafContractKeys } from "../domain/table_plans";
 import type { ManifestEntry } from "../domain/types";
-import { pairLeafContractKeys } from "../plan/pair_reroot";
 import { pairLeafKeyChecksOf } from "./inline_uniqueness";
 import { withLeafKeys } from "./instructed_build";
 import { assertPairLeafKeysPassed, pairLeafRefusal } from "./pair_leaf_gate";

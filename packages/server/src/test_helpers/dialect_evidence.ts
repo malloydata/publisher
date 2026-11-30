@@ -19,7 +19,10 @@
  * Data only.
  */
 
-import type { Capabilities, DialectName } from "./dialect";
+import type {
+   Capabilities,
+   DialectName,
+} from "../service/materialization/domain/dialect";
 
 /** What backs one capability cell. */
 export type Evidence =
@@ -38,7 +41,6 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    mergeGatedByServerVersion: false,
    pairDelta: false,
    transactionalSwap: false,
-   dependencyGuard: false,
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
@@ -55,6 +57,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
    stringCollation: undefined,
+   describesWithoutRunning: false,
    ungroupableTypes: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -122,6 +125,10 @@ export const EVIDENCE: Readonly<
       stringCollation: duck(
          "stringCollation: comparisons are byte-exact unless default_collation is set",
       ),
+      describesWithoutRunning: {
+         unverified:
+            "db-duckdb's fetchSelectSchema is a DESCRIBE of the SELECT (read from the connector's source)",
+      },
       binary64Types: duck(
          "binary64Types: DOUBLE and FLOAT8 are binary64 with NaN equal to itself and above all",
       ),
@@ -133,6 +140,10 @@ export const EVIDENCE: Readonly<
       stringCollation: pg(
          "stringCollation: pg_collation_for reads each column's collation",
       ),
+      describesWithoutRunning: {
+         unverified:
+            "db-postgres's fetchSelectSchema reads the row descriptor of a LIMIT 0 (read from the connector's source)",
+      },
       passthroughNumericAsDouble: pg(
          "passthroughNumericAsDouble: DuckDB's postgres_query reads an unconstrained numeric as DOUBLE",
       ),
@@ -151,9 +162,6 @@ export const EVIDENCE: Readonly<
       ),
       transactionalSwap: pg(
          "transactionalSwap: the swap's drop and rename roll back together",
-      ),
-      dependencyGuard: pg(
-         "dependencyGuard: a view's dependency on its table is read from the catalog",
       ),
       relationProbe: pg(
          "relationProbe: a table's comment reads back through the relation probe",
@@ -189,10 +197,12 @@ export const EVIDENCE: Readonly<
       relationProbe: NO_BIGQUERY,
       tableOwnership: NO_BIGQUERY,
       needsQualifiedTable: NO_BIGQUERY,
+      nestedColumns: NO_BIGQUERY,
       castsToIntegerType: NO_BIGQUERY,
       onlyBigIntegerType: NO_BIGQUERY,
       leafBudget: NO_BIGQUERY,
       stringCollation: NO_BIGQUERY,
+      describesWithoutRunning: NO_BIGQUERY,
       ungroupableTypes: NO_BIGQUERY,
       containerCatalog: NO_BIGQUERY,
    },

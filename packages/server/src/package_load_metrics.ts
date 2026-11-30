@@ -210,7 +210,7 @@ const operationDuration = {
    ),
    install: lazyHistogram(
       "publisher_package_install_duration_ms",
-      "One package install: download, load and swap, for an unversioned publish or the reinstall a reload does for a package with a location. Label: outcome ('success'|'failure').",
+      "One package install: download, load and swap, for the reinstall a reload does for a package an earlier release installed from a location. Label: outcome ('success'|'failure').",
       { buckets: LOAD_DURATION_BUCKETS_MS },
    ),
 };

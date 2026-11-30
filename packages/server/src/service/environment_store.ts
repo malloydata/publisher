@@ -20,7 +20,6 @@ import {
    getModelPageMode,
    getUnresolvedPublisherConfigPath,
    getVersionPromotionMode,
-   isVersioningEnabled,
    isMcpIncludeHiddenFilesAndSources,
    isPublisherConfigFrozen,
    ProcessedEnvironment,
@@ -44,14 +43,22 @@ import {
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { formatDuration, logger } from "../logger";
 import { lazyCounter } from "../telemetry";
-import { assertSafePackageName, safeJoinUnderRoot } from "../path_safety";
+import {
+   assertBodyNamesPath,
+   assertNoCaseVariantEnvironment,
+   assertSafePackageName,
+   safeJoinUnderRoot,
+} from "../path_safety";
 import {
    type ConnectionRecord,
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
-import { validateConnectionSqlFields } from "./connection_config";
+import {
+   validateConnectionSqlFields,
+   validateReservedAttachNames,
+} from "./connection_config";
 import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
 import {
@@ -170,13 +177,20 @@ const connectionSaveFailureCounter = lazyCounter(
    "Environment syncs to the database whose connection rows did not all save, so the connections in memory will differ after a restart. Label: path ('request'|'boot'|'load'|'reload').",
 );
 
-/** Each connection's attached database names and S3 regions, as a 400 (connection_config.ts). */
+/**
+ * Each connection's attached database names and S3 regions, as a 400
+ * (connection_config.ts). On a request, also each name that would be attached
+ * under a catalog name DuckDB reserves; never at boot, where a config written
+ * before that check must still load (the attach refuses the name instead).
+ */
 function validateEnvironmentConnectionSqlFields(
    environment: ApiEnvironment,
+   { request }: { request: boolean },
 ): void {
    for (const conn of environment.connections || []) {
       try {
          validateConnectionSqlFields(conn);
+         if (request) validateReservedAttachNames(conn);
       } catch (error) {
          throw new BadRequestError((error as Error).message);
       }
@@ -616,13 +630,12 @@ export class EnvironmentStore
    }
 
    private async addConfiguredEnvironment(environment: ProcessedEnvironment) {
-      // With package versioning on, a configured package loads as a publish of
-      // its location, exactly as `POST .../packages` with that location
-      // publishes it: as the version its publisher.json declares, by the same
-      // checks. A watched environment mounts its packages' sources in place,
-      // which are no immutable versions, so it loads them as before.
-      const asVersions =
-         isVersioningEnabled() && !this.inPlaceEnvs.has(environment.name);
+      // A configured package loads as a publish of its location, exactly as
+      // `POST .../packages` with that location publishes it: as the version
+      // its publisher.json declares, by the same checks. A watched environment
+      // mounts its packages' sources in place, which are no immutable
+      // versions, so it loads them in place.
+      const asVersions = !this.inPlaceEnvs.has(environment.name);
       try {
          const added = await this.addEnvironment(
             {
@@ -1237,7 +1250,14 @@ export class EnvironmentStore
     */
    public async addEnvironmentToDatabase(
       environment: Environment,
-      { syncPath = "request" }: { syncPath?: EnvironmentSyncPath } = {},
+      {
+         syncPath = "request",
+         row,
+      }: {
+         syncPath?: EnvironmentSyncPath;
+         /** The row {@link bindEnvironmentRow} already wrote and bound. */
+         row?: { id: string };
+      } = {},
    ): Promise<void> {
       if (!environment) {
          logger.error("Cannot sync: environment is null or undefined");
@@ -1250,19 +1270,7 @@ export class EnvironmentStore
       }
 
       const repository = this.storageManager.getRepository();
-
-      const dbEnvironment = await this.addEnvironmentMetadata(
-         environment,
-         repository,
-      );
-      // Its version rules as soon as it has a row: the environment is already
-      // served, and a publish to it needs them. A sync below that fails must
-      // not leave it without them.
-      await this.bindVersionRegistry(
-         environment,
-         dbEnvironment.id,
-         dbEnvironment.created,
-      );
+      const dbEnvironment = row ?? (await this.bindEnvironmentRow(environment));
 
       const connectionFailures = await this.addConnections(
          environment,
@@ -1293,6 +1301,27 @@ export class EnvironmentStore
             message: error.message,
          },
       );
+   }
+
+   /**
+    * Write the environment's row and bind its version rules to it: what a
+    * publish to it needs. A sync after this that fails must not leave it
+    * without them, so they come first; a new environment is bound before it
+    * is served (see addEnvironment).
+    */
+   private async bindEnvironmentRow(
+      environment: Environment,
+   ): Promise<{ id: string }> {
+      const dbEnvironment = await this.addEnvironmentMetadata(
+         environment,
+         this.storageManager.getRepository(),
+      );
+      await this.bindVersionRegistry(
+         environment,
+         dbEnvironment.id,
+         dbEnvironment.created,
+      );
+      return dbEnvironment;
    }
 
    public async deleteEnvironmentFromDatabase(
@@ -1973,10 +2002,6 @@ export class EnvironmentStore
          operationalState,
          version: SERVER_VERSION,
       };
-      // Whether a publish from a location publishes versions, so an
-      // orchestrator mid-rollout can tell. A server from before versions sends
-      // no field, which means "off".
-      status.packageVersioning = isVersioningEnabled() ? "on" : "off";
       status.versionPromotion = getVersionPromotionMode();
       // The Console's model page. Absent, as from a server that predates the
       // setting, reads as "explorer".
@@ -2203,13 +2228,23 @@ export class EnvironmentStore
       if (!skipInitialization && this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
-      validateEnvironmentConnectionSqlFields(environment);
+      validateEnvironmentConnectionSqlFields(environment, {
+         request: syncPath === "request",
+      });
       assertSafePackageName(environment.name);
       const environmentName = environment.name;
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
       const existingEnvironment = this.environments.get(environmentName);
+      if (!existingEnvironment && syncPath === "request") {
+         // Refused on a create only: a configured pair that loads today keeps
+         // loading, with a warning (getProcessedPublisherConfig).
+         assertNoCaseVariantEnvironment(environmentName, [
+            ...this.environments.keys(),
+            ...this.failedEnvironments.keys(),
+         ]);
+      }
       if (existingEnvironment) {
          const updatedEnvironment =
             await existingEnvironment.update(environment);
@@ -2267,6 +2302,23 @@ export class EnvironmentStore
          newEnvironment.setPackageMountError(packageName, message);
       }
 
+      // Its row and version rules before it is served: an environment in the
+      // map with no version rules would take a publish from a location it
+      // could only refuse. A metadata write that fails leaves it unmapped,
+      // so a failed add registers nothing half-way.
+      let row: { id: string };
+      try {
+         row = await this.bindEnvironmentRow(newEnvironment);
+      } catch (error) {
+         // Never served: release its connections and DuckDB handle.
+         await newEnvironment.closeAllConnections().catch((closeError) =>
+            logger.warn("Could not close an environment whose add failed", {
+               environmentName,
+               error: closeError,
+            }),
+         );
+         throw error;
+      }
       this.environments.set(environmentName, newEnvironment);
       // It loaded, so any earlier failure for this name is stale.
       this.failedEnvironments.delete(environmentName);
@@ -2285,20 +2337,31 @@ export class EnvironmentStore
       }
       await this.addEnvironmentToDatabase(newEnvironment, {
          syncPath,
+         row,
       });
 
       return newEnvironment;
    }
 
-   public async updateEnvironment(environment: ApiEnvironment) {
+   /**
+    * Update the environment `environmentName` (the one the request's URL
+    * names) from `payload`. A payload naming another environment is refused
+    * before anything else, so an update never reaches an environment its URL
+    * does not name.
+    */
+   public async updateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ) {
+      assertSafePackageName(environmentName);
+      assertBodyNamesPath("environment", environmentName, payload);
+      const environment: ApiEnvironment = { ...payload, name: environmentName };
       await this.finishedInitialization;
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
       validateEnvironmentAzureUrls(environment);
-      validateEnvironmentConnectionSqlFields(environment);
-      assertSafePackageName(environment.name);
-      const environmentName = environment.name;
+      validateEnvironmentConnectionSqlFields(environment, { request: true });
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }

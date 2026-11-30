@@ -205,6 +205,7 @@ export type PackageVersionErrorReason =
    | "VERSION_NOT_FOUND"
    | "VERSION_CONFLICT"
    | "PACKAGE_IS_VERSIONED"
+   | "PACKAGE_NOT_VERSIONED"
    | "VERSION_IS_LATEST"
    | "VERSION_IS_LAST_ACTIVE"
    | "VERSION_BUILDING"
@@ -219,6 +220,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_NOT_FOUND: 404,
       VERSION_CONFLICT: 409,
       PACKAGE_IS_VERSIONED: 409,
+      PACKAGE_NOT_VERSIONED: 409,
       VERSION_IS_LATEST: 409,
       VERSION_IS_LAST_ACTIVE: 409,
       VERSION_BUILDING: 409,
@@ -546,6 +548,24 @@ function httpError(
          ...(reason ? { reason } : {}),
       },
    };
+}
+
+/**
+ * A publish to an environment whose version registry is not bound yet (its
+ * database row was not written): answered 503, since a publish from a
+ * location is always a version and this environment cannot record one now.
+ */
+export class VersionRegistryUnboundError extends Error {
+   get kind(): "version_registry_unbound" {
+      return "version_registry_unbound";
+   }
+
+   constructor(environmentName: string) {
+      super(
+         `Environment ${environmentName} has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.`,
+      );
+      this.name = "VersionRegistryUnboundError";
+   }
 }
 
 /** A loaded package whose build plan could not be derived at load. */
@@ -1897,18 +1917,11 @@ export class DatabaseBusyError extends ServiceUnavailableError {
 }
 
 /**
- * How a database's own message starts when it is reachable but has no
- * capacity for a read right now, each a condition a later attempt can clear.
- * A missing table, a refused credential or bad SQL is not here: those are the
- * package's or the connection's to fix, and still fail the load as before.
- * Matched only at the start of the driver's message, so a name or SQL that a
- * deterministic error quotes (`relation "…" does not exist`) never matches.
+ * How a database's own message starts when it refused a read at once for
+ * lack of sessions: one comes free within moments, so a load reads again
+ * ({@link databaseRefusedRead}) before calling the database busy.
  */
-const DATABASE_BUSY_MARKERS = [
-   // Postgres: the lock table filled up under concurrent reads.
-   "out of shared memory",
-   // Postgres: the connection's statement_timeout cancelled the read.
-   "canceling statement due to statement timeout",
+const DATABASE_REFUSED_MARKERS = [
    // Postgres: max_connections reached, or the role's own connection limit.
    "sorry, too many clients already",
    "remaining connection slots are reserved",
@@ -1925,6 +1938,29 @@ const DATABASE_BUSY_MARKERS = [
    "no more connections allowed",
    // MySQL: max_connections reached.
    "Too many connections",
+   // A session-mode pooler in front of Postgres (Supavisor): every one of
+   // its sessions is taken.
+   "(EMAXCONNSESSION)",
+] as const;
+
+/**
+ * How a database's own message starts when it is reachable but has no
+ * capacity for a read right now, each a condition a later attempt can clear.
+ * A missing table, a refused credential or bad SQL is not here: those are the
+ * package's or the connection's to fix, and still fail the load as before.
+ * Matched only at the start of the driver's message, so a name or SQL that a
+ * deterministic error quotes (`relation "…" does not exist`) never matches.
+ */
+const DATABASE_BUSY_MARKERS = [
+   ...DATABASE_REFUSED_MARKERS,
+   // Not read again, each for its own reason. Postgres's lock table filled
+   // up: the same read takes the same locks again, on a database already
+   // struggling. The read already waited (the connection's
+   // statement_timeout, or the pooler's checkout wait): it would only wait
+   // again.
+   "out of shared memory",
+   "canceling statement due to statement timeout",
+   "(ECHECKOUTTIMEOUT)",
 ] as const;
 
 /**
@@ -1938,6 +1974,7 @@ const MYSQL_USER_CONNECTIONS =
 /**
  * This server's own per-connection session cap, as a
  * {@link ConnectionPoolExhaustedError} words it ({@link noFreeDatabaseSessionMessage}).
+ * Not read again either: it already waited 30 s for a session.
  */
 const SESSION_CAP = new RegExp(
    `^Connection '[^']*' ${NO_FREE_DATABASE_SESSION}`,
@@ -1953,21 +1990,47 @@ const SCHEMA_READ_PREFIXES = [
    /^Invalid SQL, /,
 ];
 
+/** The driver's own message inside a schema read's error. */
+function driverMessageOf(message: string): string {
+   let driverMessage = message;
+   for (const prefix of SCHEMA_READ_PREFIXES) {
+      driverMessage = driverMessage.replace(prefix, "");
+   }
+   return driverMessage;
+}
+
 /** The marker `message` carries when its database was busy, or undefined. */
 export function databaseBusyMarker(
    message: string | undefined,
 ): string | undefined {
    if (!message || hasDeterministicMarker(message)) return undefined;
-   let driverMessage = message;
-   for (const prefix of SCHEMA_READ_PREFIXES) {
-      driverMessage = driverMessage.replace(prefix, "");
-   }
+   const driverMessage = driverMessageOf(message);
    if (SESSION_CAP.test(driverMessage)) return NO_FREE_DATABASE_SESSION;
    if (MYSQL_USER_CONNECTIONS.test(driverMessage)) {
       return "max_user_connections";
    }
    return DATABASE_BUSY_MARKERS.find((marker) =>
       driverMessage.startsWith(marker),
+   );
+}
+
+/**
+ * Whether a schema read that failed with `message` is worth reading again
+ * after a short wait: the database refused it at once for lack of sessions,
+ * or dropped the session mid-read. A read that still fails after the
+ * retries is a busy database ({@link databaseBusyMarker}), except a dropped
+ * session, which then fails as it would have (a misconfigured host must
+ * stay visible).
+ */
+export function databaseRefusedRead(message: string | undefined): boolean {
+   if (!message || hasDeterministicMarker(message)) return false;
+   const driverMessage = driverMessageOf(message);
+   return (
+      DATABASE_REFUSED_MARKERS.some((marker) =>
+         driverMessage.startsWith(marker),
+      ) ||
+      MYSQL_USER_CONNECTIONS.test(driverMessage) ||
+      driverMessage.startsWith("Connection terminated unexpectedly")
    );
 }
 
@@ -2088,6 +2151,7 @@ interface ErrorByKind {
    package_version: PackageVersionError;
    build_plan_unavailable: BuildPlanUnavailableError;
    build_plan_refreshing: BuildPlanRefreshingError;
+   version_registry_unbound: VersionRegistryUnboundError;
    not_implemented: NotImplementedError;
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
@@ -2185,6 +2249,7 @@ const ERROR_CLASSES: {
    package_version: PackageVersionError,
    build_plan_unavailable: BuildPlanUnavailableError,
    build_plan_refreshing: BuildPlanRefreshingError,
+   version_registry_unbound: VersionRegistryUnboundError,
    not_implemented: NotImplementedError,
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
@@ -2571,6 +2636,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds: the build plan is being re-derived after a connection change.",
+         ],
+      },
+      mcpSetup: "package",
+   },
+   version_registry_unbound: {
+      status: 503,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry once the environment is added; if it persists, the server log says why its database row was not written.",
          ],
       },
       mcpSetup: "package",

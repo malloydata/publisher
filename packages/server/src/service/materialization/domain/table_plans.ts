@@ -441,7 +441,7 @@ export interface ChainMode {
    /**
     * Set when the parent is a pair table (an inlined join_many, or several
     * inlined paths): the build re-roots the parent on its join put back
-    * (plan/pair_reroot.ts), so the extension reads one row per parent. The
+    * (text/pair_reroot.ts), so the extension reads one row per parent. The
     * re-root counts each level by its key, so the build relies on the leaf
     * checks `leafKeys` names (`ColumnContract.keys`, as
     * `pairLeafContractKeys` writes them) having passed on the parent's
@@ -1087,6 +1087,13 @@ export interface StoredInDestination {
       sourceID: string;
       handle: string;
       columns: readonly { name: string; type: string }[];
+      /**
+       * For a pair table (re-rooted with its join put back,
+       * text/pair_reroot.ts): the contract keys of the leaf key checks the
+       * build relies on, as {@link OverStoredBase.pairLeafKeys}. A run
+       * refuses unless the upstream's table records each as passed.
+       */
+      pairLeafKeys?: readonly string[];
    }[];
 }
 
@@ -1145,6 +1152,32 @@ export function pairLeafContractKeys(plan: MaterializePlan): string[] {
       const leaf = pairLeafPath(p);
       return contractKeyName("leaf", leaf.names.join("."), leaf.keyColumn);
    });
+}
+
+/**
+ * The row flag of a level between the source and the leaf of a path of more
+ * than one hop: `__child_row` for the path's first join, `__child_row_2` for
+ * its second, and so on. True on one row per distinct row of that level (the
+ * keys from the source down to it), a childless row's null-extended row
+ * included; past a block's own last hop, true on every row.
+ */
+export function pairLevelRowColumn(level: number): string {
+   return level === 1 ? "__child_row" : `__child_row_${level}`;
+}
+
+/**
+ * The stored key column of each level of a pair's path, the source's first:
+ * the source's primary key, then each joined source's key as stored
+ * (`items__item_id`, `items__options__option_id`).
+ */
+export function pairKeyColumns(pair: MaterializePair): string[] {
+   const names = [pair.join];
+   const keys = [pair.parentKey, `${pair.join}__${pair.childKey}`];
+   for (const hop of pair.hops ?? []) {
+      names.push(hop.join);
+      keys.push(`${names.join("__")}__${hop.key}`);
+   }
+   return keys;
 }
 
 /**

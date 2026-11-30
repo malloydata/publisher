@@ -100,7 +100,7 @@ cat > /tmp/publisher-demo/publisher.config.json <<'JSON'
 }
 JSON
 
-SERVER_ROOT=/tmp/publisher-demo \
+PUBLISHER_ROOT=/tmp/publisher-demo \
   bun run packages/server/src/server.ts --watch-env demo
 ```
 
@@ -214,9 +214,9 @@ The third argument, `opts`, is optional:
 | `queryName` | string | Run a saved query or view by name. Pair with `sourceName` for a view on a source; alone it runs a model-level query |
 | `environment`, `package` | string | Override the environment or package the query targets, for pages not served under `/environments/<env>/packages/<pkg>/` or `/apps/<env>/<pkg>/` |
 | `givens` | object | A name→value map bound as Malloy [`given:`](./givens.md) runtime parameters for this query. Safe parameterization, not string interpolation |
-| `versionId` | string | Query this published version of the package instead of its `latest` (with [package versioning](./package-versions.md) on). A page opened with `?versionId=` in its URL already queries that version of its own package, when the package has it |
+| `versionId` | string | Query this published version of the package instead of its `latest` (see [package versions](./package-versions.md)). A page opened with `?versionId=` in its URL already queries that version of its own package, when the package has it |
 
-**Versions.** With [package versioning](./package-versions.md) on, a page opened
+**Versions.** A page opened
 at `…/index.html?versionId=1.2.0` pins every query it makes to its own package
 to version 1.2.0, once a read of the package confirms it has that version;
 otherwise the page queries `latest`. A query that sets `opts.package` to
@@ -354,7 +354,7 @@ check the browser console first -- it names `frame-ancestors`.
 
 ## Live reload
 
-When the server runs with `--watch-env <env>` (or `PUBLISHER_WATCH=<env>`),
+When the server runs with `--watch-env <env>` (or `PUBLISHER_WATCH_ENVIRONMENTS=<env>`),
 Publisher mounts that environment's local-directory packages in place and watches
 them. Editing a `.malloy` file recompiles the package; editing a file under
 `public/` refreshes any open page. The runtime subscribes to a server-sent-events

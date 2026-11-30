@@ -101,8 +101,11 @@
         },
         "servedBy": {
           "kind": "view",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "view",
           "tableId": "2fbc1e225d9431d76c336dc2997792c7d30e8ee6ca6c0a0aa793502eb420db5a",
+          "tableSql": "sha256:3934b28adabbb4bd",
           "tier": "storage"
         },
         "warnings": []
@@ -173,8 +176,11 @@
         },
         "servedBy": {
           "kind": "view",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "view",
           "tableId": "5581630f251fc69bee0819ff474a90427bd2332f845afe9236e0fc1b1bcee5e4",
+          "tableSql": "sha256:d2609a7c885427fa",
           "tier": "database"
         },
         "warnings": []
@@ -245,8 +251,11 @@
         },
         "servedBy": {
           "kind": "view",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "view",
           "tableId": "b3fc9bd92fd43c859fd061bf8bd1333035de41bb7a77730d0fc9aa70cba70d88",
+          "tableSql": "sha256:8b9cc2c2e528744b",
           "tier": "storage"
         },
         "warnings": []
@@ -327,8 +336,11 @@
         },
         "servedBy": {
           "kind": "view",
+          "measuredOn": "table",
+          "mode": "local",
           "origin": "view",
           "tableId": "00eaeafe019005432a365f1f947144998fe8a0f11656a6fd56c848514a06b7c1",
+          "tableSql": "sha256:c290a301dcf86d85",
           "tier": "storage"
         },
         "warnings": []

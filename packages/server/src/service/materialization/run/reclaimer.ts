@@ -36,10 +36,12 @@ import {
 import { logger } from "../../../logger";
 import { UnquotableIdentifierError } from "../../quoting";
 import {
-   type DropOccasion,
    recordDropTables,
    recordStorageTableRetained,
-} from "../../../materialization_metrics";
+   reportReclaimKept,
+   withReclaimReport,
+} from "./run_telemetry";
+import type { DropOccasion } from "../../../materialization_metrics";
 import {
    Materialization,
    ResourceRepository,
@@ -74,12 +76,6 @@ import { BuildEnvironment } from "./build_upstreams";
 import { statementRunOptions } from "./build_query_tag";
 import { isActiveRun } from "./run_status";
 import { redactConnectionSecrets } from "./connection_redaction";
-import {
-   dropLeftoverNameViews,
-   heldByOwnNameView,
-   nameViewsIn,
-   type RecordedNameView,
-} from "./leftover_name_views";
 import { packageOwner } from "./table_mark_sql";
 import {
    ownedElsewhere,
@@ -312,8 +308,8 @@ function dropRunSQLOptions(
 
 /**
  * How one drop of a run's entries reaches their tables: each connection
- * resolved once, the sites a leftover `name=` view is reached at, the
- * package's ownership mark, and what a failed table drop does.
+ * resolved once, the sites a table's mark is read at, and the package's
+ * ownership mark.
  */
 function dropReach(
    environment: MaterializationEnvironment,
@@ -331,11 +327,11 @@ function dropReach(
       if (resolved) connectionCache.set(name, resolved);
       return resolved;
    };
-   const viewContext = {
+   const siteContext = {
       connectionFor: cachedConnection,
       destinationFor: (name: string) =>
          destinationForCleanup(environment, name),
-      // Read only when a view's site is reached: a drop that never
+      // Read only when a table's site is reached: a drop that never
       // reaches one never asks.
       get environmentPath() {
          return environment.getEnvironmentPath();
@@ -349,36 +345,11 @@ function dropReach(
             materializationId,
          ),
    };
-   // A table's DROP that fails because this package's own `name=` view
-   // holds its name: an earlier release replaced the table with the view,
-   // so the table is gone and its entry is retired, not owed. Probed only
-   // after a failed drop.
    const owner = packageOwner(environmentName, packageName);
-   const replacedByOwnView = (entry: ManifestEntry) =>
-      heldByOwnNameView(
-         {
-            connectionName: entry.connectionName ?? "",
-            ...(entry.storageDestinationName
-               ? { storageDestinationName: entry.storageDestinationName }
-               : {}),
-         },
-         entry.physicalTableName,
-         owner,
-         viewContext,
-      );
-   // A failed drop of the table itself: retired when that view holds the
-   // name, else the failure stands.
-   const retireIfReplacedByView =
-      (entry: ManifestEntry) =>
-      async (err: unknown): Promise<void> => {
-         if (!(await replacedByOwnView(entry))) throw err;
-         logRetiredByView(materializationId, entry.physicalTableName);
-      };
    return {
       cachedConnection,
-      viewContext,
+      siteContext,
       owner,
-      retireIfReplacedByView,
       occasion,
    };
 }
@@ -427,23 +398,6 @@ async function dropStorageTable(
       });
       return false;
    }
-}
-
-/**
- * The `name=` views an earlier release recorded making, on `runs` and on every
- * other run `listed` (a run that carried a table forward did not record its
- * view again), for the drop to clean up (leftover_name_views.ts); undefined
- * when none did.
- */
-function recordedNameViews(
-   listed: Materialization[],
-   runs: Materialization[],
-): RecordedNameView[] | undefined {
-   const ids = new Set(runs.map((m) => m.id));
-   const recorded = [...runs, ...listed.filter((m) => !ids.has(m.id))].flatMap(
-      (m) => nameViewsIn(m.metadata),
-   );
-   return recorded.length > 0 ? recorded : undefined;
 }
 
 /**
@@ -502,7 +456,7 @@ async function keptInPlace(
    connectionName: string,
    physicalTableName: string,
    stillReferenced: Set<string>,
-   { viewContext, owner }: ReturnType<typeof dropReach>,
+   { siteContext, owner }: ReturnType<typeof dropReach>,
    materializationId: string,
 ): Promise<boolean> {
    const destForKey = entry.storageDestinationName ?? connectionName;
@@ -541,7 +495,7 @@ async function keptInPlace(
             ? { storageDestinationName: entry.storageDestinationName }
             : {}),
       },
-      viewContext,
+      siteContext,
       (site) => ownedElsewhere(site, physicalTableName, owner),
    ).catch(() => undefined);
    if (markedBy !== undefined) {
@@ -573,11 +527,7 @@ async function dropDatabaseTable(
    materializationId: string,
    entry: ManifestEntry,
    connectionName: string,
-   {
-      cachedConnection,
-      retireIfReplacedByView,
-      occasion,
-   }: ReturnType<typeof dropReach>,
+   { cachedConnection, occasion }: ReturnType<typeof dropReach>,
 ): Promise<"dropped" | "owed" | "skipped" | "unquotable"> {
    const physicalTableName = entry.physicalTableName;
    try {
@@ -606,7 +556,6 @@ async function dropDatabaseTable(
             // Its staging and backup names, which a crash part-way through a
             // build can leave.
             leftoversOf: entry.sourceEntityId,
-            onDropFailed: retireIfReplacedByView(entry),
          },
       );
       recordDropTables("success", "database", occasion);
@@ -677,6 +626,7 @@ function keptOf(entry: ManifestEntry, reason: KeptTableReason): KeptTable {
 
 /** The reclaim's "kept" log line, for a table a guard after the decision kept. */
 function logKept(entry: ManifestEntry, guard: string): void {
+   reportReclaimKept();
    logger.info("Keeping a table a readable name replaced", {
       physicalTableName: entry.physicalTableName,
       guard,
@@ -936,51 +886,59 @@ export class Reclaimer {
       environment: BuildEnvironment,
       owner: { environmentId: string; packageName: string },
    ): Promise<void> {
-      if (builtThisRun.length === 0) return;
-      try {
-         const stillReferenced = tablesStillReferenced(
-            (await this.repository.listMaterializations(
-               owner.environmentId,
-               owner.packageName,
-            )) ?? [],
-            () => true,
-         );
-         for (const entry of builtThisRun) {
-            const dest = entry.storageDestinationName;
-            const table = entry.physicalTableName;
-            if (!dest || !table) continue;
-            if (
-               dropVerdict({
-                  referencedThere: stillReferenced.has(referenceKey(entry)),
-                  referencedByLeaf: stillReferenced.has(
-                     leafReferenceKey(table),
-                  ),
-               }) !== "drop"
-            ) {
-               logger.info(
-                  "Keeping a table from a failed run: a live manifest still serves it",
-                  {
-                     packageName: owner.packageName,
-                     destinationName: dest,
-                     physicalTableName: table,
-                  },
+      return withReclaimReport(
+         "failed_run",
+         { packageName: owner.packageName },
+         async () => {
+            if (builtThisRun.length === 0) return;
+            try {
+               const stillReferenced = tablesStillReferenced(
+                  (await this.repository.listMaterializations(
+                     owner.environmentId,
+                     owner.packageName,
+                  )) ?? [],
+                  () => true,
                );
-               continue;
+               for (const entry of builtThisRun) {
+                  const dest = entry.storageDestinationName;
+                  const table = entry.physicalTableName;
+                  if (!dest || !table) continue;
+                  if (
+                     dropVerdict({
+                        referencedThere: stillReferenced.has(
+                           referenceKey(entry),
+                        ),
+                        referencedByLeaf: stillReferenced.has(
+                           leafReferenceKey(table),
+                        ),
+                     }) !== "drop"
+                  ) {
+                     logger.info(
+                        "Keeping a table from a failed run: a live manifest still serves it",
+                        {
+                           packageName: owner.packageName,
+                           destinationName: dest,
+                           physicalTableName: table,
+                        },
+                     );
+                     continue;
+                  }
+                  await dropStorageTable(
+                     environment,
+                     dest,
+                     { physicalTableName: table },
+                     "reclaim",
+                  );
+               }
+            } catch (err) {
+               // Never let cleanup mask the build failure that triggered it.
+               logger.warn("Failed-run table reclaim did not complete", {
+                  packageName: owner.packageName,
+                  code: errorCodeOf(err),
+               });
             }
-            await dropStorageTable(
-               environment,
-               dest,
-               { physicalTableName: table },
-               "reclaim",
-            );
-         }
-      } catch (err) {
-         // Never let cleanup mask the build failure that triggered it.
-         logger.warn("Failed-run table reclaim did not complete", {
-            packageName: owner.packageName,
-            code: errorCodeOf(err),
-         });
-      }
+         },
+      );
    }
 
    /**
@@ -1019,77 +977,93 @@ export class Reclaimer {
        */
       inFlightElsewhere?: readonly string[];
    }): Promise<void> {
-      const { environmentName, environmentId, packageName, runId } = request;
-      if (request.targets.length === 0) return;
-      try {
-         const listed =
-            (await this.repository.listMaterializations(
-               environmentId,
-               packageName,
-            )) ?? [];
-         const own = listed.find((m) => m.id === runId);
-         if (!own) {
-            logger.warn(
-               "Not dropping a retired run's tables: the package's records are gone, so what other runs name cannot be read",
-               { runId, packageName },
-            );
-            return;
-         }
-         // Committed before the abort reached it: its record names these
-         // tables, and serves them.
-         if (!isActiveRun(own.status)) {
-            logger.info(
-               "Not dropping a retired run's tables: it committed before it was stopped",
-               { runId, packageName, status: own.status },
-            );
-            return;
-         }
-         const stillReferenced = tablesStillReferenced(
-            listed,
-            (other) => other.id !== runId,
-         );
-         // What another run is writing now: a newer run may have rewritten
-         // a table at the same name since this one wrote it.
-         const writing = [
-            ...(request.inFlightElsewhere ?? []),
-            ...listed
-               .filter((m) => m.id !== runId && isActiveRun(m.status))
-               .flatMap((m) => tableNamesIn(m.metadata, WRITES_TABLES_KEY)),
-         ];
-         for (const table of writing) {
-            stillReferenced.add(leafReferenceKey(table));
-         }
-         const owed = await this.deps.dropManifestEntries(
-            request.environment,
-            environmentName,
-            packageName,
-            runId,
-            "reclaim",
-            request.targets.map((target) => ({
-               sourceEntityId: target.sourceEntityId,
-               physicalTableName: target.physicalTableName,
-               connectionName: target.connectionName,
-               ...(target.storageDestinationName
-                  ? { storageDestinationName: target.storageDestinationName }
-                  : {}),
-            })),
-            stillReferenced,
-            request.connectionFor,
-         );
-         if (owed.length > 0) {
-            logger.warn("A retired run left tables it could not drop", {
-               runId,
-               packageName,
-               tables: owed.map((e) => e.physicalTableName),
-            });
-         }
-      } catch (err) {
-         logger.warn("Failed to drop a retired run's tables", {
-            runId,
-            packageName,
-            code: errorCodeOf(err),
-         });
-      }
+      return withReclaimReport(
+         "retired_runs",
+         {
+            environmentName: request.environmentName,
+            packageName: request.packageName,
+            runId: request.runId,
+         },
+         async () => {
+            const { environmentName, environmentId, packageName, runId } =
+               request;
+            if (request.targets.length === 0) return;
+            try {
+               const listed =
+                  (await this.repository.listMaterializations(
+                     environmentId,
+                     packageName,
+                  )) ?? [];
+               const own = listed.find((m) => m.id === runId);
+               if (!own) {
+                  logger.warn(
+                     "Not dropping a retired run's tables: the package's records are gone, so what other runs name cannot be read",
+                     { runId, packageName },
+                  );
+                  return;
+               }
+               // Committed before the abort reached it: its record names these
+               // tables, and serves them.
+               if (!isActiveRun(own.status)) {
+                  logger.info(
+                     "Not dropping a retired run's tables: it committed before it was stopped",
+                     { runId, packageName, status: own.status },
+                  );
+                  return;
+               }
+               const stillReferenced = tablesStillReferenced(
+                  listed,
+                  (other) => other.id !== runId,
+               );
+               // What another run is writing now: a newer run may have rewritten
+               // a table at the same name since this one wrote it.
+               const writing = [
+                  ...(request.inFlightElsewhere ?? []),
+                  ...listed
+                     .filter((m) => m.id !== runId && isActiveRun(m.status))
+                     .flatMap((m) =>
+                        tableNamesIn(m.metadata, WRITES_TABLES_KEY),
+                     ),
+               ];
+               for (const table of writing) {
+                  stillReferenced.add(leafReferenceKey(table));
+               }
+               const owed = await this.deps.dropManifestEntries(
+                  request.environment,
+                  environmentName,
+                  packageName,
+                  runId,
+                  "reclaim",
+                  request.targets.map((target) => ({
+                     sourceEntityId: target.sourceEntityId,
+                     physicalTableName: target.physicalTableName,
+                     connectionName: target.connectionName,
+                     ...(target.storageDestinationName
+                        ? {
+                             storageDestinationName:
+                                target.storageDestinationName,
+                          }
+                        : {}),
+                  })),
+                  stillReferenced,
+                  request.connectionFor,
+               );
+               if (owed.length > 0) {
+                  logger.warn("A retired run left tables it could not drop", {
+                     runId,
+                     packageName,
+                     tables: owed.map((e) => e.physicalTableName),
+                  });
+               }
+            } catch (err) {
+               logger.warn("Failed to drop a retired run's tables", {
+                  runId,
+                  packageName,
+                  code: errorCodeOf(err),
+               });
+            }
+         },
+      );
    }
 
    /**
@@ -1419,8 +1393,8 @@ export class Reclaimer {
          });
          throw unverified("whose it is could not be read (the probe failed)");
       }
-      // Only this package's own leftover name= view, or nothing: no table.
-      if (holder.state === "free" || (holder.state === "ours" && holder.view)) {
+      // Nothing holds the name: no table.
+      if (holder.state === "free") {
          if (evidence.recorded) return "absent";
          throw new TableNotFoundError(
             `No table ${where}, and no run of package ${packageName} records ` +
@@ -1536,9 +1510,6 @@ export class Reclaimer {
       entries: ManifestEntry[],
       stillReferenced: Set<string>,
       connectionFor: (name: string) => Promise<MalloyConnection | undefined>,
-      // The `name=` views earlier releases recorded, dropped with the tables
-      // they read (leftover_name_views.ts).
-      nameViews?: RecordedNameView[],
       // Filled with the entries left in place without a drop (still
       // referenced, another package's now, or in an unloaded version's
       // in-memory duckdb), for a caller that must not read them as dropped.
@@ -1554,7 +1525,6 @@ export class Reclaimer {
          occasion,
          connectionFor,
       );
-      const { viewContext, owner, retireIfReplacedByView } = reach;
       for (const entry of entries) {
          const connectionName = entry.connectionName;
          const physicalTableName = entry.physicalTableName;
@@ -1580,12 +1550,6 @@ export class Reclaimer {
             continue;
          }
 
-         // Before the table: a Postgres view refuses its table's drop, and a
-         // view left reading a dropped table answers nothing.
-         if (nameViews) {
-            await dropLeftoverNameViews(entry, nameViews, owner, viewContext);
-         }
-
          // A storage= table lives in its destination, not the source
          // warehouse. A failure is logged and the sweep continues.
          if (entry.storageDestinationName) {
@@ -1594,11 +1558,9 @@ export class Reclaimer {
                entry.storageDestinationName,
                {
                   physicalTableName,
-                  // Its backup name, where an earlier release's `name=` view
-                  // replacement kept the table until its run committed, as a
-                  // crash or a failed restore may have left it.
+                  // Its backup name, which an earlier release's build could
+                  // leave after a crash or a failed restore.
                   leftoversOf: entry.sourceEntityId,
-                  onDropFailed: retireIfReplacedByView(entry),
                },
                occasion,
                m.id,
@@ -1696,105 +1658,119 @@ export class Reclaimer {
        */
       ensureBound: () => Promise<boolean>,
    ): Promise<KeptTable[] | undefined> {
-      try {
-         const environmentId = await this.resolveEnvironmentId(environmentName);
-         const environment = await this.deps.host.getEnvironment(
-            parseEnvironmentName(environmentName),
-            false,
-         );
-         // Resolved outside the lock: resolving may load the package, which
-         // takes the package's lock.
-         const connectionFor = await this.connectionResolverFor(
-            environment,
-            packageName,
-            reader.versionId ?? null,
-         );
-         const decide = async (log: boolean) => {
-            const runs =
-               (await this.repository.listMaterializations(
+      return withReclaimReport(
+         "renamed",
+         { environmentName, packageName, runId },
+         async () => {
+            try {
+               const environmentId =
+                  await this.resolveEnvironmentId(environmentName);
+               const environment = await this.deps.host.getEnvironment(
+                  parseEnvironmentName(environmentName),
+                  false,
+               );
+               // Resolved outside the lock: resolving may load the package, which
+               // takes the package's lock.
+               const connectionFor = await this.connectionResolverFor(
+                  environment,
+                  packageName,
+                  reader.versionId ?? null,
+               );
+               const decide = async (log: boolean) => {
+                  const runs =
+                     (await this.repository.listMaterializations(
+                        environmentId,
+                        packageName,
+                     )) ?? [];
+                  const run = runs.find((m) => m.id === runId);
+                  if (run?.status !== "MANIFEST_FILE_READY") return undefined;
+                  return {
+                     runs,
+                     run,
+                     ...this.decideRenamedTables(runs, run, reader, log),
+                  };
+               };
+               // Asked before the lock (a rebind takes the package's lock): only
+               // when there may be something to drop.
+               const before = await decide(false);
+               if (!before) return undefined;
+               // A table that becomes reclaimable only under the lock waits for a
+               // later run: the package was not asked to bind for it.
+               const bound =
+                  before.reclaimable.length > 0 && (await ensureBound());
+               // Whether each table this run may list as kept still exists,
+               // probed before the lock (a probe can be slow, and billed) and a
+               // few at a time. A table listed only under the lock is not probed,
+               // and stays listed.
+               const gone = await this.keptTablesGone(
+                  keptAfter(before.run, before.runs, reader, before.kept)
+                     .tables,
+                  dropReach(
+                     environment,
+                     environmentName,
+                     packageName,
+                     runId,
+                     "reclaim",
+                     connectionFor,
+                  ).siteContext,
+               );
+               const withRunLock =
+                  this.deps.withRunLock ??
+                  ((
+                     _e,
+                     _i,
+                     _p,
+                     _v,
+                     fn: () => Promise<KeptTable[] | undefined>,
+                  ) => fn());
+               return await withRunLock(
+                  environment,
                   environmentId,
                   packageName,
-               )) ?? [];
-            const run = runs.find((m) => m.id === runId);
-            if (run?.status !== "MANIFEST_FILE_READY") return undefined;
-            return {
-               runs,
-               run,
-               ...this.decideRenamedTables(runs, run, reader, log),
-            };
-         };
-         // Asked before the lock (a rebind takes the package's lock): only
-         // when there may be something to drop.
-         const before = await decide(false);
-         if (!before) return undefined;
-         // A table that becomes reclaimable only under the lock waits for a
-         // later run: the package was not asked to bind for it.
-         const bound = before.reclaimable.length > 0 && (await ensureBound());
-         // Whether each table this run may list as kept still exists,
-         // probed before the lock (a probe can be slow, and billed) and a
-         // few at a time. A table listed only under the lock is not probed,
-         // and stays listed.
-         const gone = await this.keptTablesGone(
-            keptAfter(before.run, before.runs, reader, before.kept).tables,
-            dropReach(
-               environment,
-               environmentName,
-               packageName,
-               runId,
-               "reclaim",
-               connectionFor,
-            ).viewContext,
-         );
-         const withRunLock =
-            this.deps.withRunLock ??
-            ((_e, _i, _p, _v, fn: () => Promise<KeptTable[] | undefined>) =>
-               fn());
-         return await withRunLock(
-            environment,
-            environmentId,
-            packageName,
-            reader.versionId,
-            async () => {
-               const now = await decide(true);
-               if (!now) return undefined;
-               const { runs } = now;
-               const busy = runs.find(
-                  (m) => isActiveRun(m.status) && readsRun(m, reader),
-               );
-               const newest = newestServingRun(runs, reader);
-               if (busy || newest?.id !== runId) {
-                  logger.info(
-                     "Deciding nothing about the tables readable names replaced: a newer run commits or has committed",
-                     {
+                  reader.versionId,
+                  async () => {
+                     const now = await decide(true);
+                     if (!now) return undefined;
+                     const { runs } = now;
+                     const busy = runs.find(
+                        (m) => isActiveRun(m.status) && readsRun(m, reader),
+                     );
+                     const newest = newestServingRun(runs, reader);
+                     if (busy || newest?.id !== runId) {
+                        logger.info(
+                           "Deciding nothing about the tables readable names replaced: a newer run commits or has committed",
+                           {
+                              packageName,
+                              runId,
+                              ...(busy ? { activeRunId: busy.id } : {}),
+                              ...(newest && newest.id !== runId
+                                 ? { newerRunId: newest.id }
+                                 : {}),
+                           },
+                        );
+                        return undefined;
+                     }
+                     return this.applyRenamedDecision(
+                        environment,
+                        environmentName,
+                        environmentId,
                         packageName,
                         runId,
-                        ...(busy ? { activeRunId: busy.id } : {}),
-                        ...(newest && newest.id !== runId
-                           ? { newerRunId: newest.id }
-                           : {}),
-                     },
-                  );
-                  return undefined;
-               }
-               return this.applyRenamedDecision(
-                  environment,
-                  environmentName,
-                  environmentId,
-                  packageName,
-                  runId,
-                  reader,
-                  now,
-                  { bound, connectionFor, gone },
+                        reader,
+                        now,
+                        { bound, connectionFor, gone },
+                     );
+                  },
                );
-            },
-         );
-      } catch (err) {
-         logger.warn(
-            "Reclaiming tables readable names replaced did not complete",
-            { code: errorCodeOf(err) },
-         );
-         return undefined;
-      }
+            } catch (err) {
+               logger.warn(
+                  "Reclaiming tables readable names replaced did not complete",
+                  { code: errorCodeOf(err) },
+               );
+               return undefined;
+            }
+         },
+      );
    }
 
    /**
@@ -1856,7 +1832,6 @@ export class Reclaimer {
             toDrop,
             new Set(),
             options.connectionFor,
-            undefined,
             skipped,
          );
       }
@@ -2162,40 +2137,52 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
-      if (this.skippedUnderSimulation("version_archived")) return;
-      try {
-         const environment = await this.deps.host.getEnvironment(
-            parseEnvironmentName(environmentName),
-            false,
-         );
-         const versions = environment.getVersionService();
-         if (!versions) return;
-         const environmentId = await this.resolveEnvironmentId(environmentName);
-         await environment.versionBuildsSettled(packageName, versionId);
-         await versions.withVersionLock(packageName, versionId, async () => {
-            const row = await this.repository.getVersion(
-               environmentId,
-               packageName,
-               versionId,
-            );
-            if (row !== null && row.archiveStatus !== "archive") return;
-            await this.reclaimOwnedRuns(
-               environment,
-               environmentName,
-               environmentId,
-               packageName,
-               versionId,
-               row === null ? "deleted" : "archived",
-            );
-         });
-      } catch (err) {
-         logger.warn("Failed to reclaim a version's tables", {
-            environmentName,
-            packageName,
-            versionId,
-            code: errorCodeOf(err),
-         });
-      }
+      return withReclaimReport(
+         "version_archived",
+         { environmentName, packageName, versionId },
+         async () => {
+            if (this.skippedUnderSimulation("version_archived")) return;
+            try {
+               const environment = await this.deps.host.getEnvironment(
+                  parseEnvironmentName(environmentName),
+                  false,
+               );
+               const versions = environment.getVersionService();
+               if (!versions) return;
+               const environmentId =
+                  await this.resolveEnvironmentId(environmentName);
+               await environment.versionBuildsSettled(packageName, versionId);
+               await versions.withVersionLock(
+                  packageName,
+                  versionId,
+                  async () => {
+                     const row = await this.repository.getVersion(
+                        environmentId,
+                        packageName,
+                        versionId,
+                     );
+                     if (row !== null && row.archiveStatus !== "archive")
+                        return;
+                     await this.reclaimOwnedRuns(
+                        environment,
+                        environmentName,
+                        environmentId,
+                        packageName,
+                        versionId,
+                        row === null ? "deleted" : "archived",
+                     );
+                  },
+               );
+            } catch (err) {
+               logger.warn("Failed to reclaim a version's tables", {
+                  environmentName,
+                  packageName,
+                  versionId,
+                  code: errorCodeOf(err),
+               });
+            }
+         },
+      );
    }
 
    /**
@@ -2216,26 +2203,31 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
-      if (this.skippedUnderSimulation("owed")) return;
-      const environmentName = environment.getEnvironmentName();
-      try {
-         const environmentId = await this.resolveEnvironmentId(environmentName);
-         await this.reclaimOwnedRuns(
-            environment,
-            environmentName,
-            environmentId,
-            packageName,
-            versionId,
-            "deleted",
-         );
-      } catch (err) {
-         logger.warn("Failed to reclaim what a deleted version owed", {
-            environmentName,
-            packageName,
-            versionId,
-            code: errorCodeOf(err),
-         });
-      }
+      // The environment's name is read inside the pass, after the
+      // simulation check: a simulated server reads nothing of it.
+      return withReclaimReport("owed", { packageName, versionId }, async () => {
+         if (this.skippedUnderSimulation("owed")) return;
+         const environmentName = environment.getEnvironmentName();
+         try {
+            const environmentId =
+               await this.resolveEnvironmentId(environmentName);
+            await this.reclaimOwnedRuns(
+               environment,
+               environmentName,
+               environmentId,
+               packageName,
+               versionId,
+               "deleted",
+            );
+         } catch (err) {
+            logger.warn("Failed to reclaim what a deleted version owed", {
+               environmentName,
+               packageName,
+               versionId,
+               code: errorCodeOf(err),
+            });
+         }
+      });
    }
 
    /**
@@ -2249,18 +2241,32 @@ export class Reclaimer {
       packageName: string,
       versionId: string,
    ): Promise<void> {
-      if (this.skippedUnderSimulation("version_deleted")) return;
-      try {
-         await this.stopVersionRuns(environmentName, packageName, versionId);
-      } catch (err) {
-         logger.warn("Failed to stop a deleted version's builds", {
-            environmentName,
-            packageName,
-            versionId,
-            code: errorCodeOf(err),
-         });
-      }
-      await this.reclaimVersionTables(environmentName, packageName, versionId);
+      return withReclaimReport(
+         "version_deleted",
+         { environmentName, packageName, versionId },
+         async () => {
+            if (this.skippedUnderSimulation("version_deleted")) return;
+            try {
+               await this.stopVersionRuns(
+                  environmentName,
+                  packageName,
+                  versionId,
+               );
+            } catch (err) {
+               logger.warn("Failed to stop a deleted version's builds", {
+                  environmentName,
+                  packageName,
+                  versionId,
+                  code: errorCodeOf(err),
+               });
+            }
+            await this.reclaimVersionTables(
+               environmentName,
+               packageName,
+               versionId,
+            );
+         },
+      );
    }
 
    /**
@@ -2330,7 +2336,6 @@ export class Reclaimer {
          packageName,
          versionId,
       );
-      const nameViews = recordedNameViews(listed, runs);
       for (const m of runs) {
          const owed = await this.deps.dropManifestEntries(
             environment,
@@ -2341,7 +2346,6 @@ export class Reclaimer {
             reclaimableEntries(m),
             stillReferenced,
             connectionFor,
-            nameViews,
          );
          await this.repository.deleteMaterialization(m.id);
          if (owed.length > 0) {
@@ -2379,73 +2383,66 @@ export class Reclaimer {
     * time.
     */
    async reclaimArchivedVersions(): Promise<void> {
-      if (this.skippedUnderSimulation("startup")) return;
-      for (const environment of this.deps.host.getLoadedEnvironments()) {
-         const environmentName = environment.getEnvironmentName();
-         try {
-            const environmentId =
-               await this.resolveEnvironmentId(environmentName);
-            const rows =
-               await this.repository.listVersionsByEnvironment(environmentId);
-            const held = new Set(
-               rows.map((row) => `${row.packageName}@${row.versionId}`),
-            );
-            const archived = new Set(
-               rows
-                  .filter((row) => row.archiveStatus === "archive")
-                  .map((row) => `${row.packageName}@${row.versionId}`),
-            );
-            // Each version with its own auto-runs still recorded, once:
-            // archived (it was not reclaimed), or deleted (it has no row,
-            // even when its package went with it).
-            const toFinish = new Map<
-               string,
-               { packageName: string; versionId: string }
-            >();
-            for (const m of await this.repository.listEnvironmentMaterializations(
-               environmentId,
-            )) {
-               if (
-                  !isVersionOwnedRun(m) ||
-                  m.version === null ||
-                  m.metadata?.mode !== "auto"
-               ) {
-                  continue;
-               }
-               const key = `${m.packageName}@${m.version}`;
-               if (archived.has(key) || !held.has(key)) {
-                  toFinish.set(key, {
-                     packageName: m.packageName,
-                     versionId: m.version,
-                  });
-               }
-            }
-            for (const { packageName, versionId } of toFinish.values()) {
-               await this.reclaimVersionTables(
-                  environmentName,
-                  packageName,
-                  versionId,
+      return withReclaimReport("startup", {}, async () => {
+         if (this.skippedUnderSimulation("startup")) return;
+         for (const environment of this.deps.host.getLoadedEnvironments()) {
+            const environmentName = environment.getEnvironmentName();
+            try {
+               const environmentId =
+                  await this.resolveEnvironmentId(environmentName);
+               const rows =
+                  await this.repository.listVersionsByEnvironment(
+                     environmentId,
+                  );
+               const held = new Set(
+                  rows.map((row) => `${row.packageName}@${row.versionId}`),
                );
+               const archived = new Set(
+                  rows
+                     .filter((row) => row.archiveStatus === "archive")
+                     .map((row) => `${row.packageName}@${row.versionId}`),
+               );
+               // Each version with its own auto-runs still recorded, once:
+               // archived (it was not reclaimed), or deleted (it has no row,
+               // even when its package went with it).
+               const toFinish = new Map<
+                  string,
+                  { packageName: string; versionId: string }
+               >();
+               for (const m of await this.repository.listEnvironmentMaterializations(
+                  environmentId,
+               )) {
+                  if (
+                     !isVersionOwnedRun(m) ||
+                     m.version === null ||
+                     m.metadata?.mode !== "auto"
+                  ) {
+                     continue;
+                  }
+                  const key = `${m.packageName}@${m.version}`;
+                  if (archived.has(key) || !held.has(key)) {
+                     toFinish.set(key, {
+                        packageName: m.packageName,
+                        versionId: m.version,
+                     });
+                  }
+               }
+               for (const { packageName, versionId } of toFinish.values()) {
+                  await this.reclaimVersionTables(
+                     environmentName,
+                     packageName,
+                     versionId,
+                  );
+               }
+            } catch (err) {
+               logger.warn("Failed to finish reclaiming versions at startup", {
+                  environmentName,
+                  code: errorCodeOf(err),
+               });
             }
-         } catch (err) {
-            logger.warn("Failed to finish reclaiming versions at startup", {
-               environmentName,
-               code: errorCodeOf(err),
-            });
          }
-      }
+      });
    }
-}
-
-/** A table whose name this package's own `name=` view now holds: not owed. */
-function logRetiredByView(
-   materializationId: string,
-   physicalTableName: string,
-): void {
-   logger.info(
-      "Skipped drop: a name= view this package made in an earlier release replaced the table, which is gone",
-      { runId: materializationId, physicalTableName },
-   );
 }
 
 /**

@@ -74,11 +74,6 @@ export interface DroppedTable {
     * Absent, only the table is dropped.
     */
    leftoversOf?: string;
-   /**
-    * A failed drop of the table: rethrow, or return when the table is gone
-    * anyway (an earlier release's view holds the name). Absent, it rethrows.
-    */
-   onDropFailed?: (err: unknown) => Promise<void>;
 }
 
 /** A key check: one row when a key value repeats or is NULL. */
@@ -122,11 +117,6 @@ export interface DatabaseBuildRequest {
    upstreamReuse: Pick<ManifestEntry, "upstreamReuse">;
    /** The source's incremental refresh, when it declares one the run can act on. */
    incrementalRefresh?: IncrementalRefreshTarget;
-   /**
-    * Statements that drop this package's own leftover `name=` view at the
-    * name, run first in the swap's transaction (leftover_name_views.ts).
-    */
-   replacesView?: string[];
    /**
     * The run's cancel signal. Passed to the statements that read the
     * warehouse (the CTAS, an incremental delta) and never to a swap, DROP or

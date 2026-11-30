@@ -753,6 +753,26 @@ describe("resolveFreshness", () => {
          fallback: "fail",
       });
    });
+
+   it("reads a rollup's own declaration in place of its generated source's tag, over the model and package", () => {
+      // The generated `#@ persist` line of a rollup declares none of its own.
+      const source = fakeSource({
+         name: "s",
+         sourceEntityId: "bid",
+         freshnessSchedule: { freshness: { window: "1h", fallback: "fail" } },
+         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
+      });
+      const pkg = { schedule: null, freshness: { window: "24h" } };
+      expect(resolveFreshness(source, pkg, { window: "2h" })).toEqual({
+         window: "2h",
+         fallback: "stale_ok",
+      });
+      // A rollup that declares nothing takes the model's and package's.
+      expect(resolveFreshness(source, pkg, {})).toEqual({
+         window: "24h",
+         fallback: "stale_ok",
+      });
+   });
 });
 
 describe("resolveQueryMetadata", () => {

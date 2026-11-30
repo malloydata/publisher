@@ -764,8 +764,9 @@ async function describeTableTier(
  * One table, described in full: its columns with their native types and
  * collations and its default collation (a table read with
  * `include=collations`), and its stats, each read holding a query slot as
- * the HTTP routes do. Rows are never counted here (a connection whose stats
- * count answers `unsupported`); the stats route counts on request. Each read
+ * the HTTP routes do. Rows are never counted here: a DuckDB or MotherDuck
+ * table answers DuckDB's row-group estimate, banded, and the stats route
+ * counts on request. Each read
  * that fails is left out and named in `warnings`, by a caller-safe reason
  * only; the table's listed names and types still answer.
  */

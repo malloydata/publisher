@@ -12,7 +12,7 @@ import { Client } from "pg";
 import sinon from "sinon";
 import type { components } from "../api";
 import { BadRequestError, TableNotFoundError } from "../errors";
-import { setAccessRecordSink } from "../service/access_record_sink";
+import { logger } from "../logger";
 import { buildEnvironmentMalloyConfig } from "../service/connection";
 import type { ConnectionAdmin } from "../service/environment_ports";
 import { installSettings } from "../test_helpers/settings_env";
@@ -88,6 +88,21 @@ async function noCollations(
    }
 }
 
+/**
+ * The access records written from now on, read when called: each is the
+ * logger's `info("Access record", record)` line, off a spy that afterEach's
+ * sinon.restore() removes.
+ */
+function accessRecords(): () => Record<string, unknown>[] {
+   const info = sinon.spy(logger, "info");
+   return () =>
+      info
+         .getCalls()
+         .map((call) => call.args as unknown[])
+         .filter(([message]) => message === "Access record")
+         .map(([, record]) => record as Record<string, unknown>);
+}
+
 describe("ConnectionController metadata operations", () => {
    let duckdb: DuckDBConnection;
    // In-memory DuckDB instances are shared in process: a schema of its own.
@@ -106,7 +121,6 @@ describe("ConnectionController metadata operations", () => {
    afterEach(() => {
       sinon.restore();
       globalThis.fetch = realFetch;
-      setAccessRecordSink(undefined);
    });
 
    it("adds collations to a table read only when asked, and reads nothing more without", async () => {
@@ -166,10 +180,7 @@ describe("ConnectionController metadata operations", () => {
    });
 
    it("writes an ungated access record for a counted stats answer only", async () => {
-      const records: Record<string, unknown>[] = [];
-      setAccessRecordSink({
-         add: (r) => records.push(r as Record<string, unknown>),
-      });
+      const records = accessRecords();
       const { controller } = controllerOn(
          { name: "warehouse", type: "duckdb" },
          duckdb,
@@ -202,9 +213,13 @@ describe("ConnectionController metadata operations", () => {
          undefined,
          { countRows: false },
       );
-      expect(declined.status).toBe("unsupported");
-      expect(records).toHaveLength(1);
-      expect(records[0]).toMatchObject({
+      expect(declined).toMatchObject({
+         status: "answered",
+         method: "catalog",
+         rowCount: 2,
+      });
+      expect(records()).toHaveLength(1);
+      expect(records()[0]).toMatchObject({
          event: "access",
          connection: "warehouse",
          adHoc: true,
@@ -260,8 +275,7 @@ describe("ConnectionController metadata operations", () => {
                return Reflect.get(target, prop, receiver);
             },
          });
-         const records: unknown[] = [];
-         setAccessRecordSink({ add: (r) => records.push(r) });
+         const records = accessRecords();
          const { controller } = controllerOn(
             { name: "lake", type: "ducklake", ducklakeConnection: {} },
             recording,
@@ -285,7 +299,7 @@ describe("ConnectionController metadata operations", () => {
          // It loads the shared metadata database, so it holds a slot.
          expect(admit.calledOnce).toBe(true);
          expect(release.calledOnce).toBe(true);
-         expect(records).toHaveLength(0);
+         expect(records()).toHaveLength(0);
          expect(sent.length).toBeGreaterThan(0);
          for (const sql of sent) {
             expect(sql).not.toMatch(/FROM\s+"?lake"?\s*\.\s*"?main/i);

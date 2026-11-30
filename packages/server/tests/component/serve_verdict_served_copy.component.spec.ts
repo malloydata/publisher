@@ -259,7 +259,8 @@ function expectAgreement(
       for (const { model, reasons } of v.notServedIn ?? []) {
          expect(reasons.length).toBeGreaterThan(0);
          for (const reason of reasons) {
-            if (reason === "not_rerooted") continue;
+            if (reason === "not_rerooted" || reason === "through_base")
+               continue;
             expect([
                v.sourceName,
                model,
