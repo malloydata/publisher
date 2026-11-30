@@ -12,26 +12,33 @@
  * does. Otherwise it is refused (`current_time`) and answered live, and so is
  * every access decision over it.
  *
- * Each case grants a document whose grant expires a little after the load.
- * After it expires, every answer leaves the document out, as live does; a
- * table as of its build would still hold the grant. Run on both tiers.
+ * Each case grants a document whose grant has not expired yet. Then it
+ * expires with no wait: its expiry is moved before `now` in the grants file
+ * and in every stored table that holds it (`updateStoredRows`), which is
+ * what time passing does to them. After it expires, every answer leaves the
+ * document out, as live does; a table as of its build would still hold the
+ * grant. Run on both tiers.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
 import {
    freshLoadPool,
    loadFixture,
    type LoadedFixture,
    type Outcome,
+   updateStoredRows,
 } from "../../../src/test_helpers/conformance/package_runner";
 
-/** How far after the load the moving grant expires. */
-const LEAD_MS = 25_000;
+/** The moving grant's expiry before the clock passes it, and after. */
+const AHEAD = "2100-06-01 00:00:00";
+const PASSED = "2001-06-01 00:00:00";
 
 function files(moving: string, storage: boolean): Record<string, string> {
    const out: Record<string, string> = {
-      // doc 10: granted forever; doc 20: granted until shortly after the
-      // load; doc 30: the grant expired long ago.
+      // doc 10: granted forever; doc 20: granted until `moving`, which the
+      // clock passes during the test; doc 30: the grant expired long ago.
       "data/grants.csv": `doc_id,user_id,expires_at\n10,1,2100-01-01 00:00:00\n20,1,${moving}\n30,1,2001-01-01 00:00:00\n`,
       "data/docs.csv": `id,org\n10,1\n20,1\n30,1\n`,
       "grants_lib.malloy": `
@@ -365,21 +372,16 @@ function ids(o: Outcome): number[] | string {
 
 for (const storage of [false, true]) {
    describe(`an access decision over a relation that reads the current time (${storage ? "storage=" : "database"})`, () => {
+      let loader: Awaited<ReturnType<typeof loadFixture>>;
       let fixture: LoadedFixture;
-      let movingAt: number;
       const live: Record<string, number[] | string> = {};
       beforeAll(async () => {
          await freshLoadPool();
-         movingAt = Math.ceil((Date.now() + LEAD_MS) / 1000) * 1000;
-         const ts = new Date(movingAt)
-            .toISOString()
-            .replace("T", " ")
-            .slice(0, 19);
-         const loaded = await loadFixture(files(ts, storage));
+         loader = await loadFixture(files(AHEAD, storage));
          for (const [s, { query }] of Object.entries(CASES)) {
-            live[s] = ids(await loaded.run("m.malloy", query, GIVENS));
+            live[s] = ids(await loader.run("m.malloy", query, GIVENS));
          }
-         fixture = await loaded.bind();
+         fixture = await loader.bind();
       }, 300_000);
       afterAll(async () => {
          await fixture?.dispose();
@@ -415,8 +417,23 @@ for (const storage of [false, true]) {
                ([, ids]) => JSON.stringify(ids) !== "[10,20]",
             ),
          ).toEqual([]);
-         expect(Date.now()).toBeLessThan(movingAt);
-         await Bun.sleep(Math.max(0, movingAt - Date.now()) + 2_000);
+         // The clock passes the moving grant's expiry.
+         const csv = path.join(
+            loader.pkg.getPackagePath(),
+            "data",
+            "grants.csv",
+         );
+         fs.writeFileSync(
+            csv,
+            fs
+               .readFileSync(csv, "utf8")
+               .replace(`20,1,${AHEAD}`, `20,1,${PASSED}`),
+         );
+         await updateStoredRows(loader, {
+            set: `expires_at = TIMESTAMP '${PASSED}'`,
+            where: "doc_id = 20",
+            columns: ["doc_id", "expires_at"],
+         });
          const wrong: string[] = [];
          for (const [s, { query, what }] of Object.entries(CASES)) {
             const after = ids(await fixture.run("m.malloy", query, GIVENS));
@@ -435,6 +452,6 @@ for (const storage of [false, true]) {
          expect("answer" in plain && plain.answer.servedBy).toBe(
             "materialized",
          );
-      }, 120_000);
+      });
    });
 }

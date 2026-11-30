@@ -737,6 +737,59 @@ export async function loadFixture(
    };
 }
 
+/**
+ * Run `UPDATE <table> SET <set> WHERE <where>` on every table the fixture's
+ * lake and origin warehouse hold that has each of `columns`: the stored
+ * copies of a row, rewritten in place. With the row's data file rewritten
+ * the same way, it stands in for time passing over a row whose timestamp
+ * moves from after `now` to before it: every table that holds the row reads
+ * it as the clock would leave it, live reads the file as it is now, and a
+ * table that left the row out at its build still leaves it out.
+ */
+export async function updateStoredRows(
+   loader: Pick<
+      Awaited<ReturnType<typeof loadFixture>>,
+      "lake" | "origin" | "pkg"
+   >,
+   change: { set: string; where: string; columns: readonly string[] },
+): Promise<string[]> {
+   const updated: string[] = [];
+   const origin = (await loader.pkg.getMalloyConnection(
+      loader.origin,
+   )) as DuckDBConnection;
+   for (const connection of [loader.lake, origin]) {
+      const columns = (
+         await connection.runSQL(
+            "SELECT c.table_catalog, c.table_schema, c.table_name, c.column_name FROM information_schema.columns c JOIN information_schema.tables t USING (table_catalog, table_schema, table_name) WHERE t.table_type = 'BASE TABLE'",
+            { rowLimit: 100_000 },
+         )
+      ).rows as {
+         table_catalog: string;
+         table_schema: string;
+         table_name: string;
+         column_name: string;
+      }[];
+      const byTable = new Map<string, Set<string>>();
+      for (const c of columns) {
+         const key = [c.table_catalog, c.table_schema, c.table_name]
+            .map((p) => `"${p.replace(/"/g, '""')}"`)
+            .join(".");
+         byTable.set(
+            key,
+            (byTable.get(key) ?? new Set()).add(c.column_name.toLowerCase()),
+         );
+      }
+      for (const [table, has] of byTable) {
+         if (!change.columns.every((c) => has.has(c.toLowerCase()))) continue;
+         await connection.runSQL(
+            `UPDATE ${table} SET ${change.set} WHERE ${change.where}`,
+         );
+         updated.push(table);
+      }
+   }
+   return updated;
+}
+
 /** One query a package case runs: in a model of the package, with its givens. */
 export interface CaseQuery {
    model: string;

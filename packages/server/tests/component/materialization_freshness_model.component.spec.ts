@@ -16,6 +16,9 @@
  *    carrying it forward;
  *  - a host's run stamps nothing: the host's manifest decides.
  *
+ * A window passes with no wait: Publisher's clock (`setSystemTime`) is set
+ * past it, and stays there for the runs after it, which read the same clock.
+ *
  * The `storage=` tier runs against a DuckLake catalog in a local file, with
  * the seams materialization_ducklake_lifecycle.component.spec.ts fakes (the
  * catalog attach, the warehouse passthrough, the serve connection) faked the
@@ -31,6 +34,7 @@ import {
    expect,
    it,
    setDefaultTimeout,
+   setSystemTime,
    spyOn,
 } from "bun:test";
 import * as fs from "fs";
@@ -59,7 +63,7 @@ const LAKE = "lake";
 /** Long enough for a run to finish and be queried inside it. */
 const WINDOW_SECONDS = 6;
 
-// Each staleness check waits out the window.
+// Each test runs a build, a DuckLake one on the storage tier.
 setDefaultTimeout(120_000);
 
 type Fallback = "live" | "stale_ok";
@@ -125,10 +129,9 @@ function plain(row: Record<string, unknown>): Record<string, unknown> {
    );
 }
 
-/** Sleep until `ms` past `isoInstant`. */
-async function until(isoInstant: string, ms: number): Promise<void> {
-   const wait = Date.parse(isoInstant) + ms - Date.now();
-   if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+/** Set the clock to `ms` past `isoInstant`, and keep it there. */
+function passTo(isoInstant: string, ms: number): void {
+   setSystemTime(new Date(Date.parse(isoInstant) + ms));
 }
 
 describe.skipIf(process.platform === "win32")(
@@ -392,6 +395,9 @@ describe.skipIf(process.platform === "win32")(
       for (const p of PACKAGES) {
          describe(`${p.tier}, fallback="${p.fallback}"`, () => {
             let first: Materialization;
+            afterAll(() => {
+               setSystemTime();
+            });
 
             it("stamps each table's declared window, fallback and anchor on its entry", async () => {
                const before = Date.now();
@@ -426,7 +432,7 @@ describe.skipIf(process.platform === "win32")(
                   : "keeps answering every query from its table past the window",
                async () => {
                   const anchor = Object.values(entriesOf(first))[0].dataAsOf!;
-                  await until(anchor, WINDOW_SECONDS * 1000 + 500);
+                  passTo(anchor, WINDOW_SECONDS * 1000 + 500);
                   for (const name of NAMES) {
                      const answer = await ask(p.name, name);
                      expect(answer.rows).toEqual(LIVE_ROWS[name]);
