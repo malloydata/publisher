@@ -123,6 +123,8 @@ const FACADE_SURFACE = [
    "readStorageColumns",
    "recordStringCapabilitiesAtLoad",
    "refreshBuildPlan",
+   "refusalsPlannedBy",
+   "missingContainers",
    "repeatedJoinOneKeyWarnings",
    "reportIncompatible",
    "serveVerdicts",
