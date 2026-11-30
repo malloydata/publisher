@@ -71,6 +71,7 @@ import {
    type KeySide,
    type KeyType,
 } from "../../governance/ir/key_type";
+import { keyColumnsOf } from "../../governance/ir/source_graph";
 import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
@@ -825,11 +826,9 @@ function inlineRefusal(
          "inline only a join keyed on the source's own columns"
       );
    }
-   if (join.relationship === "one" && !join.keyColumn) {
-      return (
-         `inline= names \`${name}\`, whose condition is not one equality on a ` +
-         "column of the joined source, so its uniqueness cannot be checked"
-      );
+   if (join.relationship === "one") {
+      const shape = keyShapeRefusal(name, join);
+      if (shape) return shape;
    }
    if (!join.sourceID || !splitSourceID(join.sourceID)) {
       return (
@@ -845,9 +844,119 @@ function inlineRefusal(
       map,
    );
    if (bound) return bound;
-   return join.relationship === "one" && join.keyColumn && join.keySides
-      ? keyTypeRefusal(name, join.keyColumn, join.keySides)
-      : undefined;
+   if (join.relationship !== "one") return undefined;
+   if (join.keyColumn !== undefined) {
+      return join.keySides
+         ? keyTypeRefusal(name, join.keyColumn, join.keySides)
+         : undefined;
+   }
+   return compositeKeyRefusal(name, join);
+}
+
+/**
+ * The joined columns an inlined join_one's uniqueness check groups: the
+ * one {@link SourceJoin.keyColumn} of a whole-`on:` equality, or the
+ * distinct columns of a conjunction of equalities. Empty when the
+ * condition is neither, which {@link inlineRefusal} has refused.
+ */
+export function inlineKeyColumns(join: SourceJoin): string[] {
+   if (join.keyColumn !== undefined) return [join.keyColumn];
+   return "components" in join.keyComponents
+      ? keyColumnsOf(join.keyComponents.components)
+      : [];
+}
+
+/**
+ * Why an inlined join_one's condition is not a key its uniqueness check can
+ * group, or undefined when it is. A whole-`on:` single equality is the key
+ * {@link SourceJoin.keyColumn} names, as it always was. Otherwise the
+ * condition must be equalities joined by `and` ({@link
+ * SourceJoin.keyComponents}): each pins one joined column to one value per
+ * source row, or to NULL, which matches nothing, so at most one joined row
+ * matches a source row exactly when no combination of those columns with
+ * no NULL in it repeats, which is what the check groups. Each shape that is
+ * not one is named; a message shows field paths only, never a literal.
+ */
+function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
+   if (join.keyColumn !== undefined) return undefined;
+   const subject = `inline= names ${quotedName(name)}, whose condition`;
+   const k = join.keyComponents;
+   if ("problem" in k) {
+      const reading = (reads: readonly string[]) =>
+         reads.length > 0
+            ? ` (reading ${reads.map(quotedName).join(", ")})`
+            : "";
+      switch (k.problem.shape) {
+         case "or":
+            return (
+               `${subject} has an \`or\`, so a source row can match more than ` +
+               "one row of it; the join answers live. Inline only a join keyed " +
+               "by equalities joined by `and`"
+            );
+         case "not":
+            return (
+               `${subject} has a \`not\` or \`!=\`${reading(k.problem.reads)}, ` +
+               "which is not a key: a source row can match every row of it the " +
+               "term lets through; the join answers live. Key it by equalities " +
+               "joined by `and`, and move a filter on the joined source into a " +
+               "`where:` of its own"
+            );
+         case "joined_expression":
+            return (
+               `${subject} compares an expression of ${quotedName(name)} rather ` +
+               `than one of its fields${reading(k.problem.reads)}, which its ` +
+               "uniqueness check cannot group; the join answers live. Compare " +
+               "a field of the joined source, or declare the expression as a " +
+               "dimension of it"
+            );
+         case "term":
+            return (
+               `${subject} has a term that is not an equality between a field ` +
+               `of ${quotedName(name)} and a field of this source` +
+               `${reading(k.problem.reads)}, so its uniqueness cannot be ` +
+               "checked; the join answers live. Move a filter on the joined " +
+               "source into a `where:` of its own, or reference the join " +
+               "instead of inlining it"
+            );
+      }
+   }
+   if (keyColumnsOf(k.components).length < 2) {
+      return (
+         `${subject} is not one equality on a column of the joined source, ` +
+         "so its uniqueness cannot be checked"
+      );
+   }
+   return undefined;
+}
+
+/**
+ * Why a join_one keyed by several columns ({@link keyShapeRefusal}) may
+ * match one source row to two joined rows its check tells apart, or
+ * undefined when it cannot: each component compares the joined column to a
+ * plain field of this source, or a cast to a Malloy type, of exactly its
+ * type ({@link keyTypeRefusal}, the single key's rule, per component). Any
+ * other expression records no type to compare.
+ */
+function compositeKeyRefusal(
+   name: string,
+   join: SourceJoin,
+): string | undefined {
+   if (!("components" in join.keyComponents)) return undefined;
+   for (const c of join.keyComponents.components) {
+      if ("expression" in c.joining.label) {
+         const key = quotedName(`${name}.${c.column}`);
+         return (
+            `inline= names ${quotedName(name)}, whose condition compares ` +
+            `${key} to an expression; a key of several columns compares each ` +
+            "column to a field of this source, or a cast to its type, so the " +
+            "two provably compare in one type; the join answers live. Declare " +
+            "the expression as a dimension of this source and compare to that"
+         );
+      }
+      const typed = keyTypeRefusal(name, c.column, c);
+      if (typed) return typed;
+   }
+   return undefined;
 }
 
 /**
@@ -1485,7 +1594,7 @@ function planSource(
          const join = inlined.joins.find((x) => x.name === j) as SourceJoin;
          return {
             join: j,
-            keyColumns: [join.keyColumn as string],
+            keyColumns: inlineKeyColumns(join),
             queryName: `${build}__unique__${j}`,
             joinedSourceID: join.sourceID as string,
             ...(join.connection ? { connectionName: join.connection } : {}),
