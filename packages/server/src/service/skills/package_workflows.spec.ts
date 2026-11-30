@@ -1812,7 +1812,11 @@ describe("readPackageWorkflows", () => {
 
       it("is warned of one character past what the reply's envelope leaves, and not at it", () => {
          // Plain text escapes to itself, and the check counts the two quotes of each escaping.
-         const room = FCJ_MAX_CHARS - GET_SKILL_ENVELOPE_RESERVE_CHARS - 6;
+         const room =
+            FCJ_MAX_CHARS -
+            GET_SKILL_ENVELOPE_RESERVE_CHARS -
+            "conventions".length -
+            6;
          write(
             `${MAIN}/long/SKILL.md`,
             "---\nname: long\ndescription: d\n---\n",

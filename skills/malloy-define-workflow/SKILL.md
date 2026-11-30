@@ -117,7 +117,7 @@ Each skill set is measured on its own:
 - Listed files (everything else): each under 1 MiB, at most 4 MiB and 200 files per set, path segments of letters, digits, `.`, `_` and `-`, none starting with `.` or `-`. A binary file is listed with its size and never served as text; prefer SVG for images.
 - 8 MiB of listed files across the whole package.
 - A file that breaks a limit, a `.malloy` file, or one named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `publisher.json` or (below the skill's root) `SKILL.md`, in any letter case, is skipped with a warning.
-- A single skill file of about 33,800 characters or more (fewer when it holds quotes or backslashes, which JSON escapes) may not come back whole from `get_skill`, whose reply budget is 35,000 characters; keep each well under it.
+- A single skill file of about 33,600 characters or more (fewer when it holds quotes or backslashes, which JSON escapes) may not come back whole from `get_skill`, whose reply budget is 35,000 characters; keep each well under it.
 
 Every set has a `digest` (`sha256:<hex>` over what it serves: each file's path and as-written SHA-256, and its sorted `overrides`, which the set reply carries), and every workflow a `definitionSha` (`sha256:<hex>` too) over its name, description, instructions and its sets' names and digests. Editing another set or another workflow moves neither, so a caller can prove which bytes ran. One exception: sets are charged to the 8 MiB package cap with `default` first and then in name order, so a package that crosses it refuses the set that crosses it whole.
 

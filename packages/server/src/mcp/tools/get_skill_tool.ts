@@ -37,11 +37,11 @@ A guide is a directory: a SKILL.md plus files it names by path relative to its r
 
 ## Parameters
 - skill_name (optional): a name from \`availableSkills\`. Omit to list.
-- path (optional): a path from \`files\`. Defaults to SKILL.md.
+- path (optional): a \`relative_filepath\` from \`files\`. Defaults to SKILL.md.
 - scopes (optional): exactly one {environment, package}, from list_packages. Omit for the built-in set only.
 
 ## Response
-- skill: {name, path, content, origin}. SKILL.md also has \`frontmatter\` (its YAML as an object, parsed as YAML 1.2) and \`files\` ([{path, size}]; for a package guide, exactly what this server serves).
+- skill: {name, path, content, origin}. SKILL.md also has \`frontmatter\` (its YAML as an object, parsed as YAML 1.2) and \`files\` ([{relative_filepath, bytes}]; for a package guide, exactly what this server serves).
 - A binary file, or one too large for a tool result, comes back as {name, path, size, origin} and a message. A SKILL.md reply always fits and keeps the body over the file list: if the list does not fit, \`files\` is cut short and the message counts the files not listed (read any by \`path\`).
 - A built-in guide serves its Markdown only; for any other file the message says to install \`@malloy-publisher/skills\`.
 - availableSkills: on a listing, and with a message when skill_name did not match.

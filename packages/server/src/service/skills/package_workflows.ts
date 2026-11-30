@@ -330,9 +330,10 @@ type AssetRead =
    | { unread: true }
    | { problem: string; link?: true };
 
-/** Whether `get_skill` may return this text whole: JSON escapes it twice on the way out, and its reply's own envelope is reserved at the worst the names allow. */
-export function fitsReply(text: string): boolean {
-   const budget = FCJ_MAX_CHARS - GET_SKILL_ENVELOPE_RESERVE_CHARS;
+/** Whether `get_skill` may return this text whole: JSON escapes it twice on the way out, and its reply's own envelope is reserved at the worst the names allow, the skill's own name included. */
+export function fitsReply(text: string, skillName: string): boolean {
+   const budget =
+      FCJ_MAX_CHARS - GET_SKILL_ENVELOPE_RESERVE_CHARS - skillName.length;
    if (text.length > budget) return false;
    // Escaping never shortens a text and grows a character at most sevenfold, so a long one is over and a short one under with no measuring.
    return (
@@ -354,6 +355,7 @@ const unreturnableWarning = (shown: string) =>
 function readAsset(
    packageRoot: string,
    skillDir: string,
+   skillName: string,
    file: string,
    peek: boolean,
 ): AssetRead {
@@ -375,7 +377,7 @@ function readAsset(
       sha256: sha256(fresh.bytes),
       bytes: fresh.bytes.length,
       binary: text === undefined,
-      unreturnable: text !== undefined && !fitsReply(text),
+      unreturnable: text !== undefined && !fitsReply(text, skillName),
    };
 }
 
@@ -871,7 +873,7 @@ function inlineMarkdown(
       digest: `sha256:${sha256(read.raw)}`,
       size: read.raw.length,
    };
-   if (ctx.advertised && !fitsReply(read.text)) {
+   if (ctx.advertised && !fitsReply(read.text, d.s.dirName)) {
       ctx.warnings.push(unreturnableWarning(shown));
    }
 }
@@ -1080,6 +1082,7 @@ function listFile(
          read = readAsset(
             ctx.packageRoot,
             s.dir,
+            s.dirName,
             absolute,
             defer !== undefined,
          );
@@ -1732,7 +1735,7 @@ function readSkillSet(
          }),
       );
    for (const skill of skills) {
-      if (advertised && !fitsReply(skill.inline[0]!.text)) {
+      if (advertised && !fitsReply(skill.inline[0]!.text, skill.dirName)) {
          ctx.warnings.push(unreturnableWarning(`${skill.rel}/${SKILL_MD}`));
       }
       // The walk refuses a skill whose frontmatter name is not its folder's, so one name is both.
