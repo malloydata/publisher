@@ -105,10 +105,11 @@ where plain `/health/readiness` stays `200` once the server is ready
 ### Restarting after an unrecoverable DuckDB error
 
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces
-it in-process: the failing statement errors, and so does every other statement in flight on that instance
-(Publisher interrupts them, so a long query does not hold the replacement), and the next lookup gets a fresh
-instance. A lookup on a file whose dead instance is still closing waits up to 45 seconds for it and usually
-succeeds; past that wait the lookup is refused with a transient `502` (`reason: DUCKDB_INSTANCE_DRAINING`). When
+it in-process: the failing statement errors (a `400`, like any query error), and every other statement in flight
+on that instance is interrupted, so a long query does not hold the replacement, and answers a transient `503`
+(`reason: DUCKDB_INSTANCE_DRAINING`, retry it). The next lookup gets a fresh instance. A lookup on a file whose dead instance is still closing waits up to 45 seconds for it and usually
+succeeds; past that wait the lookup is refused with a transient `503` (`reason: DUCKDB_INSTANCE_DRAINING`,
+`Retry-After: 5`), which a router reruns on another replica. When
 Publisher cannot replace an instance, `GET /health/liveness` answers
 `503 {"status":"DOWN","reason":"DUCKDB_INSTANCE_UNRECOVERABLE"}` and a restart is the fix:
 
@@ -120,11 +121,12 @@ Publisher cannot replace an instance, `GET /health/liveness` answers
   transaction open. Only `duckdb` connections are file-backed; an abandoned `ducklake` or MotherDuck instance is
   replaced on the next lookup and counts toward the first item. Only a materialization swap or incremental apply
   opens an explicit transaction, so a user's query alone cannot trigger this. Until the restart, queries on that
-  connection answer `502` with `reason: DUCKDB_INSTANCE_UNRECOVERABLE`;
+  connection answer `503` with `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30`, so a router
+  reruns them on another replica;
 - a dead file instance still draining after two full lookup waits, because a call on it ignored the interrupt (an
-  extension blocked on the network, say). Until the restart, queries on that connection answer `502` with
+  extension blocked on the network, say). Until the restart, queries on that connection answer `503` with
   `reason: DUCKDB_INSTANCE_UNRECOVERABLE`;
-- the `publisher.db` store failing to reopen twice.
+- the `publisher.db` store failing to reopen twice, or failing to close its invalidated instance.
 
 See [readiness probes](configuration.md#readiness-probes).
 
@@ -142,6 +144,16 @@ the container unhealthy: plain Docker and `restart: unless-stopped` do not resta
 do an autoheal sidecar and Swarm. A local or `npx` server has no orchestrator: it logs
 `duckdb_instance_invalidated` and, once liveness is `DOWN`, `duckdb_instance_unrecoverable`, and you restart
 it by hand.
+
+The log codes, each at `error`, name the instance by a number that two lines share when they are one instance,
+and never carry a DuckDB message:
+
+| Code | Meaning |
+| --- | --- |
+| `duckdb_instance_invalidated` | A fatal error invalidated a shared instance (`fatalType`: `INTERNAL` or `FATAL`). |
+| `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog_transaction` (a transaction may be open on a catalog it attached), `failed_disconnect` or `failed_close`. |
+| `duckdb_instance_unrecoverable` | Liveness now fails, with its `source`: `abandoned_cap` (past four abandoned instances), `file_instance` (a file's instance was abandoned), `drain_overdue` (a dead file instance still draining after two lookup waits) or `store` (`publisher.db` could not be reopened or closed), and the `instance` that tipped it where one is known. |
+| `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 
 ## Checking packages in CI
 
@@ -257,7 +269,7 @@ registry, so an existing deployment pinned to one keeps working; don't use them 
 A ready-to-use Compose file lives at
 [`docker-compose.example.yml`](../docker-compose.example.yml) — it runs the pre-built image with both
 ports mapped, a healthcheck that needs `/health/liveness` to answer `200` and `/api/v0/status` to
-report `serving`, and a named volume for `publisher_data/` so
+report `serving` or `throttled`, and a named volume for `publisher_data/` so
 first-boot package clones survive restarts. To use it:
 
 1. Copy it into your project: `cp docker-compose.example.yml docker-compose.yml`.

@@ -4491,6 +4491,14 @@ components:
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
           * Per-pod query concurrency cap reached — PUBLISHER_MAX_CONCURRENT_QUERIES
             in-flight queries are already running on this pod.
+          * A DuckDB instance invalidated by a fatal error. With
+            `reason: DUCKDB_INSTANCE_DRAINING` and `Retry-After: 5` the
+            connection's instance is being replaced, or died under this
+            statement: retry shortly. With
+            `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30` the
+            instance could not be closed safely and only a server restart
+            reopens it. Either way the fault is this pod's own and the query
+            never ran, so a router reruns it on another replica.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MAX_MEMORY_BYTES / PUBLISHER_MAX_CONCURRENT_QUERIES,
         or refine the offending queries.
@@ -4554,11 +4562,7 @@ components:
         answered short, and a retry fails the same way. With
         `reason: RESULT_SHAPE_MISMATCH` the database answered, but a row does
         not fit the schema Malloy declared for the result, so the result could
-        not be built; the message is fixed and the cause is logged. With
-        `reason: DUCKDB_INSTANCE_DRAINING` or
-        `reason: DUCKDB_INSTANCE_UNRECOVERABLE` the connection's DuckDB
-        instance was invalidated by a fatal error: the first clears shortly,
-        the second only when the server restarts.
+        not be built; the message is fixed and the cause is logged.
       content:
         application/json:
           schema:
@@ -10891,16 +10895,18 @@ components:
             are fine; retrying elsewhere will not help, and neither will
             rewriting the query.
 
-            DUCKDB_INSTANCE_DRAINING, on a 502, means the connection's DuckDB
-            instance was invalidated by a fatal error and is being replaced.
-            The query never ran, and the next one gets a fresh instance, so
-            retry shortly. It is a 502, never a 503, so a router does not
-            rerun the query elsewhere.
+            DUCKDB_INSTANCE_DRAINING, on a 503 with `Retry-After: 5`, means
+            the connection's DuckDB instance was invalidated by a fatal error
+            and is being replaced, or died under this statement. The query
+            never ran to an answer, and the next one gets a fresh instance, so
+            retry shortly. The fault is this pod's own, so a router reruns the
+            query on another replica.
 
-            DUCKDB_INSTANCE_UNRECOVERABLE, on a 502, means the connection's
-            DuckDB instance was invalidated by a fatal error and could not be
-            closed safely, so it is not reopened in this process. Retrying
-            fails the same way until the server restarts, and
+            DUCKDB_INSTANCE_UNRECOVERABLE, on a 503 with `Retry-After: 30`,
+            means the connection's DuckDB instance was invalidated by a fatal
+            error and could not be closed safely, so it is not reopened in
+            this process. A router reruns the query on another replica;
+            retrying here fails the same way until the server restarts, and
             `/health/liveness` answers 503.
 
             RESULT_TRUNCATED, on a 502, means the database returned fewer rows
