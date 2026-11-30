@@ -27,6 +27,7 @@ import type {
 } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
+import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
 import { quoteTablePath } from "../quoting";
@@ -956,8 +957,19 @@ export function withoutRefusedBuilds(
  * Simulate `request.pkg`'s build: every table an auto-run would build, with
  * its build SQL, address, physical name, predicted columns, predicted key
  * checks, facts, contract and manifest entry.
+ *
+ * Records no metric ({@link withoutMetrics}): its plan, renders and reads
+ * reach code a run counts (an eligibility refusal, a key check, a contract
+ * capture), and a simulated table is never built.
  */
-export async function simulateBuild(
+export function simulateBuild(
+   request: SimulateBuildRequest,
+): Promise<SimulatedBuild> {
+   return withoutMetrics(() => simulateBuildUnmetered(request));
+}
+
+/** {@link simulateBuild}'s work. */
+async function simulateBuildUnmetered(
    request: SimulateBuildRequest,
 ): Promise<SimulatedBuild> {
    const builtAt = (request.now ?? new Date()).toISOString();
