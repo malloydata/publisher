@@ -25,7 +25,9 @@ import {
    runManifestOf,
    servedFromOf,
 } from "./materialization/serve/leg";
-import { InvalidQueryRequestError } from "../errors";
+import { AccessDeniedError, InvalidQueryRequestError } from "../errors";
+import { resetMaterializationTelemetryForTesting } from "../materialization_metrics";
+import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
 import { ModelServing, type ModelServingHost } from "./model_serving";
 import type { QueryPrivileges } from "./model_query_request";
@@ -309,6 +311,49 @@ describe("the query pipeline over a fake leg list", () => {
          graftScope: undefined,
          routedPastEntryPointGate: false,
       });
+   });
+
+   it("govern: a routed answer governance refuses counts its leg denied, and a live one counts nothing", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const fake = host([]);
+         const denying = {
+            ...(fake.host.governor as object),
+            govern: async () => {
+               throw AccessDeniedError.forSource("orders");
+            },
+         };
+         const s = stages({
+            ...fake.host,
+            governor: denying,
+         } as unknown as ModelServingHost);
+         const ctx = ctxOf({
+            query: undefined,
+            sourceName: "orders",
+            queryName: "v",
+         });
+         const routedAnswer: Answer = {
+            leg: "rollup",
+            considered: [],
+            answer: answer(),
+            pastEntryPointGate: false,
+            runFailed: false,
+            databaseRead: new Set(),
+         };
+         await expect(
+            s.govern(ctx, admitted, prepared, routedAnswer),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+         await expect(
+            s.govern(ctx, admitted, prepared, LIVE_ANSWER),
+         ).rejects.toBeInstanceOf(AccessDeniedError);
+         expect(
+            await harness.collectAttributes("publisher_query_route_total"),
+         ).toEqual([{ leg: "rollup", outcome: "denied", reason: "NONE" }]);
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
    });
 
    it("run: a stored run that fails is retried live when every binding it read allows it", async () => {

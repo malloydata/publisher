@@ -228,6 +228,15 @@ export function recordVariantRouting(
 }
 
 /**
+ * A chosen leg whose answer governance refused (`govern()` threw an access
+ * denial), so the query was refused rather than answered: counted `denied`.
+ * Only a serving leg: a live answer governance refuses is no router decision.
+ */
+export function recordRouteDenied(leg: Leg): void {
+   recordQueryRoute(leg, "denied", "NONE");
+}
+
+/**
  * The public reason for a skipped candidate: a gate it cannot keep is
  * `ROW_LEVEL_GATE`; a decline is its code's `SkipReason`, and anything unexplained
  * is `MISSING_FIELD`, as the path report reads it.

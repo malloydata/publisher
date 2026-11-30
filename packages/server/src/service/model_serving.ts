@@ -34,7 +34,11 @@ import {
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { DataStyles } from "@malloydata/render";
 import { lazyCounter, lazyHistogram } from "../telemetry";
-import { recordVariantRouting, routeQuery } from "./query_router";
+import {
+   recordRouteDenied,
+   recordVariantRouting,
+   routeQuery,
+} from "./query_router";
 import {
    answerOf,
    queryPathFor,
@@ -770,11 +774,22 @@ export class ModelServing {
             reprovesGivenTerms: answer.leg === "rollup",
          },
       });
-      const { runnable: governed, decision } = await governor.govern(
-         governRequest,
-         // The LIVE compile keeps the caller's joins; a routed one does not.
-         { runnable, live: liveRunnable },
-      );
+      let governedQuery: Awaited<ReturnType<QueryGovernor["govern"]>>;
+      try {
+         governedQuery = await governor.govern(
+            governRequest,
+            // The LIVE compile keeps the caller's joins; a routed one does not.
+            { runnable, live: liveRunnable },
+         );
+      } catch (err) {
+         // Governance vetoed the stored answer the router chose: the
+         // router's own count of that leg, since report() never runs.
+         if (err instanceof AccessDeniedError && answer.leg !== "live") {
+            recordRouteDenied(answer.leg);
+         }
+         throw err;
+      }
+      const { runnable: governed, decision } = governedQuery;
       if (runCount !== undefined && runCount > 1) {
          queryExecutionHistogram().record(
             performance.now() - ctx.startTime,

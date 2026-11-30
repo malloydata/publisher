@@ -242,8 +242,16 @@ export const ROUTE_LEGS = [
    "live",
 ] as const;
 type RouteLeg = (typeof ROUTE_LEGS)[number];
-/** `publisher_query_route_total{outcome}`. */
-export const ROUTE_OUTCOMES = ["used", "skipped", "fallback"] as const;
+/**
+ * `publisher_query_route_total{outcome}`: `denied` is a chosen leg whose
+ * answer governance (`govern()`) refused, so the query was refused.
+ */
+export const ROUTE_OUTCOMES = [
+   "used",
+   "skipped",
+   "fallback",
+   "denied",
+] as const;
 type RouteOutcome = (typeof ROUTE_OUTCOMES)[number];
 type SkipReason = components["schemas"]["SkipReason"];
 /**
@@ -516,8 +524,10 @@ const queryRouteCounter = lazyCounter(
       "the query is answered. Labels: leg ('view'|'query'|'rollup'|'served'|'live'; " +
       "'query' is a persisted named query), " +
       "outcome ('used'|'skipped'|'fallback': a chosen leg whose run failed and " +
-      "was answered live), reason ('NONE' when used, else the path report's " +
-      "SkipReason; 'READ_FAILED' with 'fallback'). A leg that does not apply to " +
+      "was answered live|'denied': a chosen leg whose answer governance " +
+      "refused, so the query was refused), reason ('NONE' when used or " +
+      "denied, else the path report's SkipReason; 'READ_FAILED' with " +
+      "'fallback'). A leg that does not apply to " +
       "the query is not counted; 'live' is counted 'used' when it answered a " +
       "query the router counted a leg for.",
 );

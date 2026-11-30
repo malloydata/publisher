@@ -561,7 +561,12 @@ describe("the routing and bind label vocabularies", () => {
          "served",
          "live",
       ]);
-      expect([...ROUTE_OUTCOMES]).toEqual(["used", "skipped", "fallback"]);
+      expect([...ROUTE_OUTCOMES]).toEqual([
+         "used",
+         "skipped",
+         "fallback",
+         "denied",
+      ]);
       expect([...ROUTE_REASONS]).toEqual([
          "NONE",
          "NOT_BUILT",
