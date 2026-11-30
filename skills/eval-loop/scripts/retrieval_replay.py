@@ -64,6 +64,7 @@ sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
 import ledger  # noqa: E402
+import rules  # noqa: E402
 import slices  # noqa: E402
 import run_baseline as rb  # noqa: E402
 from import_cases import search_target_findings  # noqa: E402
@@ -325,12 +326,7 @@ def mean(xs: list[Any]) -> float | None:
     return sum(xs) / len(xs) if xs else None
 
 
-def percentile(xs: list[float], p: float) -> float | None:
-    """Nearest-rank percentile; None for no values."""
-    xs = sorted(x for x in xs if x is not None)
-    if not xs:
-        return None
-    return xs[min(len(xs) - 1, max(0, int(round(p * (len(xs) - 1)))))]
+percentile = rules.percentile
 
 
 def per_target(rows: list[dict[str, Any]], tag: str | None = None) -> dict[str, Any]:

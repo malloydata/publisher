@@ -62,6 +62,12 @@ FAIL = {"no_match", "wrong", "refused_wrongly"}
 NEITHER = {"near_match", "needs_human"}
 
 
+def passed(verdict: str | None) -> bool | None:
+    """True for a pass, False for a fail, None for neither: outcome() as the
+    value a table column or a rate needs."""
+    return {"pass": True, "fail": False}.get(outcome(verdict))
+
+
 def outcome(verdict: str | None) -> str:
     """"pass" / "fail" / "neither" -- the ONE classification of a verdict.
 

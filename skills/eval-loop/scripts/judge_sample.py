@@ -81,6 +81,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import flip_table  # noqa: E402
 from optimization_package import APPENDED, append, install_for, metric_version, read, read_actual  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 from score_retrieval import score_case  # noqa: E402
@@ -374,7 +375,7 @@ def judgments(run: pathlib.Path, cases: list[dict[str, Any]], now: str) -> list[
         s, i = scores.get(c["qid"]) or {}, issues.get(c["qid"]) or {}
         a = attempts.get(c["qid"]) or {}
         v = s.get("verdict")
-        right = True if v == "match" else False if v == "no_match" else None
+        right = flip_table.passed(v)
         sf = c.get("sourceFields") or {}
         earlier = (c.get("context") or {}).get("earlierMessages") or []
         deps = [earlier[d - 1]["question"] for d in s.get("depends_on") or []

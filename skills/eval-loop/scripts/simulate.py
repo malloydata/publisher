@@ -62,6 +62,7 @@ sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
 import costmodel  # noqa: E402
+import rules  # noqa: E402
 import ledger  # noqa: E402
 
 OBJECTIVES = ("weighted_ms", "p95_ms")
@@ -80,12 +81,21 @@ PREDICTION_COLUMNS = ["option", "qid", "source", "count", "bytes", "before_ms", 
 # ------------------------------------------------------------------ inputs
 
 def read_replay(run: pathlib.Path) -> list[dict[str, Any]]:
-    """The replay's timed queries, errors left out."""
+    """The replay's timed queries, errors left out. A query whose answerer
+    is unknown (a server too old to report a path) is left out too, with a
+    warning: counting it as live would credit a table with a speedup it may
+    already have."""
     path = run / "results.jsonl"
     if not path.is_file():
         raise SystemExit(f"{run} has no results.jsonl: --from must name a query replay. "
                          f"Fix: eval.py query-replay --set <set-dir> --label perf-01")
-    return [r for r in ledger.read_jsonl(path) if not r.get("error") and r.get("median_ms") is not None]
+    rows = [r for r in ledger.read_jsonl(path) if not r.get("error") and r.get("median_ms") is not None]
+    unknown = [r["qid"] for r in rows if rules.kind(r) is None]
+    if unknown:
+        print(f"  ! {len(unknown)} of {len(rows)} queries in {run.name} do not say what answered "
+              f"them ({', '.join(unknown[:5])}); left out. Fix: replay on a server that reports "
+              f"a path (0.13 or later)", file=sys.stderr)
+    return [r for r in rows if rules.kind(r) is not None]
 
 
 def objective(cfg: Any) -> dict[str, Any]:
@@ -299,7 +309,7 @@ def proposed_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     a rollup at each query's own grain and at the union of them while it stays
     small, each holding the measures of the queries its grain covers; and a
     stored copy of the source."""
-    live = [r for r in rows if (r.get("served_by") or {}).get("kind") in ("live", None)
+    live = [r for r in rows if rules.kind(r) == rules.LIVE
             and r.get("shape")]
     by_source: dict[str, list[dict[str, Any]]] = {}
     for r in live:
@@ -338,7 +348,7 @@ def answer_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     table per question and a model that names each one."""
     out = []
     for r in rows:
-        if (r.get("served_by") or {}).get("kind") not in ("live", None) or r.get("n_rows") is None:
+        if rules.kind(r) not in (rules.LIVE, None) or r.get("n_rows") is None:
             continue
         out.append({"kind": "answer", "source": f"answer:{r['qid']}", "name": f"answer:{r['qid']}",
                     "grain": [], "measures": [], "answers": [r["qid"]], "rows": r["n_rows"],
@@ -401,20 +411,6 @@ def dry_run_tables(base: str, environment: str, name: str,
 
 # ------------------------------------------------------------------ prediction
 
-def p95(values: list[tuple[float, int]]) -> float | None:
-    """The 95th percentile of query times, each query counted as often as it ran."""
-    xs = sorted(values)
-    total = sum(c for _, c in xs)
-    if not total:
-        return None
-    seen = 0
-    for ms, c in xs:
-        seen += c
-        if seen >= 0.95 * total:
-            return ms
-    return xs[-1][0]
-
-
 def table_bytes(t: dict[str, Any], obj: dict[str, Any]) -> float | None:
     """About how many bytes a table stores: what a build reported, a stored
     copy's source size (`source_bytes`), or a counted table's rows times 8
@@ -451,7 +447,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         if not serving and tables:
             why = "; ".join(f"{t.get('name')}: {t.get('verdict_message') or t.get('verdict')}"
                             for t in tables)
-        already = (r.get("served_by") or {}).get("kind") not in ("live", None)
+        already = rules.kind(r) not in (rules.LIVE, None)
         ms = r["median_ms"]
         cache = 0.0 if already else costmodel.cache_rate(r, obj)
         # A run the warehouse's result cache answers is free and quick; a
@@ -485,7 +481,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
 
     def objective_value(xs: list[tuple[float, int]]) -> float | None:
         if obj["objective"] == "p95_ms":
-            return p95(xs)
+            return rules.weighted_percentile(xs, 0.95)
         return round(sum(ms * c for ms, c in xs), 1)
 
     # One build of each table: about one pass over the base, as the slowest
@@ -608,7 +604,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     a cost limit, and the result says it is not proven best. Returns ([], why)
     when no combination meets the limits.
     """
-    live = [r for r in rows if (r.get("served_by") or {}).get("kind") in ("live", None)]
+    live = [r for r in rows if rules.kind(r) == rules.LIVE]
     # A large table no replay has measured is shown as its own option but
     # never picked: its read time is a guess (costmodel.read_forecast). A
     # table that changes the model (a new source the queries are rewritten
@@ -626,7 +622,7 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     limit = obj.get("max_query_ms")
     if limit:
         stuck = [r["qid"] for r in rows if r["median_ms"] > limit
-                 and (r.get("served_by") or {}).get("kind") in ("live", None)
+                 and rules.kind(r) == rules.LIVE
                  and not any(covers(t, r)[0] for t in useful)]
         if stuck:
             return [], (f"no candidate table answers {', '.join(stuck[:5])}, which run over "

@@ -109,8 +109,8 @@ class Options(unittest.TestCase):
         self.assertEqual(after, sorted(after))
 
     def test_p95_counts_each_query_as_often_as_it_ran(self):
-        self.assertEqual(sim.p95([(10, 99), (1000, 1)]), 10)
-        self.assertEqual(sim.p95([(10, 90), (1000, 10)]), 1000)
+        self.assertEqual(sim.rules.weighted_percentile([(10, 99), (1000, 1)], 0.95), 10)
+        self.assertEqual(sim.rules.weighted_percentile([(10, 90), (1000, 10)], 0.95), 1000)
 
 
 class StoredJoins(unittest.TestCase):

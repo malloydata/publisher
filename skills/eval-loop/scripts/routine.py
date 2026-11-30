@@ -143,15 +143,16 @@ def secondary(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, Any]
     the decided cases it cannot answer, how many the agent correctly refused.
     Effort: what a right answer took, at the median: tool calls, failed
     queries, turns and tokens. Fewer is better."""
+    from flip_table import passed
     from ledger import read_jsonl
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     cases = {c["qid"]: c for c in read_jsonl(set_dir / "cases.jsonl")} if (
         set_dir and (set_dir / "cases.jsonl").is_file()) else {}
     scores = {e["qid"]: e.get("verdict") for e in events if e.get("kind") == "score"
-              and e.get("verdict") in ("match", "no_match")}
+              and passed(e.get("verdict")) is not None}
     unans = {q for q, c in cases.items() if (c.get("golden") or {}).get("kind") == "unanswerable"}
     decided_unans = [q for q in scores if q in unans]
-    right = {q for q, v in scores.items() if v == "match"}
+    right = {q for q, v in scores.items() if passed(v)}
     att = [e for e in events if e.get("kind") == "attempt" and e.get("qid") in right]
     # A question with no key yet, as a set written before launch starts: no
     # verdict, but whether the agent got to an answer through a query that ran

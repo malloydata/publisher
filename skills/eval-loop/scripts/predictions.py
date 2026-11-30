@@ -54,6 +54,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import flip_table  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 from optimization_package import APPENDED, append, install_for, metric_version, read, read_actual  # noqa: E402
 
@@ -90,8 +91,8 @@ def from_quality_run(run: pathlib.Path) -> dict[str, Any]:
     """The candidate's pass rate on the eval set, as a prediction of production's."""
     meta = json.loads((run / "run.json").read_text())
     verdicts = [e.get("verdict") for e in read_jsonl(run / "events.jsonl") if e.get("kind") == "score"]
-    passed = sum(1 for v in verdicts if v == "match")
-    decided = sum(1 for v in verdicts if v in ("match", "no_match"))
+    passed = sum(1 for v in verdicts if flip_table.passed(v) is True)
+    decided = sum(1 for v in verdicts if flip_table.passed(v) is not None)
     if not decided:
         raise SystemExit(f"{run.name} has no decided case, so it predicts nothing. "
                          f"Fix: name a run with judged cases.")

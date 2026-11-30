@@ -36,6 +36,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import config  # noqa: E402
 import publisher_rest  # noqa: E402
+import rules  # noqa: E402
 
 
 def names(v: Any) -> str | None:
@@ -64,7 +65,7 @@ def query_row(r: dict[str, Any]) -> dict[str, Any]:
         "source": r.get("source"),
         "query_text": None,
         "origin": None,
-        "served_by": r.get("served_by_kind") or "live",
+        "served_by": rules.answered_by_hosted(r),
         "table_id": r.get("served_by_table_id"),
         "duration_ms": r.get("duration_ms"),
         "execution_ms": r.get("execution_time_ms"),

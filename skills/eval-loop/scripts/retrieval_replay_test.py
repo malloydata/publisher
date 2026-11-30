@@ -270,7 +270,7 @@ class PerTarget(unittest.TestCase):
         self.assertAlmostEqual(pt["precision"], 2 / 5)
         self.assertEqual((pt["best_pick"], pt["not_found"], pt["not_found_targets"]), (0.5, 0.0, 1))
         self.assertEqual(s["by_tag"]["not-found"]["per_target"]["targets"], 1)
-        self.assertEqual((s["latency_p50_s"], s["latency_p95_s"]), (1.0, 3.0))
+        self.assertEqual((s["latency_p50_s"], s["latency_p95_s"]), (2.0, 2.9))  # rules.percentile interpolates
 
     def test_a_case_with_only_absent_targets_has_no_case_recall_and_still_counts_per_target(self):
         case = {"qid": "q", "tags": [], "searchTargets": [

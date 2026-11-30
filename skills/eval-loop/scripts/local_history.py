@@ -44,6 +44,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import config  # noqa: E402
 import publisher_rest  # noqa: E402
+import rules  # noqa: E402
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 SESSION = re.compile(r"^---\s*cred dev started\s+(\S+)")
@@ -68,8 +69,7 @@ def query_row(record: dict[str, Any], at: str, rid: str | None = None) -> dict[s
         "source": record.get("source"),
         "query_text": None,
         "origin": origin,
-        "served_by": sb.get("kind") or ("live" if record.get("servedFrom") in (None, "live") else
-                                         record.get("servedFrom")),
+        "served_by": rules.answered_by_record(record),
         "table_id": sb.get("tableId"),
         "duration_ms": record.get("durationMs"),
         "execution_ms": record.get("executionTimeMs"),

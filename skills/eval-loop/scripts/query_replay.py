@@ -81,6 +81,7 @@ sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
 import ledger  # noqa: E402
+import rules  # noqa: E402
 import slices  # noqa: E402
 import run_baseline as rb  # noqa: E402
 from flip_table import verdicts  # noqa: E402
@@ -346,12 +347,9 @@ def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
 
 
 def percentile(xs: list[float], p: float) -> float | None:
-    if not xs:
-        return None
-    xs = sorted(xs)
-    k = (len(xs) - 1) * p
-    lo, hi = int(k), min(int(k) + 1, len(xs) - 1)
-    return round(xs[lo] + (xs[hi] - xs[lo]) * (k - lo), 1)
+    """rules.percentile, to a tenth of a millisecond."""
+    v = rules.percentile(xs, p)
+    return None if v is None else round(v, 1)
 
 
 def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, Any]:

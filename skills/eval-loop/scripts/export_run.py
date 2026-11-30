@@ -75,6 +75,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
+import flip_table  # noqa: E402
 import ledger  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
 from run_index import runs as index_runs  # noqa: E402
@@ -177,7 +178,7 @@ def rows_attempts(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
         row.update(
             run_id=run.name, qid=e.get("qid"), sample=e.get("sample"), phase=e.get("phase"),
             question_sha=e.get("question_sha"), golden_revision=s.get("golden_revision"),
-            verdict=v, passed=True if v == "match" else False if v == "no_match" else None,
+            verdict=v, passed=flip_table.passed(v),
             confidence=s.get("confidence"), tags=as_text(c.get("tags") or []),
             split=c.get("split"), submitted=e.get("submitted"),
             final_query=e.get("final_query"), n_get_context=e.get("n_get_context"),

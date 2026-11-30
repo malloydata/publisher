@@ -1,0 +1,80 @@
+"""One definition of each rule the loop's steps would otherwise each restate.
+
+- answered_by_*: what answered a query (live, a table, or unknown).
+- percentile / weighted_percentile: one method for every latency summary.
+
+Whether an answer passed is flip_table.outcome; it stays there, because the
+run package and the acceptance check already read it from that file.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+LIVE = "live"
+
+
+def answered_by_path(path: Any) -> str | None:
+    """From a query response's `path` report: `live`, a table kind
+    (`rollup`, `materialized`, ...), or None for unknown. The REST response
+    always carries a path on a server that reports one, so no path means the
+    server is too old to say: unknown, not live."""
+    sb = path.get("servedBy") if isinstance(path, dict) else None
+    return sb.get("kind") if isinstance(sb, dict) and sb.get("kind") else None
+
+
+def answered_by_record(record: dict[str, Any]) -> str | None:
+    """From an access record. Publisher leaves `path` out when the query ran
+    live and no table was considered, and says `pathUnavailable` when it could
+    not work the path out. So: a path names its kind; no path and no
+    `pathUnavailable` on a query that succeeded is live; anything else
+    (pathUnavailable, a failed or refused query) is unknown."""
+    if record.get("outcome") not in (None, "ok"):
+        return None
+    if isinstance(record.get("path"), dict):
+        return answered_by_path(record["path"])
+    if record.get("pathUnavailable"):
+        return None
+    return LIVE
+
+
+def answered_by_hosted(row: dict[str, Any]) -> str | None:
+    """From a hosted log row (credible-logs `queries`). Those rows carry the
+    served-by kind but no pathUnavailable flag, so an empty kind on a query
+    that succeeded is read as live; that can count a query whose path was
+    unavailable as live, and is the best the hosted row allows."""
+    if row.get("outcome") not in (None, "ok"):
+        return None
+    return row.get("served_by_kind") or LIVE
+
+
+def kind(row: dict[str, Any]) -> str | None:
+    """What answered a replay row: its `served_by.kind`, None for unknown."""
+    sb = row.get("served_by")
+    return sb.get("kind") if isinstance(sb, dict) else (sb or None)
+
+
+def percentile(xs: list[float | None], p: float) -> float | None:
+    """The p-th percentile (0..1) by linear interpolation between the two
+    nearest values; None values are ignored; None for no values."""
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    k = (len(xs) - 1) * p
+    lo, hi = int(k), min(int(k) + 1, len(xs) - 1)
+    return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
+
+
+def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | None:
+    """The p-th percentile (0..1) of values each counted as often as its
+    weight (a query's time and how often it ran): the smallest value whose
+    running weight reaches p of the total. None for no weight."""
+    xs = sorted(pairs)
+    total = sum(c for _, c in xs)
+    if not total:
+        return None
+    seen = 0
+    for v, c in xs:
+        seen += c
+        if seen >= p * total:
+            return v
+    return xs[-1][0]
