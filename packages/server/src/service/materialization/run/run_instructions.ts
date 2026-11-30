@@ -1113,7 +1113,7 @@ export function deriveSelfInstructions(
                : options,
          })
       ) {
-         carried[sourceEntityId] = prior!;
+         carried[sourceEntityId] = underHolder(prior!, persistSource, compiled);
          carriedInstructions.set(sourceEntityId, instruction);
          // A table at the author's `name=` may have been written by
          // another package since (or before the mark existed).
@@ -1184,6 +1184,62 @@ export function deriveSelfInstructions(
       advanced,
       rebuiltToVerify,
    };
+}
+
+/**
+ * A carried entry, recorded under `holder` (the source this run would build
+ * the address for) when the source the entry names has left the plan.
+ *
+ * A content address does not include its source's name, so an entry can hold
+ * a current source's table under a name the plan no longer has: a `storage=`
+ * `#@ persist` source renamed with its SQL unchanged, one of two sources that
+ * share an address deleted, or an extension that only inherited `#@ persist`
+ * (planned at its base's address before 0.18.7). The bind reads an entry only
+ * under the name it records, so without this the source answers live until
+ * the table is rebuilt. Only the name moves: the table, its physical name and
+ * every other field are kept, so nothing is rebuilt or reclaimed.
+ *
+ * The holder is the first source at the address in the plan's build order,
+ * the one a rebuild of the address would record (a later one is a duplicate
+ * the build skips); the bind then serves every source at the address under
+ * it, as it serves a table that source built.
+ *
+ * Re-stamped only where nothing but the name can differ:
+ * - a `storage=` entry: a database entry is bound by its address, whatever
+ *   it names, so it is left as it is;
+ * - a `#@ persist` entry (`origin` absent or `persist`) for a `#@ persist`
+ *   holder: a `#(materialize)`, view, query or rollup table is left as it is;
+ * - on the holder's connection (its destination and physical name are equal
+ *   already, or the entry would not be carried);
+ * - with no incremental state (`refresh`, `ledger`), which is the source's;
+ * - naming no source the plan holds, refused ones included: an entry naming
+ *   one is that source's, and the bind decides it.
+ * Eligibility, gates and freshness are not the entry's: the bind and the
+ * freshness stamp judge them from the current plan, as for a table the holder
+ * built.
+ */
+function underHolder(
+   prior: ManifestEntry,
+   holder: PersistSource,
+   compiled: RunPlan,
+): ManifestEntry {
+   const table = compiled.tables[holder.sourceID];
+   // Every name the plan holds a table for, refused sources included.
+   const plannedNames = new Set(
+      Object.values(compiled.tables).map((t) => t.source.name),
+   );
+   const restamp =
+      prior.sourceName !== undefined &&
+      prior.sourceName !== holder.name &&
+      !plannedNames.has(prior.sourceName) &&
+      !!prior.storageDestinationName &&
+      (prior.origin === undefined || prior.origin === "persist") &&
+      table?.kind === "persist" &&
+      !table.rollup &&
+      prior.connectionName === holder.connectionName &&
+      prior.refresh === undefined &&
+      prior.ledger === undefined;
+   return restamp ? { ...prior, sourceName: holder.name } : prior;
 }
 
 /**

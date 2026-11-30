@@ -3,21 +3,24 @@
 
 /**
  * A `storage=` manifest entry named after a source that has left the plan.
- * Before 0.18.7 an extension that only inherited `#@ persist` was planned at
- * its base's content address, so a manifest written then can record the
- * base's table under the extension's name. The bind reads an entry only
- * under the name it records, so such an entry is not served under the base:
+ * A content address does not include its source's name, so an entry can hold
+ * a current source's table under a name the plan no longer has: a source
+ * renamed with its SQL unchanged, one of two sources sharing an address
+ * deleted, or (before 0.18.7) an extension that only inherited `#@ persist`
+ * planned at its base's address.
  *
- * - the bind neither throws nor fails the package, and declines nothing (no
- *   warning): the entry is logged at info as another definition's table, and
- *   the base answers live;
- * - a later auto-run carries that entry as it is while its table is current,
- *   so the base keeps answering live until the table is rebuilt (a forced
- *   refresh, or anything else that rebuilds it), which records it under the
- *   base's own name, and the bind then serves it.
+ * - The bind reads an entry only under the name it records. It neither
+ *   throws nor fails the package, and declines nothing (no warning): the
+ *   entry is logged at info as another definition's table, and the source at
+ *   its address answers live.
+ * - The next auto-run that carries the table records it under the source the
+ *   plan holds at its address (`underHolder` in run/run_instructions.ts): the first there in
+ *   build order, the one a rebuild would record. Only the name moves, and the
+ *   bind then serves it. An entry where anything else could differ is
+ *   carried as it is, and its source answers live until a rebuild.
  *
- * Nothing in this path can serve a table under a source whose plan did not
- * record it.
+ * tests/component/carried_entry_restamp.component.spec.ts runs the rename and
+ * the deleted twin through a real build, reload and rebind.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -45,7 +48,7 @@ const entry = (sourceName: string): ManifestEntry =>
       sourceEntityId: ADDRESS,
       connectionName: "duckdb",
       storageDestinationName: "lake",
-      physicalTableName: "deals_base",
+      physicalTableName: "pa__m__deals__p0123abcd",
       schema: [{ name: "x", type: "INTEGER" }],
       contract: contractFor(),
    }) as unknown as ManifestEntry;
@@ -139,29 +142,118 @@ describe("a manifest entry named after a source that left the plan", () => {
       });
       afterEach(() => restore());
 
-      const compiled = () =>
+      /** `#@ persist storage="lake"` sources at ADDRESS, in this build order. */
+      const compiled = (...names: string[]) =>
          compiledWith(
-            {
-               deals_base: fakeSource({
-                  name: "deals_base",
-                  sourceEntityId: ADDRESS,
-                  annotationFields: { storage: "lake" },
-               }),
-            },
-            [["deals_base"]],
+            Object.fromEntries(
+               names.map((name) => [
+                  name,
+                  fakeSource({
+                     name,
+                     sourceEntityId: ADDRESS,
+                     annotationFields: { storage: "lake" },
+                  }),
+               ]),
+            ),
+            [names],
          );
-
-      it("carries the entry as it is recorded while its table is current, so the source keeps answering live", () => {
-         const r = deriveSelfInstructions(compiled(), undefined, {
-            [ADDRESS]: entry("deals"),
-         });
+      /** The entry a run carries for ADDRESS, having built nothing. */
+      const carry = (
+         plan: ReturnType<typeof compiled>,
+         prior: ManifestEntry,
+      ) => {
+         // A run names its tables as a server's does: a readable name an
+         // earlier run gave the address is kept, whichever source holds it.
+         const r = deriveSelfInstructions(
+            plan,
+            undefined,
+            { [ADDRESS]: prior },
+            undefined,
+            { environmentName: "e1", packageName: "pa" },
+         );
          expect(r.instructions).toEqual([]);
-         expect(r.carried[ADDRESS]?.sourceName).toBe("deals");
+         return r.carried[ADDRESS];
+      };
+
+      it("carries the table under the #@ persist source at its address: only the name moves", () => {
+         const prior = entry("deals");
+         expect(carry(compiled("deals_base"), prior)).toEqual({
+            ...prior,
+            sourceName: "deals_base",
+         });
       });
 
-      it("rebuilds it under the source's own address on a forced refresh, which the bind then serves", () => {
+      it("several sources at the address: the first in build order, the one a rebuild would record", () => {
+         expect(carry(compiled("deals_b", "deals_a"), entry("deals"))).toEqual({
+            ...entry("deals"),
+            sourceName: "deals_b",
+         });
+         expect(carry(compiled("deals_a", "deals_b"), entry("deals"))).toEqual({
+            ...entry("deals"),
+            sourceName: "deals_a",
+         });
+      });
+
+      it("keeps the name of an entry naming a source the plan holds, wherever it is planned", () => {
+         const plan = compiled("deals_base");
+         plan.tables.deals = {
+            kind: "persist",
+            source: fakeSource({
+               name: "deals",
+               sourceEntityId: "elsewhere",
+               annotationFields: { storage: "lake" },
+            }),
+         };
+         expect(carry(plan, entry("deals"))?.sourceName).toBe("deals");
+      });
+
+      describe("carries an entry as it is where more than its name could differ", () => {
+         it("a database entry, which the bind reads by its address whatever it names", () => {
+            const plan = compiledWith(
+               {
+                  deals_base: fakeSource({
+                     name: "deals_base",
+                     sourceEntityId: ADDRESS,
+                  }),
+               },
+               [["deals_base"]],
+            );
+            const { storageDestinationName: _destination, ...prior } =
+               entry("deals");
+            expect(carry(plan, prior as ManifestEntry)).toEqual(prior);
+         });
+
+         it("an entry that is not a #@ persist table's", () => {
+            for (const origin of ["materialize", "rollup", "view", "query"]) {
+               const prior = { ...entry("deals"), origin } as ManifestEntry;
+               expect(carry(compiled("deals_base"), prior)).toEqual(prior);
+            }
+         });
+
+         it("a holder that is not a #@ persist source", () => {
+            const plan = compiled("deals_base");
+            plan.tables.deals_base = {
+               ...plan.tables.deals_base,
+               kind: "materialize",
+            } as (typeof plan.tables)[string];
+            const prior = entry("deals");
+            expect(carry(plan, prior)).toEqual(prior);
+         });
+
+         it("an entry on another connection", () => {
+            const prior = { ...entry("deals"), connectionName: "other" };
+            expect(carry(compiled("deals_base"), prior)).toEqual(prior);
+         });
+
+         it("an incremental table's entry, whose state is its source's", () => {
+            const prior = { ...entry("deals"), refresh: "none" as const };
+            expect(carry(compiled("deals_base"), prior)).toEqual(prior);
+         });
+      });
+
+      it("rebuilds it under the source's own address on a forced refresh", () => {
          const r = deriveSelfInstructions(
-            compiled(),
+            compiled("deals_base"),
             undefined,
             { [ADDRESS]: entry("deals") },
             undefined,
