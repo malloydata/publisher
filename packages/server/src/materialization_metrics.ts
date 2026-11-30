@@ -281,9 +281,14 @@ export const BIND_OUTCOMES = [
    "failure",
    "timeout",
    "bound",
-   "partial",
    "declined",
 ] as const;
+/**
+ * `publisher_served_copy_outcome_total{outcome}`: a source the served copy
+ * serves with part of its copy read as written or left out (`partial`), or
+ * does not serve (`declined`).
+ */
+export const SERVED_COPY_OUTCOMES = ["partial", "declined"] as const;
 /**
  * Why a table was dropped (`publisher_materialization_drop_tables_total`):
  * `delete`, a caller deleted a storage destination's table; `reclaim`,
@@ -423,22 +428,27 @@ const connectionDigestSkipCounter = lazyCounter(
 );
 const servedCopyBindCounter = lazyCounter(
    "publisher_served_copy_bind_total",
-   "Serving's binds. Labels: scope ('manifest': one manifest bind, from REST, " +
-      "auto-load or a rebind; 'source': one source deciding whether it " +
-      "serves), outcome ('success'|'failure'|'timeout' for a manifest; " +
-      "'bound'|'partial'|'declined' for a source: 'partial' is a source that " +
-      "serves with a join read as written or left out), reason ('none' when " +
-      "bound, else why: 'build_plan_unavailable' when the package's build " +
-      "plan failed to compute, so every database source reverts to live; " +
-      "'refused'; 'missing_table'; or the served copy's reason, as its " +
-      "package warning, 'inline_join_kept' and 'cross_connection_join' being " +
-      "the partial ones). Units differ by who counts: 'bound' and the bind's " +
-      "declines count once per stored table per bind; the served copy counts " +
-      "once per source per model per snapshot it compiles, 'declined' beating " +
-      "'partial'. So a source two models read is counted by each, and the " +
-      "outcomes do not sum to a number of sources. An extension table that " +
-      "falls back to its own blocks ('compile_failed', 'reroot_not_compiled') " +
-      "may still serve, and is counted 'declined'.",
+   "Serving's binds, once per stored table per bind. Labels: scope " +
+      "('manifest': one manifest bind, from REST, auto-load or a rebind; " +
+      "'source': one stored table deciding whether it serves), outcome " +
+      "('success'|'failure'|'timeout' for a manifest; 'bound'|'declined' " +
+      "for a source), reason ('none' when bound, else why: " +
+      "'build_plan_unavailable' when the package's build plan failed to " +
+      "compute, so every database source reverts to live; 'refused'; " +
+      "'missing_table'; 'unquotable_name'). The served copy's own outcomes " +
+      "are publisher_served_copy_outcome_total.",
+);
+const servedCopyOutcomeCounter = lazyCounter(
+   "publisher_served_copy_outcome_total",
+   "Sources a model's served copy does not serve whole, once per source per " +
+      "model per snapshot it compiles, so a source two models read is " +
+      "counted by each. Labels: outcome ('partial': it serves with a join " +
+      "read as written or left out; 'declined': it does not serve, which " +
+      "beats 'partial'), reason (the served copy's reason, as its package " +
+      "warning, 'inline_join_kept' and 'cross_connection_join' being the " +
+      "partial ones). An extension table that falls back to its own blocks " +
+      "('compile_failed', 'reroot_not_compiled') may still serve, and is " +
+      "counted 'declined'.",
 );
 const manifestBindDegradedCounter = lazyCounter(
    "publisher_materialization_manifest_bind_degraded_total",
@@ -838,9 +848,8 @@ export function recordSourceBound(): void {
 }
 
 /**
- * Record one source entry declined: by the bind (the plan, its refusal, a
- * table built from another definition) or by the served copy's compile (the
- * reason its package warning gives). `build_plan_unavailable` is the one to
+ * Record one source entry the bind declined: the plan, its refusal, a table
+ * built from another definition. `build_plan_unavailable` is the one to
  * alert on: every database source of the package reverts to live until a
  * load succeeds.
  */
@@ -858,10 +867,10 @@ export function recordSourceDeclined(reason: BindDeclineReason): void {
  * serves with part of its copy read as written or left out, else `declined`.
  */
 export function recordServedCopyOutcome(
-   outcome: "partial" | "declined",
+   outcome: (typeof SERVED_COPY_OUTCOMES)[number],
    reason: ServedCopyProblemReason,
 ): void {
-   servedCopyBindCounter().add(1, { scope: "source", outcome, reason });
+   servedCopyOutcomeCounter().add(1, { outcome, reason });
 }
 
 /**

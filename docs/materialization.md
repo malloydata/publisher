@@ -1331,7 +1331,7 @@ read its table. Each entry is one model file whose served copy holds the source 
 imports it) but does not read its table, with `reasons`:
 
 - every `served-copy-not-served` reason that model's warnings give for the source, on the source or
-  on the model's whole copy, most actionable first, the codes `publisher_served_copy_bind_total`
+  on the model's whole copy, most actionable first, the codes `publisher_served_copy_outcome_total`
   counts: for example `cross_connection_join` (a join the copy left out across connections, and the
   source with it) before `fields_not_carried`, or `cross_connection_unbuilt` (a join across
   connections that cannot be left out, so the model's whole copy is off until both sides are built

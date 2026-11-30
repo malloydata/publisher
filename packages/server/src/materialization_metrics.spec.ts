@@ -60,6 +60,7 @@ import {
    ROUTE_REASONS,
    BIND_SCOPES,
    BIND_OUTCOMES,
+   SERVED_COPY_OUTCOMES,
    resetMaterializationTelemetryForTesting,
 } from "./materialization_metrics";
 import { INCOMPATIBLE_CODES } from "./service/materialization/domain/column_contract";
@@ -320,22 +321,27 @@ describe("materialization_metrics", () => {
    it("counts a served-copy source by the outcome resolved for it", async () => {
       recordServedCopyOutcome("partial", "inline_join_kept");
       recordServedCopyOutcome("declined", "column_types");
-      const bind = (labels: Record<string, string>) =>
-         harness.collectCounter("publisher_served_copy_bind_total", labels);
+      const outcomes = (labels: Record<string, string>) =>
+         harness.collectCounter("publisher_served_copy_outcome_total", labels);
       expect(
-         await bind({
-            scope: "source",
-            outcome: "partial",
-            reason: "inline_join_kept",
-         }),
+         await outcomes({ outcome: "partial", reason: "inline_join_kept" }),
       ).toBe(1);
       expect(
-         await bind({
-            scope: "source",
-            outcome: "declined",
-            reason: "column_types",
-         }),
+         await outcomes({ outcome: "declined", reason: "column_types" }),
       ).toBe(1);
+      // Its own metric, in its own unit: never on the bind's.
+      expect(
+         await harness.collectCounter("publisher_served_copy_bind_total"),
+      ).toBe(0);
+      expect(
+         Object.keys(
+            (
+               await harness.collectAttributes(
+                  "publisher_served_copy_outcome_total",
+               )
+            )[0],
+         ).sort(),
+      ).toEqual(["outcome", "reason"]);
    });
 
    it("counts serving's binds by scope, outcome and reason", async () => {
@@ -344,7 +350,6 @@ describe("materialization_metrics", () => {
       recordSourceBound();
       recordSourceBound();
       recordSourceDeclined("build_plan_unavailable");
-      recordServedCopyOutcome("declined", "classification_not_kept");
       const bind = (labels: Record<string, string>) =>
          harness.collectCounter("publisher_served_copy_bind_total", labels);
       expect(
@@ -361,13 +366,6 @@ describe("materialization_metrics", () => {
             scope: "source",
             outcome: "declined",
             reason: "build_plan_unavailable",
-         }),
-      ).toBe(1);
-      expect(
-         await bind({
-            scope: "source",
-            outcome: "declined",
-            reason: "classification_not_kept",
          }),
       ).toBe(1);
    });
@@ -445,6 +443,8 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_materialization_connection_digest_skipped_total: () =>
       recordConnectionDigestSkipped(),
    publisher_served_copy_bind_total: () => recordSourceBound(),
+   publisher_served_copy_outcome_total: () =>
+      recordServedCopyOutcome("partial", "inline_join_kept"),
    publisher_materialization_manifest_bind_degraded_total: () =>
       recordManifestBindDegraded(),
    publisher_materialization_bind_renamed_entries_total: () =>
@@ -587,9 +587,9 @@ describe("the routing and bind label vocabularies", () => {
          "failure",
          "timeout",
          "bound",
-         "partial",
          "declined",
       ]);
+      expect([...SERVED_COPY_OUTCOMES]).toEqual(["partial", "declined"]);
       expect(["none", ...SOURCE_DECLINE_REASONS]).toEqual([
          "none",
          "build_plan_unavailable",

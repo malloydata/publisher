@@ -6,11 +6,12 @@
  * could not be computed, it refused the source, or the table it holds was
  * built from another definition) and the served copy's (its re-root of the
  * source did not compile, or did not keep what live keeps). Each row is a
- * value of `publisher_served_copy_bind_total`'s `reason` label, so the label
- * and the code that declines can never name different things.
+ * value of the `reason` label of `publisher_served_copy_bind_total` (the
+ * bind's) or `publisher_served_copy_outcome_total` (the served copy's), so
+ * the label and the code that declines can never name different things.
  *
  * A reason whose row says `servesInPart` leaves the source served, with a
- * join read as written or left out; the bind counter counts it `partial`.
+ * join read as written or left out; the served copy counts it `partial`.
  *
  * Pure.
  */
