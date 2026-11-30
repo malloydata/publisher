@@ -89,13 +89,18 @@ describe("a catalog name DuckDB reserves", () => {
    // Refused as a 400 before any Postgres lookup: this admin's catalog
    // database is unreachable, so reaching it would fail differently.
    it.each(["main", "System", "TEMP", "memory", "information_schema"])(
-      "is a 400 on a create, a table drop, a load and an operation that attaches %p",
+      "is a 400 on every catalog route, before any Postgres lookup, for %p",
       async (name) => {
          for (const attempt of [
             () => admin.createCatalog({ name, dataPath: "/tmp/lake" }),
             () => admin.listTables(name),
             () => admin.deleteTable(name, "s", "t"),
             () => admin.loadTable(name, "s", "t", valid),
+            () => admin.getCatalog(name),
+            () => admin.putTable(name, "s", "t", { source }, false),
+            () => admin.deleteSnapshots(name, new Date(0)),
+            () => admin.getLoad(name, "s", "t", "load-id"),
+            () => admin.listLoads(name, "s", "t", 10),
          ]) {
             const error = await attempt().then(
                () => undefined,

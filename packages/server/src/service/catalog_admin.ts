@@ -425,6 +425,7 @@ export class CatalogAdmin {
    }
 
    async getCatalog(name: string): Promise<Catalog> {
+      attachableCatalogName(name, "catalog");
       const catalog = await this.withCatalogDatabase(async (pg) => {
          await this.requireCatalog(pg, name);
          return this.describe(pg, name);
@@ -696,6 +697,8 @@ export class CatalogAdmin {
       ifAbsent: boolean,
    ): Promise<{ table: CatalogTable; created: boolean }> {
       refuseUnderSimulation("writing a catalog table");
+      // Before the load slot, so a reserved name never waits for one.
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       this.refuseDestinationSchema(name, schema);
@@ -833,6 +836,7 @@ export class CatalogAdmin {
       olderThan: Date,
    ): Promise<{ snapshotsExpired: number; filesDeleted: number }> {
       refuseUnderSimulation("expiring a catalog's snapshots");
+      attachableCatalogName(name, "catalog");
       const { owner, filesOlderThan } = await this.withCatalogDatabase(
          async (pg) => {
             await this.requireCatalog(pg, name);
@@ -1331,7 +1335,7 @@ export class CatalogAdmin {
       table: string,
       id: string,
    ): Promise<LoadRead> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const wanted = id.toLowerCase();
@@ -1363,7 +1367,7 @@ export class CatalogAdmin {
       limit: number,
       after?: string,
    ): Promise<{ items: LoadRead[]; nextCursor?: string }> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const below = after === undefined ? undefined : decodeCursor(after);
