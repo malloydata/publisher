@@ -1,0 +1,103 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A `#@ persist` refinement refused at plan (it inherits its base's
+ * `#(access_filter)`, so its own table would hold every caller's rows) has
+ * no table of its own, but the served copy reads it through its base's
+ * table, by name, with the base's gate applied. Its serve verdict says so,
+ * rather than that its queries are answered live, and every caller's answer
+ * equals live's.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { installSettings } from "../../src/test_helpers/settings_env";
+import {
+   freshLoadPool,
+   type LoadedFixture,
+   loadFixture,
+   type Outcome,
+} from "../../src/test_helpers/conformance/package_runner";
+
+const MODEL = `##! experimental { persistence givens }
+given: ORG_ID :: number
+source: raw is duckdb.sql("""SELECT * FROM (VALUES
+  (1, 5.0), (1, 7.0), (2, 3.0)
+) AS t(org_id, amount)""")
+
+#(access_filter) org_id = $ORG_ID
+#@ persist name="base"
+source: base is raw -> { select: * }
+
+#@ persist name="refined"
+source: refined is base extend {
+  measure: total is amount.sum()
+}
+`;
+
+const QUERY = "run: refined -> { aggregate: total }";
+const CALLERS = [{ ORG_ID: 1 }, { ORG_ID: 2 }];
+
+describe("a refused refinement read through its base's table", () => {
+   let restore: () => void = () => {};
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
+   let fixture: LoadedFixture;
+   const live: Outcome[] = [];
+   const served: Outcome[] = [];
+
+   beforeAll(async () => {
+      restore = installSettings({ env: {} }).restore;
+      await freshLoadPool();
+      loader = await loadFixture({ "m.malloy": MODEL });
+      for (const c of CALLERS)
+         live.push(await loader.run("m.malloy", QUERY, c));
+      fixture = await loader.bind();
+      for (const c of CALLERS) {
+         served.push(await fixture.run("m.malloy", QUERY, c));
+      }
+   }, 300_000);
+   afterAll(async () => {
+      restore();
+      await loader?.dispose();
+      await freshLoadPool();
+   });
+
+   it("is refused at plan for the inherited gate, and builds no table", () => {
+      const verdict = fixture.pkg
+         .materialization()
+         .serveVerdicts()
+         .find((v) => v.sourceName === "refined");
+      expect(verdict).toMatchObject({ verdict: "live", reason: "refused" });
+      expect(fixture.built.map((b) => b.name)).not.toContain("refined");
+   });
+
+   it("says its queries read its base's table through the served copy", () => {
+      const verdict = fixture.pkg
+         .materialization()
+         .serveVerdicts()
+         .find((v) => v.sourceName === "refined");
+      expect(verdict?.message).toContain(
+         "read the table of `base`, the stored source it refines, through the served copy",
+      );
+      expect(verdict?.message).not.toContain(
+         "Not built, so queries on it are answered live",
+      );
+   });
+
+   it("is answered from its base's table, each caller as live", () => {
+      for (const [i, c] of CALLERS.entries()) {
+         const l = live[i];
+         const s = served[i];
+         if ("error" in l) throw new Error(l.error);
+         if ("error" in s) throw new Error(s.error);
+         expect([c, s.answer.servedBy, s.answer.via]).toEqual([
+            c,
+            "materialized",
+            "served_copy",
+         ]);
+         expect([c, JSON.stringify(s.answer.rows)]).toEqual([
+            c,
+            JSON.stringify(l.answer.rows),
+         ]);
+      }
+   });
+});
