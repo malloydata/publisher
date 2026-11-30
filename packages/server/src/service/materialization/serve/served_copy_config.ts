@@ -20,6 +20,10 @@
 import { randomBytes } from "crypto";
 import { type Connection, MalloyConfig } from "@malloydata/malloy";
 import { toMalloyConfig, type ModelConnectionInput } from "../../model_runtime";
+import {
+   bindServedCopyMetering,
+   destinationGenerationSources,
+} from "../../served_copy_metering";
 
 const TOKEN = randomBytes(12).toString("hex");
 const aliases = new Map<string, string>();
@@ -153,5 +157,14 @@ export function servedCopyConfig(
          return base.connections.lookupConnection(name);
       },
    }));
+   const sources = destinationGenerationSources(destinations);
+   if (sources) {
+      bindServedCopyMetering(config.connections, (name) => {
+         const destination = destinationsByAlias.get(name);
+         return destination !== undefined && allowed.has(destination)
+            ? sources.get(destination)
+            : undefined;
+      });
+   }
    return config;
 }
