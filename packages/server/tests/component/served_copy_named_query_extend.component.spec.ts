@@ -308,7 +308,7 @@ function verdictOf(pkg: Package, name: string) {
 
 function servedCopyWarnings(pkg: Package) {
    return (
-      (pkg.getPackageMetadata().warnings ?? []) as {
+      (pkg.getPackageMetadata().warnings ?? []) as readonly {
          model?: string;
          subject?: string;
          code?: string;
