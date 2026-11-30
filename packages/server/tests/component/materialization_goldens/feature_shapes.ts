@@ -292,6 +292,14 @@ source: orders_by_amount is orders_raw extend {
   measure: n is count()
 }
 
+// Built: an integer compared to a bigint key, an exact widening.
+#(materialize) storage="lake" inline=["customers"]
+source: orders_by_int is orders_raw extend {
+  dimension: customer_int is customer_id::"INTEGER"
+  join_one: customers is customers_raw on customers.id = customer_int
+  measure: n is count()
+}
+
 // Built: the key compared to a dimension of its own type.
 #(materialize) storage="lake" inline=["customers"]
 source: orders_by_cast is orders_raw extend {
@@ -312,6 +320,11 @@ source: orders_by_cast is orders_raw extend {
             name: "a key compared across types, live",
             malloy:
                "run: orders_by_amount -> { group_by: customers.segment; aggregate: n }",
+         },
+         {
+            name: "an integer key against a bigint, served",
+            malloy:
+               "run: orders_by_int -> { group_by: customers.segment; aggregate: n }",
          },
          {
             name: "a key compared to a cast dimension, served",

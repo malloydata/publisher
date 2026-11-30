@@ -90,7 +90,8 @@ export function joiningKeySide(
  * compare in one type, or undefined when they provably do: the joined
  * column of a scalar key type, and the other side of the same Malloy type,
  * the same number width for a number, and the same native type where both
- * record one. `unsupported`: the joined column's type is not a scalar key
+ * record one; or two integers of one family ({@link exactIntegerWidening}),
+ * an integer against a bigint, which compare exactly. `unsupported`: the joined column's type is not a scalar key
  * type (or is not recorded). `different`: the sides differ, or a type or
  * width either needs is not recorded (`proven` false), so they cannot be
  * shown to agree.
@@ -110,16 +111,43 @@ export function keyTypeProblem(
    if (!known(joined) || !known(joining)) {
       return { problem: "different", proven: false };
    }
-   if (
-      joined.type !== joining.type ||
-      joined.numberType !== joining.numberType ||
-      (joined.rawType !== undefined &&
-         joining.rawType !== undefined &&
-         joined.rawType !== joining.rawType)
-   ) {
+   if (joined.type !== joining.type) {
       return { problem: "different", proven: true };
    }
-   return undefined;
+   if (
+      joined.numberType === joining.numberType &&
+      (joined.rawType === undefined ||
+         joining.rawType === undefined ||
+         joined.rawType === joining.rawType)
+   ) {
+      return undefined;
+   }
+   return exactIntegerWidening(joined, joining)
+      ? undefined
+      : { problem: "different", proven: true };
+}
+
+/** The number widths whose values all convert to one another exactly. */
+const INTEGER_WIDTHS: ReadonlySet<string> = new Set(["integer", "bigint"]);
+
+/** A native type that holds a fraction or a scale: never an integer width. */
+const FRACTIONAL_RAW_TYPE = /decimal|numeric|number|float|double|real/i;
+
+/**
+ * Whether two number key sides are integers of one family (a smallint, an
+ * integer, a bigint): the narrower converts to the wider exactly, so one
+ * value of either side equals one value of the other, as grouping the
+ * joined column tells them apart. A float, or a decimal by its native
+ * type, against any integer is not: the conversion can merge two values.
+ */
+function exactIntegerWidening(a: KeyType, b: KeyType): boolean {
+   return [a, b].every(
+      (t) =>
+         t.type === "number" &&
+         t.numberType !== undefined &&
+         INTEGER_WIDTHS.has(t.numberType) &&
+         !(t.rawType !== undefined && FRACTIONAL_RAW_TYPE.test(t.rawType)),
+   );
 }
 
 /** A key type as a message shows it: `number, bigint`, `string`, `sql native, UUID`. */

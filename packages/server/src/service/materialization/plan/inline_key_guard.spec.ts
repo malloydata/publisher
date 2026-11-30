@@ -134,9 +134,9 @@ describe("inline= join_one key types", () => {
             "dimension of this source that casts to it, to inline it",
       ],
       [
-         "an integer key against a bigint",
-         "join_one: j is big on j.k = ki",
-         /compares `j\.k` \(number, bigint\) to `ki` \(number, integer\)/,
+         "an integer key against a float",
+         "join_one: j is big on j.i = f",
+         /compares `j\.i` \(number, integer\) to `f` \(number, float\)/,
       ],
       [
          "a string key against a number",
@@ -215,6 +215,17 @@ describe("inline= join_one key types", () => {
          "k",
       ],
       ["a float key against a float", "join_one: j is big on j.f = f", "f"],
+      // An exact widening: every integer equals one bigint.
+      [
+         "a bigint key against an integer",
+         "join_one: j is big on j.k = ki",
+         "k",
+      ],
+      [
+         "an integer key against a bigint",
+         "join_one: j is big on j.i = kb",
+         "i",
+      ],
    ] as const;
    for (const [label, join, key] of plannedCases) {
       it(
