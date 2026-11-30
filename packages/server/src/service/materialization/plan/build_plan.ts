@@ -246,11 +246,11 @@ import {
    sourceBuildsOf,
    withDownstreamEdges,
    withMaterializeReadEdges,
-   reachedBy,
    upstreamSchemasOfSource,
    upstreamTablesOf,
    type PlanAddresses,
 } from "./addressing";
+import { tableReadsOf } from "./table_reads";
 import {
    columnOriginsOf,
    type UpstreamSchemaReadings,
@@ -3328,7 +3328,7 @@ function twinPlacedWhereBuilt(
             keyOf(id) === key,
       );
       if (twins.length === 0) return false;
-      const reached = reachedBy(table.source);
+      const { reached } = tableReadsOf(table.source);
       return reached !== undefined && twins.some(([id]) => reached.has(id));
    } catch {
       return false;

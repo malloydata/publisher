@@ -26,7 +26,7 @@ import {
 } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
 import { tableOwnerOf } from "./declaration";
-import { reachableSourceIDs } from "../text/source_map";
+import { tableReadsOf } from "./table_reads";
 import { sourceReads } from "../../governance/ir/source_reads";
 import {
    type UpstreamSchemaReadings,
@@ -67,32 +67,18 @@ function sourceBuildOf(
  * its sources' upstream targets, so a target's dependency holds every source
  * of the upstream target: a database twin and its `storage=` twin alike. Each
  * upstream target is narrowed to the sources `source`'s own definition reaches
- * ({@link reachableSourceIDs}); an upstream target none of whose sources it is
+ * (its {@link tableReadsOf}); an upstream target none of whose sources it is
  * seen to reach keeps every source, so an edge is never lost to a walk that
  * could not read the definition.
  */
 function upstreamsOf(source: PersistSource, target: BuildTarget): string[] {
-   const reached = reachedBy(source);
+   const { reached } = tableReadsOf(source);
    return target.dependsOn.flatMap((upstream) => {
       const ids = upstream.sources.map((s) => s.sourceID);
       if (reached === undefined) return ids;
       const read = ids.filter((id) => reached.has(id));
       return read.length > 0 ? read : ids;
    });
-}
-
-/** The sourceIDs `source`'s definition reaches, or undefined when unreadable. */
-export function reachedBy(source: PersistSource): Set<string> | undefined {
-   try {
-      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
-      if (def === undefined || def === null) return undefined;
-      return reachableSourceIDs(
-         [def],
-         plannedModelDefOf(source as { _model?: { _modelDef?: unknown } }),
-      );
-   } catch {
-      return undefined;
-   }
 }
 
 /**
@@ -337,7 +323,7 @@ export function renameBuildSourceIDs(
 /**
  * `builds` with an edge from each downstream, a persisted view's or named
  * query's build source or a rollup (`kind` `view` or `rollup`), to every
- * planned table its definition reaches ({@link reachedBy}), and to each upstream
+ * planned table its definition reaches ({@link tableReadsOf}), and to each upstream
  * table its build reads over (`overStoredBase`). Their companions
  * are compiled over the author's files with the source-level `#@` lines
  * blanked, so Malloy's own targets name no upstream for them; the edges say
@@ -372,7 +358,7 @@ export function withDownstreamEdges(
       const table = tables[sourceID];
       const reached =
          table && (table.kind === "view" || table.kind === "rollup")
-            ? reachedBy(table.source)
+            ? tableReadsOf(table.source).reached
             : undefined;
       // The upstreams its build reads over: an extension that only
       // inherits `#@ persist` has no table, so its definition reaches no
@@ -404,7 +390,7 @@ export function withDownstreamEdges(
  * compiles to the same SQL, so Malloy files both into one target and keeps
  * only the dependencies they share, dropping a persisted source the
  * `#(materialize)` build alone reads through an inlined join. The candidates
- * are the planned tables its definition reaches ({@link reachedBy}); a
+ * are the planned tables its definition reaches ({@link tableReadsOf}); a
  * reference join, which only its read applies, and an inlined
  * `#(materialize)` source, whose warehouse SQL the build inlines, are reached
  * but not read, so they add no edge. A definition that cannot be read adds
@@ -448,7 +434,7 @@ export function withMaterializeReadEdges<
       const first =
          table?.materialize === undefined
             ? []
-            : [...(reachedBy(table.source) ?? [])].filter(
+            : [...(tableReadsOf(table.source).reached ?? [])].filter(
                  (id) =>
                     id !== sourceID &&
                     upstreamIDs.has(id) &&
