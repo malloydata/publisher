@@ -21,6 +21,21 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — more Postgres queries answered from database rollups; a simulated stacked table keeps a gate only where a build would
+
+**[change] On Postgres, a database rollup over a query-shaped base now answers a query that groups, compares or orders a string the base passes through.** Take `base is up -> { group_by: region, … }`, where `up` is stored at the database tier, and a `#(rollup)` on `base`. A query such as `run: r_base -> { group_by: region; … }` reads `region` through the base's own pipeline, so the column has no path from the query's source. Such a query used to answer live whenever a string column was read this way. It is now answered from the rollup's table when all of these hold:
+
+- `region` is a plain read of the upstream's column: no expression computes it and no join reaches it;
+- the upstream's table is bound on the source's own connection, with a recorded column contract that lists the column;
+- the rollup's manifest entry records that its build read that table (`builtFrom`);
+- the rollup holds the column under the same collation the upstream's contract records.
+
+Each condition is looked up from what the build and the bind recorded. Nothing is probed at query time. A computed column (`upper(region)`), a join, another connection, an upstream that is not stored, or a missing record still answers live. A `storage=` table's source-side check is unchanged.
+
+**[change] A table bound straight after a standalone run now carries its `builtFrom`, as one loaded from the store does.** Before, the record came back only at the next load from the store, such as a restart. It also lets a standalone run that follows prove which build of its parent's table an incremental extension last read, so that extension can refresh by delta rather than rebuild in full, as it already did after a restart.
+
+**[change] Simulation now predicts a stacked `storage=` table's gate as a real build records it.** A `storage=` table built over other stored tables keeps a column exact for its gate only where every table it read records that column exact. Simulation did not apply that rule, so it could report a gate kept (and predict the gated queries served) where the real build answers them live. Simulated verdicts for such tables can now read `live` where they read served before. Real builds are unchanged.
+
 ## [0.18.8] — a refused refinement's serve verdict names the table its queries read
 
 **[feature] A serve verdict for a refused refinement read through its base now says which table answers it, in a new optional field, `readsThrough`.** A `#@ persist` refinement refused at plan (for example `refined is base extend { … }` where `base` is persisted with its own `#(access_filter)`) has no table of its own, but the served copy answers its queries from `base`'s table, with the gate applied. Its verdict keeps `verdict: "live"` and `reason: "refused"`, which describe its own table. It now also carries `readsThrough: { sourceName, sourceID, tableId }`: the stored source it refines and that source's table, the same `tableId` a query's `path.servedBy` reports when the table answers it. The same field appears on the refused item in the package's materialization summary. It is read off the compiled served copies and the build plan, never by running a query. It is absent when no served copy reads the source through a base: the base is reached across a query (`x is base -> { … }`), the served copy declines the base or the source itself for a gate it cannot graft, or the copy has yet to compile. A dry run (`POST …/packages?dryRun=true`) judges it from its own preview of the served copy, before any table is built, and reports such a source's `servePath` as `served_copy` with `servePathReason: through_base` rather than `live` / `refused`.
