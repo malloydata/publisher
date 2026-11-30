@@ -1197,9 +1197,8 @@ const simulationReadsCounter = lazyCounter(
    "Warehouse reads a simulated materialization made to predict its tables. " +
       "Label: outcome ('read'|'failed'|'timed_out'|'budget_spent': it never " +
       "started, the simulation's budget spent). A read that did not answer " +
-      "leaves what it would have predicted unknown.",
-   undefined,
-   { suppressible: false },
+      "leaves what it would have predicted unknown. Recorded once the " +
+      "simulation's own unmetered scope has ended.",
 );
 
 /** Record one refresh of a package's serve bindings outside a load. */

@@ -882,11 +882,10 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
       ).toMatchObject({ count: 1, sum: 40 });
    });
 
-   it("counts a simulation's reads, nothing for none, even with metrics suppressed", async () => {
+   it("counts a simulation's reads, nothing for none, and nothing with metrics suppressed", async () => {
       recordSimulationReads("read", 0);
-      await withoutMetrics(async () =>
-         recordSimulationReads("budget_spent", 3),
-      );
+      await withoutMetrics(async () => recordSimulationReads("failed", 5));
+      recordSimulationReads("budget_spent", 3);
       expect(
          await harness.collectAttributes(
             "publisher_materialization_simulation_reads_total",

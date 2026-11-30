@@ -13,9 +13,10 @@
  * A simulated load and query of a package records every series a load and
  * query of the same package with simulation off records, with the same
  * counts, and nothing more, once the labelled query durations are folded
- * into their unlabelled series and the simulation's own read count is set
- * aside: on DuckDB, and on a Postgres warehouse with a DuckLake destination
- * when `PUBLISHER_TEST_POSTGRES_URL` names a server.
+ * into their unlabelled series: on DuckDB, and on a Postgres warehouse with
+ * a DuckLake destination when `PUBLISHER_TEST_POSTGRES_URL` names a server.
+ * The one exception is the simulation's own read count, which the
+ * environment records after the unmetered scope has ended.
  * A real run's served query still counts its route.
  */
 
@@ -153,16 +154,17 @@ async function loadAndQuery(
 const SIMULATED_MODE = "malloy.materialization.mode";
 
 /**
- * The one metric that measures the simulation itself, recorded only under
- * it: the warehouse reads its predictions made.
+ * The one metric that measures the simulation itself (the warehouse reads
+ * its predictions made), recorded once `bindSimulation`'s `withoutMetrics`
+ * scope has returned, never inside it.
  */
 const SIMULATION_ONLY = "publisher_materialization_simulation_reads_total";
 
 /**
  * `recorded` with each query duration labelled simulated folded into the
  * same series without that label, as a server with simulation off records
- * it, and the simulation's own read count left out: the series simulation
- * is meant to add.
+ * it: the one series simulation is meant to add. The simulation's own read
+ * count, recorded outside the scope, is left out.
  */
 function withSimulatedLabelFolded(
    recorded: Record<string, number>,

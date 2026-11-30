@@ -2560,12 +2560,26 @@ export class Environment {
     * {@link withoutMetrics}, so a dashboard of builds, refusals, binds and
     * served-copy outcomes never counts a table that does not exist.
     */
-   private bindSimulation(pkg: Package): Promise<void> {
-      return withoutMetrics(() => this.simulateAndBind(pkg));
+   private async bindSimulation(pkg: Package): Promise<void> {
+      const finished: { report?: SimulationReport } = {};
+      try {
+         await withoutMetrics(() => this.simulateAndBind(pkg, finished));
+      } finally {
+         // The simulation's own report, the one count that measures the
+         // simulation itself: recorded once its unmetered scope has ended.
+         if (finished.report) reportSimulationFinished(finished.report);
+      }
    }
 
-   /** {@link bindSimulation}'s work; it records no metric only under that wrapper. */
-   private async simulateAndBind(pkg: Package): Promise<void> {
+   /**
+    * {@link bindSimulation}'s work; it records no metric only under that
+    * wrapper. What its build read goes to `finished`, for the wrapper to
+    * report outside it.
+    */
+   private async simulateAndBind(
+      pkg: Package,
+      finished: { report?: SimulationReport },
+   ): Promise<void> {
       const packageName = pkg.getPackageName();
       const mz = pkg.materialization();
       let cache = this.simulationCaches.get(packageName);
@@ -2597,13 +2611,13 @@ export class Environment {
                return known;
             },
          });
-         reportSimulationFinished({
+         finished.report = {
             environmentName: this.environmentName,
             packageName,
             tables: build.tables.size,
             reads: build.reads,
             durationMs: Date.now() - simulatedAt,
-         });
+         };
          for (const n of build.notes) {
             logger.info(simulationNoteMessage(n), {
                environmentName: this.environmentName,
@@ -6336,7 +6350,7 @@ export function extractPreambleFromSource(content: string): string {
  * that failed, or never started once the budget was spent), and how long
  * it took.
  */
-function reportSimulationFinished(args: {
+interface SimulationReport {
    environmentName: string;
    packageName: string;
    tables: number;
@@ -6347,7 +6361,9 @@ function reportSimulationFinished(args: {
       budgetSpent: number;
    };
    durationMs: number;
-}): void {
+}
+
+function reportSimulationFinished(args: SimulationReport): void {
    const { read, failed, timedOut, budgetSpent } = args.reads;
    recordSimulationReads("read", read);
    recordSimulationReads("failed", failed);

@@ -117,20 +117,15 @@ export function lazyCounter(
    name: string,
    description: string,
    unit?: string,
-   /**
-    * `suppressible: false` for a counter that measures the very work
-    * {@link withoutMetrics} scopes (a simulation's own reads), which must
-    * count inside it.
-    */
-   { suppressible = true }: { suppressible?: boolean } = {},
 ): () => Counter {
-   return lazyInstrument(() => {
-      const counter = publisherMeter().createCounter(name, {
-         description,
-         ...(unit ? { unit } : {}),
-      });
-      return suppressible ? suppressibleCounter(counter) : counter;
-   });
+   return lazyInstrument(() =>
+      suppressibleCounter(
+         publisherMeter().createCounter(name, {
+            description,
+            ...(unit ? { unit } : {}),
+         }),
+      ),
+   );
 }
 
 export function lazyHistogram(
