@@ -3,11 +3,17 @@
 
 /**
  * A BigQuery table path, placed: its projects, its dataset and its name, as
- * Malloy writes it, a domain-scoped project ID (`example.com:proj`) included.
+ * Malloy writes it, a domain-scoped project ID (`example.com:proj`) included;
+ * and the projects SQL text names.
  */
 
 import { describe, expect, it } from "bun:test";
-import { bqPathSegments, placeTable, sqlProjects } from "./bigquery";
+import {
+   bqPathSegments,
+   placeTable,
+   sqlProjects,
+   sqlWithoutLiterals,
+} from "./bigquery";
 
 describe("a BigQuery table path, placed", () => {
    it("places a domain-scoped project ID as one project", () => {
@@ -46,6 +52,83 @@ describe("a BigQuery table path, placed", () => {
    it("names a domain-scoped project SQL reads", () => {
       expect(sqlProjects("SELECT * FROM `example.com:my-proj`.ds.t")).toEqual([
          "example.com:my-proj",
+      ]);
+   });
+});
+
+/**
+ * The projects SQL text names, outside its literals and comments: a dotted
+ * literal (a domain in a filter) or a commented-out table names none, a
+ * table path does, and text that cannot be lexed whole is read whole.
+ */
+describe("the projects SQL text names", () => {
+   it("blanks each kind of literal and comment, and keeps a backquoted identifier", () => {
+      const cases: [string, string][] = [
+         ["a 'x.y.z' b", "a   b"],
+         ['a "x.y.z" b', "a   b"],
+         ["a '''x\n'y'.z''' b", "a   b"],
+         ['a """x\n"y".z""" b', "a   b"],
+         ["a r'x\\'y' b", "a   b"],
+         ['a R"x" b', "a   b"],
+         ["a b'x' c", "a   c"],
+         ["a rb'x' c", "a   c"],
+         ["a BR'''x''' c", "a   c"],
+         ["a 'it\\'s' b", "a   b"],
+         ["a 'x\\\\' b", "a   b"],
+         ["a -- x.y.z\nb", "a  \nb"],
+         ["a # x.y.z\nb", "a  \nb"],
+         ["a /* x.y.z\n*/ b", "a   b"],
+         ["a -- trailing", "a  "],
+         ["`p-1`.ds.t", "`p-1`.ds.t"],
+         ["`it's`.ds.t", "`it's`.ds.t"],
+         ["`a--b`.ds.t", "`a--b`.ds.t"],
+         ["`a\\`b`.ds.t", "`a\\`b`.ds.t"],
+         ["'a' 'b'", "   "],
+         ["chr'x'", "chr "],
+      ];
+      for (const [sql, out] of cases) {
+         expect(sqlWithoutLiterals(sql)).toBe(out);
+      }
+   });
+
+   it("answers undefined for a literal, a block comment or an identifier left open, or a one-line literal past its line", () => {
+      for (const sql of [
+         "a 'x",
+         'a "x',
+         "a '''x''",
+         'a """x',
+         "a 'x\\'",
+         "a /* x",
+         "a `p.ds",
+         "a 'x\ny'",
+         "a 'x\ry'",
+      ]) {
+         expect(sqlWithoutLiterals(sql)).toBeUndefined();
+      }
+   });
+
+   it("names no project a literal or a comment names, and every one a table path does", () => {
+      expect(
+         sqlProjects(
+            [
+               "SELECT * FROM `real-proj.ds.t` -- other-proj.ds.t",
+               "WHERE host != 'privaterelay.appleid.com' /* third-proj.ds.t */",
+               'AND x != r"fourth-proj.ds.t" # fifth-proj.ds.t',
+               "UNION ALL SELECT * FROM second-proj.ds.u",
+            ].join("\n"),
+         ).sort(),
+      ).toEqual(["real-proj", "second-proj"]);
+   });
+
+   it("reads text it cannot lex whole as it is, over-reading", () => {
+      expect(
+         sqlProjects("SELECT 'unclosed FROM privaterelay.appleid.com").sort(),
+      ).toEqual(["privaterelay"]);
+   });
+
+   it("still reads a struct path whose alias looks like a project: only a dry run tells them apart", () => {
+      expect(sqlProjects("SELECT device.web_info.browser FROM t")).toEqual([
+         "device",
       ]);
    });
 });

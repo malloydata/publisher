@@ -40,7 +40,7 @@ import {
 } from "../domain/collation";
 import type { ColumnContract } from "../domain/column_contract";
 import { collationReaderOf } from "./collation";
-import { placeTable, sqlProjects, TABLE_TYPES } from "./collation/bigquery";
+import { placeTable, TABLE_TYPES } from "./collation/bigquery";
 import { fieldPathsIn } from "../reads/gate_paths";
 import { holdColumn, stringPaths } from "../reads/string_paths";
 import { entryGates } from "../reads/gate_reads";
@@ -49,6 +49,7 @@ import {
    type ConnectionCapability,
    fieldKey,
    type FieldCapability,
+   irProjects,
    irSql,
    type RecordedBigQuery,
    type StringCapabilities,
@@ -163,9 +164,7 @@ function bigqueryLookup(entry: Entry):
    if (tables === undefined) {
       const projects = new Set([
          ...catalog.projects,
-         ...sqlProjects(
-            irSql([entry.struct, entry.prepared.pipeline]).join("\n"),
-         ),
+         ...irProjects([entry.struct, entry.prepared.pipeline]),
       ]);
       return clean(projects)
          ? { known: true, collated: new Map(), catalog }

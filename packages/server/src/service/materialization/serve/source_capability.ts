@@ -24,7 +24,8 @@
  *   most `MAX_DATASET_READS` datasets, each dataset's own
  *   `INFORMATION_SCHEMA` instead, which a dataset's READER may read, as a
  *   `storage=` build reads it. Author SQL, which may read any dataset, and a
- *   view are proved only project-wide.
+ *   view are proved only project-wide, in each project its SQL text may
+ *   name outside its literals and comments (`irProjects`).
  *
  * A field past the join bound, one Malloy cannot select alone (a measure),
  * and anything a read failed on is absent, which a lookup reads as unknown:
@@ -571,9 +572,8 @@ async function connectionCapability(
  * (`selectStr` and its segments' `sql`), table paths (`tablePath`), and raw
  * SQL expressions (`genericSQLExpr`'s `src`) and string and regex literals:
  * what the query's compiled SQL holds apart from its identifiers, which a
- * query's own check scans for a `COLLATE` and for the projects it may read.
- * Field names, paths and annotations are not SQL, so a field path such as
- * `params.tags` names no project.
+ * query's own check scans for a `COLLATE`. Field names, paths and
+ * annotations are not SQL. The projects it may read are {@link irProjects}'.
  */
 export function irSql(node: unknown, out: string[] = [], depth = 0): string[] {
    if (depth > 200) return out;
@@ -606,6 +606,45 @@ export function irSql(node: unknown, out: string[] = [], depth = 0): string[] {
 }
 
 /**
+ * The projects the SQL in `node`, a compiled source or query, may read a
+ * table of: its author SQL (`selectStr` and its segments' `sql`), table paths
+ * and raw SQL expressions, each read by {@link sqlProjects}, piece by piece,
+ * outside its literals and comments. A string or regex literal Malloy
+ * compiled names no table, so it names no project (`irSql` still scans it
+ * for a `COLLATE`). Field names, paths and annotations are not SQL, so a
+ * field path such as `params.tags` names no project.
+ */
+export function irProjects(node: unknown): ReadonlySet<string> {
+   const out = new Set<string>();
+   const scan = (text: string) => {
+      for (const p of sqlProjects(text)) out.add(p);
+   };
+   const walk = (n: unknown, depth: number): void => {
+      if (depth > 200) return;
+      if (Array.isArray(n)) {
+         for (const x of n) walk(x, depth + 1);
+         return;
+      }
+      if (n === null || typeof n !== "object") return;
+      const record = n as Record<string, unknown>;
+      if (typeof record.selectStr === "string") scan(record.selectStr);
+      if (typeof record.tablePath === "string") scan(record.tablePath);
+      if (
+         typeof record.sql === "string" &&
+         Object.keys(record).every((k) => k === "sql")
+      ) {
+         scan(record.sql);
+      }
+      if (record.node === "genericSQLExpr" && Array.isArray(record.src)) {
+         for (const t of record.src) if (typeof t === "string") scan(t);
+      }
+      for (const v of Object.values(record)) walk(v, depth + 1);
+   };
+   walk(node, 0);
+   return out;
+}
+
+/**
  * What `catalog` reads for every table `structs` read, through every join:
  * the project-wide region reads, or, when those are refused the caller and
  * the tables are all placed in at most `datasetReadLimit` datasets, each
@@ -630,9 +669,7 @@ async function recordBigQuery(
       const tables = queryTableReads(struct, [{}]);
       if (tables === undefined) {
          for (const p of job.projects) unplaced.add(p);
-         for (const p of sqlProjects(irSql(struct).join("\n"))) {
-            unplaced.add(p);
-         }
+         for (const p of irProjects(struct)) unplaced.add(p);
          continue;
       }
       for (const t of tables) {

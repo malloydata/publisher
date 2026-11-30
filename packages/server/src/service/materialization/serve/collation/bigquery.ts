@@ -256,15 +256,85 @@ export const TABLE_TYPES = new Set(["BASE TABLE", "CLONE", "SNAPSHOT"]);
 /** A string that can be a BigQuery project ID (a domain-scoped one too). */
 const PROJECT_ID = /^(?:[a-z0-9.-]+:)?[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
 
+/** A string or bytes literal's prefix (`r`, `b`, `rb`, `br`), ending `text`. */
+const LITERAL_PREFIX = /(?<![A-Za-z0-9_])(?:[rR][bB]?|[bB][rR]?)$/;
+
+/**
+ * BigQuery SQL `sql` with each string and bytes literal (`'…'`, `"…"`,
+ * `'''…'''`, `"""…"""`, each with an `r`, `b`, `rb` or `br` prefix or none)
+ * and each comment (`--` and `#` to the end of the line, `/* … *\/`)
+ * replaced by a space. A backquoted identifier is kept as written, so a
+ * quote or a comment marker inside one is read as neither. A backslash
+ * escapes the next character in a literal and an identifier alike, a raw
+ * literal's too: BigQuery lexes a raw literal's `\'` as two characters,
+ * which is why one cannot end in an odd number of backslashes. Undefined
+ * when a literal, a block comment or an identifier is not closed, or a
+ * one-line literal runs past its line: the caller then reads the text whole.
+ */
+export function sqlWithoutLiterals(sql: string): string | undefined {
+   let out = "";
+   let i = 0;
+   const n = sql.length;
+   while (i < n) {
+      const c = sql[i];
+      if (c === "#" || (c === "-" && sql[i + 1] === "-")) {
+         const end = sql.indexOf("\n", i);
+         i = end < 0 ? n : end;
+         out += " ";
+         continue;
+      }
+      if (c === "/" && sql[i + 1] === "*") {
+         const end = sql.indexOf("*/", i + 2);
+         if (end < 0) return undefined;
+         i = end + 2;
+         out += " ";
+         continue;
+      }
+      if (c === "`") {
+         let j = i + 1;
+         while (j < n && sql[j] !== "`") j += sql[j] === "\\" ? 2 : 1;
+         if (j >= n) return undefined;
+         out += sql.slice(i, j + 1);
+         i = j + 1;
+         continue;
+      }
+      if (c === "'" || c === '"') {
+         const quote = sql.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+         let j = i + quote.length;
+         for (;;) {
+            if (j >= n) return undefined;
+            if (sql[j] === "\\") {
+               j += 2;
+               continue;
+            }
+            if (quote.length === 1 && (sql[j] === "\n" || sql[j] === "\r")) {
+               return undefined;
+            }
+            if (sql.startsWith(quote, j)) break;
+            j += 1;
+         }
+         const prefix = LITERAL_PREFIX.exec(out);
+         if (prefix) out = out.slice(0, prefix.index);
+         out += " ";
+         i = j + quote.length;
+         continue;
+      }
+      out += c;
+      i += 1;
+   }
+   return out;
+}
+
 /**
  * The projects SQL text may read a table of: the first segment of every
- * name of three or more dotted segments that can be a project ID. Over-reads
- * on purpose (a dotted literal, a struct path whose alias looks like a
- * project): each one is then checked too, and one that cannot be read
- * answers live.
+ * name of three or more dotted segments that can be a project ID, outside
+ * its literals and comments ({@link sqlWithoutLiterals}; the whole text when
+ * they cannot be told apart). Over-reads on purpose (a struct path whose
+ * alias looks like a project): each one is then checked too, and one that
+ * cannot be read answers live.
  */
 export function sqlProjects(sql: string): string[] {
-   const unquoted = sql.split("`").join("");
+   const unquoted = (sqlWithoutLiterals(sql) ?? sql).split("`").join("");
    const out = new Set<string>();
    for (const [token] of unquoted.matchAll(/[A-Za-z0-9_:.$*-]+/g)) {
       const segments = bqPathSegments(token);
