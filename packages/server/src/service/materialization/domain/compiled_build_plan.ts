@@ -174,14 +174,17 @@ export function stringCapabilityKeyParts(key: string): {
  */
 export const EVERY_SOURCE = "*";
 
-/** The planned sources of `build` in build order, skipping any not in `tables`. */
+/**
+ * The planned sources of `build` in build order, each with the sourceID it
+ * is planned under, skipping any not in `tables`.
+ */
 export function* sourcesInBuildOrder(
    build: SourceBuild,
    tables: Readonly<Record<string, { source: PersistSource }>>,
-): Iterable<PersistSource> {
+): Iterable<{ sourceID: string; source: PersistSource }> {
    for (const sourceID of build.order) {
       const source = tables[sourceID]?.source;
-      if (source) yield source;
+      if (source) yield { sourceID, source };
    }
 }
 

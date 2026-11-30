@@ -324,7 +324,6 @@ export {
    materializePlansOf,
    type SourceBuild,
 } from "../domain/compiled_build_plan";
-export type { TableFolds } from "./addressing";
 export { sharedTables, tierGateInputs } from "./eligibility_collect";
 export {
    composeDeclaredQueryMetadata,

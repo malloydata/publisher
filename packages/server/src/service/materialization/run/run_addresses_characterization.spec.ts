@@ -18,7 +18,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { chainedPlanFacts } from "./build_upstreams";
-import { compileRunPlan, computeSourceEntityId } from "./run_plan";
+import { computeSourceEntityId } from "../plan/addressing";
+import { compileRunPlan } from "./run_plan";
 
 const RAW = `##! experimental { persistence composite_sources givens }
 source: raw is duckdb.sql("""SELECT 1 AS id, DATE '2024-01-01' AS d, 'A' AS c, 2 AS v""") extend { primary_key: id }
@@ -121,12 +122,13 @@ describe("every address a run computes is its plan's", () => {
                Object.keys(runPlan.tableFolds ?? {}).length,
             ).toBeGreaterThan(0);
          }
-         const facts = chainedPlanFacts(
-            runPlan.tables,
-            runPlan.connectionDigests,
-            runPlan.tableFolds,
-            runPlan.upstreamSchemas,
-         );
+         // Without the plan's addresses, so the facts compute their own.
+         const facts = chainedPlanFacts({
+            tables: runPlan.tables,
+            connectionDigests: runPlan.connectionDigests,
+            tableFolds: runPlan.tableFolds,
+            upstreamSchemas: runPlan.upstreamSchemas,
+         });
          for (const id of ids) {
             const { source, target } = runPlan.tables[id];
             const planned = runPlan.addresses?.[id];
