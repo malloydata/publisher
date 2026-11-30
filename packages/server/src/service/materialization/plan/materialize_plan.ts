@@ -64,6 +64,7 @@ import {
 } from "../../annotation_reader";
 import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
+import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
 import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
@@ -690,7 +691,7 @@ function inlinedPathOf(
          invalid: true,
       };
    }
-   const first = inlineRefusal(names[0], joins, connection);
+   const first = inlineRefusal(names[0], joins, map, connection);
    if (first) return { reason: first };
    const path = [joins.find((j) => j.name === names[0]) as SourceJoin];
    if (names.length === 1) return { path };
@@ -761,6 +762,14 @@ function inlinedPathOf(
                "copy can read it from the pair table",
          };
       }
+      const bound = boundArgumentsRefusal(
+         `inline= names ${quoted}, whose ${quotedName(names[k])}`,
+         next,
+         map,
+      );
+      if (bound) return { reason: bound };
+      const typed = keyTypeRefusal(entry, next, true);
+      if (typed) return { reason: typed };
       path.push(next);
    }
    return { path };
@@ -774,13 +783,17 @@ function quotedName(name: string): string {
 /**
  * Why `inline=` cannot inline the join named `name` on a source, or undefined
  * when it can: a join_one or join_many on the source's own connection, its
- * condition reading no other join, joining a declared source; a join_one keyed
- * by one equality on a column of it (what the uniqueness check groups by).
- * What a join_many needs beyond this is {@link pairRefusal}'s.
+ * condition reading no other join, joining a declared source with the
+ * arguments its declaration reads ({@link boundArgumentsRefusal}); a join_one
+ * keyed by one equality on a column of it (what the uniqueness check groups
+ * by); any join keyed by one such equality compared in the key column's own
+ * type ({@link keyTypeRefusal}). What a join_many needs beyond this is
+ * {@link pairRefusal}'s.
  */
 function inlineRefusal(
    name: string,
    joins: readonly SourceJoin[],
+   map: SourceMap,
    connection: unknown,
 ): string | undefined {
    const join = joins.find((j) => j.name === name);
@@ -830,7 +843,127 @@ function inlineRefusal(
             : "declare it as a source so the served copy can read it from the pair table")
       );
    }
-   return undefined;
+   const bound = boundArgumentsRefusal(
+      `inline= names \`${name}\`, which`,
+      join,
+      map,
+   );
+   if (bound) return bound;
+   return keyTypeRefusal(name, join, false);
+}
+
+/**
+ * Why an inlined join's key equality may match one row on one side to two
+ * rows the build tells apart on the other, or undefined when it cannot. A
+ * join_one's uniqueness check groups the joined column in its own type, so
+ * it proves one row per value of that type; a pair table's levels and key
+ * checks take each joined row to meet the rows of one value of its key. The
+ * join's `=` compares in that type only when the other side has exactly that
+ * type too ({@link keyTypeProblem}). Otherwise the warehouse converts a side
+ * first, and two bigints the build keeps apart can both equal one double. A
+ * key of a type the checks are not proven on is refused too. `entry` is the
+ * `inline=` entry, `hop` set when `join` is a join past its first.
+ */
+function keyTypeRefusal(
+   entry: string,
+   join: SourceJoin,
+   hop: boolean,
+): string | undefined {
+   const { keyColumn, keySides: sides } = join;
+   if (keyColumn === undefined || sides === undefined) return undefined;
+   const problem = keyTypeProblem(sides.joined, sides.joining.type);
+   if (!problem) return undefined;
+   const name = quotedName(join.name);
+   const one = join.relationship === "one";
+   const key = quotedName(`${join.name}.${keyColumn}`);
+   const joinedType = sides.joined
+      ? describeKeyType(sides.joined)
+      : "of no recorded type";
+   const named = hop
+      ? `inline= names ${quotedName(entry)}, whose ${name}`
+      : `inline= names ${name},`;
+   if (problem.problem === "unsupported") {
+      return (
+         `${named} ${hop ? "is keyed on" : "whose key"} ${key} (${joinedType}) ` +
+         "is not a string, number, boolean, date, timestamp or timestamptz, " +
+         `the types its ${one ? "uniqueness check is" : "pair table's key checks are"} ` +
+         "proven for, so the join answers live. Key it on a column of one of " +
+         "those types to inline it"
+      );
+   }
+   const { label, type } = sides.joining;
+   const other =
+      "field" in label
+         ? `${quotedName(label.field)} (${type ? describeKeyType(type) : "of no recorded type"})`
+         : "cast" in label
+           ? `a cast to ${type ? describeKeyType(type) : label.cast}`
+           : "an expression whose type the model does not record";
+   const why = problem.proven
+      ? "so the warehouse converts one to the other's type before " +
+        "comparing, and " +
+        (one
+           ? `two rows of ${name} its uniqueness check tells apart can match one source row`
+           : `one row of ${name} can match two rows its pair table keeps apart`)
+      : `so its ${one ? "uniqueness check" : "pair table"} cannot prove the two compare in one type`;
+   return (
+      `${named} ${hop ? "has a condition that compares" : "whose condition compares"} ` +
+      `${key} (${joinedType}) to ${other}, ${why}; the join answers live. ` +
+      `Compare ${key} to a field of exactly its type, such as a dimension ` +
+      `${hop ? "of the joined source before it" : "of this source"} that casts to it, to inline it`
+   );
+}
+
+/**
+ * Why a join invoking its source with arguments cannot be inlined, or
+ * undefined when it invokes it with none, or with the ones its declaration
+ * reads anyway (a parameter's default). A build checks the joined source's
+ * keys (an inlined join_one's uniqueness, a pair table's keys) over the
+ * source as declared, imported by its name, so at its defaults: with other
+ * arguments the check reads other rows than the join, and can pass while
+ * the join matches a parent twice. Fail closed: an argument whose default
+ * cannot be read counts as other. `subject` opens the reason (`inline= names
+ * \`j\`, which`).
+ */
+function boundArgumentsRefusal(
+   subject: string,
+   join: SourceJoin,
+   map: SourceMap,
+): string | undefined {
+   const declared = join.sourceID
+      ? (map.node(join.sourceID)?.def as
+           | { parameters?: Record<string, { value?: unknown }> }
+           | undefined)
+      : undefined;
+   const bound = Object.entries(join.arguments)
+      .filter(([param, argument]) => {
+         const fallback = declared?.parameters?.[param]?.value;
+         const value = (argument as { value?: unknown } | undefined)?.value;
+         return (
+            fallback === undefined ||
+            value === undefined ||
+            irText(value) !== irText(fallback)
+         );
+      })
+      .map(([param]) => param);
+   if (bound.length === 0) return undefined;
+   const source = quotedName(
+      splitSourceID(join.sourceID ?? "")?.name ?? join.name,
+   );
+   const params = bound.map(quotedName).join(", ");
+   return (
+      `${subject} joins ${source} with arguments (${params}), and the build ` +
+      `checks the uniqueness of its key on ${source} as declared, at its ` +
+      "default arguments, so the check could pass while the rows the join " +
+      "reads repeat a key; the join answers live. Remove the arguments to " +
+      "inline it"
+   );
+}
+
+/** An IR node as text, its source locations left out: equal when the nodes are. */
+function irText(node: unknown): string {
+   return JSON.stringify(node, (key, value) =>
+      key === "at" || key === "location" ? undefined : value,
+   );
 }
 
 /**
