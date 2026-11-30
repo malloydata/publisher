@@ -491,10 +491,15 @@ export class ReadAdmission {
       if (answer.rollupBaseSourceID !== undefined) {
          storedSources.add(answer.rollupBaseSourceID);
       }
+      const upstreams = builtOverSourceIDs(
+         tables,
+         this.bind as Snapshot | undefined,
+      );
       const reads = await resultReadsOfQuery(authorRunnable, storedIDs, {
          fromStage,
          ...(orderOnly !== undefined ? { orderOnly } : {}),
          storedSources,
+         ...(upstreams.size > 0 ? { upstreams } : {}),
       });
       if (reads === undefined) {
          return { facts: { applies: true, reads: "unread", tables }, tables };
@@ -692,6 +697,35 @@ function tableIdsOf(tables: readonly TableRead[]): string[] {
       const handle = (t as { virtualHandle?: unknown }).virtualHandle;
       return typeof handle === "string" ? [handle] : [];
    });
+}
+
+/**
+ * The sources (by `sourceID`) of the bound database tables that the database
+ * tables in `tables` record their builds read (each entry's `builtFrom`):
+ * the stored upstreams a column the result reads through a query-shaped
+ * base's pipeline may pass through, which the stored side then judges by
+ * that upstream's contract (`admission_lookup.ts`).
+ */
+function builtOverSourceIDs(
+   tables: readonly TableRead[],
+   snapshot: Snapshot | undefined,
+): Set<string> {
+   const addresses = new Set<string>();
+   for (const t of tables) {
+      if (t.tier !== "database") continue;
+      const handle = (t as { virtualHandle?: unknown }).virtualHandle;
+      if (typeof handle !== "string") continue;
+      for (const b of snapshot?.entries[handle]?.builtFrom ?? []) {
+         addresses.add(b.sourceEntityId);
+      }
+   }
+   const ids = new Set<string>();
+   if (addresses.size === 0) return ids;
+   for (const b of snapshot?.bindings ?? []) {
+      if (b.tier !== "database" || !addresses.has(b.virtualHandle)) continue;
+      for (const id of b.sourceIDs ?? []) ids.add(id);
+   }
+   return ids;
 }
 
 /** The sources (by `sourceID`) whose stored tables `tables` are. */

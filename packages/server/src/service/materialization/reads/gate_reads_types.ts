@@ -71,6 +71,11 @@ export interface GateReads {
       /** As {@link columnHeld}'s. */
       readonly held?: readonly string[];
       readonly upstream: string | undefined;
+      /**
+       * Every read of it is its owner's own column: no expression computes
+       * it and no join reaches it. Absent: not known to be.
+       */
+      readonly plain?: true;
    }[];
    /**
     * A name the gates read that could not be followed to a column: a reader

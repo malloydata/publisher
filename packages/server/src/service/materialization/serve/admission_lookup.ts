@@ -16,6 +16,12 @@
  *   to: a column whose collation was altered is unbound at the next bind
  *   (`collation_changed`), not refused on the next answer.
  *
+ * - A database table's column read through a query-shaped base's own
+ *   pipeline, which has no path from the entry point, is judged by the
+ *   contract of the stored upstream it passes through, when the table's
+ *   entry records its build read that upstream (`builtFrom`)
+ *   ({@link elsewhereCollations}).
+ *
  * What was not recorded is unknown and refuses: the answer is then not
  * kept, and the query answers live.
  */
@@ -366,6 +372,88 @@ function storedSide(
 }
 
 /**
+ * The collations the columns a result reads through a query-shaped base's
+ * own pipeline (`GateReads.elsewhereColumns`) compare under, each from the
+ * contract of the stored upstream it passes through, as an entry path's is
+ * from its source's recorded field: each one a plain read (no expression, no
+ * join) of a column of a database table on the source's own connection,
+ * whose contract lists it, and which every table read that holds the column
+ * records its build read (its entry's `builtFrom`). That build ran in the
+ * same warehouse over that table, so the copy holds the upstream's column,
+ * and the bind holds both tables to their contracts. With each, the
+ * collations the tables read hold it under, for the comparison to judge as
+ * one. Why not, for anything else: a read from elsewhere that lists no
+ * column (a composite member's, a join's, a gate's), an expression or a
+ * join, an upstream not resolved or not bound, another connection, or a
+ * record missing (no `builtFrom`, no contract, the column not in it).
+ */
+function elsewhereCollations(
+   tables: readonly ProbedTable[],
+   entry: Entry,
+   reads: GateReads,
+   snapshot: Snapshot | undefined,
+   held: ReadonlyMap<string, ReadonlySet<string | null>>,
+): string[] | string {
+   const listed = reads.elsewhereColumns ?? [];
+   if (listed.length === 0) return "a scope from elsewhere";
+   const out: string[] = [];
+   for (const c of listed) {
+      if (c.plain !== true) return "a computed or joined column from elsewhere";
+      if (c.upstream === undefined) {
+         return "a column from elsewhere with no stored upstream";
+      }
+      const upstream = snapshot?.bindings.find(
+         (b) =>
+            b.tier === "database" &&
+            (b.sourceIDs ?? []).includes(c.upstream!) &&
+            !snapshot.withdrawn?.has(b.virtualHandle),
+      );
+      if (upstream === undefined) {
+         return "a column from elsewhere whose upstream is not bound";
+      }
+      if (upstream.destinationName !== entry.connectionName) {
+         return "a column from elsewhere on another connection";
+      }
+      const contract = snapshot?.contracts?.get(upstream.virtualHandle);
+      const names = new Set(c.held ?? c.names);
+      const recorded = (contract?.columns ?? []).filter((col) =>
+         names.has(col.name),
+      );
+      if (recorded.length === 0) {
+         return "a column from elsewhere its upstream's contract does not record";
+      }
+      const holders = tables.filter((t) =>
+         (contractOf(t, snapshot)?.columns ?? []).some((col) =>
+            c.names.includes(col.name),
+         ),
+      );
+      if (holders.length === 0) {
+         return "a column from elsewhere no stored table holds";
+      }
+      for (const t of holders) {
+         const builtFrom =
+            t.virtualHandle === undefined
+               ? undefined
+               : snapshot?.entries[t.virtualHandle]?.builtFrom;
+         if (
+            !(builtFrom ?? []).some(
+               (b) => b.sourceEntityId === upstream.virtualHandle,
+            )
+         ) {
+            return "a column from elsewhere in a table not recorded as built over its upstream";
+         }
+      }
+      for (const col of recorded) {
+         if (col.collation !== null) out.push(col.collation);
+      }
+      for (const n of c.names) {
+         for (const id of held.get(n) ?? []) if (id !== null) out.push(id);
+      }
+   }
+   return out;
+}
+
+/**
  * Database tables in a per-column dialect, against their source, looked up
  * (`databaseCollationRefusal`'s rules): each compared source path and each
  * stored column the reads name hold one and the same collation.
@@ -377,7 +465,9 @@ function databaseRefusal(
    snapshot: Snapshot | undefined,
 ): string | undefined {
    if (reads === undefined || reads.unresolved) return "gate reads unread";
-   if (!reads.entryPathsComplete) return "a scope from elsewhere";
+   if (!reads.entryPathsComplete && !reads.elsewhereColumns?.length) {
+      return "a scope from elsewhere";
+   }
    if (entry.entryName === undefined) return "no named entry point";
    const source = connectionOf(entry);
    if (source?.defaultIdentity === undefined) {
@@ -400,6 +490,10 @@ function databaseRefusal(
       if (!contract) return "a table with no contract";
       for (const c of contract.columns) holdColumn(held, c.name, c.collation);
    }
+   const elsewhere = reads.entryPathsComplete
+      ? []
+      : elsewhereCollations(tables, entry, reads, snapshot, held);
+   if (typeof elsewhere === "string") return elsewhere;
    const live = new Set((reads.livePaths ?? []).map((p) => p.join("\u0000")));
    const kept = reads.entryPaths
       .map((path, i) => ({ path, names: reads.columns[i] ?? [] }))
@@ -412,7 +506,7 @@ function databaseRefusal(
       kept.map((k) => k.path),
    );
    if (paths === undefined) return "an unreadable gate path";
-   const compared = new Set<string>();
+   const compared = new Set<string>(elsewhere);
    for (const path of paths) {
       const field = fieldOf(entry, path);
       if (field?.identity === undefined) return `\`${path.join(".")}\` unread`;
@@ -439,7 +533,7 @@ function databaseRefusal(
          }
       }
    }
-   if (storedStrings > 0 && paths.length === 0) {
+   if (storedStrings > 0 && paths.length === 0 && elsewhere.length === 0) {
       return "a stored string column with no compared source path";
    }
    return compared.size <= 1 ? undefined : "a column under another collation";
