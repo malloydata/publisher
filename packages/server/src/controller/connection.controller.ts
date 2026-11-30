@@ -228,13 +228,13 @@ function driverErrorToPublisherError(message: string): Error {
    return new ConnectionError(message);
 }
 
-/** Already classified (an exhausted pool, a DuckDB instance being replaced), with a message written for the caller. */
+/** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
 function isRaisedRefusal(
    error: unknown,
 ): error is ConnectionError | ServiceUnavailableError {
    return (
-      error instanceof ConnectionError ||
-      error instanceof ServiceUnavailableError
+      error instanceof ServiceUnavailableError ||
+      (error instanceof ConnectionError && error.callerSafe)
    );
 }
 
@@ -1568,8 +1568,7 @@ export class ConnectionController {
                   // Already classified, with a message written for the caller.
                   if (
                      error instanceof PayloadTooLargeError ||
-                     error instanceof ConnectionError ||
-                     error instanceof ServiceUnavailableError
+                     isRaisedRefusal(error)
                   )
                      throw error;
                   // If the timer fired, runWithQueryTimeout replaces this with

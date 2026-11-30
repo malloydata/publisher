@@ -10,6 +10,7 @@ import type {
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterEach, describe, expect, it } from "bun:test";
 import * as net from "net";
+import * as util from "util";
 import sinon from "sinon";
 
 import {
@@ -1876,10 +1877,15 @@ describe("ConnectionController table and SQL-source routes pass a refusal throug
       ],
    ];
 
-   function buildController(error: Error): ConnectionController {
+   /** A lookup that throws `outcome`, or returns it as text, as BigQuery, Postgres, Databricks and SQL Server do. */
+   function buildController(outcome: Error | string): ConnectionController {
+      const lookup = () =>
+         typeof outcome === "string"
+            ? sinon.stub().resolves(outcome)
+            : sinon.stub().rejects(outcome);
       const fakeConnection = {
-         fetchTableSchema: sinon.stub().rejects(error),
-         fetchSelectSchema: sinon.stub().rejects(error),
+         fetchTableSchema: lookup(),
+         fetchSelectSchema: lookup(),
       } as unknown as Connection;
       const fakeStore = fakeOf<ConnectionAdmin>({
          getEnvironment: sinon.stub().resolves({
@@ -1923,6 +1929,53 @@ describe("ConnectionController table and SQL-source routes pass a refusal throug
          expect(thrown).toBe(error);
       },
    );
+
+   it.each(refusals)(
+      "neither route logs the cause's DuckDB text for %s",
+      async (_name, make) => {
+         const spies = (["error", "warn", "info", "debug"] as const).map(
+            (level) => sinon.stub(logger, level),
+         );
+         const controller = buildController(make());
+         await controller
+            .getTable("env", "warehouse", "main", "main.orders")
+            .catch(() => undefined);
+         await controller
+            .getConnectionSqlSource("env", "warehouse", "SELECT 1")
+            .catch(() => undefined);
+         expect(
+            util.inspect(
+               spies.map((spy) => spy.getCalls().map((call) => call.args)),
+               { depth: null },
+            ),
+         ).not.toContain("a quoted 'value'");
+      },
+   );
+
+   it("getTable still classifies a failure the driver returned as text, and logs it at error", async () => {
+      const logError = sinon.stub(logger, "error");
+      const unreachable = await buildController(
+         "connect ECONNREFUSED 10.0.0.1:5432",
+      )
+         .getTable("env", "warehouse", "main", "main.orders")
+         .catch((e: unknown) => e);
+      expect(unreachable).toBeInstanceOf(ConnectionFailedError);
+      expect(
+         internalErrorToHttpError(unreachable, { log: false }),
+      ).toMatchObject({ status: 502, json: { reason: "CONNECTION_FAILED" } });
+
+      const other = await buildController(
+         "Error fetching schema for main.orders: some driver failure",
+      )
+         .getTable("env", "warehouse", "main", "main.orders")
+         .catch((e: unknown) => e);
+      expect(other).toBeInstanceOf(ConnectionError);
+      expect(logError.calledOnce).toBe(true);
+      expect(logError.firstCall.args[1]).toMatchObject({
+         tableKey: expect.anything(),
+         tablePath: "main.orders",
+      });
+   });
 });
 
 describe("ConnectionController.getConnectionQueryData statement rejection", () => {
