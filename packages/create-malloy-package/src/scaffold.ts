@@ -426,7 +426,7 @@ export function scriptReadsDerivedFlags(script: string | undefined): boolean {
    const version = command
       ?.slice(prefix.length)
       .replace(/^[\^~=v]*/, "")
-      .match(/^(\d+)\.(\d+)\.\d+/);
+      .match(/^(\d+)\.(\d+)(?:\.(?:\d+|[xX*]))?(?![\w.])/);
    if (!version) {
       return true;
    }

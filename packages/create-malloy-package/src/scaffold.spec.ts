@@ -3036,6 +3036,9 @@ describe("scaffold: the alternate-port flag matches the server it boots", () => 
       expect(scriptReadsDerivedFlags(pinned("v0.14.2"))).toBe(false);
       expect(scriptReadsDerivedFlags(pinned("^0.18.7"))).toBe(true);
       expect(scriptReadsDerivedFlags(pinned(">=0.14.0"))).toBe(true);
+      expect(scriptReadsDerivedFlags(pinned("0.14"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("0.14.x"))).toBe(false);
+      expect(scriptReadsDerivedFlags(pinned("0.15"))).toBe(true);
       expect(
          scriptReadsDerivedFlags(OUR_START.replace("--root", "--server_root")),
       ).toBe(false);
