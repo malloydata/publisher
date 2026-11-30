@@ -336,6 +336,15 @@ export class PackageController {
       );
       // A connection edit re-derives the plan; never hand out the old one.
       await pkg.whenBuildPlanCurrent();
+      // Nor one that refuses a source for a container created since: a host
+      // instructs its builds from this plan, so it could never build it.
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      // Bounded: past BUILD_PLAN_REFRESH_WAIT_MS, a 503 with Retry-After,
+      // as for a connection edit's re-derivation.
+      await environment.replanIfContainersAppeared(pkg, { bounded: true });
       if (pkg.isBuildPlanUnavailable()) {
          throw new BuildPlanUnavailableError(
             `The build plan of package ${packageName} could not be derived (at load, or after a connection change). Reload the package to derive it again; retrying the read does not.`,
