@@ -81,7 +81,7 @@ nothing to a response, so the answering agent sees what it would without the
 flag. The line has no per-target ranked results; attribution reads each call's
 rankedSummary, copied at capture, and does not read this line yet.
 
-A server started without EMBEDDING_API_KEY has no provider (`lexical`): it
+A server started without PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY has no provider (`lexical`): it
 ranks get_context with the lexical matcher, and the start line says so. A retrieval number from it is not comparable with a
 semantic run.
 """
@@ -463,11 +463,21 @@ def restore_config(root: pathlib.Path, previous: str | None) -> None:
         path.write_text(previous)
 
 
+EMBEDDING_KEY = "PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY"
+OLD_EMBEDDING_KEY = "EMBEDDING_API_KEY"   # deprecated alias, still read by the server
+
+
+def has_embedding_key(env: dict[str, str]) -> bool:
+    """Whether the server will find an embedding key: its own name, or the
+    deprecated one every release still reads."""
+    return any((env.get(k) or "").strip() for k in (EMBEDDING_KEY, OLD_EMBEDDING_KEY))
+
+
 def retrieval_note(env: dict[str, str]) -> str | None:
     """The warning for a server that will rank lexically, or None."""
-    if (env.get("EMBEDDING_API_KEY") or "").strip():
+    if has_embedding_key(env):
         return None
-    return ("  ! no EMBEDDING_API_KEY: this server ranks get_context lexically, "
+    return (f"  ! no {EMBEDDING_KEY}: this server ranks get_context lexically, "
             "so a run against it measures the lexical matcher. Its retrieval "
             "numbers are not comparable with a semantic run")
 
@@ -483,7 +493,7 @@ def warm_by_default(role: str, opted_out: bool, env: dict[str, str]) -> bool:
     `retrieval_note` says so.
     """
     return (role == "model" and not opted_out
-            and bool((env.get("EMBEDDING_API_KEY") or "").strip()))
+            and has_embedding_key(env))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -527,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
                          "--environment and --package")
     ap.add_argument("--no-warm-retrieval", action="store_true",
                     help="with --role model: skip the warm-up that is on by "
-                         "default when EMBEDDING_API_KEY is set")
+                         "default when PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is set")
     ap.add_argument("--environment", help="environment to warm (--warm-retrieval)")
     ap.add_argument("--package", help="package to warm (--warm-retrieval)")
     ap.add_argument("--stop", action="store_true",

@@ -17,7 +17,7 @@ This replaces the steps that close that gap by hand:
 3. Build, when the model persists or pre-aggregates anything. A load unbinds
    every table, so a timing taken before the build measures the live query.
    It waits for the build and reports what it built, reused, refused or lost.
-4. Warm the retrieval index when EMBEDDING_API_KEY is set, as `serve` does, so
+4. Warm the retrieval index when PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is set, as `serve` does, so
    the first questions of the next run are ranked semantically.
 
 `--as <name>` publishes under the package name `<package>.<name>` instead, on
@@ -168,9 +168,9 @@ def build(base: str, env: str, name: str, version: str | None,
 
 
 def warm(cfg: config.Config, env: str, name: str) -> str | None:
-    if not os.environ.get("EMBEDDING_API_KEY"):
-        return None
     import serve
+    if not serve.has_embedding_key(dict(os.environ)):
+        return None
     _, line = serve.warm_retrieval(cfg.get("model", "port"), cfg.get("model", "mcp_port"),
                                    env, name, wait=300)
     return line

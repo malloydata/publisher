@@ -558,5 +558,14 @@ class WarmByDefault(unittest.TestCase):
         self.assertFalse(serve.warm_by_default("truth", False, {"EMBEDDING_API_KEY": "k"}))
 
 
+
+
+class EmbeddingKeyNames(unittest.TestCase):
+    def test_either_name_counts(self):
+        self.assertTrue(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": "k"}))
+        self.assertTrue(serve.has_embedding_key({"EMBEDDING_API_KEY": "k"}))
+        self.assertFalse(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": " "}))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

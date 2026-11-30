@@ -81,7 +81,7 @@ python3 skills/eval-loop/scripts/eval.py serve model --set examples/storefront-e
 python3 skills/eval-loop/scripts/eval.py replay --set examples/storefront-evals/storefront-retrieval --label baseline-01
 ```
 
-Start the server with `EMBEDDING_API_KEY` set, or every ranking is lexical
+Start the server with `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` set, or every ranking is lexical
 (the run records `retrievalMode`). Before the first case the replay waits for
 two semantic answers in a row, as an answer run does; a call answered
 `indexing` or `error` mid-run is counted as an error, not scored as a miss.
