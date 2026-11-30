@@ -33,11 +33,11 @@ import type {
    RefusedRollup,
    SourceEligibility,
 } from "./domain/package_plan";
+import { computeLoadPlan } from "./plan/build_plan_compile";
 import {
-   computeLoadPlan,
    recordEligibilityRefusals,
-   reportDigestSkipped,
-} from "./plan/build_plan_compile";
+   reportPlanDiagnostics,
+} from "./run/run_telemetry";
 import {
    incrementalPolicySourcesOf,
    loadGateText,
@@ -431,8 +431,8 @@ export class PlanLifecycle {
    ): Promise<PlanRecord | undefined> {
       const start = performance.now();
       try {
-         // A derivation's refusals and skipped digests are reported once,
-         // here, whichever thread derived it, a failed one's included.
+         // A derivation's refusals and findings are reported once, here,
+         // whichever thread derived it, a failed one's included.
          const derived = workerPlan
             ? workerPlan
             : {
@@ -444,7 +444,7 @@ export class PlanLifecycle {
                ? derived.packagePlan.eligibilityRefused
                : derived.eligibilityRefused,
          );
-         reportDigestSkipped(derived.digestSkipped);
+         reportPlanDiagnostics(derived.diagnostics, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
          const record = this.recordOf(derived.packagePlan);
          recordBuildPlanComputeDuration(
@@ -698,7 +698,7 @@ function failedPlan(error: string): LoadPackageOutcome["buildPlan"] {
       ok: false,
       error,
       durationMs: 0,
-      digestSkipped: [],
+      diagnostics: [],
       eligibilityRefused: {},
    };
 }

@@ -1359,9 +1359,9 @@ export class MaterializationService {
       // no lock; an unversioned package's can be replaced under it.
       const { runPlan: compiled, packagePlan } =
          versionId !== undefined
-            ? await compileRunPlan(pkg, signal)
+            ? await compileRunPlan(pkg, signal, packageName)
             : await environment.withPackageLock(packageName, () =>
-                 compileRunPlan(pkg, signal),
+                 compileRunPlan(pkg, signal, packageName),
               );
 
       // A `#@ persist` source Malloy's build walk did not plan fails the

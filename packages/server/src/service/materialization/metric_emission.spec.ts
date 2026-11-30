@@ -41,8 +41,8 @@ import {
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
-   recordEligibilityRefusals,
 } from "./plan/build_plan_compile";
+import { recordEligibilityRefusals } from "./run/run_telemetry";
 import { derivePackagePlan } from "./plan/build_plan";
 import {
    createIsolatedBuildSession,
@@ -485,7 +485,7 @@ describe("a package load's build-plan instruments", () => {
          ok: true,
          packagePlan: outcome,
          durationMs: 42,
-         digestSkipped: [],
+         diagnostics: [],
       });
       expect(
          (
@@ -510,7 +510,7 @@ describe("a package load's build-plan instruments", () => {
             ok: false,
             error: "compile failed",
             durationMs: 5,
-            digestSkipped: [],
+            diagnostics: [],
             eligibilityRefused: { current_time: 2 },
          }),
       ).toBeUndefined();

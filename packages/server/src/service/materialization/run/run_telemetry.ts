@@ -26,6 +26,8 @@ import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
+import type { EligibilityRefusals } from "../domain/package_plan";
+import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
    type BuildKind,
    type BuildMethod,
@@ -36,6 +38,8 @@ import {
    recordBuildDuration,
    recordBuildOutcome,
    recordBuildReadBytes,
+   recordConnectionDigestSkipped,
+   recordEligibilityRefused,
    recordMaterializationRun,
 } from "../../../materialization_metrics";
 import {
@@ -449,6 +453,36 @@ export function reportSourceRefused(
          ...(reason ? { reason } : {}),
       },
    );
+}
+
+/**
+ * Log a build plan derivation's findings (`domain/plan_diagnostic.ts`), each
+ * at its level with its message and fields and the package's name, and count
+ * a skipped connection digest. The one place a plan's findings are logged,
+ * whichever thread derived the plan: the facade's load, a run's own plan
+ * (`run_plan.ts`), and a finding a run's direct read of a source reports.
+ * `packageName` defaults to the current run's.
+ */
+export function reportPlanDiagnostics(
+   diagnostics: readonly PlanDiagnostic[],
+   packageName: string | undefined = currentRun.getStore()?.packageName,
+): void {
+   for (const { code, level, message, fields } of diagnostics) {
+      if (code === "connection_digest_skipped") recordConnectionDigestSkipped();
+      logger[level](message, {
+         ...(packageName !== undefined ? { packageName } : {}),
+         ...fields,
+      });
+   }
+}
+
+/** Record each eligibility refusal a derivation counted, once per adopted plan. */
+export function recordEligibilityRefusals(counts: EligibilityRefusals): void {
+   for (const [reason, count] of Object.entries(counts)) {
+      for (let i = 0; i < (count ?? 0); i++) {
+         recordEligibilityRefused(reason as keyof EligibilityRefusals);
+      }
+   }
 }
 
 /** A source the run carried forward instead of building: counted only. */

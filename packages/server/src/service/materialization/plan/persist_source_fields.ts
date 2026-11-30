@@ -20,7 +20,7 @@ import {
    readRouteIfAny,
 } from "./declaration";
 import { components } from "../../../api";
-import { logger } from "../../../logger";
+import { reportPlanDiagnostic } from "./plan_diagnostics";
 
 type WireColumn = components["schemas"]["Column"];
 
@@ -34,10 +34,15 @@ export function deriveColumns(persistSource: PersistSource): WireColumn[] {
             type: String((f as AtomicField).type),
          }));
    } catch (err) {
-      logger.warn("Failed to derive columns for persist source", {
-         sourceID: persistSource.sourceID,
-         code: errorCodeOf(err),
-      });
+      reportPlanDiagnostic(
+         "warn",
+         "persist_columns_underived",
+         "Failed to derive columns for persist source",
+         {
+            sourceID: persistSource.sourceID,
+            code: errorCodeOf(err),
+         },
+      );
       return [];
    }
 }

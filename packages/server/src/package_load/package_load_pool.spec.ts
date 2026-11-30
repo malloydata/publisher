@@ -655,10 +655,10 @@ describe("PackageLoadPool (work for the main thread)", () => {
       }
    });
 
-   it("logs a job's entries on this thread as they are written, so a job that times out keeps them", async () => {
-      // A malformed `#@ persist` tag is reported while the worker collects
-      // the plan; the other model waits on a table forever, so the job times
-      // out after that report.
+   it("returns what the plan's derivation found with the plan, for this thread to log", async () => {
+      // A malformed `#@ persist` tag is a finding of the worker's plan
+      // collection: returned with the plan, never logged in the worker, so
+      // the main thread logs it once with the package's name.
       fs.writeFileSync(
          path.join(tempDir, "malformed.malloy"),
          `##! experimental.persistence
@@ -667,36 +667,28 @@ source: base is duckdb.sql("select 1 as a")
 source: t is base -> { group_by: a }
 `,
       );
-      fs.writeFileSync(
-         path.join(tempDir, "stuck.malloy"),
-         `source: stuck is duckdb.table('never_answered')\n`,
-      );
-      const { tearDown, load } = await setUp(
-         (tables) =>
-            tables.includes("never_answered")
-               ? new Promise<void>(() => {})
-               : Promise.resolve(),
-         // Room for a fresh worker to start and report the malformed tag
-         // before the stuck model times the job out; 1.5s was not enough on
-         // Windows CI.
-         { jobTimeoutMs: 5000 },
-      );
+      const { tearDown, load } = await setUp(() => Promise.resolve());
       const { logger } = await import("../logger");
       const logSpy = spyOn(logger, "log");
       try {
-         await expect(load(true)).rejects.toThrow(/timed out/);
-         // winston folds the entry's `message` field into its message, as it
-         // does for the same call on this thread. (The console format colours
-         // `level` in place, so the entry is found by its message.)
-         const reported = logSpy.mock.calls
-            .map(([entry]) => entry as unknown as Record<string, unknown>)
-            .find((entry) =>
-               String(entry.message).startsWith("Persist annotation issue"),
-            );
-         expect(reported).toMatchObject({
-            packagePath: tempDir,
-            modelPath: "malformed.malloy",
+         const outcome = await load(true);
+         expect(outcome.buildPlan?.diagnostics).toContainEqual({
+            code: "persist_annotation_unparseable",
+            level: "debug",
+            message: "Persist annotation issue",
+            fields: {
+               modelPath: "malformed.malloy",
+               code: "persist-unparseable",
+               severity: "error",
+            },
          });
+         expect(
+            logSpy.mock.calls
+               .map(([entry]) => entry as unknown as Record<string, unknown>)
+               .some((entry) =>
+                  String(entry.message).startsWith("Persist annotation issue"),
+               ),
+         ).toBe(false);
       } finally {
          logSpy.mockRestore();
          await tearDown();
