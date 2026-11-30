@@ -1021,7 +1021,9 @@ export class MaterializationService {
                {
                   "malloy.package": packageName,
                   "publisher.materialization.id": created.id,
-                  "publisher.materialization.mode": orchestrated
+                  // `run_mode`: `mode` on a query is how its tables came
+                  // to be (`malloy.materialization.mode`), another list.
+                  "publisher.materialization.run_mode": orchestrated
                      ? "orchestrated"
                      : "auto",
                },

@@ -857,7 +857,7 @@ model path, and for a query that reached a stored table `malloy.model.query.serv
 whether it was a dry run), and an in-place reload wraps its load in `publisher.package.reload`. Each
 MCP tool call is a `publisher.mcp.tool` span carrying `mcp.tool.name` and `mcp.tool.outcome` (`ok`,
 `error`, `cancelled`, or absent when it threw, which marks the span an error). A materialization
-run is a `publisher.materialization.build` span (package, build id, `auto` or `orchestrated` mode), with one
+run is a `publisher.materialization.build` span (package, build id, and `publisher.materialization.run_mode`, `auto` or `orchestrated`; `publisher.materialization.mode` before 0.19), with one
 `publisher.materialization.build_source` span per persist source it builds. They nest under the HTTP
 spans auto-instrumentation creates.
 
