@@ -95,6 +95,11 @@ import {
 } from "../../service/materialization/run/column_contract_capture";
 import { recordConnectionsAsForConformanceHarness } from "../../service/connection_type";
 import {
+   declaredFreshnessIndex,
+   stampDeclaredFreshness,
+} from "../../service/materialization/run/freshness_stamp";
+import type { ManifestEntry } from "../../service/materialization/domain/types";
+import {
    declinesOf,
    recordStrictBind,
    recordStrictCase,
@@ -906,7 +911,9 @@ export async function runPackageCase<Q extends CaseQuery, S>(
  * `parquet` {@link PARQUET_ORIGIN}, already USEing its DuckLake), `storage=`
  * into the lake. A `storage=` table is computed on the origin and copied
  * through Parquet, since the origin reads the package's files by relative
- * path and the lake cannot.
+ * path and the lake cannot. Each entry is stamped with its table's declared
+ * freshness as a standalone run stamps it (freshness_stamp.ts), anchored at
+ * the build's start, so a table past its declared window lapses.
  */
 async function buildAll(
    pkg: Package,
@@ -926,6 +933,7 @@ async function buildAll(
       (await pkg.getMalloyConnection(
          connectionName ?? "duckdb",
       )) as DuckDBConnection;
+   const startedAt = new Date();
    const database: Record<string, Record<string, unknown>> = {};
    const stored: Record<string, Record<string, unknown>> = {};
    const built: LoadedFixture["built"] = [];
@@ -1162,6 +1170,21 @@ async function buildAll(
    } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
    }
+   // Every table was built by this run, so none is carried with an anchor of
+   // its own.
+   const declared = declaredFreshnessIndex(pkg.getBuildPlan());
+   const stamp = (entries: Record<string, Record<string, unknown>>) =>
+      Object.assign(
+         entries,
+         stampDeclaredFreshness(
+            entries as unknown as Record<string, ManifestEntry>,
+            declared,
+            new Set(),
+            startedAt,
+         ),
+      );
+   stamp(database);
+   stamp(stored);
    // As the server binds (environment.ts): with the column reads it binds
    // with, so a stored column the database holds as another type (F-13: a
    // HUGEINT DuckLake keeps as a DOUBLE) is guarded here as it is there, and
