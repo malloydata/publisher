@@ -97,7 +97,10 @@ export interface StatusReader {
 /** Environment CRUD, for the environment routes. */
 export interface EnvironmentAdmin extends EnvironmentCatalog {
    addEnvironment(environment: ApiEnvironment): Promise<Environment>;
-   updateEnvironment(environment: ApiEnvironment): Promise<Environment>;
+   updateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ): Promise<Environment>;
    deleteEnvironment(environmentName: string): Promise<Environment | undefined>;
 }
 

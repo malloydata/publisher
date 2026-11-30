@@ -95,6 +95,11 @@ import {
 } from "../../service/materialization/run/column_contract_capture";
 import { recordConnectionsAsForConformanceHarness } from "../../service/connection_type";
 import {
+   declaredFreshnessIndex,
+   stampDeclaredFreshness,
+} from "../../service/materialization/run/freshness_stamp";
+import type { ManifestEntry } from "../../service/materialization/domain/types";
+import {
    declinesOf,
    recordStrictBind,
    recordStrictCase,
@@ -200,6 +205,8 @@ export interface Answer {
    servedBy: string;
    /** `served_copy` when the served copy on `virtual` answered. */
    via?: string;
+   /** The table that answered, as the path report's `servedBy` names it. */
+   tableId?: string;
    /** The view leg's skip, when it considered the query and declined it. */
    viewSkip?: { reason?: string; detail?: string };
    /** The served copy's skip, when it considered the query and declined it. */
@@ -596,6 +603,9 @@ export async function loadFixture(
                ...(result.path?.servedBy?.via
                   ? { via: result.path.servedBy.via }
                   : {}),
+               ...(result.path?.servedBy?.tableId
+                  ? { tableId: result.path.servedBy.tableId }
+                  : {}),
                ...skipOf("view", result.path?.considered),
                ...skipOf("materialized", result.path?.considered),
                ...(STRICT_RECORD
@@ -732,6 +742,80 @@ export async function loadFixture(
    };
 }
 
+/**
+ * An instant after `at` that has already passed when this returns (it waits
+ * at most about 1.5 s), as a naive UTC timestamp to the second: the time a
+ * moving row is set to so the clock has passed it. Being after `at` (a
+ * build's end), it also sorts after any `now` a build froze, so a table
+ * that froze `now` at its build still leaves the row out.
+ */
+export async function anInstantPassedSince(at: number): Promise<string> {
+   const instant = Math.floor(at / 1000) * 1000 + 1000;
+   const wait = instant + 500 - Date.now();
+   if (wait > 0) await Bun.sleep(wait);
+   return new Date(instant).toISOString().replace("T", " ").slice(0, 19);
+}
+
+/**
+ * Run `UPDATE <table> SET <set> WHERE <where>` on every table the fixture's
+ * lake and origin warehouse hold that has each of `columns` and a row
+ * `where` matches: the stored copies of a row, rewritten in place. With the row's data file rewritten
+ * the same way, it stands in for time passing over a row whose timestamp
+ * moves from after `now` to before it: every table that holds the row reads
+ * it as the clock would leave it, live reads the file as it is now, and a
+ * table that left the row out at its build still leaves it out. Returns
+ * the tables it changed rows in.
+ */
+export async function updateStoredRows(
+   loader: Pick<
+      Awaited<ReturnType<typeof loadFixture>>,
+      "lake" | "origin" | "pkg"
+   >,
+   change: { set: string; where: string; columns: readonly string[] },
+): Promise<string[]> {
+   const updated: string[] = [];
+   const origin = (await loader.pkg.getMalloyConnection(
+      loader.origin,
+   )) as DuckDBConnection;
+   for (const connection of [loader.lake, origin]) {
+      const columns = (
+         await connection.runSQL(
+            "SELECT c.table_catalog, c.table_schema, c.table_name, c.column_name FROM information_schema.columns c JOIN information_schema.tables t USING (table_catalog, table_schema, table_name) WHERE t.table_type = 'BASE TABLE'",
+            { rowLimit: 100_000 },
+         )
+      ).rows as {
+         table_catalog: string;
+         table_schema: string;
+         table_name: string;
+         column_name: string;
+      }[];
+      const byTable = new Map<string, Set<string>>();
+      for (const c of columns) {
+         const key = [c.table_catalog, c.table_schema, c.table_name]
+            .map((p) => `"${p.replace(/"/g, '""')}"`)
+            .join(".");
+         byTable.set(
+            key,
+            (byTable.get(key) ?? new Set()).add(c.column_name.toLowerCase()),
+         );
+      }
+      for (const [table, has] of byTable) {
+         if (!change.columns.every((c) => has.has(c.toLowerCase()))) continue;
+         const matched = (
+            await connection.runSQL(
+               `SELECT count(*) AS n FROM ${table} WHERE ${change.where}`,
+            )
+         ).rows as { n: unknown }[];
+         if (Number(matched[0]?.n ?? 0) === 0) continue;
+         await connection.runSQL(
+            `UPDATE ${table} SET ${change.set} WHERE ${change.where}`,
+         );
+         updated.push(table);
+      }
+   }
+   return updated;
+}
+
 /** One query a package case runs: in a model of the package, with its givens. */
 export interface CaseQuery {
    model: string;
@@ -848,7 +932,9 @@ export async function runPackageCase<Q extends CaseQuery, S>(
  * `parquet` {@link PARQUET_ORIGIN}, already USEing its DuckLake), `storage=`
  * into the lake. A `storage=` table is computed on the origin and copied
  * through Parquet, since the origin reads the package's files by relative
- * path and the lake cannot.
+ * path and the lake cannot. Each entry is stamped with its table's declared
+ * freshness as a standalone run stamps it (freshness_stamp.ts), anchored at
+ * the build's start, so a table past its declared window lapses.
  */
 async function buildAll(
    pkg: Package,
@@ -868,6 +954,7 @@ async function buildAll(
       (await pkg.getMalloyConnection(
          connectionName ?? "duckdb",
       )) as DuckDBConnection;
+   const startedAt = new Date();
    const database: Record<string, Record<string, unknown>> = {};
    const stored: Record<string, Record<string, unknown>> = {};
    const built: LoadedFixture["built"] = [];
@@ -1104,6 +1191,21 @@ async function buildAll(
    } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
    }
+   // Every table was built by this run, so none is carried with an anchor of
+   // its own.
+   const declared = declaredFreshnessIndex(pkg.getBuildPlan());
+   const stamp = (entries: Record<string, Record<string, unknown>>) =>
+      Object.assign(
+         entries,
+         stampDeclaredFreshness(
+            entries as unknown as Record<string, ManifestEntry>,
+            declared,
+            new Set(),
+            startedAt,
+         ),
+      );
+   stamp(database);
+   stamp(stored);
    // As the server binds (environment.ts): with the column reads it binds
    // with, so a stored column the database holds as another type (F-13: a
    // HUGEINT DuckLake keeps as a DOUBLE) is guarded here as it is there, and

@@ -85,6 +85,8 @@ import {
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
+   gateKindName,
+   gateKindsName,
    gateRefusalReason,
    type GateRefusalReason,
 } from "../domain/gate_refusal";
@@ -1316,7 +1318,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         "the source reads a row-level gate (`#(access_filter)`) declared on a composite source, which live refuses every caller, so no rollup of it is read",
+         `the source reads a row-level gate (\`${gateKindName(gate.reason.base)}\`) declared on a composite source, which live refuses every caller, so no rollup of it is read`,
       );
    }
    // Row 21: a gated base's rollup is built only where a query can read
@@ -1332,7 +1334,8 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         `the source's row-level gate (\`#(access_filter)\` or \`#(authorize)\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
+         // malloy-text: a warning message for a person, not Malloy
+         `the source's ${gate.baseKinds ?? `\`${gateKindName(gate.reason.base)}\``} gate ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
       );
    }
    // A gate on a source the base joins is not the base's to graft: the
@@ -1341,7 +1344,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.joined,
          decl,
-         "a source it joins has a row-level gate, which a rollup cannot re-apply to its rows",
+         `a source it joins has ${gate.joinedKinds ? `an ${gate.joinedKinds}` : "a"} gate, which a rollup cannot re-apply to its rows`,
       );
    }
    // Access filters: a gate's fields must be in the grain for its rows to be
@@ -1356,7 +1359,7 @@ function declarationRefusal(
          gate.reason.base,
          decl,
          // malloy-text: a warning message for a person, not Malloy
-         `the source's access filter reads ${ungated.map((g) => `\`${g}\``).join(", ")}, which the grain does not keep, so the rollup's rows could not be filtered per caller`,
+         `the source's \`${gateKindName(gate.reason.base)}\` gate reads ${ungated.map((g) => `\`${g}\``).join(", ")}, which the grain does not keep, so the rollup's rows could not be filtered per caller`,
       );
    }
    return undefined;
@@ -1899,6 +1902,10 @@ function gateFieldNames(
    lockOnly: boolean;
    /** The refusal name for the base's own gates, and for its joins' ({@link gateRefusalReason}). */
    reason: { base: GateRefusalReason; joined: GateRefusalReason };
+   /** Every kind of the base's own gates, quoted, as a message names them ({@link gateKindsName}). */
+   baseKinds?: string;
+   /** Every kind of its joined sources' gates, quoted, likewise. */
+   joinedKinds?: string;
 } {
    const dimensions = new Set<string>();
    const unkeepable = new Set<string>();
@@ -1980,6 +1987,11 @@ function gateFieldNames(
          base: gateRefusalReason(entries.map((e) => e.route)),
          joined: gateRefusalReason(joinedRoutes),
       },
+      baseKinds: gateKindsName(
+         entries.map((e) => e.route),
+         true,
+      ),
+      joinedKinds: gateKindsName(joinedRoutes, true),
       lockOnly: locksReadNoRowField(entries, dimensions, unkeepable),
       own:
          entries.length > 0 &&
@@ -2017,7 +2029,7 @@ function notOwnGate(gate: {
  * Whether a rollup at `decl`'s placement is read past its base's locks as a
  * lock-only base's ({@link locksReadNoRowField}). On `storage=`, only when
  * the base re-applies no given-reading `where:` of its own: the router counts
- * such a term's columns as gate columns (`serve/gate_reads.ts`), so an entry
+ * such a term's columns as gate columns (`reads/gate_reads.ts`), so an entry
  * point with one is not a lock-only answer there and every query would
  * answer live. In the database, the router keeps any answer, so the terms do not
  * matter.

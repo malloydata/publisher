@@ -6,6 +6,7 @@ import {
    chainBuildStringReads,
    planChainBuildText,
 } from "./materialization";
+import type { BoundTables } from "./materialization";
 import type {
    BoundStorageColumns,
    BoundStorageContract,
@@ -32,9 +33,10 @@ import {
    upstreamSchemaFold,
    upstreamTableKey,
 } from "./materialization/domain/upstream_schemas";
-import type {
-   TargetContainer,
-   TargetContainerReadings,
+import {
+   type TargetContainer,
+   targetContainerKey,
+   type TargetContainerReadings,
 } from "./materialization/domain/target_containers";
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
@@ -90,6 +92,7 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   BuildPlanRefreshingError,
    DatabaseBusyError,
    ModelCompilationError,
    PackageManifestError,
@@ -99,6 +102,7 @@ import {
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
 import { closeMalloyConfig, ownDuckDBConnection } from "./duckdb_hard_close";
+import { withDuckDBIsolationScope } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import {
    recordReportDiscovery,
@@ -141,10 +145,9 @@ import type {
    ChainBuildRequest,
    ChainBuildText,
 } from "./materialization/domain/chain_build";
-import type { KeptTable, LateRows } from "./materialization/domain/types";
+import type { KeptTable } from "./materialization/domain/types";
 import type {
    IncrementalCheckFinding,
-   LedgerParent,
    UnprovenGeneration,
 } from "./materialization/domain/incremental";
 import { underCompilerKeys } from "./materialization/domain/binding";
@@ -489,6 +492,30 @@ const JOIN_BYPASS_NOTE =
    "caller this entry admits is the author's choice, and a compliance review flags it; " +
    "otherwise apply the fix above.";
 
+/**
+ * How long a {@link Package.replanIfContainersAppeared} check is reused: a
+ * host's manifest poll or plan read costs one catalog read per window.
+ */
+const CONTAINER_RECHECK_MS = 10_000;
+
+/**
+ * `work`, or past `ms` a rejection with `timedOut()`; `work` carries on
+ * either way.
+ */
+function boundedWait<T>(
+   work: Promise<T>,
+   ms: number,
+   timedOut: () => Error,
+): Promise<T> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   return Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+         timer = setTimeout(() => reject(timedOut()), ms);
+      }),
+   ]).finally(() => clearTimeout(timer));
+}
+
 export class Package implements LoadGatedPackage, ReportViewPackage {
    private readonly environmentName: string;
    private packageName: string;
@@ -638,6 +665,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | undefined;
    /** Bumped by each connection edit {@link markBuildPlanStale} records. */
    private connectionEdits = 0;
+   /** The last {@link replanIfContainersAppeared} check, reused while recent. */
+   private containerRecheck:
+      | { at: number; pending: boolean; promise: Promise<boolean> }
+      | undefined;
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
    private reportWarnings: ApiPackageWarning[] = [];
@@ -1908,22 +1939,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.packageName;
    }
 
-   /** The host port's `boundLateRows` (PackageMaterialization.boundLateRows). */
-   public boundLateRows(): ReadonlyMap<string, LateRows> {
-      return this.mz.boundLateRows();
-   }
-
-   /** The host port's `boundParentReads` (PackageMaterialization.boundParentReads). */
-   public boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]> {
-      return this.mz.boundParentReads();
-   }
-
-   /** The host port's `boundIncrementalEntries` (PackageMaterialization.boundIncrementalEntries). */
-   public boundIncrementalEntries(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   > {
-      return this.mz.boundIncrementalEntries();
+   /** The host port's `boundTables` (PackageMaterialization.boundTables). */
+   public boundTables(): BoundTables {
+      return this.mz.boundTables();
    }
 
    /** The host port's `setUnprovenGenerations`. */
@@ -1953,7 +1971,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const names = new Set<string>();
       for (const entries of [
          this.mz.getBuildManifestEntries(),
-         this.mz.boundDatabaseEntries(),
+         this.mz.boundTables().boundDatabaseEntries(),
       ]) {
          for (const entry of Object.values(entries ?? {})) {
             if (entry.tableName) names.add(entry.tableName);
@@ -2443,24 +2461,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             message,
             severity: "warn" as const,
          })),
-         ...this.mz.dataInliningWarnings(),
-         ...this.mz.storedColumnTypeWarnings(),
-         ...this.mz.nativeSchemaWarnings(),
-         ...this.mz.databaseTableUnreadWarnings(),
-         ...this.mz.servedCopyWarnings(),
-         ...this.mz.gateJoinFreshnessWarnings(),
-         ...this.mz.repeatedJoinOneKeyWarnings(),
-         ...this.mz.lateRowWarnings(),
-         ...this.mz.simulationManifestWarnings(),
-         ...this.mz.incrementalCheckWarnings(),
-         ...this.mz.unprovenGenerationWarnings(),
-         ...this.mz.keptTableWarnings(),
-         ...this.mz.annotationFindingWarnings(),
-         ...this.annotationNearMissWarnings(),
-         ...this.mz.persistRefusalWarnings(),
-         ...this.mz.asOfBuildWarnings(),
-         // One verdict pass: unreachable, and the deployment facts (P13).
-         ...this.mz.verdictWarnings(),
+         ...this.mz.warnings(this.annotationNearMissWarnings()),
          // Not in exploresWarnings: an import-only file must not block publish.
          ...this.emptyDiscoveryWarnings(),
          ...deprecatedFormatWarnings(this.models),
@@ -2530,7 +2531,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Resolves true when it was derived.
     */
    public refreshBuildPlan(
-      options: { retryFailed?: boolean; isStale?: () => boolean } = {},
+      options: {
+         retryFailed?: boolean;
+         isStale?: () => boolean;
+         keepOnFailure?: boolean;
+      } = {},
    ): Promise<boolean> {
       return this.mz.refreshBuildPlan(async () => {
          const outcome = await loadOutcomeOrThrow(
@@ -2554,6 +2559,134 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
          return outcome.buildPlan;
       }, options);
+   }
+
+   /**
+    * Re-derive the build plan when a run's own plan, `planned` (its sources
+    * by sourceID), plans a source this plan refused for what it read of the
+    * warehouse (see {@link PackageMaterialization.refusalsPlannedBy}): a
+    * schema created after the load, say. Run before the run's manifest is
+    * bound, so the bind matches the run's tables against a plan that plans
+    * them; every bind check (address, eligibility, gates, freshness) still
+    * applies. Nothing when the two agree, so a run whose plan matches this
+    * one costs nothing, and never loops: the plan derived again reads the
+    * warehouse as the run's did. A failed re-derivation keeps the plan in
+    * force, and so does one `isStale` says is not this package's (its
+    * files changed and its last reload refused them), as a connection
+    * edit's re-derivation does. Resolves true when it re-derived the plan.
+    */
+   public async replanWhereRunPlans(
+      planned: ReadonlySet<string>,
+      options: { isStale?: () => boolean } = {},
+   ): Promise<boolean> {
+      const contradicted = this.mz.refusalsPlannedBy(planned);
+      if (contradicted.length === 0) return false;
+      logger.info(
+         "Re-deriving the build plan: a run planned sources it refused for what it read of the warehouse",
+         {
+            environmentName: this.environmentName,
+            packageName: this.packageName,
+            ...(this.getVersionId() !== undefined
+               ? { versionId: this.getVersionId() }
+               : {}),
+            sourceCount: contradicted.length,
+         },
+      );
+      this.mz.markBuildPlanStale();
+      return this.refreshBuildPlan({ keepOnFailure: true, ...options });
+   }
+
+   /**
+    * Re-derive the build plan when a container it refused sources for as
+    * `container_not_found` exists now (an operator created the schema after
+    * the load): read just those containers, and re-derive only when one is
+    * found. For a caller about to hand out or bind against the plan without
+    * a run's own plan to compare: a host reading the plan to instruct a
+    * build, a bind of a manifest another copy built. Nothing when the plan
+    * refused nothing so; a check is reused for {@link CONTAINER_RECHECK_MS},
+    * so a poll costs one read. `isStale` and a failure behave as for
+    * {@link replanWhereRunPlans}. Resolves true when it re-derived the plan.
+    *
+    * `reuse: "pending"` reuses only a check still in flight, never a
+    * finished one, so a bind does not admit against a finished "not found"
+    * read from before the container was created, since nothing rebinds it
+    * after. A check in flight may itself have started just before; a bind
+    * that joins it narrows that window rather than closing it.
+    * `waitMs` bounds the wait (a request's): past it the call rejects with
+    * BuildPlanRefreshingError, a 503 with Retry-After, and the check and
+    * any re-derivation carry on.
+    */
+   public replanIfContainersAppeared(
+      options: {
+         isStale?: () => boolean;
+         reuse?: "recent" | "pending";
+         waitMs?: number;
+      } = {},
+   ): Promise<boolean> {
+      const check = this.containerCheck(options);
+      return options.waitMs === undefined
+         ? check
+         : boundedWait(
+              check,
+              options.waitMs,
+              () =>
+                 new BuildPlanRefreshingError(
+                    `The build plan of package ${this.packageName} is being re-derived: a container it refused sources for exists now. Retry shortly.`,
+                 ),
+           );
+   }
+
+   /** {@link replanIfContainersAppeared}'s check, unbounded. */
+   private containerCheck(options: {
+      isStale?: () => boolean;
+      reuse?: "recent" | "pending";
+   }): Promise<boolean> {
+      const containers = this.mz.missingContainers();
+      if (containers.length === 0) return Promise.resolve(false);
+      const last = this.containerRecheck;
+      if (
+         last &&
+         (last.pending ||
+            (options.reuse !== "pending" &&
+               Date.now() - last.at < CONTAINER_RECHECK_MS))
+      ) {
+         return last.promise;
+      }
+      const check = {
+         at: Date.now(),
+         pending: true,
+         promise: Promise.resolve(false),
+      };
+      check.promise = (async () => {
+         try {
+            const readings = await this.readTargetContainers(containers);
+            const appeared = containers.filter(
+               (c) => "found" in (readings[targetContainerKey(c)] ?? {}),
+            );
+            if (appeared.length === 0) return false;
+            logger.info(
+               "Re-deriving the build plan: a container it refused sources for exists now",
+               {
+                  environmentName: this.environmentName,
+                  packageName: this.packageName,
+                  ...(this.getVersionId() !== undefined
+                     ? { versionId: this.getVersionId() }
+                     : {}),
+                  containerCount: appeared.length,
+               },
+            );
+            this.mz.markBuildPlanStale();
+            return await this.refreshBuildPlan({
+               keepOnFailure: true,
+               ...(options.isStale ? { isStale: options.isStale } : {}),
+            });
+         } finally {
+            check.pending = false;
+            check.at = Date.now();
+         }
+      })();
+      this.containerRecheck = check;
+      return check.promise;
    }
 
    /** See {@link PackageMaterialization.whenBuildPlanCurrent}. */
@@ -3341,13 +3474,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public readonly boundStorageColumns: BoundStorageColumns = (
       sourceID,
       destination,
-   ) => this.mz.boundStorageColumns(sourceID, destination);
+   ) => this.mz.boundTables().boundStorageColumns(sourceID, destination);
 
    /** See {@link BuildPlanPackage.boundStorageContract}. */
    public readonly boundStorageContract: BoundStorageContract = (
       sourceID,
       destination,
-   ) => this.mz.boundStorageContract(sourceID, destination);
+   ) => this.mz.boundTables().boundStorageContract(sourceID, destination);
 
    /** See {@link BuildPlanPackage.upstreamStringCapability}. */
    public readonly upstreamStringCapability: UpstreamStringCapabilityOf = (
@@ -3358,7 +3491,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public readonly boundTableContract: BoundTableContract = (
       sourceID,
       storage,
-   ) => this.mz.boundTableContract(sourceID, storage);
+   ) => this.mz.boundTables().boundTableContract(sourceID, storage);
 
    /** See {@link BuildPlanPackage.planChainStringReads}. */
    public readonly planChainStringReads: PlanChainStringReads =
@@ -3841,7 +3974,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          quotedFrom: quoting.from,
          quoted: quoting.quoted,
          models: this.models,
-         database: this.mz.boundDatabaseEntries(),
+         database: this.mz.boundTables().boundDatabaseEntries(),
          buildPlan: this.mz.getBuildPlan(),
          connectionEdits: this.connectionEdits,
       };
@@ -3864,7 +3997,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return (
          last.compiledFor === compiledFor &&
          last.models === this.models &&
-         last.database === this.mz.boundDatabaseEntries() &&
+         last.database === this.mz.boundTables().boundDatabaseEntries() &&
          last.buildPlan === this.mz.getBuildPlan() &&
          last.connectionEdits === this.connectionEdits
       );
@@ -4866,7 +4999,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       malloyConfig.wrapConnections((base) => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
-               const connection = await base.lookupConnection(name);
+               // Built in this package's isolation scope, by its configured
+               // path: two packages never share a sandbox instance, even
+               // when their directories resolve to one (symlinks).
+               const connection = await withDuckDBIsolationScope(
+                  { owner: "package", root: packagePath, kind: "sandbox" },
+                  () => base.lookupConnection(name),
+               );
                // The package's own sandbox: releasing the package frees it.
                ownDuckDBConnection(malloyConfig, connection);
                // Pin the sandbox against implicit auto-install too, or

@@ -1803,6 +1803,9 @@ describe("service/model", () => {
          expect(success?.["malloy.model.query.served_from"]).toBe(
             "live_fallback",
          );
+         // What it was measured on follows from served_from and mode, so it
+         // stays off the histogram (the span carries it).
+         expect(success).not.toHaveProperty("malloy.model.query.measured_on");
       });
 
       it("maps a failure of the live retry like any other query failure", async () => {

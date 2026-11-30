@@ -1,7 +1,23 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { randomUUID } from "crypto";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { describe, expect, it } from "bun:test";
+import {
+   createModelRuntime,
+   makeHydrationRuntime,
+   toMalloyConfig,
+} from "../../model_runtime";
+import { packageFiles } from "../text/package_files";
+import {
+   registerDestinationGeneration,
+   servedCopyMeteredSource,
+} from "../../served_copy_metering";
+import { servedCopyAlias, servedCopyConfig } from "./served_copy_config";
 import type { FieldClassification } from "../../classification";
 import type { Binding } from "../domain/binding";
 import {
@@ -16,6 +32,19 @@ const classified = (c: Partial<FieldClassification>): FieldClassification =>
 const field = (...notes: string[]) => ({
    annotations: { notes: notes.map((text) => ({ text })) },
 });
+
+/**
+ * A DuckDB of its own: an in-memory instance is shared by name and options
+ * across a test run, so a fixed one would meet another spec's tables.
+ */
+function ownDuckDB(name: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name,
+      databasePath: ":memory:",
+      workingDirectory: ".",
+      tempDirectory: path.join(os.tmpdir(), `metering-duckdb-${randomUUID()}`),
+   });
+}
 
 describe("storedColumnNotes", () => {
    it("keeps a field's own notes, a declared class among them", () => {
@@ -140,6 +169,84 @@ describe("ServedCopyServe: a compile that fails", () => {
          expect(unhandled).toEqual([]);
       } finally {
          process.off("unhandledRejection", listener);
+      }
+   });
+});
+
+describe("a served copy's runtime keeps the connections metering binds", () => {
+   // Statement metering finds the destination generation a served-copy
+   // statement runs on through the connections its runnable's Runtime holds
+   // (query_execution.ts `boundSource`), so every way the serve path builds
+   // that Runtime must run with the served copy's own lookup: a Runtime given
+   // other `connections:`, or a config wrapped again after `servedCopyConfig`,
+   // would meter a read under the environment's current list instead.
+   it("resolves through servedCopyMeteredSource for each way the serve path loads it", async () => {
+      const alias = servedCopyAlias("credible");
+      const expected = { connection: "credible", catalog: "legacy" };
+      const destination = ownDuckDB("credible");
+      const packageDuckDB = ownDuckDB("duckdb");
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "served-metering-"));
+      try {
+         await destination.runSQL(
+            "CREATE TABLE stored AS SELECT * FROM (VALUES (1), (2)) AS v(x)",
+         );
+         fs.writeFileSync(
+            path.join(dir, "m.malloy"),
+            `source: s is ${alias}.table('stored')\n`,
+         );
+         const destinations = toMalloyConfig(
+            new Map([["credible", destination]]),
+         );
+         registerDestinationGeneration(
+            destinations,
+            new Map([["credible", expected]]),
+         );
+         const served = servedCopyConfig(
+            new Map([["duckdb", packageDuckDB]]),
+            destinations,
+            new Set(["credible"]),
+            new Set(["credible"]),
+         );
+
+         // The serve path's own loader (passLoader), and a runnable it
+         // compiles: the object `boundSource` reads.
+         const { runtime, materializer } = await packageFiles(
+            dir,
+            "m.malloy",
+            served,
+         ).loadModel();
+         expect(servedCopyMeteredSource(runtime.connections, alias)).toEqual(
+            expected,
+         );
+         const runnable = materializer.loadQuery("run: s -> { select: x }");
+         const prepared = await runnable.getPreparedResult();
+         expect(prepared.connectionName).toBe(alias);
+         const runnableConnections = (
+            runnable as unknown as { runtime: { connections: object } }
+         ).runtime.connections;
+         expect(
+            servedCopyMeteredSource(
+               runnableConnections,
+               prepared.connectionName,
+            ),
+         ).toEqual(expected);
+
+         // A runtime made directly, and one hydrated from a model compiled
+         // on the load worker.
+         const direct = await createModelRuntime(dir, "m.malloy", served);
+         expect(
+            servedCopyMeteredSource(direct.runtime.connections, alias),
+         ).toEqual(expected);
+         expect(
+            servedCopyMeteredSource(
+               makeHydrationRuntime(dir, served).connections,
+               alias,
+            ),
+         ).toEqual(expected);
+      } finally {
+         await destination.close();
+         await packageDuckDB.close();
+         fs.rmSync(dir, { recursive: true, force: true });
       }
    });
 });

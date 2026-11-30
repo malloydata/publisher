@@ -97,8 +97,11 @@ export class ConnectionService {
    public async addConnection(
       environmentName: string,
       connectionName: string,
-      connection: ApiConnection,
+      payload: ApiConnection,
    ): Promise<void> {
+      // Stored under the name the caller addressed (the controller refuses a
+      // body naming another).
+      const connection: ApiConnection = { ...payload, name: connectionName };
       await this.environmentStore.finishedInitialization;
 
       if (this.environmentStore.publisherConfigIsFrozen) {

@@ -15,7 +15,7 @@ import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
 import { MaterializationConflictError } from "../../../errors";
 import { logger } from "../../../logger";
-import { ResourceRepository } from "../../../storage/DatabaseInterface";
+import type { RunStore } from "../host";
 import {
    isVersionOwnedRun,
    SUPERSEDED_TABLES_KEY,
@@ -38,7 +38,7 @@ import { assertNoOwnedNameHeld } from "./table_ownership";
 export class TableClaims {
    private readonly tableLock = new KeyedLock();
 
-   constructor(private readonly repository: () => ResourceRepository) {}
+   constructor(private readonly repository: () => RunStore) {}
 
    /**
     * Run `fn` under the lock in which a published version's run checks and

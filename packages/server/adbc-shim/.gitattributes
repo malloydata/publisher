@@ -1,0 +1,3 @@
+# Cross-language fixtures and a checksum-pinned header: keep LF on every checkout,
+# so a Windows clone reads the same bytes the Linux build and the spec do.
+* text eol=lf

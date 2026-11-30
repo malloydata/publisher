@@ -72,7 +72,7 @@ export function stopsReadAt(facts: FreshnessFacts): number | undefined {
 
 /** The `fallback` values a declaration may give. */
 export const FRESHNESS_FALLBACKS = ["live", "stale_ok", "fail"] as const;
-type FreshnessFallback = (typeof FRESHNESS_FALLBACKS)[number];
+export type FreshnessFallback = (typeof FRESHNESS_FALLBACKS)[number];
 
 /** Whether `value` is a `fallback` a declaration may give. */
 export function isFreshnessFallback(

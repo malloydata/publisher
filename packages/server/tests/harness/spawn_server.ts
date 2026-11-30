@@ -259,7 +259,7 @@ export async function spawnServer(
                  options.restPort === undefined &&
                     portInUseLine(restPort, "--port"),
                  options.mcpPort === undefined &&
-                    portInUseLine(mcpPort, "--mcp_port"),
+                    portInUseLine(mcpPort, "--mcp-port"),
               ].filter((line): line is string => line !== false)
             : [];
       try {
@@ -313,11 +313,11 @@ function launch(
    const env: Record<string, string> = {};
    for (const [key, value] of Object.entries({
       ...process.env,
-      SERVER_ROOT: serverRoot,
+      PUBLISHER_ROOT: serverRoot,
       PUBLISHER_HOST: "127.0.0.1",
       PUBLISHER_PORT: String(restPort),
-      MCP_PORT: String(mcpPort),
-      PUBLISHER_NO_MCP_CONFIG: "true",
+      PUBLISHER_MCP_PORT: String(mcpPort),
+      PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
       ...options.env,
    })) {
       if (value !== undefined) env[key] = value;

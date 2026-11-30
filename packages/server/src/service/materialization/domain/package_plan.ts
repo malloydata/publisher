@@ -18,6 +18,7 @@ import type { components } from "../../../api";
 import type { IncrementalDeclaration } from "./incremental";
 import type { MaterializePlan, TablePlan } from "./table_plans";
 import type { BuildPlan } from "./types";
+import type { TargetContainer } from "./target_containers";
 import type { UpstreamSchemaReadings } from "./upstream_schemas";
 
 type RefusedReason = components["schemas"]["RefusedSource"]["reason"];
@@ -232,6 +233,8 @@ export interface PackagePlan<Finding = unknown> {
    accessReads?: readonly string[];
    /** See `CompiledBuildPlan.stringCapabilityReads`. */
    stringCapabilityReads?: Readonly<Record<string, string>>;
+   /** See `CompiledBuildPlan.missingContainers`. */
+   missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**
     * The declarations this derivation refused for eligibility, counted by
     * reason, for the caller to record: deriving a plan counts nothing.
