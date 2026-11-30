@@ -6,8 +6,10 @@
  * `#(access_filter)`, so its own table would hold every caller's rows) has
  * no table of its own, but the served copy reads it through its base's
  * table, by name, with the base's gate applied. Its serve verdict says so,
- * rather than that its queries are answered live, and every caller's answer
- * equals live's.
+ * rather than that its queries are answered live, its `readsThrough` names
+ * the base and the table a query reports it was served from, and every
+ * caller's answer equals live's. A source over the same base across a query
+ * hop reads no base by name, so its verdict carries no `readsThrough`.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../src/test_helpers/settings_env";
@@ -31,6 +33,12 @@ source: base is raw -> { select: * }
 #@ persist name="refined"
 source: refined is base extend {
   measure: total is amount.sum()
+}
+
+#@ persist name="rolled"
+source: rolled is base -> {
+  group_by: org_id
+  aggregate: total is amount.sum()
 }
 `;
 
@@ -79,6 +87,35 @@ describe("a refused refinement read through its base's table", () => {
          "read the table of `base`, the stored source it refines, through the served copy",
       );
       expect(verdict?.message).not.toContain(
+         "Not built, so queries on it are answered live",
+      );
+   });
+
+   it("names its base's table as `readsThrough`, the table each served query reports", () => {
+      const verdicts = fixture.pkg.materialization().serveVerdicts();
+      const verdict = verdicts.find((v) => v.sourceName === "refined");
+      const base = verdicts.find((v) => v.sourceName === "base");
+      expect(verdict?.readsThrough?.sourceName).toBe("base");
+      expect(verdict?.readsThrough?.tableId).toBeString();
+      expect(verdict?.readsThrough?.tableId).toBe(
+         fixture.pkg.materialization().getBuildPlan()?.sources?.[
+            base?.sourceID ?? ""
+         ]?.sourceEntityId,
+      );
+      for (const s of served) {
+         if ("error" in s) throw new Error(s.error);
+         expect(s.answer.tableId).toBe(verdict?.readsThrough?.tableId);
+      }
+   });
+
+   it("carries no `readsThrough` across a query hop", () => {
+      const verdict = fixture.pkg
+         .materialization()
+         .serveVerdicts()
+         .find((v) => v.sourceName === "rolled");
+      expect(verdict).toMatchObject({ verdict: "live", reason: "refused" });
+      expect(verdict?.readsThrough).toBeUndefined();
+      expect(verdict?.message).toContain(
          "Not built, so queries on it are answered live",
       );
    });

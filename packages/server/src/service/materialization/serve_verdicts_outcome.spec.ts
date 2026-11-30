@@ -12,7 +12,7 @@
 import { describe, expect, it } from "bun:test";
 import { materializationFixture } from "../../test_helpers/materialization_fixture";
 import { testFileURL } from "../../test_helpers/test_file_url";
-import { servedCopyOutcomeOf } from "./serve_verdicts";
+import { readThroughBaseIn, servedCopyOutcomeOf } from "./serve_verdicts";
 
 const mz = materializationFixture();
 const URL_OF = testFileURL("outcome", "m.malloy");
@@ -79,5 +79,59 @@ describe("servedCopyOutcomeOf", () => {
          serves: false,
          notServedIn: [{ model: "m.malloy", reasons: ["inherited_gate"] }],
       });
+   });
+});
+
+describe("readThroughBaseIn", () => {
+   const QUERY_HOP = `##! experimental.persistence
+source: raw is duckdb.sql("SELECT 1 AS org_id, 10 AS amount")
+#@ persist name="base"
+source: base is raw -> { select: * }
+#@ persist name="rolled"
+source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
+`;
+   const entities: Record<string, string> = {
+      [id("base")]: "entity-base",
+   };
+
+   async function readThrough(
+      model: string,
+      sourceID: string,
+      gateDeclined: ReadonlySet<string>,
+   ) {
+      const modelDef = await mz.compile(model, { root: ROOT });
+      return readThroughBaseIn(
+         sourceID,
+         [
+            {
+               modelPath: "m.malloy",
+               modelDef,
+               rerooted: new Set([id("base")]),
+               throughBase: new Set(),
+               gateDeclined,
+               problems: [],
+            },
+         ],
+         (s) => entities[s],
+      );
+   }
+
+   it("names the re-rooted base a refinement reads, with the table the plan addresses it by", async () => {
+      expect(await readThrough(MODEL, id("refined"), new Set())).toEqual({
+         sourceName: "base",
+         tableId: "entity-base",
+      });
+   });
+
+   it("names none when the copy declines the base for a gate", async () => {
+      expect(
+         await readThrough(MODEL, id("refined"), new Set([id("base")])),
+      ).toBeUndefined();
+   });
+
+   it("names none across a query hop", async () => {
+      expect(
+         await readThrough(QUERY_HOP, id("rolled"), new Set()),
+      ).toBeUndefined();
    });
 });

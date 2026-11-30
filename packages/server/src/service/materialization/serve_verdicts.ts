@@ -46,6 +46,7 @@ import {
    type ContractVerdict,
    type PersistedResultOf,
    type NotServedIn,
+   type ReadThroughBase,
    type ServedCopyOutcome,
    type ServeVerdict,
    type ViewServeVerdict,
@@ -467,7 +468,11 @@ export class ServeVerdicts {
                : undefined,
          readThroughBase: (sourceID) =>
             servedCopy.on && !servedCopy.uncompiled
-               ? readThroughBaseIn(sourceID, servedCopy.compiled)
+               ? readThroughBaseIn(
+                    sourceID,
+                    servedCopy.compiled,
+                    (id) => buildPlan?.sources?.[id]?.sourceEntityId,
+                 )
                : undefined,
          persistedViewOf: (sourceID) => persistedViews.get(sourceID),
          declaredMaterialize: (sourceID) =>
@@ -1108,15 +1113,17 @@ export function servedCopyOutcomeOf(
 }
 
 /**
- * The name of the stored source `sourceID` refines (by `extend` or rename,
- * never across a query) that a compiled copy re-roots and does not decline
- * for a gate: a source with no table of its own, left as written, reads that
- * table by name. Undefined when no copy does.
+ * The stored source `sourceID` refines (by `extend` or rename, never across
+ * a query) that a compiled copy re-roots and does not decline for a gate: a
+ * source with no table of its own, left as written, reads that table by
+ * name. Its name, and its table's `tableId` as the plan addresses it.
+ * Undefined when no copy does.
  */
-function readThroughBaseIn(
+export function readThroughBaseIn(
    sourceID: string,
    compiled: readonly CompiledServedCopy[],
-): string | undefined {
+   entityIdOf: (sourceID: string) => string | undefined,
+): ReadThroughBase | undefined {
    for (const copy of compiled) {
       const map = SourceMap.of(copy.modelDef);
       let node = map.node(sourceID);
@@ -1129,7 +1136,11 @@ function readThroughBaseIn(
             copy.rerooted.has(base.sourceID) &&
             !gateDeclinedIn(copy, base.sourceID)
          ) {
-            return map.node(base.sourceID)?.name ?? base.sourceID;
+            const tableId = entityIdOf(base.sourceID);
+            return {
+               sourceName: map.node(base.sourceID)?.name ?? base.sourceID,
+               ...(tableId !== undefined ? { tableId } : {}),
+            };
          }
          node = map.node(base.sourceID);
       }
