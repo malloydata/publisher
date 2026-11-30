@@ -140,7 +140,7 @@ import {
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
-import { STORAGE_DIALECT } from "../domain/dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
    type ColumnContract,
    contractDefect,
@@ -765,10 +765,13 @@ function stackCollationRefusal(
       for (const id of sourceIDs) contracts.set(id, contract);
    }
    const map = SourceMap.of(plannedModelDefOf(persistSource));
-   return stringReadsRefusal(stringReads, contracts, (id) =>
-      dialectReadsCollations(
-         (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
-      ),
+   return stringReadsRefusal(
+      stringReads,
+      contracts,
+      (id) =>
+         capabilitiesOf(
+            (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
+         ).stringCollation,
    );
 }
 
@@ -1539,7 +1542,7 @@ export class StorageBuildStrategy
          throw new MaterializationEligibilityError({
             message:
                `'${persistSource.name}' ` +
-               warehouseReachRefusal(reached.rawLeaves, reached.rawVia),
+               warehouseReachRefusal(reached.rawReaches),
          });
       }
       if (upstreams.length === 0) {

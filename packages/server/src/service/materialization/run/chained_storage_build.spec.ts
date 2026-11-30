@@ -701,7 +701,7 @@ source: mixed is daily extend {
          // built from raw.
          expect(refused.error).toBeInstanceOf(MaterializationEligibilityError);
          expect((refused.error as Error).message).toBe(
-            "'monthly' was not built over its stored upstreams ('daily') in a destination that compares strings byte-exact: it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; give that column a binary collation in the warehouse (the table's column, or a COLLATE in 'daily''s SQL) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
+            "'monthly' was not built over its stored upstreams ('daily') in a destination that compares strings byte-exact: it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; compare it as bytes in DuckDB (no default_collation on the instance and no COLLATE anywhere in 'daily''s build) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
          );
          expect(refused.models).toEqual([]);
          // Nothing recorded at plan: it never stacks.
@@ -710,7 +710,7 @@ source: mixed is daily extend {
             MaterializationEligibilityError,
          );
          expect((unrecorded.error as Error).message).toEndWith(
-            "in a destination that compares strings byte-exact: the strings it compares were not recorded when its build was planned, so nothing shows they compare there as live does; this is a Publisher defect, and nothing in the model causes it, so report it; until it is fixed, dropping storage= here and on the upstreams it reads builds the chain in the warehouse",
+            "in a destination that compares strings byte-exact: Publisher did not record the strings it compares when its build was planned, so nothing shows they compare there as live does; a source in a file under a dot-directory gets none, so move the file out of it; otherwise report it, and until it is fixed, dropping storage= here and on the upstreams it reads builds the chain in the warehouse",
          );
          expect(unrecorded.models).toEqual([]);
       });
@@ -795,7 +795,7 @@ source: mixed is daily extend {
                MaterializationEligibilityError,
             );
             expect((refused.error as Error).message).toEndWith(
-               "it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; give that column a binary collation in the warehouse (the table's column, or a COLLATE in 'daily''s SQL) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
+               "it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order (a case-insensitive or unknown collation), so the destination would hold other groups or rows than live computes; compare it as bytes in DuckDB (no default_collation on the instance and no COLLATE anywhere in 'daily''s build) and rebuild 'daily', or drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
             );
          }
       });

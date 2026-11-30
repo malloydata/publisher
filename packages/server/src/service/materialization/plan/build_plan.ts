@@ -1224,10 +1224,13 @@ function boundStringReadsRefusal(
    modelDef: unknown,
 ): string | undefined {
    const map = SourceMap.of(modelDef);
-   const verdict = stringReadsVerdict(reads, contracts, (id) =>
-      dialectReadsCollations(
-         (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
-      ),
+   const dialectOf = (id: string) =>
+      (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect;
+   const verdict = stringReadsVerdict(
+      reads,
+      contracts,
+      (id) => dialectReadsCollations(dialectOf(id)),
+      (id) => capabilitiesOf(dialectOf(id)).stringCollation,
    );
    return verdict !== undefined && "refused" in verdict
       ? verdict.refused
@@ -1497,7 +1500,7 @@ async function chainedStringReads(
    );
    return reached.raw
       ? {
-           refused: `it ${warehouseReachRefusal(reached.rawLeaves, reached.rawVia)}`,
+           refused: `it ${warehouseReachRefusal(reached.rawReaches)}`,
            unstored: true,
         }
       : reads;

@@ -30,7 +30,11 @@ import {
    stringVerdictUnread,
    weakestStringVerdict,
 } from "./column_contract";
-import { stringReadsRefusal, stringReadsVerdict } from "./string_reads";
+import {
+   type StringCollationKind,
+   stringReadsRefusal,
+   stringReadsVerdict,
+} from "./string_reads";
 import { liveCollationsOf } from "../run/column_contract_capture";
 import { classifyBuildError } from "../run/build_failure_class";
 
@@ -410,6 +414,44 @@ describe("stringReadsVerdict", () => {
          refused:
             "it orders 'permission', which the table of its upstream 'b' records as compared by equality only, so the destination would order its rows otherwise than live does; drop storage= here and on the upstreams it reads so the chain builds in the warehouse",
       });
+   });
+
+   it("offers each dialect the collation fix its own read can confirm", () => {
+      const refusal = (kind: StringCollationKind) =>
+         stringReadsRefusal(
+            reads("exact"),
+            over(["up", contractOf("equality", { compareFrom: "read" })]),
+            () => kind,
+         );
+      const head =
+         "it orders 'permission', which the table of its upstream 'up' " +
+         "records as compared by equality only, so the destination would " +
+         "order its rows otherwise than live does; ";
+      const drop =
+         "drop storage= here and on the upstreams it reads so the chain " +
+         "builds in the warehouse";
+      expect(refusal("column")).toBe(
+         head +
+            "give that column the C collation in Postgres (on the table's " +
+            "column, or a COLLATE \"C\" in 'up''s SQL) and rebuild 'up', or " +
+            drop,
+      );
+      expect(refusal("instance")).toBe(
+         head +
+            "compare it as bytes in DuckDB (no default_collation on the " +
+            "instance and no COLLATE anywhere in 'up''s build) and rebuild " +
+            "'up', or " +
+            drop,
+      );
+      expect(refusal("dataset")).toBe(
+         head +
+            "remove the collation from the BigQuery tables 'up''s build " +
+            "reads and rebuild 'up', or " +
+            drop,
+      );
+      // A dialect whose collations are never read: only the warehouse build.
+      expect(refusal(undefined)).toBe(head + drop);
+      expect(refusal("binary")).toBe(head + drop);
    });
 
    it("passes a read binary verdict", () => {

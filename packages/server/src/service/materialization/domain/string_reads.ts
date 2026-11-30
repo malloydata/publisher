@@ -123,47 +123,67 @@ const DROP_STORAGE =
    "drop storage= here and on the upstreams it reads so the chain builds in " +
    "the warehouse";
 
-/**
- * What to do about a refusal no model change causes: a Publisher defect,
- * which the author reports, and the warehouse build that answers meanwhile.
- */
-const PUBLISHER_DEFECT =
-   "this is a Publisher defect, and nothing in the model causes it, so " +
-   "report it; until it is fixed, dropping storage= here and on the " +
+/** Reporting a read Publisher missed, and the warehouse build meanwhile. */
+const REPORT_IT =
+   "report it, and until it is fixed, dropping storage= here and on the " +
    "upstreams it reads builds the chain in the warehouse";
+
+/** `names` quoted, as a list: `'a'`, `'a' and 'b'`, `'a', 'b' and 'c'`. */
+function listOf(names: readonly string[]): string {
+   const quoted = names.map((n) => `'${n}'`);
+   return quoted.length <= 1
+      ? (quoted[0] ?? "")
+      : `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1]}`;
+}
+
+/** One path a build takes to the warehouse: the table it ends at, and the source that reaches it. */
+export interface WarehouseReach {
+   leaf: string;
+   via: string;
+}
 
 /**
  * Why a build over stored upstreams that reaches the warehouse is refused,
- * after its subject: the warehouse sources it reads (`leaves`, `regions`),
- * the sources nothing stores that reach them (`via`, `daily_regional`), and
- * what the author can do. A leaf that is one of `via`, or `(unnamed)`, is a
- * table a source declares inline, which has no name to materialize.
+ * after its subject, from each path it takes there (`regions` reached
+ * through `daily_regional`), and what the author can do. A path whose table
+ * is unnamed, or is the source that reaches it, ends at a table that source
+ * declares inline, which has no name of its own to materialize.
  */
 export function warehouseReachRefusal(
-   leaves: readonly string[],
-   via: readonly string[],
+   reaches: readonly WarehouseReach[],
 ): string {
-   const quoted = (names: readonly string[]) =>
-      names.map((n) => `'${n}'`).join(", ");
-   const inline = leaves.filter((l) => l === "(unnamed)" || via.includes(l));
-   const named = leaves.filter((l) => !inline.includes(l));
+   const unique = (names: string[]) => [...new Set(names)];
+   const inline = reaches.filter(
+      (r) => r.leaf === "(unnamed)" || r.leaf === r.via,
+   );
+   const named = reaches.filter((r) => !inline.includes(r));
+   const inlineVia = unique(inline.map((r) => r.via));
+   const inlineTables =
+      inlineVia.length === 1
+         ? `a warehouse table that ${listOf(inlineVia)} declares inline`
+         : `warehouse tables that ${listOf(inlineVia)} declare inline`;
    if (named.length === 0) {
+      const one = inline.length === 1;
       return (
-         `reads a warehouse table that ${quoted(via)} declares inline, which ` +
-         `nothing stores in its storage= destination, so no stored table can ` +
-         `stand in for it; declare that table as a named source, materialize ` +
-         `it in the same storage= destination and read it from there, or ` +
-         DROP_STORAGE
+         `reads ${inlineTables}, which nothing stores in its storage= ` +
+         `destination, so no stored table can stand in for ` +
+         `${one ? "it" : "them"}; declare ${one ? "that table" : "each"} as a ` +
+         `named source, materialize it in the same storage= destination and ` +
+         `read it from there, or ${DROP_STORAGE}`
       );
    }
+   const leaves = unique(named.map((r) => r.leaf));
+   const via = unique(named.map((r) => r.via));
+   const what =
+      `${listOf(leaves)} from the warehouse through ${listOf(via)}` +
+      (inline.length > 0 ? `, and ${inlineTables}` : "");
+   const many = leaves.length + inline.length > 1;
    return (
-      `reads ${quoted(named)}` +
-      (inline.length > 0 ? ` and a warehouse table declared inline` : "") +
-      ` from the warehouse through ${quoted(via)}, which nothing stores in ` +
-      `its storage= destination, so no stored table can stand in for ` +
-      `${leaves.length === 1 ? "it" : "them"}; materialize ${quoted(named)}` +
+      `reads ${what}, which nothing stores in its storage= destination, so ` +
+      `no stored table can stand in for ${many ? "them" : "it"}; materialize ` +
+      `${listOf(leaves)}` +
       (inline.length > 0
-         ? `, and the inline table declared as a named source,`
+         ? `, and each inline table declared as a named source,`
          : "") +
       ` in the same storage= destination, or ${DROP_STORAGE}`
    );
@@ -180,20 +200,47 @@ export function unreadableStringsRefusal(what: string): string {
    );
 }
 
+/** How an upstream's dialect collates strings (`Capabilities.stringCollation`). */
+export type StringCollationKind =
+   | "binary"
+   | "instance"
+   | "column"
+   | "dataset"
+   | undefined;
+
 /**
  * What an author does about a string a stored upstream's table does not
- * compare as live: where the upstream's dialect reads collations (`reads`),
- * give the column a binary collation in the warehouse, so a rebuild
- * records it compared byte for byte; on any other, a collation is never
- * read, so only building the chain in the warehouse answers it.
+ * compare as live, by how `upstream`'s dialect collates (`kind`): what makes
+ * its build's read judge the column byte order, so a rebuild records it
+ * compared byte for byte. Postgres reads a column's collation; DuckDB reads
+ * byte order only with no `default_collation` and no COLLATE anywhere in the
+ * build (a COLLATE, even a binary one, reads as unknown); BigQuery reads
+ * byte order only when no table the build reads carries a collation. On any
+ * other dialect a collation is never read, so only building the chain in the
+ * warehouse answers it.
  */
-function collationFix(upstream: string, reads: boolean | undefined): string {
-   if (reads !== true) return DROP_STORAGE;
-   return (
-      `give that column a binary collation in the warehouse (the table's ` +
-      `column, or a COLLATE in '${upstream}''s SQL) and rebuild ` +
-      `'${upstream}', or ${DROP_STORAGE}`
-   );
+function collationFix(upstream: string, kind: StringCollationKind): string {
+   const rebuild = `and rebuild '${upstream}', or ${DROP_STORAGE}`;
+   switch (kind) {
+      case "column":
+         return (
+            `give that column the C collation in Postgres (on the table's ` +
+            `column, or a COLLATE "C" in '${upstream}''s SQL) ${rebuild}`
+         );
+      case "instance":
+         return (
+            `compare it as bytes in DuckDB (no default_collation on the ` +
+            `instance and no COLLATE anywhere in '${upstream}''s build) ` +
+            rebuild
+         );
+      case "dataset":
+         return (
+            `remove the collation from the BigQuery tables '${upstream}''s ` +
+            `build reads ${rebuild}`
+         );
+      default:
+         return DROP_STORAGE;
+   }
 }
 
 /** What comparing a string at `need` in the destination would get wrong. */
@@ -241,19 +288,19 @@ export function stringReadsVerdict(
     */
    sourceReadsCollations?: (sourceID: string) => boolean | undefined,
    /**
-    * The same, for the words of a refusal alone: whether to offer a binary
-    * collation as the fix. Defaults to `sourceReadsCollations`.
+    * How the upstream's dialect collates, for the words of a refusal alone:
+    * which collation fix to offer ({@link collationFix}).
     */
-   fixReadsCollations: (
-      sourceID: string,
-   ) => boolean | undefined = sourceReadsCollations ?? (() => undefined),
+   collationKindOf: (sourceID: string) => StringCollationKind = () => undefined,
 ): { refused: string } | { unread: UnreadStringRead[] } | undefined {
    if (reads === undefined) {
       return {
          refused:
-            "the strings it compares were not recorded when its build was " +
-            "planned, so nothing shows they compare there as live does; " +
-            PUBLISHER_DEFECT,
+            "Publisher did not record the strings it compares when its " +
+            "build was planned, so nothing shows they compare there as live " +
+            "does; a source in a file under a dot-directory gets none, so " +
+            "move the file out of it; otherwise " +
+            REPORT_IT,
       };
    }
    if ("refused" in reads) return { refused: reads.refused };
@@ -288,9 +335,9 @@ export function stringReadsVerdict(
       if (read.upstream === undefined || contract === undefined) {
          return {
             refused:
-               `it compares '${name}', which could not be traced to the ` +
-               `stored table of any upstream this build was given, so nothing ` +
-               `shows how it compares there; ${PUBLISHER_DEFECT}`,
+               `it compares '${name}', which Publisher could not trace to ` +
+               `the stored table of any upstream this build was given, so ` +
+               `nothing shows how it compares there; ${REPORT_IT}`,
          };
       }
       const recorded = recordedColumn(heldNames(read), contract);
@@ -321,7 +368,7 @@ export function stringReadsVerdict(
             `it ${read.need === "exact" ? "orders" : "groups or compares"} ` +
             `'${name}', which the table of its upstream '${upstream}' records ` +
             `as compared ${recordedAs}, ${mismatchHarm(read.need)}; ` +
-            collationFix(upstream, fixReadsCollations(read.upstream)),
+            collationFix(upstream, collationKindOf(read.upstream)),
       };
    }
    return unread.length > 0 ? { unread } : undefined;
@@ -337,14 +384,14 @@ export function stringReadsVerdict(
 export function stringReadsRefusal(
    reads: StringReads | undefined,
    contracts: ReadonlyMap<string, ColumnContract | undefined>,
-   /** Whether an upstream's dialect reads collations, for the words alone. */
-   fixReadsCollations?: (sourceID: string) => boolean | undefined,
+   /** How an upstream's dialect collates, for the words alone. */
+   collationKindOf?: (sourceID: string) => StringCollationKind,
 ): string | undefined {
    const verdict = stringReadsVerdict(
       reads,
       contracts,
       undefined,
-      fixReadsCollations,
+      collationKindOf,
    );
    if (verdict === undefined) return undefined;
    if ("refused" in verdict) return verdict.refused;
@@ -451,8 +498,8 @@ export function unboundStringReadsRefusal(
             `bound yet and whose source compares it ` +
             `${compare === "none" ? "unlike byte order" : `by ${compare} only`}, ` +
             `${mismatchHarm(read.need)}; ` +
-            // Judged here only on a dialect that reads collations per column.
-            collationFix(upstream.name, true)
+            // Judged here only on a dialect that collates per column.
+            collationFix(upstream.name, "column")
          );
       }
    }
