@@ -110,11 +110,8 @@ function tupleCheckPipeline(
       count = i === 1 ? `${count}__check` : `matches__check_${i}`;
    }
    const keys = columns.map((c) => identifier(c));
-   // malloy-text: every key through identifier, joined by fixed text
    const where = keys.map((k) => `${k} is not null`).join(" and ");
-   // malloy-text: every key through identifier
    const groupBy = keys.join(", ");
-   // malloy-text: a count name built from fixed text and a counter
    const counted = identifier(count);
    return `${s} -> {
   where: ${where}
