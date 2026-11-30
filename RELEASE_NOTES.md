@@ -39,8 +39,8 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 - a join_one keyed on a Snowflake `timestamptz` column;
 - a join_one keyed on a string on Snowflake, MySQL, SQL Server, Trino, Presto or Databricks;
-- on Postgres or BigQuery, a join_one keyed on a string whose joined source, or the source inlining it, is not a table (a `.sql()` source, a query source), or whose key is compared to a computed field;
-- on DuckDB, a join_one keyed on a string whose sources write a `COLLATE`.
+- on Postgres or BigQuery, a join_one keyed on a string whose joined source, or the source inlining it, is not a table (a `.sql()` source, a query source), whose joined key is a computed dimension of the joined source, or whose key is compared to a computed field or a cast (`campaign::string = j.campaign`), since only a plain table column's collation is read;
+- on DuckDB, a join_one keyed on a string where the word `collate` appears anywhere in either source's compiled definition: a `COLLATE` in its SQL, but also a doc string or a column named `collate` (these are false positives: the check reads the definitions as text and refuses on any doubt).
 
 **These now fail their build** (`inlined_join_not_unique`, the source answering live): a Postgres or BigQuery string key whose two columns' collations differ, or cannot be read, and a DuckDB string key in an instance that sets a `default_collation` or holds a definition naming a `COLLATE`.
 
@@ -73,7 +73,7 @@ These still build:
 - a cast to the key's Malloy type (`on j.d = ts::date` against a date);
 - a dimension that casts to the key's type (`dimension: k_big is k::"BIGINT"`, then `on j.k = k_big`).
 
-**Still a wrong answer, not refused yet.** A string key whose two sides compare under different collations or character sets can still store a row twice. On MySQL, two charsets compare under the wider one's collation, often case-blind, while the check groups the joined column under its own, keeping `'A'` and `'a'` apart; Snowflake and SQL Server collation precedence can do the same. The same is unproven for a Snowflake `TIMESTAMP_TZ` key holding one instant at two offsets. And DuckDB maps both `UHUGEINT` and `HUGEINT` to `bigint` and compares that pair as `DOUBLE`, so unique `UHUGEINT` keys can each match one `HUGEINT` key. These are to be refused in a following change.
+**Still a wrong answer, not refused yet.** DuckDB maps both `UHUGEINT` and `HUGEINT` to `bigint` and compares that pair as `DOUBLE`, so unique `UHUGEINT` keys can each match one `HUGEINT` key. This is to be refused in a following change. A string key compared under two collations or character sets, and a Snowflake `TIMESTAMP_TZ` key, are refused from this release: see the section on `inline=` keyed by several columns above.
 
 **Who is affected:** packages with `#(materialize) inline=[…]` naming such a join. **How to tell:** the package's warnings carry `materialize-not-built` for the source. Its message starts `inline= names` and names either the arguments or the key and both sides' types. **What to do:** nothing is required, since the source answers correctly live. To build it again, remove the arguments, or compare the key to a field of exactly its type, such as a dimension that casts to it.
 
