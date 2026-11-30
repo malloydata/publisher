@@ -481,7 +481,8 @@ paths:
       operationId: create-connection
       summary: Create a new database connection
       description: |
-        Creates a new database connection in the specified environment.
+        Creates a new database connection in the specified environment, named as the path names
+        it: a body whose `name` names another connection is refused with a 400.
       parameters:
         - name: environmentName
           in: path

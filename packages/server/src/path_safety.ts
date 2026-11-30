@@ -60,6 +60,31 @@ export function assertNoCaseVariantEnvironment(
    }
 }
 
+/**
+ * Reject a request body whose `name` names another `kind` than the URL does:
+ * a write applies only to the resource its URL names, which is what a gateway
+ * authorizes by. A body that omits `name`, or repeats the URL's, passes.
+ */
+export function assertBodyNamesPath(
+   kind: "environment" | "connection",
+   pathName: string,
+   body: unknown,
+): void {
+   const bodyName =
+      body !== null && typeof body === "object"
+         ? (body as { name?: unknown }).name
+         : undefined;
+   if (bodyName === undefined || bodyName === pathName) return;
+   if (typeof bodyName !== "string") {
+      throw new BadRequestError(`The body's name must be a string.`);
+   }
+   throw new BadRequestError(
+      `The body names ${kind} ${JSON.stringify(bodyName)}, but the URL names ` +
+         `${JSON.stringify(pathName)}. A ${kind} write applies only to the ` +
+         `${kind} its URL names, and cannot rename it.`,
+   );
+}
+
 /** Reject anything that is not a plausible single-segment package name. */
 export function assertSafePackageName(
    packageName: unknown,

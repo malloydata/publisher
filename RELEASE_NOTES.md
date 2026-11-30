@@ -31,7 +31,9 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[security] An environment update now applies only to the environment its URL names.** `PATCH /environments/{environmentName}` (and the legacy `/projects/{projectName}`) answers 400 when the body's `name` names a different environment, before anything is changed. A body that omits `name`, or repeats the URL's, updates the environment the URL names.
 
-**Who is affected:** a deployment that serves one DuckDB file through two environments, declares environment names that differ only in case, or sends an environment update whose body names a different environment than its URL. **What to do:** give each environment its own directory, rename one of any pair the warning names, and send each update to the URL of the environment it changes.
+**[security] A connection create now applies only to the connection its URL names.** `POST /environments/{environmentName}/connections/{connectionName}` (and the legacy `/projects/…` form) answers 400 when the body's `name` names a different connection. A body that omits `name`, or repeats the URL's, creates the connection the URL names, and every check on the request, reserved names included, reads that name.
+
+**Who is affected:** a deployment that serves one DuckDB file through two environments, declares environment names that differ only in case, or sends an environment update or connection create whose body names a different environment or connection than its URL. **What to do:** give each environment its own directory, rename one of any pair the warning names, and send each update or create to the URL of the environment or connection it changes.
 
 ## [Unreleased] — a table built after its schema was created post-load now serves without a reload
 
