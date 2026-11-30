@@ -1,0 +1,627 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"customers_shipped\" is not built, so the source is served live: inline= names `shipped`, which joins `orders_in` with arguments (`s`), and the build checks the uniqueness of its key on `orders_in` as declared, at its default arguments, so the check could pass while the rows the join reads repeat a key; the join answers live. Remove the arguments to inline it.",
+        "model": "m.malloy",
+        "refused": {
+          "name": "customers_shipped",
+          "reason": "inline_unsupported",
+          "sourceID": "customers_shipped@<pkg>/m.malloy",
+          "tier": "storage"
+        },
+        "route": "materialize",
+        "subject": "customers_shipped",
+        "tier": "unservable"
+      },
+      {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
+        "model": "m.malloy",
+        "refused": {
+          "name": "orders_by_amount",
+          "reason": "inline_unsupported",
+          "sourceID": "orders_by_amount@<pkg>/m.malloy",
+          "tier": "storage"
+        },
+        "route": "materialize",
+        "subject": "orders_by_amount",
+        "tier": "unservable"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "orders_by_cast@<pkg>/m.malloy": [],
+          "orders_by_int@<pkg>/m.malloy": []
+        },
+        "order": [
+          "orders_by_cast@<pkg>/m.malloy",
+          "orders_by_int@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "orders_by_cast@<pkg>/m.malloy": "materialize",
+      "orders_by_int@<pkg>/m.malloy": "materialize"
+    },
+    "materializePlans": {
+      "orders_by_cast@<pkg>/m.malloy": {
+        "buildSourceName": "orders_by_cast__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "customer_id",
+            "computed": false,
+            "dimension": "customer_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "discount",
+            "computed": false,
+            "dimension": "discount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "created_at",
+            "computed": false,
+            "dimension": "created_at"
+          },
+          {
+            "column": "order",
+            "computed": false,
+            "dimension": "order"
+          },
+          {
+            "column": "amount_id",
+            "computed": true,
+            "dimension": "amount_id",
+            "zoneFree": true
+          },
+          {
+            "column": "customers__id",
+            "computed": true,
+            "dimension": "id",
+            "join": "customers"
+          },
+          {
+            "column": "customers__name",
+            "computed": true,
+            "dimension": "name",
+            "join": "customers"
+          },
+          {
+            "column": "customers__segment",
+            "computed": true,
+            "dimension": "segment",
+            "join": "customers"
+          },
+          {
+            "column": "customers__home_region",
+            "computed": true,
+            "dimension": "home_region",
+            "join": "customers"
+          },
+          {
+            "column": "customers__signup_date",
+            "computed": true,
+            "dimension": "signup_date",
+            "join": "customers"
+          }
+        ],
+        "inline": [
+          "customers"
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "orders_by_cast",
+          "storage": "lake"
+        },
+        "sourceID": "orders_by_cast@<pkg>/m.malloy",
+        "sourceName": "orders_by_cast",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customer_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "discount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "created_at",
+            "type": "TIMESTAMP"
+          },
+          {
+            "name": "order",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "amount_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customers__id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customers__name",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "customers__segment",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "customers__home_region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "customers__signup_date",
+            "type": "DATE"
+          }
+        ],
+        "uniquenessChecks": [
+          {
+            "connectionName": "duckdb",
+            "join": "customers",
+            "joinedSourceID": "customers_raw@<pkg>/raw.malloy",
+            "keyColumn": "id",
+            "queryName": "orders_by_cast__mat__unique__customers",
+            "sql": "SELECT \n   base.\"id\" as \"id\",\n   COUNT(1) as \"matches\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) as base\nWHERE base.\"id\" IS NOT NULL\nGROUP BY 1\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "orders_by_int@<pkg>/m.malloy": {
+        "buildSourceName": "orders_by_int__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "customer_id",
+            "computed": false,
+            "dimension": "customer_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "discount",
+            "computed": false,
+            "dimension": "discount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "created_at",
+            "computed": false,
+            "dimension": "created_at"
+          },
+          {
+            "column": "order",
+            "computed": false,
+            "dimension": "order"
+          },
+          {
+            "column": "customer_int",
+            "computed": true,
+            "dimension": "customer_int",
+            "zoneFree": true
+          },
+          {
+            "column": "customers__id",
+            "computed": true,
+            "dimension": "id",
+            "join": "customers"
+          },
+          {
+            "column": "customers__name",
+            "computed": true,
+            "dimension": "name",
+            "join": "customers"
+          },
+          {
+            "column": "customers__segment",
+            "computed": true,
+            "dimension": "segment",
+            "join": "customers"
+          },
+          {
+            "column": "customers__home_region",
+            "computed": true,
+            "dimension": "home_region",
+            "join": "customers"
+          },
+          {
+            "column": "customers__signup_date",
+            "computed": true,
+            "dimension": "signup_date",
+            "join": "customers"
+          }
+        ],
+        "inline": [
+          "customers"
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "orders_by_int",
+          "storage": "lake"
+        },
+        "sourceID": "orders_by_int@<pkg>/m.malloy",
+        "sourceName": "orders_by_int",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customer_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "discount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "created_at",
+            "type": "TIMESTAMP"
+          },
+          {
+            "name": "order",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customer_int",
+            "type": "BIGINT"
+          },
+          {
+            "name": "customers__id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customers__name",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "customers__segment",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "customers__home_region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "customers__signup_date",
+            "type": "DATE"
+          }
+        ],
+        "uniquenessChecks": [
+          {
+            "connectionName": "duckdb",
+            "join": "customers",
+            "joinedSourceID": "customers_raw@<pkg>/raw.malloy",
+            "keyColumn": "id",
+            "queryName": "orders_by_int__mat__unique__customers",
+            "sql": "SELECT \n   base.\"id\" as \"id\",\n   COUNT(1) as \"matches\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) as base\nWHERE base.\"id\" IS NOT NULL\nGROUP BY 1\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "orders_by_cast@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "orders_by_int@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "orders_by_cast@<pkg>/m.malloy": "m.malloy",
+      "orders_by_int@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [
+    {
+      "code": "materialize-not-built",
+      "message": "#(materialize) on source \"customers_shipped\" is not built, so the source is served live: inline= names `shipped`, which joins `orders_in` with arguments (`s`), and the build checks the uniqueness of its key on `orders_in` as declared, at its default arguments, so the check could pass while the rows the join reads repeat a key; the join answers live. Remove the arguments to inline it.",
+      "model": "m.malloy",
+      "reason": "inline_unsupported",
+      "severity": "warn",
+      "subject": "customers_shipped"
+    },
+    {
+      "code": "materialize-not-built",
+      "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
+      "model": "m.malloy",
+      "reason": "inline_unsupported",
+      "severity": "warn",
+      "subject": "orders_by_amount"
+    }
+  ],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "orders_by_cast@<pkg>/m.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "orders_by_int@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {
+      "customers_shipped@<pkg>/m.malloy": {
+        "message": "#(materialize) on source \"customers_shipped\" is not built, so the source is served live: inline= names `shipped`, which joins `orders_in` with arguments (`s`), and the build checks the uniqueness of its key on `orders_in` as declared, at its default arguments, so the check could pass while the rows the join reads repeat a key; the join answers live. Remove the arguments to inline it.",
+        "modelPath": "m.malloy",
+        "name": "customers_shipped",
+        "origin": "materialize",
+        "reason": "inline_unsupported",
+        "sourceID": "customers_shipped@<pkg>/m.malloy",
+        "tier": "storage"
+      },
+      "orders_by_amount@<pkg>/m.malloy": {
+        "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
+        "modelPath": "m.malloy",
+        "name": "orders_by_amount",
+        "origin": "materialize",
+        "reason": "inline_unsupported",
+        "sourceID": "orders_by_amount@<pkg>/m.malloy",
+        "tier": "storage"
+      }
+    },
+    "sources": {
+      "orders_by_cast@<pkg>/m.malloy": {
+        "annotationFields": {
+          "name": "orders_by_cast",
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "customer_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "status",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "discount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "created_at",
+            "type": "timestamp"
+          },
+          {
+            "name": "order",
+            "type": "number"
+          },
+          {
+            "name": "amount_id",
+            "type": "number"
+          },
+          {
+            "name": "customers__id",
+            "type": "number"
+          },
+          {
+            "name": "customers__name",
+            "type": "string"
+          },
+          {
+            "name": "customers__segment",
+            "type": "string"
+          },
+          {
+            "name": "customers__home_region",
+            "type": "string"
+          },
+          {
+            "name": "customers__signup_date",
+            "type": "date"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders_by_cast",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8",
+        "sourceID": "orders_by_cast@<pkg>/m.malloy",
+        "sql": "sha256:91d4814361f23641"
+      },
+      "orders_by_int@<pkg>/m.malloy": {
+        "annotationFields": {
+          "name": "orders_by_int",
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "customer_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "status",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "discount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "created_at",
+            "type": "timestamp"
+          },
+          {
+            "name": "order",
+            "type": "number"
+          },
+          {
+            "name": "customer_int",
+            "type": "number"
+          },
+          {
+            "name": "customers__id",
+            "type": "number"
+          },
+          {
+            "name": "customers__name",
+            "type": "string"
+          },
+          {
+            "name": "customers__segment",
+            "type": "string"
+          },
+          {
+            "name": "customers__home_region",
+            "type": "string"
+          },
+          {
+            "name": "customers__signup_date",
+            "type": "date"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders_by_int",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe",
+        "sourceID": "orders_by_int@<pkg>/m.malloy",
+        "sql": "sha256:b6a8804c171a5e96"
+      }
+    }
+  }
+}
