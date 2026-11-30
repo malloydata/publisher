@@ -145,8 +145,8 @@ import {
 } from "../../governance/ir/prepared_query";
 import { servedPackageFiles } from "../text/package_files";
 import { compiledTextsOf } from "../../../utils";
-import { fieldPathsIn } from "./gate_paths";
-import { entryGates, gateIdentifiers } from "./gate_reads";
+import { fieldPathsIn } from "../reads/gate_paths";
+import { entryGates, gateIdentifiers } from "../reads/gate_reads";
 import {
    emitMeasureExpr,
    generateRollupBuildFile,
@@ -189,6 +189,7 @@ import { type ColumnCast, storedTypedSource } from "./stored_typed_source";
 import { alteredColumnsDetail } from "./view_variants";
 import {
    canonicalStoredSchema,
+   isZonedTimestamp,
    nativeTypeLookup,
    storedColumnReadPlan,
    storedTypeServesAs,
@@ -216,6 +217,8 @@ import type { MaterializedTableCatalog } from "./query_path";
 import { queryShapeOf } from "./query_path";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { reportQueryWalk } from "./query_walks";
+
+import { reportedVariantCompile } from "./compile_timing";
 
 type VirtualMap = Map<string, Map<string, string>>;
 
@@ -780,22 +783,12 @@ export class RollupVariantServe {
       const own = byBase.get(sourceID);
       if (own && own.length > 0) return { plans: own };
       const map = SourceMap.of(this.host.modelDef());
-      let node = map.node(sourceID);
-      for (let hops = 0; node && hops < 64; hops++) {
-         const base = node.base;
-         if (
-            !base ||
-            (base.hop !== "extends" && base.hop !== "rename") ||
-            base.sourceID === undefined
-         ) {
-            return undefined;
-         }
-         const plans = byBase.get(base.sourceID);
-         const baseNode = map.node(base.sourceID);
+      for (const baseID of map.refinementChain(sourceID).slice(1)) {
+         const plans = byBase.get(baseID);
+         const baseNode = map.node(baseID);
          if (plans && plans.length > 0 && baseNode) {
             return { plans, extension: { baseDef: baseNode.def } };
          }
-         node = baseNode;
       }
       return undefined;
    }
@@ -2001,7 +1994,9 @@ export class RollupVariantServe {
             // materializer.
             const cacheScope = `rollup\u0000${scope}\u0000${key}`;
             const unreadDetail = this.unreadDetailOf(plan, table);
-            return this.compile(plan, use, table).then((v) => ({
+            return reportedVariantCompile("rollup", () =>
+               this.compile(plan, use, table),
+            ).then((v) => ({
                ...v,
                cacheScope,
                ...(unreadDetail ? { unreadDetail } : {}),
@@ -3090,9 +3085,7 @@ function storedRollupReads(
          if (
             column.kind === "dimension" &&
             field?.type === "timestamptz" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(
-               storedColumn.type.trim(),
-            )
+            isZonedTimestamp(storedColumn.type)
          ) {
             column = { ...column, timestamptz: true };
          }

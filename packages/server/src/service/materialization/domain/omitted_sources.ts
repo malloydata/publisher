@@ -32,15 +32,17 @@ export type Omission = OmittedSource | OmittedFile;
  * client must accept a code it does not know; this union only keeps the
  * server's own spelling consistent.
  */
-export type OmittedSourceReason =
-   | "unkeyable"
-   | "eligibility_check_failed"
-   | "projection_failed"
-   | "rollup_companion_failed"
-   | "rollup_companion_blanking_failed"
-   | "materialize_companion_failed"
-   | "persisted_view_companion_failed"
-   | "persist_companion_failed";
+export const OMITTED_SOURCE_REASONS = [
+   "unkeyable",
+   "eligibility_check_failed",
+   "projection_failed",
+   "rollup_companion_failed",
+   "rollup_companion_blanking_failed",
+   "materialize_companion_failed",
+   "persisted_view_companion_failed",
+   "persist_companion_failed",
+] as const;
+export type OmittedSourceReason = (typeof OMITTED_SOURCE_REASONS)[number];
 
 /**
  * One entry per source a failed companion file would have planned

@@ -45,7 +45,7 @@ import {
    recordChainedStorageBuild,
    recordBuildColumnsLeftOut,
    recordEligibilityRefused,
-} from "../../../materialization_metrics";
+} from "./run_telemetry";
 import { errMessage } from "../../../utils";
 import type { ApiConnection } from "../../model";
 import type { QueryMetadata } from "../../query_metadata";
@@ -116,7 +116,7 @@ import {
    type StackedIncrementalRefresh,
    type StorageIncrementalRefresh,
 } from "./materialization_build_session";
-import { BilledReadNotCapturedError } from "./passthrough/bigquery";
+import { BilledReadNotCapturedError } from "./billed_read_error";
 import { dropStorageTable } from "./storage_admin";
 import { backupSuffix } from "./build_table_names";
 import {

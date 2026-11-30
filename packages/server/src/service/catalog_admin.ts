@@ -63,6 +63,7 @@ import { canonicalSha } from "./package_revision";
 import { redactPgSecrets } from "../pg_helpers";
 import { errMessage } from "../utils";
 import { quoteIdentifier } from "./quoting";
+import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
 import { withStatementUsage } from "./statement_usage";
@@ -424,6 +425,7 @@ export class CatalogAdmin {
    }
 
    async getCatalog(name: string): Promise<Catalog> {
+      attachableCatalogName(name, "catalog");
       const catalog = await this.withCatalogDatabase(async (pg) => {
          await this.requireCatalog(pg, name);
          return this.describe(pg, name);
@@ -448,7 +450,7 @@ export class CatalogAdmin {
       schemas?: unknown;
    }): Promise<Catalog> {
       refuseUnderSimulation("creating a catalog");
-      const name = identifier(request.name, "name");
+      const name = attachableCatalogName(request.name, "name");
       if (typeof request.dataPath !== "string" || !request.dataPath.trim()) {
          throw badRequest(
             "'dataPath' is required: where the catalog's files live.",
@@ -695,6 +697,8 @@ export class CatalogAdmin {
       ifAbsent: boolean,
    ): Promise<{ table: CatalogTable; created: boolean }> {
       refuseUnderSimulation("writing a catalog table");
+      // Before the load slot, so a reserved name never waits for one.
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       this.refuseDestinationSchema(name, schema);
@@ -774,6 +778,7 @@ export class CatalogAdmin {
       table: string,
    ): Promise<void> {
       refuseUnderSimulation("dropping a catalog table");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -831,6 +836,7 @@ export class CatalogAdmin {
       olderThan: Date,
    ): Promise<{ snapshotsExpired: number; filesDeleted: number }> {
       refuseUnderSimulation("expiring a catalog's snapshots");
+      attachableCatalogName(name, "catalog");
       const { owner, filesOlderThan } = await this.withCatalogDatabase(
          async (pg) => {
             await this.requireCatalog(pg, name);
@@ -1053,7 +1059,7 @@ export class CatalogAdmin {
       { load: Load; created: true } | { load: LoadNoOp; created: false }
    > {
       refuseUnderSimulation("loading a catalog table");
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       refuseReserved(schema, TABLE_SCHEMA_HINT);
@@ -1329,7 +1335,7 @@ export class CatalogAdmin {
       table: string,
       id: string,
    ): Promise<LoadRead> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const wanted = id.toLowerCase();
@@ -1361,7 +1367,7 @@ export class CatalogAdmin {
       limit: number,
       after?: string,
    ): Promise<{ items: LoadRead[]; nextCursor?: string }> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const below = after === undefined ? undefined : decodeCursor(after);
@@ -1520,7 +1526,7 @@ export class CatalogAdmin {
       mode: "read" | "write",
       fn: (session: DuckDBConnection) => Promise<T>,
    ): Promise<T> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       const owner = await this.withCatalogDatabase(async (pg) => {
          await this.requireCatalog(pg, name);
          return this.schemaOwner(pg, name);
@@ -1591,7 +1597,7 @@ export class CatalogAdmin {
       pg: (sql: string) => Promise<Record<string, unknown>[]>,
       name: string,
    ): Promise<void> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       if (!(await this.catalogExists(pg, name))) throw notFound(name);
    }
 
@@ -2101,6 +2107,17 @@ function identifier(value: unknown, what: string): string {
       );
    }
    return value;
+}
+
+/**
+ * A catalog name the admin API attaches as: a plain identifier, and not a
+ * catalog name DuckDB reserves. Refused before any Postgres lookup.
+ */
+function attachableCatalogName(value: unknown, what: string): string {
+   const name = identifier(value, what);
+   const refusal = reservedCatalogNameRefusal(name, `'${what}'`);
+   if (refusal !== undefined) throw badRequest(refusal);
+   return name;
 }
 
 /** A schema name the admin API may create: lowercase and not reserved. */

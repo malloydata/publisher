@@ -41,6 +41,7 @@ import {
    handleWorkerLog,
 } from "./package_load_pool";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
+import { observeUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { PackageLoadProtocolError } from "./protocol_decode";
 import { failsFirstStartMarker } from "./test_fixtures/fails_first_start_marker";
 import { DatabaseBusyError, internalErrorToHttpError } from "../errors";
@@ -48,6 +49,7 @@ import { loadOutcomeOrThrow } from "../service/package_load_gates";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
 import { writeTempPackage } from "../test_helpers/temp_package";
+import { metricsAreSuppressed, withoutMetrics } from "../telemetry";
 
 // ──────────────────────────────────────────────────────────────────────
 // getPackageLoadWorkerCount — env var parsing
@@ -655,10 +657,9 @@ describe("PackageLoadPool (work for the main thread)", () => {
       }
    });
 
-   it("logs a job's entries on this thread as they are written, so a job that times out keeps them", async () => {
-      // A malformed `#@ persist` tag is reported while the worker collects
-      // the plan; the other model waits on a table forever, so the job times
-      // out after that report.
+   it("hands on what a timed-out job's plan had found, since the plan never comes back", async () => {
+      // The malformed tag is a finding of one model's plan; the other model
+      // waits on a table forever, so the job times out after it.
       fs.writeFileSync(
          path.join(tempDir, "malformed.malloy"),
          `##! experimental.persistence
@@ -676,27 +677,60 @@ source: t is base -> { group_by: a }
             tables.includes("never_answered")
                ? new Promise<void>(() => {})
                : Promise.resolve(),
-         // Room for a fresh worker to start and report the malformed tag
-         // before the stuck model times the job out; 1.5s was not enough on
-         // Windows CI.
+         // Room for a fresh worker to start and send the finding before the
+         // stuck model times the job out (1.5s was not enough on Windows CI).
          { jobTimeoutMs: 5000 },
       );
+      const handed: { codes: string[]; packageName: string }[] = [];
+      const previous = observeUnreturnedPlanFindings(
+         (diagnostics, packageName) =>
+            handed.push({ codes: diagnostics.map((d) => d.code), packageName }),
+      );
+      try {
+         await expect(load(true)).rejects.toThrow(/timed out/);
+         expect(handed).toEqual([
+            { codes: ["persist_annotation_unparseable"], packageName: "pkg" },
+         ]);
+      } finally {
+         if (previous) observeUnreturnedPlanFindings(previous);
+         await tearDown();
+      }
+   });
+
+   it("returns what the plan's derivation found with the plan, for this thread to log", async () => {
+      // A malformed `#@ persist` tag is a finding of the worker's plan
+      // collection: returned with the plan, never logged in the worker, so
+      // the main thread logs it once with the package's name.
+      fs.writeFileSync(
+         path.join(tempDir, "malformed.malloy"),
+         `##! experimental.persistence
+source: base is duckdb.sql("select 1 as a")
+#@ persist name="t" (
+source: t is base -> { group_by: a }
+`,
+      );
+      const { tearDown, load } = await setUp(() => Promise.resolve());
       const { logger } = await import("../logger");
       const logSpy = spyOn(logger, "log");
       try {
-         await expect(load(true)).rejects.toThrow(/timed out/);
-         // winston folds the entry's `message` field into its message, as it
-         // does for the same call on this thread. (The console format colours
-         // `level` in place, so the entry is found by its message.)
-         const reported = logSpy.mock.calls
-            .map(([entry]) => entry as unknown as Record<string, unknown>)
-            .find((entry) =>
-               String(entry.message).startsWith("Persist annotation issue"),
-            );
-         expect(reported).toMatchObject({
-            packagePath: tempDir,
-            modelPath: "malformed.malloy",
+         const outcome = await load(true);
+         expect(outcome.buildPlan?.diagnostics).toContainEqual({
+            code: "persist_annotation_unparseable",
+            level: "debug",
+            message: "Persist annotation issue",
+            fields: {
+               modelPath: "malformed.malloy",
+               code: "persist-unparseable",
+               severity: "error",
+            },
          });
+         expect(
+            logSpy.mock.calls
+               .map(([entry]) => entry as unknown as Record<string, unknown>)
+               .some((entry) =>
+                  String(entry.message).startsWith("Persist annotation issue"),
+               ),
+         ).toBe(false);
       } finally {
          logSpy.mockRestore();
          await tearDown();
@@ -1570,5 +1604,30 @@ describe("PackageLoadPool (protocol checks)", () => {
       expect(
          internalErrorToHttpError(error as Error, { log: false }).status,
       ).toBe(500);
+   });
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// A worker is never made inside a withoutMetrics scope
+// ──────────────────────────────────────────────────────────────────────
+
+describe("PackageLoadPool spawning inside withoutMetrics", () => {
+   it("makes the worker outside the suppressed scope, so its later messages are metered (Node delivers them in its constructor's context)", async () => {
+      const pool = new PackageLoadPool(1);
+      const seen: boolean[] = [];
+      const internals = pool as unknown as {
+         spawnWorkerMetered: () => unknown;
+         spawnWorker: () => unknown;
+      };
+      internals.spawnWorkerMetered = () => {
+         seen.push(metricsAreSuppressed());
+         return {};
+      };
+      await withoutMetrics(async () => {
+         expect(metricsAreSuppressed()).toBe(true);
+         internals.spawnWorker();
+         expect(metricsAreSuppressed()).toBe(true);
+      });
+      expect(seen).toEqual([false]);
    });
 });

@@ -22,8 +22,13 @@ import {
 import { contractFor } from "../../test_helpers/contract_fixture";
 import type { ManifestEntry } from "./domain/types";
 import { PackageMaterialization } from "./package_materialization";
+import type { BindingLifecycle } from "./binding_lifecycle";
 import { deriveHoldingCarried } from "./run/carried_hold";
 import { deriveSelfInstructions } from "./run/run_instructions";
+
+/** The facade's binding lifecycle, whose hold reports what moved. */
+const lifecycleOf = (m: PackageMaterialization): BindingLifecycle =>
+   (m as unknown as { binding: BindingLifecycle }).binding;
 
 let warehouse: DuckDBConnection;
 
@@ -192,7 +197,7 @@ describe("a standalone run reads only the tables it would carry", () => {
 
    it("never reports a moved table the run does not carry, run after run", async () => {
       const m = await facade(spied().connection);
-      const reported = spyOn(m, "reportIncompatible");
+      const reported = spyOn(lifecycleOf(m), "reportIncompatible");
       for (let i = 0; i < 3; i++) {
          const outcome = await run(m, ["intact"]);
          expect(outcome.held).toEqual([["intact"]]);
@@ -211,7 +216,7 @@ describe("a standalone run reads only the tables it would carry", () => {
          runSQL: () => new Promise(() => undefined),
       };
       const m = await facade(stalled);
-      const reported = spyOn(m, "reportIncompatible");
+      const reported = spyOn(lifecycleOf(m), "reportIncompatible");
       const started = Date.now();
       const outcome = await run(m, undefined, (carried) =>
          m.holdCarriedToContracts(carried, undefined, { budgetMs: 50 }),
@@ -355,7 +360,7 @@ describe("a standalone run reads only the tables it would carry", () => {
          dialectName: warehouse.dialectName,
          runSQL: () => new Promise(() => undefined),
       });
-      const reported = spyOn(m, "reportIncompatible");
+      const reported = spyOn(lifecycleOf(m), "reportIncompatible");
       const derived = await deltaRun(m, ["intact"], ["elsewhere"], 50);
       // Never judged moved: no drift handler.
       expect(reported).not.toHaveBeenCalled();

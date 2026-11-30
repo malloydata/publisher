@@ -21,7 +21,7 @@ import {
 } from "../../../test_helpers/metrics_harness";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
-import { BilledReadNotCapturedError } from "./passthrough/bigquery";
+import { BilledReadNotCapturedError } from "./billed_read_error";
 import {
    buildKindOf,
    buildKindsByAddress,

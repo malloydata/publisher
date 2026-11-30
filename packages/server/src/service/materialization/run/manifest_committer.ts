@@ -18,8 +18,7 @@ import { errorCodeOf } from "../../../error_code";
 import { redactStorageUrls } from "../../../pg_helpers";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
-import { recordAutoLoadOutcome } from "../../../materialization_metrics";
-import { ResourceRepository } from "../../../storage/DatabaseInterface";
+import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
@@ -30,7 +29,11 @@ import {
    storedServingEntries,
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationEnvironment, MaterializationHost } from "../host";
+import type {
+   MaterializationEnvironment,
+   MaterializationHost,
+   RunStore,
+} from "../host";
 import {
    BuildInstruction,
    BuildManifestResult,
@@ -121,7 +124,7 @@ export function notServed(step: string, loadError: string): Served {
 export class ManifestCommitter {
    constructor(
       private readonly deps: {
-         repository: () => ResourceRepository;
+         repository: () => RunStore;
          host: MaterializationHost;
          lifecycle: RunLifecycle;
          /**
@@ -138,7 +141,7 @@ export class ManifestCommitter {
       },
    ) {}
 
-   private get repository(): ResourceRepository {
+   private get repository(): RunStore {
       return this.deps.repository();
    }
 
@@ -317,6 +320,12 @@ export class ManifestCommitter {
                   ? { contract: entry.contract }
                   : {}),
                ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+               // The stored tables its build read, as a load from the store
+               // binds them (manifest_loader.ts): read admission judges a
+               // column read through a query-shaped base by them.
+               ...(entry.builtFrom?.length
+                  ? { builtFrom: entry.builtFrom }
+                  : {}),
             };
          }
       }
@@ -552,7 +561,9 @@ export class ManifestCommitter {
             (reader) => this.boundEntries(environmentId, packageName, reader),
             { onlyIfMoved: true },
          );
+         recordRebind("store", "success");
       } catch (err) {
+         recordRebind("store", "failure");
          logger.warn("Failed to rebind a run's own version", {
             packageName,
             versionId,
@@ -599,6 +610,7 @@ export class ManifestCommitter {
                  ? [] // A versioned package with nothing loaded: nothing to rebind.
                  : [undefined];
       } catch (err) {
+         recordRebind("store", "failure");
          logger.warn("Failed to rebind serve bindings", {
             packageName,
             code: errorCodeOf(err),
@@ -647,6 +659,7 @@ export class ManifestCommitter {
             );
          }
       }
+      recordRebind("store", rebound ? "success" : "failure");
       return rebound;
    }
 }

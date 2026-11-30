@@ -215,7 +215,7 @@ describe("deleting an unversioned package", () => {
    // release with versioning off left one; a publish today makes a version.
    async function installUnversioned(): Promise<void> {
       const location = source("unv");
-      await env.installPackage("unv", copyFrom(location), undefined, {
+      await env.installPackage("unv", copyFrom(location), {
          update: { location },
       });
       await repo.createPackage({
@@ -303,7 +303,7 @@ describe("reloading a package installed with a manifestLocation in its publisher
       const location = source("m1", undefined, {
          manifestLocation: MANIFEST,
       });
-      await env.installPackage("m1", copyFrom(location), undefined, {
+      await env.installPackage("m1", copyFrom(location), {
          update: { location },
       });
       useSettings(SIMULATE);

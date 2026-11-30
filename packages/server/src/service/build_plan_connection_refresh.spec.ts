@@ -285,7 +285,7 @@ describe("re-deriving after a connection edit", () => {
       const derived = await v1.materialization().refreshBuildPlan(async () => ({
          ok: true,
          durationMs: 0,
-         digestSkipped: [],
+         diagnostics: [],
          packagePlan: {
             annotationFindings: [
                {
@@ -530,7 +530,7 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
             ok: false,
             error: "Malloy compile failed",
             durationMs: 0,
-            digestSkipped: [],
+            diagnostics: [],
             eligibilityRefused: {},
          }));
       });
