@@ -9,6 +9,7 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
+import { SQL_SOURCE } from "../reads/chain_string_reads";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 
 const MODEL = `##! experimental.persistence
@@ -39,14 +40,10 @@ describe("the string reads a storage= source over a stored upstream records", ()
       expect(byName.pq).toEqual({
          reads: [{ upstream: pa, names: ["c"], held: ["c"], need: "equality" }],
       });
-      // The reader follows a query's base; a `.sql()` source has none, so
-      // it records the refusal a build stacking on `pa` would be refused
-      // with. This one's build reads `pa`'s SQL, not its table, so nothing
-      // refuses it.
-      expect(byName.ps).toEqual({
-         refused:
-            "the base its strings are read on is not named (its query runs on an inline `extend` or an unnamed query); declare that base as a source of its own and build this one over it by name",
-      });
+      // A `.sql()` source's SQL is text no walk reads, so it records the
+      // refusal a build stacking it on `pa` would be refused with. This
+      // one's build reads `pa`'s SQL, not its table, so nothing refuses it.
+      expect(byName.ps).toEqual({ refused: SQL_SOURCE });
       expect(plan.annotationFindings ?? []).toEqual([]);
    });
 });

@@ -20,6 +20,7 @@ import { stringReadsRefusal } from "../domain/string_reads";
 import {
    chainBuildStringReads,
    INLINE_RAW_SQL,
+   SQL_SOURCE,
    inlineUnstoredJoin,
    UNNAMED_BASE,
 } from "./chain_string_reads";
@@ -119,6 +120,7 @@ source: raw_named is bytes_raw_base -> { group_by: q }
 source: unnamed_inline is (bytes -> { select: id, v }) extend { dimension: w is v } -> {
   group_by: w
 }
+source: sql_over_stored is duckdb.sql("""SELECT v, count(*) AS n FROM %{ bytes } GROUP BY v""")
 `;
 
 describe("chainBuildStringReads over a DuckDB source", () => {
@@ -294,6 +296,13 @@ describe("chainBuildStringReads over a DuckDB source", () => {
 
    it("refuses an inline extend too deep to trace as untraced, never as raw SQL", async () => {
       expect(await readsOf("deep_inline")).toEqual({ refused: UNNAMED_BASE });
+   });
+
+   it("refuses a .sql() source as one whose strings no walk reads, never asking to name a base", async () => {
+      expect(await readsOf("sql_over_stored")).toEqual({
+         refused: SQL_SOURCE,
+      });
+      expect(SQL_SOURCE).not.toContain("by name");
    });
 
    it("refuses a query over a base with no name of its own, saying to name it", async () => {

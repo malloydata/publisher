@@ -1347,7 +1347,12 @@ type ChainBuildBase =
     * what it declares or in a source a join it declares joins: no build
     * over a stored table carries it, whatever the base is named.
     */
-   | { rawSql: true };
+   | { rawSql: true }
+   /**
+    * A `.sql()` source: its SQL is text, with no Malloy query over a base
+    * to read its compared strings from.
+    */
+   | { sqlSource: true };
 
 /**
  * The base a query-shaped source's own query runs on
@@ -1364,6 +1369,8 @@ export async function chainBuildBaseOf(
       const contents = (
          prepared.modelDef as { contents?: Record<string, unknown> } | undefined
       )?.contents;
+      const own = contents?.[downstream] as { type?: unknown } | undefined;
+      if (own?.type === "sql_select") return { sqlSource: true };
       const ref = (
          contents?.[downstream] as
             | { query?: { structRef?: unknown } }
