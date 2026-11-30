@@ -13,7 +13,10 @@
  * database and `storage=`, `#(materialize)` database and `storage=`):
  *
  *  - a query over it (`a -> { group_by … }`, `a -> { aggregate … }`,
- *    `a -> { select: * }`), an `extend` of it, and a query two hops away;
+ *    `a -> { select: * }`), an `extend` of it, a query two hops away, and
+ *    an `extend` of a named query over it (`query: q is a -> { … }`, then
+ *    `x is q extend { … }`), which the served copy re-roots as it does a
+ *    `->` declaration;
  *  - a source that joins it, plainly and through an annotated join;
  *  - `#@ preaggregate` and `#(rollup)` rollups over a derivation of it.
  *
@@ -54,7 +57,16 @@ const STORED: Record<string, (name: string) => string> = {
    ms: () => `#(materialize) storage="lake"`,
 };
 
-const SHAPES = ["q", "agg", "sel", "ext", "join", "ajoin", "hop2"] as const;
+const SHAPES = [
+   "q",
+   "agg",
+   "sel",
+   "ext",
+   "join",
+   "ajoin",
+   "hop2",
+   "nq",
+] as const;
 
 function downstreams(g: string, v: string): string {
    const a = STORED[v];
@@ -80,6 +92,9 @@ source: ${p}_ajoin is orgs extend {
 source: ${p}_mid is ${g}_a -> { select: * }
 ${a(`${p}_hop2`)}
 source: ${p}_hop2 is ${p}_mid -> { group_by: org_id; aggregate: total is amount.sum() }
+query: ${p}_nqq is ${g}_a -> { select: * }
+${a(`${p}_nq`)}
+source: ${p}_nq is ${p}_nqq extend { dimension: k is opp_id + 1 }
 `;
 }
 
@@ -358,6 +373,11 @@ describe("a stored downstream of a gated upstream", () => {
          "af_ms_ext",
          "af_ms_hop2",
          "xf_ms_sel",
+         // Through a named query: refused as its `->` form is.
+         "af_pc_nq",
+         "xf_pc_nq",
+         "af_ms_nq",
+         "xf_ms_nq",
       ];
       const built = fixture.built.map((b) => b.name);
       for (const name of inherited) {
@@ -407,6 +427,23 @@ describe("a stored downstream of a gated upstream", () => {
          const out = served.get(`${name}#0`)!;
          if ("error" in out) throw new Error(`${name}: ${out.error}`);
          expect([name, out.answer.servedBy]).toEqual([name, "materialized"]);
+      }
+   });
+
+   it("serves an extend of a named query under an authorize lock from its own table, with the lock kept", () => {
+      // The v1 form re-roots on its table as `az_pc_sel` does; the viewer is
+      // denied exactly as live (the matrix above).
+      for (const name of ["az_pc_nq", "az_ps_nq"]) {
+         for (const i of [0, 1]) {
+            const out = served.get(`${name}#${i}`)!;
+            if ("error" in out) throw new Error(`${name}: ${out.error}`);
+            expect([name, out.answer.servedBy, out.answer.via]).toEqual([
+               name,
+               "materialized",
+               "served_copy",
+            ]);
+         }
+         expect("error" in served.get(`${name}#2`)!).toBe(true);
       }
    });
 });
