@@ -121,10 +121,9 @@ import {
    bindingServesModelSource,
    checkedKeyIs,
    deriveServeBindings,
-   EMPTY_SNAPSHOT,
    isDatabase,
-   pin,
    type Pinned,
+   pinNothing,
    type Snapshot,
 } from "../domain/binding";
 import { servedCopyReadsTier } from "../domain/placement";
@@ -244,9 +243,6 @@ function importedFileURLs(modelDef: unknown): string[] {
    walk((modelDef as { dependencies?: unknown } | undefined)?.dependencies, 0);
    return [...urls];
 }
-
-/** Nothing bound, pinned: what a copy reads with no host tables. */
-const NOTHING_PINNED = pin(EMPTY_SNAPSHOT, new Date(0));
 
 /** No storage destination: a served copy of database tables alone. */
 const NO_DESTINATIONS = (): MalloyConfig =>
@@ -661,7 +657,7 @@ export class ServedCopyServe {
 
    /** The host's tables, pinned now, for a caller outside a query. */
    private current(): Pinned {
-      return this.host.pinned?.() ?? NOTHING_PINNED;
+      return this.host.pinned?.() ?? pinNothing();
    }
 
    /** Drop the compiled copy (bindings, destinations or the model changed). */

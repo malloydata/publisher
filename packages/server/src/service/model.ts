@@ -60,6 +60,7 @@ import {
    EMPTY_SNAPSHOT,
    makeSnapshot,
    pin,
+   pinDeclared,
    type Pinned,
    type Snapshot,
 } from "./materialization/domain/binding";
@@ -3501,8 +3502,7 @@ export class Model {
          return undefined;
       }
       const destinations = this.serveDestinationConfig;
-      // Declared from the plan, never read, so no window applies.
-      const pinned = pin(makeSnapshot(bindings), new Date(0));
+      const pinned = pinDeclared(makeSnapshot(bindings));
       const copy = new ServedCopyServe({
          managedTablePathRefusal,
          sameCatalogTablesReadable,
@@ -3549,7 +3549,7 @@ export class Model {
          this.servedCopyContext[0],
       ).kept;
       if (stored.length === 0) return out;
-      const pinned = pin(makeSnapshot(stored), new Date(0));
+      const pinned = pinDeclared(makeSnapshot(stored));
       // A throwaway served copy over these bindings, compile-only: before the
       // first build a DuckLake destination's catalog does not exist yet, and
       // the dialect must not depend on reaching it.
