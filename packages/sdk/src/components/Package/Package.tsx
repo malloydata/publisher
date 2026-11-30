@@ -72,6 +72,26 @@ const isRootReadme = (path: string | undefined) =>
    !path.includes("/") &&
    documentSlug(path)?.toLowerCase() === "readme";
 
+/** An older Publisher with no route lists none; any other failure is the caller's to show. */
+const noneOn404 = async <T extends { data: unknown[] }>(
+   read: () => Promise<T>,
+): Promise<T> => {
+   try {
+      return await read();
+   } catch (e) {
+      if ((e as { response?: { status?: number } })?.response?.status === 404) {
+         return { data: [] } as unknown as T;
+      }
+      throw e;
+   }
+};
+
+/** A failed listing the page says so for; a 409 is the server's `skill-sets-unavailable` note, which the package's notes already carry. */
+const unreadable = (query: {
+   isError: boolean;
+   error: { status?: number } | null;
+}) => query.isError && query.error?.status !== 409;
+
 /** A report the package page asks its host to open, and how. */
 export interface OpenDocumentRequest {
    /** The report's package path, `sales/q3.malloy`: its identity, and how to open it. */
@@ -218,19 +238,23 @@ export default function Package({
    const skillSetsQuery = useQueryWithApiError({
       queryKey: ["package-skill-sets", environmentName, packageName, versionId],
       queryFn: () =>
-         apiClients.skillSets.listSkillSets(
-            environmentName,
-            packageName,
-            versionId,
+         noneOn404(() =>
+            apiClients.skillSets.listSkillSets(
+               environmentName,
+               packageName,
+               versionId,
+            ),
          ),
    });
    const workflowsQuery = useQueryWithApiError({
       queryKey: ["package-workflows", environmentName, packageName, versionId],
       queryFn: () =>
-         apiClients.workflows.listWorkflows(
-            environmentName,
-            packageName,
-            versionId,
+         noneOn404(() =>
+            apiClients.workflows.listWorkflows(
+               environmentName,
+               packageName,
+               versionId,
+            ),
          ),
    });
 
@@ -544,7 +568,7 @@ export default function Package({
                )}
                {/* The Skill sets and Workflows sections hide when empty, so a
                    failed read would look like a package that declares none. */}
-               {(skillSetsQuery.isError || workflowsQuery.isError) && (
+               {(unreadable(skillSetsQuery) || unreadable(workflowsQuery)) && (
                   <Box sx={{ mb: 4 }}>
                      <Alert
                         severity="warning"
@@ -553,10 +577,10 @@ export default function Package({
                               color="inherit"
                               size="small"
                               onClick={() => {
-                                 if (skillSetsQuery.isError) {
+                                 if (unreadable(skillSetsQuery)) {
                                     void skillSetsQuery.refetch();
                                  }
-                                 if (workflowsQuery.isError) {
+                                 if (unreadable(workflowsQuery)) {
                                     void workflowsQuery.refetch();
                                  }
                               }}
@@ -567,8 +591,8 @@ export default function Package({
                      >
                         Could not read this package&apos;s{" "}
                         {[
-                           skillSetsQuery.isError && "skill sets",
-                           workflowsQuery.isError && "workflows",
+                           unreadable(skillSetsQuery) && "skill sets",
+                           unreadable(workflowsQuery) && "workflows",
                         ]
                            .filter(Boolean)
                            .join(" and ")}

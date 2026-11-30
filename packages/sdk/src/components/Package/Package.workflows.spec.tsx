@@ -174,6 +174,21 @@ it("shows neither section when the server could not read the package's skill set
    expect(
       screen.getByText(/None is served until the package reloads/),
    ).toBeDefined();
+   expect(screen.queryByText(/Could not read this package's/)).toBeNull();
+   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+it("reads a 404 on either listing as an older Publisher with no route, which has none, and says nothing", async () => {
+   skillSetsFailure = workflowsFailure = Object.assign(new Error("Not Found"), {
+      response: { status: 404, data: { message: "Not Found" } },
+   });
+
+   mount();
+
+   await screen.findByRole("region", { name: "Models" });
+   expect(screen.queryByRole("region", { name: "Workflows" })).toBeNull();
+   expect(screen.queryByRole("region", { name: "Skill sets" })).toBeNull();
+   expect(screen.queryByText(/Could not read this package's/)).toBeNull();
 });
 
 it("names a refused set and a refused workflow in the package's notes, beside the sections that are served", async () => {
