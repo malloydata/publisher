@@ -67,7 +67,7 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { declares, tableOwnerOf } from "./declaration";
+import { declares, isQueryShaped, tableOwnerOf } from "./declaration";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -1439,9 +1439,10 @@ function inDestinationStringReads(
 
 /**
  * A chained `storage=` `#@ persist` source's compared strings: one that is
- * a query over upstreams stored in its own destination, which its build
- * stacks on there. Undefined for any other source, and for one that shares
- * the build of a stored upstream ({@link sharesStoredBuild}).
+ * query-shaped (a query or a `.sql()` source) over upstreams stored in its
+ * own destination, which its build stacks on there. Undefined for any other
+ * source, and for one that shares the build of a stored upstream
+ * ({@link sharesStoredBuild}).
  */
 async function chainedStringReads(
    source: PersistSource,
@@ -1456,7 +1457,7 @@ async function chainedStringReads(
    if (!destination) return undefined;
    const map = SourceMap.of(modelDef);
    const def = map.node(source.sourceID)?.def as { type?: unknown } | undefined;
-   if (def?.type !== "query_source") return undefined;
+   if (!isQueryShaped(def)) return undefined;
    // A persisted SQL source is a stored upstream here, as the chained build
    // stacks on its table: without it, a query over one recorded no reads and
    // its build refused ("its string reads were not recorded").

@@ -25,7 +25,7 @@ describe("the string reads a storage= source over a stored upstream records", ()
    const packages = tempBuildPlanPackages();
    afterAll(() => packages.cleanup());
 
-   it("a query source records what it compares; a .sql() source records nothing", async () => {
+   it("a query source records what it compares; a .sql() source records why it cannot", async () => {
       const pkg = await packages.create(MODEL);
       const plan = await compilePackageBuildPlan(pkg);
       const byName = Object.fromEntries(
@@ -39,7 +39,14 @@ describe("the string reads a storage= source over a stored upstream records", ()
       expect(byName.pq).toEqual({
          reads: [{ upstream: pa, names: ["c"], held: ["c"], need: "equality" }],
       });
-      expect(byName.ps).toBeUndefined();
+      // The reader follows a query's base; a `.sql()` source has none, so
+      // it records the refusal a build stacking on `pa` would be refused
+      // with. This one's build reads `pa`'s SQL, not its table, so nothing
+      // refuses it.
+      expect(byName.ps).toEqual({
+         refused:
+            "the base its strings are read on is not named (its query runs on an inline `extend` or an unnamed query); declare that base as a source of its own and build this one over it by name",
+      });
       expect(plan.annotationFindings ?? []).toEqual([]);
    });
 });
