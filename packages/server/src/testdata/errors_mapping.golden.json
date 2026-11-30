@@ -215,6 +215,42 @@
       ]
     }
   },
+  "PackageVersionError PACKAGE_NOT_VERSIONED": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: PACKAGE_NOT_VERSIONED",
+        "reason": "PACKAGE_NOT_VERSIONED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: PACKAGE_NOT_VERSIONED",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "PACKAGE_NOT_VERSIONED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: PACKAGE_NOT_VERSIONED",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "PACKAGE_NOT_VERSIONED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "PackageVersionError VERSION_IS_LATEST": {
     "class": "PackageVersionError",
     "http": {
