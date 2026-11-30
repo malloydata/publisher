@@ -1361,6 +1361,24 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(result.livenessFault).toBe(false);
    });
 
+   it("a real store invalidation inside a transaction reopens publisher.db without the uncommitted write", async () => {
+      const result = await fixtureResult<{
+         error: string | null;
+         cause: string | null;
+         rows: number[];
+         rowsAfterWrite: number[];
+         livenessFault: boolean;
+      }>("store", "txn");
+      // The transaction rejects with the fatal error, and its close of the dead instance neither aborts nor keeps the write.
+      expect(result.error ?? "the trigger did not raise").toContain(
+         "INTERNAL Error:",
+      );
+      expectRaised(result.cause);
+      expect(result.rows).toEqual([1, 2, 3]);
+      expect(result.rowsAfterWrite).toEqual([1, 2, 3, 4]);
+      expect(result.livenessFault).toBe(false);
+   });
+
    // TODO(duckdb-2.0): duckdb#24311 is closed by #24312 (no release named); once released, trigger with pg_terminate_backend on the catalog connection mid-transaction instead.
    it("the trigger still raises an INTERNAL error", async () => {
       const { rounds } = await fixtureResult<Serving>("serving", "duckdb");

@@ -20,7 +20,8 @@
  *   ignores in-process settings overrides). Each round fires the fatal error,
  *   looks the connection up again and reads the committed rows; `txn` fires it
  *   inside BEGIN…COMMIT (on `duckdb`, after an uncommitted write).
- * - `store`: the same invalidation on the publisher.db store.
+ * - `store [txn]`: the same invalidation on the publisher.db store; `txn` fires it
+ *   inside `transaction()`, after an uncommitted write.
  *
  * Both new modes work under FATAL_FIXTURE_DIR, which the parent removes once
  * the child has exited: Windows holds DuckDB's files past a close, and an
@@ -388,8 +389,8 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    };
 }
 
-/** The publisher.db store hit by the same invalidation: it reopens with its committed rows. */
-async function store() {
+/** The publisher.db store hit by the same invalidation: it reopens with its committed rows, and without a write a transaction had not committed. */
+async function store(txn: boolean) {
    const dir = scratchDir("store-");
    const parquet = join(dir, "enc.parquet");
    const db = new StoreConnection(join(dir, "publisher.db"));
@@ -404,11 +405,24 @@ async function store() {
    await db.run("INSERT INTO kept VALUES (1), (2), (3)");
    const sql = triggerSQL("duckdb", parquet);
    let error: Error | undefined;
-   for (let attempt = 0; attempt < 3 && !error; attempt++) {
-      error = await db.all(sql).then(
-         () => undefined,
-         (e) => e as Error,
-      );
+   if (txn) {
+      // The reads are the trigger's three tries, so one transaction holds the write and the error, as a swap does.
+      error = await db
+         .transaction(async (tx) => {
+            await tx.run("INSERT INTO kept VALUES (9)");
+            for (let attempt = 0; attempt < 3; attempt++) await tx.all(sql);
+         })
+         .then(
+            () => undefined,
+            (e) => e as Error,
+         );
+   } else {
+      for (let attempt = 0; attempt < 3 && !error; attempt++) {
+         error = await db.all(sql).then(
+            () => undefined,
+            (e) => e as Error,
+         );
+      }
    }
    const ids = async () =>
       (await db.all<{ id: number }>("SELECT id FROM kept ORDER BY id")).map(
@@ -443,7 +457,7 @@ const result =
                  Number(process.argv.find((arg) => /^\d+$/.test(arg)) ?? 1),
               )
             : mode === "store"
-              ? await store()
+              ? await store(scenarioName === "txn")
               : (() => {
                    throw new Error(
                       `Unknown fixture scenario: ${mode} ${scenarioName}`,
