@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { DuckDBPreparedStatement } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    afterEach,
@@ -991,6 +992,59 @@ describe("a DuckDB instance that died of a fatal error", () => {
       expect(activeDBOf(fresh)).toBe(freshActiveDB);
       expect((await fresh.runSQL("SELECT 6 AS n")).rows).toEqual([{ n: 6 }]);
       await fresh.close();
+   });
+
+   it("a frozen wrapper parked in its lockdown parse after setup() when a sibling kills the instance answers the retryable refusal", async () => {
+      const options = {
+         databasePath: ":memory:",
+         workingDirectory: dir,
+         lockConfiguration: true,
+      };
+      const killer = open(options);
+      await killer.runSQL("SELECT 1");
+      const holder = open(options);
+      await holder.runSQL("SELECT 1");
+      expect(activeDBOf(holder)).toBe(activeDBOf(killer));
+
+      // Park the holder's statement in the parse the lockdown awaits after setup() and before the hard close reads the handle.
+      const bound = new WeakMap<object, unknown>();
+      const bind = DuckDBPreparedStatement.prototype.bindVarchar;
+      const run = DuckDBPreparedStatement.prototype.run;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let parked!: () => void;
+      const parkedParse = new Promise<void>((resolve) => (parked = resolve));
+      DuckDBPreparedStatement.prototype.bindVarchar = function (i, v) {
+         bound.set(this, v);
+         return bind.call(this, i, v);
+      };
+      DuckDBPreparedStatement.prototype.run = async function (...args) {
+         if (String(bound.get(this)).includes("parked_marker")) {
+            parked();
+            await gate;
+         }
+         return run.apply(this, args);
+      };
+      try {
+         const pending = holder
+            .runSQL("SELECT 7 AS parked_marker")
+            .catch((error: unknown) => error);
+         await parkedParse;
+         await kill(killer);
+         await settle();
+         expect((holder as unknown as { closed: boolean }).closed).toBe(true);
+
+         release();
+         const refusal = (await pending) as Error;
+         expect(refusal).toBeInstanceOf(DuckDBInstanceReplacingError);
+         expect((refusal.cause as Error).message).toMatch(
+            /Connection not open/,
+         );
+      } finally {
+         DuckDBPreparedStatement.prototype.bindVarchar = bind;
+         DuckDBPreparedStatement.prototype.run = run;
+         release();
+      }
    });
 
    it("two aliases of one dead file instance are both dropped", async () => {

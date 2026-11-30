@@ -16,7 +16,7 @@ import {
    abandonedDuckDBInstanceCount,
    bindDuckDBHandle,
    dbDuckDBBindingFieldsMatch,
-   dbDuckDBHardCloseInternalsMatch,
+   dbDuckDBConnectionMembersMatch,
    deadInstanceClosed,
    hardCloseOwnedDuckDBConnections,
    hardCloseOutcome,
@@ -110,7 +110,7 @@ describe("DuckDB hard close", () => {
       // or removes a member turns the hard close off and fails here: audit the
       // new members for native use, then update the lists in
       // duckdb_hard_close.ts.
-      expect(dbDuckDBHardCloseInternalsMatch()).toBe(true);
+      expect(dbDuckDBConnectionMembersMatch()).toBe(true);
    });
 
    it.skipIf(threadCount() === undefined)(
@@ -561,6 +561,27 @@ describe("DuckDB instance death", () => {
       }
    });
 
+   it("a wrapper released with its generation answers the retryable refusal once a sibling on the same database dies", async () => {
+      await inTempDir(async (dir) => {
+         const released = await openIn(dir);
+         const sibling = await openIn(dir);
+         expect(activeDBOf(released)).toBe(activeDBOf(sibling));
+         await released.close();
+         expect((released as unknown as { closed: boolean }).closed).toBe(true);
+
+         failOn(sibling, INTERNAL_ERROR);
+         await expect(sibling.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         await settle();
+
+         await expect(released.runSQL("SELECT 1")).rejects.toBeInstanceOf(
+            DuckDBInstanceReplacingError,
+         );
+         await retire(sibling);
+      });
+   });
+
    it("a failing death listener is logged by its instance and error code, never its message", async () => {
       const warn = spyOn(logger, "warn").mockImplementation(() => logger);
       await inTempDir(async (dir) => {
@@ -834,7 +855,7 @@ describe("DuckDB instance death", () => {
       });
    });
 
-   it("a second INTERNAL error racing the first is a retryable refusal, and only the first answers as the fatal statement", async () => {
+   it("a second INTERNAL error racing the first keeps its own error: a genuine fatal is never the refusal", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const racing = await openIn(dir);
@@ -851,7 +872,9 @@ describe("DuckDB instance death", () => {
             /^INTERNAL Error:/,
          );
          held.release();
-         expectReplacingFor(await second, /^INTERNAL Error:/);
+         const own = await second;
+         expect(own).not.toBeInstanceOf(DuckDBInstanceReplacingError);
+         expect((own as Error).message).toMatch(/^INTERNAL Error:/);
       });
    });
 
@@ -1935,7 +1958,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       });
    });
 
-   it("DuckDB's invalidation answer reaching a sibling before the real killer is the sibling's refusal, and the killer keeps its own error", async () => {
+   it("DuckDB's invalidation answer reaching a sibling first is the sibling's refusal, and every other fatal error keeps its own", async () => {
       await inTempDir(async (dir) => {
          const killer = await openIn(dir);
          const sibling = await openIn(dir);
@@ -1970,9 +1993,11 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          expect(own).not.toBeInstanceOf(DuckDBInstanceReplacingError);
          expect((own as Error).message).toMatch(/^INTERNAL Error:/);
 
-         // Only the first fatal error that is not the invalidation answer is the killer.
+         // Not an arrival-order rule: a second genuine fatal is its own error too.
          heldRacing.release();
-         expectReplacingFor(await second, /^INTERNAL Error:/);
+         const racingOwn = await second;
+         expect(racingOwn).not.toBeInstanceOf(DuckDBInstanceReplacingError);
+         expect((racingOwn as Error).message).toMatch(/^INTERNAL Error:/);
       });
    });
 

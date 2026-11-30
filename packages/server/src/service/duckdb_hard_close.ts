@@ -58,8 +58,8 @@
  *
  * Upstream fix: db-duckdb's `activeDBs` hands a new connect an invalidated
  * instance; that belongs in malloydata/malloy. A release with it removes the
- * share-key and dead-file handling in duckdb_instance_sharing.ts, not this
- * module's hard close or abandon rule.
+ * share-key handling in duckdb_instance_sharing.ts only: the dead-file wait
+ * and refusal stay, as do this module's hard close and abandon rule.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -220,9 +220,11 @@ function sameMembers(proto: object, expected: readonly string[]): boolean {
 
 /**
  * Whether db-duckdb's connection classes have exactly the members this module
- * was audited against. duckdb_statement_gate.ts relies on the same audit,
- * assuming `setup()` runs before its gate and setup statements go through
- * `runDuckDBQuery`, and must not also depend on `activeDBs`.
+ * was audited against. Checked once at install; a mismatch leaves every close a
+ * refcount close. duckdb_statement_gate.ts relies on the same audit, assuming
+ * `setup()` runs before its gate and setup statements go through
+ * `runDuckDBQuery`. It never reads `activeDBs`: a release that moves it turns
+ * off death detection ({@link dbDuckDBBindingFieldsMatch}) only.
  */
 export function dbDuckDBConnectionMembersMatch(): boolean {
    const proto = DuckDBConnection.prototype;
@@ -232,11 +234,6 @@ export function dbDuckDBConnectionMembersMatch(): boolean {
       sameMembers(proto, DUCKDB_CONNECTION_MEMBERS) &&
       sameMembers(common, DUCKDB_COMMON_MEMBERS)
    );
-}
-
-/** Whether the hard close and its death binding can install: the audited members, and the `activeDBs` the binding reads. Checked once at install; a mismatch leaves every close a refcount close. */
-export function dbDuckDBHardCloseInternalsMatch(): boolean {
-   return dbDuckDBConnectionMembersMatch() && hasActiveDBs();
 }
 
 function hasActiveDBs(): boolean {
@@ -509,10 +506,7 @@ function isInvalidationOff(wrapper: Internals): boolean {
    return off;
 }
 
-/** The error that killed each instance: the first fatal one that is not DuckDB's own invalidation answer. */
-const killers = new WeakMap<DuckDBActiveInstance, unknown>();
-
-/** Mark the instance `handle` is bound to dead, once: pin it, tell the listeners, log. Records its killer even when the instance is already dead. */
+/** Mark the instance `handle` is bound to dead, once: pin it, tell the listeners, log. */
 function markInstanceDead(
    wrapper: Internals,
    handle: object,
@@ -520,15 +514,9 @@ function markInstanceDead(
 ): void {
    const instance = handleInstance.get(handle);
    // TODO(duckdb-2.0): duckdb#28650 leaves the instance usable after an attached catalog's error; mark only on a default-database or query-time fatal error.
-   if (!instance || isInvalidationOff(wrapper)) return;
-   // A sibling whose native call started after the invalidation can reach JS first with the invalidation answer, which must not take the killer's own error.
-   if (
-      !killers.has(instance) &&
-      !DUCKDB_INVALIDATED_ERROR.test(error.message)
-   ) {
-      killers.set(instance, error);
+   if (!instance || deadInstances.has(instance) || isInvalidationOff(wrapper)) {
+      return;
    }
-   if (deadInstances.has(instance)) return;
    deadInstances.add(instance);
    // The record holds real handles only (a pending connect's placeholder never enters it), retired mid-call ones included.
    const holders = [...(boundHandles.get(instance) ?? [])];
@@ -646,14 +634,19 @@ function transactionSucceeded(
    }
 }
 
-/** Track the transaction state a failed call leaves, and kill the instance on a fatal error. Returns what its caller throws: the error that killed the instance when it is that one (also when it passes through a second layer), a retryable refusal for any other failure on a dead instance, else its own error. Never throws. */
+/** Track the transaction state a failed call leaves, and kill the instance on a fatal error. Returns what its caller throws: a fatal error that is not DuckDB's invalidation answer keeps itself (a killer, also through a second layer), any other failure on a dead instance is a retryable refusal, else its own error. Never throws. */
 function statementFailed(
    wrapper: Internals,
    handle: object | null,
    transaction: TransactionEffect,
    error: unknown,
 ): unknown {
-   if (!handle) return error;
+   // A statement past setup() when a sibling's death closed the wrapper (a lockdown parse awaited in between) finds no handle; a killer always has one.
+   if (!handle) {
+      return wrapper.closed && invalidatedInstanceOf(wrapper)
+         ? new DuckDBInstanceReplacingError({ cause: error })
+         : error;
+   }
    try {
       const instance = handleInstance.get(handle);
       const message = error instanceof Error ? error.message : String(error);
@@ -670,7 +663,7 @@ function statementFailed(
       }
       if (fatal) markInstanceDead(wrapper, handle, error);
       if (instance !== undefined && deadInstances.has(instance)) {
-         return killers.get(instance) === error
+         return fatal && !DUCKDB_INVALIDATED_ERROR.test(message)
             ? error
             : new DuckDBInstanceReplacingError({ cause: error });
       }
@@ -833,7 +826,7 @@ async function* countedStream(
 export function installDuckDBHardClose(): void {
    if (installed) return;
    installed = true;
-   if (!dbDuckDBHardCloseInternalsMatch()) {
+   if (!dbDuckDBConnectionMembersMatch()) {
       logger.warn(
          "DuckDB hard close is off (retired instances are freed at GC): @malloydata/db-duckdb's internals changed shape",
       );
@@ -845,7 +838,7 @@ export function installDuckDBHardClose(): void {
    const detachInstance = proto.detachInstance;
    const setup = proto.setup;
 
-   // A request already holding a wrapper when its instance dies meets the closed flag before any statement runs, so it needs the refusal here.
+   // A wrapper closed by its instance's death, or by a release before it, meets the closed flag before any statement runs: the refusal, not "is closed", since a retry reaches a fresh instance.
    proto.setup = async function (this: Internals): Promise<void> {
       if (this.closed && invalidatedInstanceOf(this)) {
          throw new DuckDBInstanceReplacingError();

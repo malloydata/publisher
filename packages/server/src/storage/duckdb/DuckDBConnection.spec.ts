@@ -238,7 +238,11 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
          runAndReadAll: (...args: unknown[]) => Promise<unknown>;
       };
       const internals = () =>
-         conn as unknown as { instance: unknown; connection: Native };
+         conn as unknown as {
+            instance: unknown;
+            connection: Native;
+            unrecoverable: boolean;
+         };
       const fatal = () => new Error("INTERNAL Error: simulated invalidation");
 
       beforeEach(async () => {
@@ -372,6 +376,7 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
 
             await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
             expect(livenessFault()).toBe(true);
+            expect(internals().unrecoverable).toBe(true);
             await expect(conn.all("SELECT 2")).rejects.toBeInstanceOf(
                DuckDBInstanceUnrecoverableError,
             );

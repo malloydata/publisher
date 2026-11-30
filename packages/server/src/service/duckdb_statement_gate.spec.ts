@@ -234,7 +234,7 @@ describe("concurrent statements on one DuckDB connection", () => {
 });
 
 describe("when db-duckdb's activeDBs moves", () => {
-   it("turns the hard close and its death binding off and leaves the statement gate on", async () => {
+   it("leaves the statement gate and the hard close on and turns off only death detection", async () => {
       // Patches the prototype process-wide, so it runs in a child that installs both on a db-duckdb with no activeDBs.
       const script = `
          import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -242,12 +242,12 @@ describe("when db-duckdb's activeDBs moves", () => {
          const stream = proto.runSQLStream;
          DuckDBConnection.activeDBs = undefined;
          const { installDuckDBStatementGate } = await import(${JSON.stringify(path.join(import.meta.dir, "duckdb_statement_gate.ts"))});
-         const { installDuckDBHardClose } = await import(${JSON.stringify(path.join(import.meta.dir, "duckdb_hard_close.ts"))});
+         const { installDuckDBHardClose, dbDuckDBBindingFieldsMatch } = await import(${JSON.stringify(path.join(import.meta.dir, "duckdb_hard_close.ts"))});
          installDuckDBStatementGate();
          const gated = proto.runSQLStream !== stream;
          const afterGate = proto.runDuckDBQuery;
          installDuckDBHardClose();
-         console.log("RESULT " + JSON.stringify({ gated, hardCloseOn: proto.runDuckDBQuery !== afterGate }));
+         console.log("RESULT " + JSON.stringify({ gated, hardCloseOn: proto.runDuckDBQuery !== afterGate, deathDetectionOn: dbDuckDBBindingFieldsMatch({ shareKey: "key" }) }));
       `;
       const child = Bun.spawn([process.execPath, "-e", script], {
          cwd: path.join(import.meta.dir, "../.."),
@@ -267,7 +267,8 @@ describe("when db-duckdb's activeDBs moves", () => {
       const line = stdout.split("\n").find((l) => l.startsWith("RESULT "));
       expect(JSON.parse(line!.slice("RESULT ".length))).toEqual({
          gated: true,
-         hardCloseOn: false,
+         hardCloseOn: true,
+         deathDetectionOn: false,
       });
    });
 });

@@ -311,8 +311,8 @@ export class DuckDBConnection {
       try {
          await this.open();
       } catch (err) {
-         // A cleanup that failed inside open() already gave up: another open would race the unknown native state.
-         if (!this.unrecoverable) this.reopenPending = true;
+         // A cleanup that failed inside open() already marked the store unrecoverable, which liveConnection() checks before this.
+         this.reopenPending = true;
          logger.error("The publisher.db DuckDB instance did not reopen", {
             code: "duckdb_store_reopen_failed",
             errorCode: errorCodeOf(err),
