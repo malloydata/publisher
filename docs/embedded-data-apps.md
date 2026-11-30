@@ -87,7 +87,9 @@ origin, and a blank one is refused), `getToken` and `nonce`.
 
 `getToken` returns the page's bearer token, or a promise of it. It goes to the page in the reply
 that binds it and in the reply to the page's `auth.token.request`, in place of an `embed_token` in
-the URL; without it that request is answered `unhandled` and the page's 401 fails at once. **The
+the URL; without it that request is answered `unhandled` and the page's 401 fails at once. A
+`getToken` that has not settled in 10 s is dropped: the bind goes without a token (the page's first
+query runs without one, and a 401 then asks for one), and a late result is ignored. **The
 host never pushes a fresh token**, so a long-lived page pays one 401 plus one token request each
 time its token expires. Size token lifetimes for that.
 

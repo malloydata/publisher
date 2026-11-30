@@ -370,8 +370,10 @@ so there is one list. `'self'` (the default) stays as `'self'` and the runtime
 reads it as the page's own origin. An exact origin (`https://app.example.com`)
 and a wildcard host (`https://*.example.com`: that scheme, that port, any host
 ending in `.example.com`) are kept. `*`, a scheme alone (`https:`), a wildcard
-anywhere but the leading label and a source with a path are dropped, because
-none can name a window to post to, and the server logs a warning at startup naming
+anywhere but the leading label, a source with a path, and a source with a `\` or
+a `%` in it are dropped, because none can name a window to post to (a browser
+drops such a CSP source, so a parser that read it would name another origin than
+the browser enforces), and the server logs a warning at startup naming
 each source it drops. So is a source with no scheme
 (`app.example.com`), which is valid CSP but names no origin to post to: write
 `https://app.example.com`. If nothing usable is left the bus is off and
@@ -462,8 +464,10 @@ token. When a query gets a `401`:
 - otherwise it sends the request `auth.token.request`, waits up to 10 seconds
   for the host's `{ token }`, and retries once.
 
-A host with no `getToken` answers `unhandled`, and the query fails with its
-`401` at once. Several queries that fail together share one request, and a retry
+A `getToken` that has not settled in 10 seconds is dropped: the bind goes
+without a token, a late result is ignored, and the next request asks again, so a
+host whose tokens take longer than that to mint should cache them. A host with no
+`getToken` answers `unhandled`, and the query fails with its `401` at once. Several queries that fail together share one request, and a retry
 is never retried. A long-lived page therefore pays one `401` and one token
 request each time its token expires; size token lifetimes for that. A page with
 no nonce, so no host to ask (cookie auth, nothing embedding it), fails at once. A
@@ -513,7 +517,7 @@ Options:
 | Option | Type | Effect |
 |---|---|---|
 | `src` | string (required) | URL of the page to embed |
-| `getToken` | `() => string \| Promise<string>` | The page's bearer token, sent in the bind reply and again when the page asks. Called each time a token is needed, so it may mint a fresh one. Preferred over `token` |
+| `getToken` | `() => string \| Promise<string>` | The page's bearer token, sent in the bind reply and again when the page asks. Called each time a token is needed, so it may mint a fresh one. One that has not settled in 10 seconds is dropped: the bind goes without a token and a late result is ignored. Preferred over `token` |
 | `token` | string | **Deprecated, removed at 1.0.0.** Appended to `src` as an `embed_token` query parameter for the embedded page to read |
 | `height` | number or string | Fixed height (`number` is treated as pixels). Omit it to auto-size. |
 | `allow` | string | Value for the iframe's `allow` attribute (permissions policy). Defaults to `clipboard-write; fullscreen`; pass `""` for none |
@@ -604,10 +608,14 @@ travels on a `MessagePort`.
    handles }`: the nonce from its URL (below), a `doc` id it makes once per
    document, and the event types it handles. It goes out at `DOMContentLoaded` or
    at the page's first query, whichever comes first, so a deferred script has
-   registered its handlers before the host reads `handles`.
+   registered its handlers before the host reads `handles`. **A page proves on
+   every hello it is handed, not only the first**: both hosts queue their `send`
+   until the newest hello's port has proved, so a page that proved once would
+   bind, and then answer no `send` after the iframe's load.
 4. **Bind, or ack.** The host's reply to the first proof it accepts from a
-   document is the bind, `{ token?, givens? }`, sent once per document after
-   `getToken` settles: `token` (bare, with no `Bearer `) when the host has one, and
+   document is the bind, `{ token?, givens? }`, sent once per document per host
+   after `getToken` settles (a host answers a proof within 10 seconds of
+   receiving it, since `getToken` is bounded at 10 seconds): `token` (bare, with no `Bearer `) when the host has one, and
    `givens` (the host's held givens) when they are non-empty and `handles` includes
    `givens.set`. A later proof of that document (the iframe's `load` says hello a
    second time, so a page proves twice) is answered at once with the ack,
@@ -622,11 +630,14 @@ travels on a `MessagePort`.
 On the bind, and only the bind, the page dispatches the host's givens through its
 `givens.set` handlers, so they win over defaults the page set at startup, then
 takes the token, and releases its waiting queries. An ack moves the page onto that
-port and releases what it held for it, and does nothing else. At every bind whose
-reply carried no givens, a page whose store is not empty sends `givens.changed`
-with its store (unless an identical one is already queued), which is how a host,
-or a replacement host, learns the givens a page starts with; and it sends
-`handles.changed` when its handles differ from what it last sent.
+port and releases what it held for it, and does nothing else. When a host
+answers, a page tells it what it has not heard: `givens.changed` with its store,
+when the store is not empty, differs from the one it last posted, and the bind
+brought no givens of its own, which is how a host, or a replacement host, learns
+the givens a page starts with; and `handles.changed` when its handles differ
+from what the host last heard. A bind on a port newer than any the page has had
+answered is a new host's first word, and all it has heard is the proof, so both
+comparisons restart from there.
 
 **The page sends only on a port the host has answered.** Events it sends before
 then (`Publisher.emit`, `givens.changed`, `handles.changed`, `query.ran`) queue
@@ -636,8 +647,10 @@ proof (a replacement host on a loaded frame, say, where the old host's port is
 closed) is unanswered for a moment, and the page holds everything it would post on
 the old port, requests such as `auth.token.request` included, until the newer
 proof is answered by an ack or a bind, then posts it in order on the new port. If
-no answer comes in 10 seconds it posts what it holds on the old port and stops
-waiting for that proof; a late answer still moves it. `Publisher.emit` returns `true` when the event
+no answer comes in 15 seconds from the proof, which outlasts the 10 a host may
+take, it posts what it holds on the old port and stops waiting for that proof; a
+late answer still moves it. A token request still held when the bind that
+releases it brings a token is dropped, not posted. `Publisher.emit` returns `true` when the event
 was posted or queued, and `false` when the bus is off, no host can bind, or the
 payload cannot be cloned.
 
@@ -649,25 +662,32 @@ the query goes ahead without one.
 
 **A reload keeps the givens.** A reloaded page starts with an empty givens
 store. The host remembers the givens it last sent with `givens.set` (merged in
-order, a `null` removing a key) or last received in `givens.changed`, whichever
-is newer, and gives them to each new document: in the bind reply when the page
-already handles `givens.set`, and otherwise with a `givens.set` once it first
-does. Until the document has been given them, its `givens.changed` is only its
-startup defaults and is merged under what the host holds (`{...report, ...held}`),
-so the host's givens win over the defaults of a page that reloaded; after that, a
-report replaces them. `Publisher.embed` and `createDataAppBridge` both do this.
+order, a `null` removing a key) and the givens a document last reported in
+`givens.changed`, and gives them to each new document: in the bind reply when
+the page already handles `givens.set`, and otherwise with a `givens.set` once it
+first does. Until the document has been given them, its `givens.changed` is only
+its startup defaults and lies under what the host holds (`{...report,
+...held}`), so the host's givens win over the defaults of a page that reloaded;
+the document's own reports replace one another, so its last value of a key stands
+and a key it removed is gone. After the document has been given the held givens,
+a report replaces them. `Publisher.embed` and `createDataAppBridge` both do
+this.
 
 **The nonce.** The host puts a random `#publisher-nonce=<n>` in the iframe's
 URL fragment (a fragment, so it never reaches a log or a `Referer`; `embed` does it
 for you; with `createDataAppBridge` you load the frame from
 `withDataAppNonce(src, nonce)`). The page reads it once at load, removes it
 from its own URL with `history.replaceState` (any other fragment content, such as a hash router's route, is left exactly as it was), keeps it in memory and in
-that history entry's state, and sends it once, in the proof. A reload of the entry keeps its state, so a
+that history entry's state, and sends it in each proof. A reload of the entry keeps its state, so a
 page that reloads itself, or the browser's "Reload frame", proves itself again; a document that navigates
-into the frame starts a new entry and never sees it. A page that has since moved to another entry (with
-`history.pushState` or a hash change) comes back from a reload without the nonce, and its bus stays off.
-So does a page that replaces its history entry's state (`history.replaceState(null, …)`): that drops the nonce
-for the next reload, so pass `history.state` through instead. The runtime's own live reload puts the nonce
+into the frame starts a new entry and never sees it. A page that moves to another entry with
+`history.pushState` keeps the nonce only if it passes `history.state` through, as
+the kit and the examples do; a hash change starts an entry with no state, and
+comes back from a reload without the nonce, so its bus stays off. So does a page
+that replaces its history entry's state (`history.replaceState(null, …)`): that
+drops the nonce for the next reload, so pass `history.state` through instead. A
+router that owns `history.state` (React Router, for one) cannot, and loses the
+bus when the frame reloads. The runtime's own live reload puts the nonce
 back in the URL first, so it keeps the bus either way. To
 reload a frame from the host, embed it again: setting the same `src` again changes only the fragment, which
 the browser treats as a scroll, not a reload. **The host never sends the nonce**, and once the proof
@@ -696,7 +716,7 @@ call that names anything else throws a `TypeError`:
 | `hello` (reply, the ack) | host → page | `{ alreadyBound: true }` | To a later proof of a document the host has accepted; a page must not take it for a bind |
 | `handles.changed` | page → host | `{ handles }` | The set of types the page handles changed (once per task however many change) |
 | `givens.set` | host → page | `{ givens: { name: value } }` | Merges into the givens store and notifies `onGivensChange` listeners; a `null` value removes that key. Reply `{ applied: true, givens }` (the whole store). Until the page has called `onGivensChange` (or registered its own `givens.set` handler) it is answered `unhandled` and applies nothing |
-| `givens.changed` | page → host | `{ givens }` | The whole store, after a `setGivens` that changes the store, and at each bind whose reply carried no givens when the store is not empty |
+| `givens.changed` | page → host | `{ givens }` | The whole store, after a `setGivens` that changes the store, and to a host that has not heard it (at its bind, or its ack) when the store is not empty and the bind brought no givens |
 | `query.ran` | page → host | `{ environment, package, modelPath, sourceName?, queryName?, query?, givens, versionId, rowCount, elapsedMs }` | After every successful query. `query` is the first 2000 characters of the Malloy text; `rowCount` is `null` when the result shape is unknown; `versionId` is `null` when unpinned |
 | `version.unavailable` | page → host | `{ versionId, reason }` | Once, when a query at the page's own version answers `VERSION_NOT_FOUND` or `VERSION_ARCHIVED`. The query still rejects as usual |
 | `auth.token.request` | page → host | none | Request: a query got `401`. A host with `getToken` replies `{ token }`; one without replies `unhandled`, which fails the query at once. The runtime waits up to 10 seconds |

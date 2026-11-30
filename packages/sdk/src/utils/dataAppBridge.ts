@@ -117,7 +117,8 @@ export interface DataAppBridgeOptions {
     * The bearer token for the page: the bind carries it, and the reply to the page's
     * `auth.token.request` does again. It is read from these options on every call, so a
     * host may swap it. Without it that request is answered `unhandled`, so the page's 401
-    * fails at once instead of waiting.
+    * fails at once instead of waiting. A call that has not settled in 10 s is dropped: the
+    * bind goes without a token, and a late result is ignored.
     */
    getToken?: () => string | Promise<string>;
    /**
