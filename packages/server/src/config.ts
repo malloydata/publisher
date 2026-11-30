@@ -11,6 +11,7 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
+import { caseVariantOf } from "./path_safety";
 import { defaultOpenAiBaseUrl } from "./retrieval/llm/openai_compatible";
 import {
    describeSource,
@@ -1627,11 +1628,34 @@ export const getProcessedPublisherConfig = (
       });
    }
 
+   warnOnCaseVariantEnvironments(validEnvironments.map((env) => env.name));
+
    return {
       ...(rawConfig.theme ? { theme: rawConfig.theme } : {}),
       environments: validEnvironments,
    };
 };
+
+/**
+ * Warn for each configured environment whose name differs only in case from
+ * an earlier one. Both still load: on a case-sensitive file system they are
+ * two directories and load today, and refusing would break that deployment.
+ * On a case-insensitive one they resolve to one directory; the API refuses
+ * creating such a pair.
+ */
+function warnOnCaseVariantEnvironments(names: string[]): void {
+   const seen: string[] = [];
+   for (const name of names) {
+      const variant = caseVariantOf(name, seen);
+      if (variant !== undefined) {
+         logger.warn(
+            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory; rename one of them.`,
+            { code: "ENVIRONMENT_NAME_CASE_VARIANT" },
+         );
+      }
+      seen.push(name);
+   }
+}
 
 /**
  * The instance-wide default theme, which ServerStatus carries so the app shell

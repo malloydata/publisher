@@ -253,6 +253,8 @@ paths:
         Creates a new Malloy environment with the specified configuration. An environment serves as a
         container for packages, connections, and other resources. The environment will be initialized
         with the provided metadata and can immediately accept packages and connections.
+        A name that differs only in letter case from an existing environment's is refused with a
+        400: on a case-insensitive file system both would resolve to one directory.
       requestBody:
         required: true
         content:

@@ -21,6 +21,16 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — DuckDB isolation between environments and packages no longer rests on a dependency's internals
+
+**[security] Each environment, storage destination and package now gets its own DuckDB instance by Publisher's own rule.** Separation used to depend on how `@malloydata/db-duckdb` keys its shared instances, so a change there could have let two environments or packages share one DuckDB instance, with its tables, attached databases and credentials. Publisher now keys every DuckDB connection to the environment, destination, package or build session it belongs to, with its name and type, and never shares an instance or a database file across them. No deployment was found affected.
+
+**[change] A DuckDB database file that two environments reach is refused to the second.** One reached through a symlinked environment directory, or a path that differs only in letter case, used to be shared. The second connection now fails with an error naming the file.
+
+**[change] Creating an environment whose name differs only in letter case from an existing one is refused with a 400.** On a case-insensitive file system (macOS, Windows) both names resolve to one directory. A `PATCH` whose body renames an environment only by case is refused the same way. A `publisher.config.json` that already declares such a pair still loads, and logs a warning (`ENVIRONMENT_NAME_CASE_VARIANT`) for each.
+
+**Who is affected:** a deployment that serves one DuckDB file through two environments, or declares environment names that differ only in case. **What to do:** give each environment its own directory, and rename one of any pair the warning names.
+
 ## [Unreleased] — Snowflake sessions can report a partner application name
 
 **[new] `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` sets the client application name every Snowflake session reports.** A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, and Snowflake attributes the sessions to it (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). It applies to live queries and connection tests (snowflake-sdk's `application`) and, in the Docker image, to DuckDB-attached Snowflake and `storage=` build passthrough through the ADBC driver shim (`adbc.snowflake.sql.client_option.app_name`). The ADBC driver adds its own prefix, so those sessions report `[ADBC][Go-<driver version>]<name>`. It is an environment variable only, with no flag or config-file key, because the ADBC driver reads only the process environment. A name Snowflake would refuse, including one with leading or trailing whitespace, fails startup. Unset, Publisher sets no name.

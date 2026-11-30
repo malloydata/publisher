@@ -18,6 +18,7 @@ import { accessIdentityOf } from "../service/access_record";
 import { setPackagePatchDeprecationHeaders } from "../controller/package.controller";
 import { BadRequestError, ServiceUnavailableError } from "../errors";
 import { setFilterDeprecationHeaders } from "../filter_deprecation";
+import { assertNoCaseVariantEnvironment } from "../path_safety";
 import { logger, redactSensitive } from "../logger";
 import {
    normalizeQueryArray,
@@ -288,6 +289,14 @@ function registerEnvironmentRoutes(
    app.patch(
       env,
       apiRoute(async (req) => {
+         // A rename that changes only letter case names the same directory
+         // on a case-insensitive file system.
+         const bodyName = (req.body as { name?: unknown } | undefined)?.name;
+         if (typeof bodyName === "string") {
+            assertNoCaseVariantEnvironment(bodyName, [
+               req.params.environmentName,
+            ]);
+         }
          const environment = await environmentStore.updateEnvironment(req.body);
          return environment.serialize();
       }),
