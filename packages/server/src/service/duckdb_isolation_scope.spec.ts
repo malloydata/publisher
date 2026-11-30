@@ -15,6 +15,7 @@ import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
+import { livenessFault } from "../liveness";
 import { installSettings } from "../test_helpers/settings_env";
 import {
    DESTINATION,
@@ -26,11 +27,17 @@ import {
    type EnvironmentMalloyConfig,
 } from "./connection";
 import {
+   deadInstanceClosed,
+   isInvalidatedDuckDBConnection,
+} from "./duckdb_hard_close";
+import {
    attachmentOwnerCountForTesting,
    DuckDBFileScopeConflictError,
+   DuckDBInstanceDrainingError,
    duckDBIsolationScopeKeyForTesting,
    installDuckDBInstanceSharing,
    recordedAttachments,
+   setDuckDBLockedReopenWaitMsForTesting,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import { Package } from "./package";
@@ -42,6 +49,27 @@ const instanceOf = (connection: unknown) =>
    DuckDBConnection.activeDBs[(connection as Internals).shareKey]?.instance;
 
 const rows = (result: { rows: unknown[] }) => result.rows;
+
+type Handle = { run(sql: string): Promise<unknown> };
+const handleOf = (connection: DuckDBConnection) =>
+   (connection as unknown as { connection: Handle }).connection;
+
+/** Fail the next statement the way DuckDB does when it invalidates its instance. */
+async function kill(connection: DuckDBConnection): Promise<void> {
+   handleOf(connection).run = () =>
+      Promise.reject(
+         new Error(
+            "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!",
+         ),
+      );
+   await expect(rawSQL(connection, "SELECT 2")).rejects.toThrow(
+      /^INTERNAL Error:/,
+   );
+}
+
+/** The scope key of an owner, its root, a connection name and its kind (duckdb_instance_sharing.ts, scopeKeyOf). */
+const scopeKey = (owner: string, root: string, name: string, kind: string) =>
+   JSON.stringify([owner, root, name, kind]);
 
 let dir: string;
 let restoreSettings: () => void;
@@ -264,6 +292,63 @@ describe("a DuckDB file two environments reach", () => {
          DuckDBFileScopeConflictError,
       );
    });
+
+   it("is refused to the second while the first's dead instance drains, and the second never escalates the drain", async () => {
+      const real = mkdir("env-real");
+      const linked = path.join(dir, "env-linked");
+      fs.symlinkSync(real, linked, "dir");
+      const envA = environment(real, [withSetup]);
+      const a = await lookup(envA, "duck");
+      await a.runSQL("CREATE TABLE secret_rows AS SELECT 7 AS v");
+      const dead =
+         DuckDBConnection.activeDBs[(a as unknown as Internals).shareKey];
+      // A later generation shares the instance, and holds a call in flight across its death.
+      const held = await lookup(environment(real, [withSetup]), "duck");
+      expect(instanceOf(held)).toBe(instanceOf(a));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      handleOf(held).run = async () => {
+         entered();
+         await gate;
+         throw new Error("FATAL Error: Failed: database has been invalidated");
+      };
+      const inFlight = rawSQL(held, "SELECT 'held'").catch(() => {});
+      await started;
+      await kill(a);
+      setDuckDBLockedReopenWaitMsForTesting(50);
+      try {
+         const envB = environment(linked, [withSetup]);
+         // Twice: a second wait on the drain would escalate it.
+         for (let i = 0; i < 2; i++) {
+            const refused = await lookup(envB, "duck").catch(
+               (error: unknown) => error,
+            );
+            expect(refused).toBeInstanceOf(DuckDBFileScopeConflictError);
+         }
+         expect(livenessFault()).toBe(false);
+         // The owner's own lookup still waits the drain out as retryable.
+         await expect(lookup(envA, "duck")).rejects.toBeInstanceOf(
+            DuckDBInstanceDrainingError,
+         );
+      } finally {
+         release();
+         await inFlight;
+         await held.close();
+         setDuckDBLockedReopenWaitMsForTesting(undefined);
+      }
+
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+      const healed = await lookup(envA, "duck");
+      expect(isInvalidatedDuckDBConnection(healed)).toBe(false);
+      expect(duckDBIsolationScopeKeyForTesting(healed)).toBe(
+         scopeKey("environment", real, "duck", "duckdb"),
+      );
+      expect(rows(await healed.runSQL("SELECT v FROM secret_rows"))).toEqual([
+         { v: 7 },
+      ]);
+   });
 });
 
 describe("with the working directory taken out of db-duckdb's share key", () => {
@@ -355,6 +440,75 @@ describe("with the working directory taken out of db-duckdb's share key", () => 
       const b = open(scope, root);
       expect(rows(await b.runSQL("SELECT v FROM kept"))).toEqual([{ v: 7 }]);
       expect(instanceOf(a)).toBe(instanceOf(b));
+   });
+
+   it("reopens an environment's connection replaced after a fatal error in its own scope, sharing nothing with another's", async () => {
+      const rootA = mkdir("a");
+      const rootB = mkdir("b");
+      const envA = environment(rootA, [withSetup]);
+      const envB = environment(rootB, [withSetup]);
+      const a = await lookup(envA, "duck");
+      await a.runSQL("CREATE TABLE secret_rows AS SELECT 7 AS v");
+      const b = await lookup(envB, "duck");
+
+      await kill(a);
+      const freshA = await lookup(envA, "duck");
+
+      expect(freshA).not.toBe(a);
+      expect(duckDBIsolationScopeKeyForTesting(freshA)).toBe(
+         scopeKey("environment", rootA, "duck", "duckdb"),
+      );
+      expect(instanceOf(freshA)).not.toBe(instanceOf(b));
+      expect(rows(await freshA.runSQL("SELECT v FROM secret_rows"))).toEqual([
+         { v: 7 },
+      ]);
+      await expect(b.runSQL("SELECT v FROM secret_rows")).rejects.toThrow(
+         /secret_rows/,
+      );
+
+      // The other's replacement too: two unscoped replacements would meet on one instance under the colliding key.
+      await kill(b);
+      const freshB = await lookup(envB, "duck");
+      expect(duckDBIsolationScopeKeyForTesting(freshB)).toBe(
+         scopeKey("environment", rootB, "duck", "duckdb"),
+      );
+      expect(instanceOf(freshB)).not.toBe(instanceOf(freshA));
+      await expect(freshB.runSQL("SELECT v FROM secret_rows")).rejects.toThrow(
+         /secret_rows/,
+      );
+   });
+
+   it("reopens a package sandbox replaced after a fatal error in its own scope, sharing nothing with another's", async () => {
+      const pkgA = mkdir("pkg-a");
+      const pkgB = mkdir("pkg-b");
+      const configA = packageConfig(pkgA);
+      const configB = packageConfig(pkgB);
+      const a = await lookup(configA, "duckdb");
+      const b = await lookup(configB, "duckdb");
+      await b.runSQL("CREATE TABLE secret_rows AS SELECT 7 AS v");
+
+      await kill(a);
+      const freshA = await lookup(configA, "duckdb");
+
+      expect(freshA).not.toBe(a);
+      expect(duckDBIsolationScopeKeyForTesting(freshA)).toBe(
+         scopeKey("package", pkgA, "duckdb", "sandbox"),
+      );
+      expect(instanceOf(freshA)).not.toBe(instanceOf(b));
+      await expect(freshA.runSQL("SELECT v FROM secret_rows")).rejects.toThrow(
+         /secret_rows/,
+      );
+      await freshA.runSQL("CREATE TABLE rows_a AS SELECT 8 AS v");
+
+      await kill(b);
+      const freshB = await lookup(configB, "duckdb");
+      expect(duckDBIsolationScopeKeyForTesting(freshB)).toBe(
+         scopeKey("package", pkgB, "duckdb", "sandbox"),
+      );
+      expect(instanceOf(freshB)).not.toBe(instanceOf(freshA));
+      await expect(freshB.runSQL("SELECT v FROM rows_a")).rejects.toThrow(
+         /rows_a/,
+      );
    });
 
    it("never joins a scoped connection to an unscoped instance", async () => {

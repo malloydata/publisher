@@ -149,8 +149,8 @@ export function withDuckDBIsolationScope<T>(
 const openFiles = new Map<string, OpenFile>();
 /** The instance each connection's last open registered or joined, as read when its init settled. */
 const registeredOn = new WeakMap<object, ActiveDB>();
-/** Dead instances by file: a file reopens only after its dead instance closes, never a second open of it. */
-const deadFiles = new Map<string, ActiveDB>();
+/** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
+const deadFiles = new Map<string, OpenFile>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
 const overdue = new WeakSet<ActiveDB>();
 /**
@@ -372,11 +372,11 @@ export function installDuckDBInstanceSharing(): void {
    onDuckDBInstanceDead((dead) => {
       for (const [file, open] of openFiles) {
          if (open.activeDB !== dead) continue;
-         deadFiles.set(file, open.activeDB);
+         deadFiles.set(file, open);
          void deadInstanceClosed(dead).then((outcome) => {
             // The file stays refused for good, so liveness fails now rather than when a lookup next hits it.
             if (outcome === "abandoned") markUnrecoverable("file_instance");
-            else if (deadFiles.get(file) === open.activeDB) {
+            else if (deadFiles.get(file) === open) {
                deadFiles.delete(file);
             }
          });
@@ -569,13 +569,19 @@ export function installDuckDBInstanceSharing(): void {
          );
       }
 
-      const dead = deadFiles.get(file);
-      if (dead) {
+      const draining = deadFiles.get(file);
+      if (draining && draining.scope !== scope) {
+         // Held for its own scope until it closes, as an open instance is: refused, never waited on or escalated by another scope.
+         this.setupError = new DuckDBFileScopeConflictError(file);
+         return Promise.resolve();
+      }
+      if (draining) {
+         const dead = draining.activeDB;
          // Read before waiting, so lookups sharing one window cannot escalate each other.
          const wasOverdue = overdue.has(dead);
          return closeOutcomeWithin(dead, lockedReopenWaitMs).then((outcome) => {
             if (outcome === "closed") {
-               if (deadFiles.get(file) === dead) deadFiles.delete(file);
+               if (deadFiles.get(file) === draining) deadFiles.delete(file);
                return proto.init.call(this);
             }
             if (outcome === "abandoned") {

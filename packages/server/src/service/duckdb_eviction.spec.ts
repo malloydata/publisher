@@ -30,7 +30,9 @@ import {
 import {
    DuckDBInstanceDrainingError,
    DuckDBInstanceInvalidatedError,
+   type DuckDBIsolationScope,
    setDuckDBLockedReopenWaitMsForTesting,
+   withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import * as sessionSetup from "./duckdb_session_setup";
 import { Package } from "./package";
@@ -117,10 +119,18 @@ describe("the status a query answers for a DuckDB instance's death", () => {
  * A second wrapper on `connection`'s instance with a statement in flight,
  * which keeps the instance draining once it dies. `release` settles it.
  */
-async function holdInstance(connection: DuckDBConnection) {
-   const sibling = new DuckDBConnection({
-      ...(connection as unknown as { normalized: object }).normalized,
-   } as never);
+async function holdInstance(
+   connection: DuckDBConnection,
+   scope: DuckDBIsolationScope,
+) {
+   // In the connection's own scope: any other is refused its file.
+   const sibling = withDuckDBIsolationScope(
+      scope,
+      () =>
+         new DuckDBConnection({
+            ...(connection as unknown as { normalized: object }).normalized,
+         } as never),
+   );
    await rawSQL(sibling, "SELECT 1");
    expect(activeDBOf(sibling)).toBe(activeDBOf(connection));
    let release!: () => void;
@@ -357,7 +367,11 @@ describe("an environment's DuckDB connection whose instance died", () => {
       const env = environment((name) => reopened.push(name));
       const first = await opened(env);
       const dead = activeDBOf(first);
-      const release = await holdInstance(first);
+      const release = await holdInstance(first, {
+         owner: "environment",
+         root: envPath,
+         kind: "duckdb",
+      });
       await kill(first);
       setDuckDBLockedReopenWaitMsForTesting(50);
 
