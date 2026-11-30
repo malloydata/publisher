@@ -18,7 +18,7 @@ import { getNotFoundError } from "../error_messages";
 import { registerGetSkillSetTool } from "./get_skill_set_tool";
 
 const SETS = [{ name: "main", description: "house rules", digest: "d" }];
-const source = { sourceContentSha: "s", servedRevision: "r" };
+const source = { sourceContentSha: "s" };
 
 /** The refusal text a package gives for a skill set its manifest declares and does not serve. */
 const REFUSAL =

@@ -21,7 +21,7 @@ import {
  * The full-view REST replies for the fixture package, as the server serves them: the skill set
  * `house` and the workflow `analyst` that lists it. The package is loaded through the real load
  * pool and read through the real controller, so a consumer's golden check runs against what the
- * server answers and not against a copy. `source.servedRevision` is different on every load.
+ * server answers and not against a copy.
  */
 export async function skillDirectoryReplies() {
    const dir = fs.mkdtempSync(

@@ -239,7 +239,6 @@ describe("Package skills and workflows (E2E)", () => {
             "house-rules/scripts/check.py",
          ]);
          expect(body.source.sourceContentSha).toMatch(/^[0-9a-f]{64}$/);
-         expect(body.source.servedRevision).toBeString();
          expect(body.source.definitionSha).toBeUndefined();
       });
 

@@ -882,7 +882,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...(versionId ? { versionId } : {}),
          sourceContentSha: this.sourceContentSha,
          ...(definitionSha !== undefined && { definitionSha }),
-         servedRevision: this.servedRevision,
       };
    }
 

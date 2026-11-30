@@ -144,20 +144,30 @@ export function advertisedSkills(workflows: ServedWorkflows): DefaultSkills {
 /** Where a skill's files are installed from when this server does not carry them. */
 const SKILLS_PACKAGE = "@malloy-publisher/skills";
 
+/** Each bundled skill's reader, built on its first use: the bundle never changes, so resolving a package's skills wraps none of it again. */
+const bundledWrappers = new WeakMap<BundledSkill, ResolvedSkill>();
+
 /** A bundled skill read as a package's is: its Markdown from the bundle, everything else a manifest entry only. */
-function bundledSkill({ bodies, ...catalog }: BundledSkill): ServedSkill {
-   const { description } = catalog.frontmatter;
-   return {
-      name: catalog.name,
-      description: typeof description === "string" ? description.trim() : "",
-      catalog,
-      read: async (relative) =>
-         Object.hasOwn(bodies, relative)
-            ? { text: bodies[relative]! }
-            : {
-                 message: `'${relative}' (${catalog.files[relative]!.size} bytes) is part of the bundled skill '${catalog.name}' but this server does not carry it. Install \`${SKILLS_PACKAGE}\` to get it.`,
-              },
-   };
+function bundledSkill(skill: BundledSkill): ResolvedSkill {
+   let wrapper = bundledWrappers.get(skill);
+   if (!wrapper) {
+      const { bodies, ...catalog } = skill;
+      const { description } = catalog.frontmatter;
+      wrapper = {
+         name: catalog.name,
+         description: typeof description === "string" ? description.trim() : "",
+         catalog,
+         read: async (relative) =>
+            Object.hasOwn(bodies, relative)
+               ? { text: bodies[relative]! }
+               : {
+                    message: `'${relative}' (${catalog.files[relative]!.size} bytes) is part of the bundled skill '${catalog.name}' but this server does not carry it. Install \`${SKILLS_PACKAGE}\` to get it.`,
+                 },
+         origin: "bundled",
+      };
+      bundledWrappers.set(skill, wrapper);
+   }
+   return wrapper;
 }
 
 /**
@@ -190,7 +200,7 @@ export function resolveSkills(
          // A bundled manifest is informational: it lists a template's publisher.json, which the package reserved-name and listed-file rules would skip.
          return replacement
             ? { ...replacement, origin: "package" }
-            : { ...bundledSkill(b), origin: "bundled" };
+            : bundledSkill(b);
       }),
       ...own.skills
          .filter((s) => !bundledNames.has(s.name))

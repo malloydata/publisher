@@ -263,7 +263,6 @@ describe("package workflows", () => {
             package: "pkg",
             sourceContentSha: pkg.getSourceContentSha(),
             definitionSha: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
-            servedRevision: pkg.getServedRevision(),
          },
       });
       expect(pkg.getWorkflow("missing")).toBeUndefined();
@@ -896,7 +895,6 @@ describe("package workflows", () => {
                   environment: "env",
                   package: "pkg",
                   sourceContentSha: workflow.source.sourceContentSha,
-                  servedRevision: workflow.source.servedRevision,
                });
             }
          }
@@ -1489,7 +1487,6 @@ describe("package workflows", () => {
             "definitionSha",
             "environment",
             "package",
-            "servedRevision",
             "sourceContentSha",
          ]);
          const set = await controller.getSkillSet("env", "pkg", HOUSE);
@@ -1504,7 +1501,6 @@ describe("package workflows", () => {
          expect(Object.keys(set.source!).sort()).toEqual([
             "environment",
             "package",
-            "servedRevision",
             "sourceContentSha",
          ]);
          await expect(
@@ -1972,13 +1968,6 @@ describe("package workflows", () => {
             return computeSourceContentSha(shas, declaration.sha);
          }
 
-         const withoutRevision = <T extends { source?: object }>(w: T) => ({
-            ...w,
-            ...(w.source && {
-               source: { ...w.source, servedRevision: undefined },
-            }),
-         });
-
          it("is what the same walk reads in the main thread: workflows, sets, files and every hash", async () => {
             richPackage();
             const viaWorker = await load();
@@ -1992,29 +1981,20 @@ describe("package workflows", () => {
             ]);
             for (const name of ["default", "one", "two"]) {
                const full = viaWorker.getWorkflow(name)!;
-               expect(withoutRevision(full)).toEqual(
-                  withoutRevision(here.getWorkflow(name)!),
-               );
+               expect(full).toEqual(here.getWorkflow(name)!);
             }
             expect(viaWorker.listSkillSets()).toEqual(here.listSkillSets());
             for (const { name } of viaWorker.listSkillSets()) {
                const set = viaWorker.getSkillSet(name)!;
-               expect(withoutRevision(set)).toEqual(
-                  withoutRevision(here.getSkillSet(name)!),
-               );
+               expect(set).toEqual(here.getSkillSet(name)!);
                for (const file of set.skills ?? []) {
                   const read = await viaWorker.getSkillSetFile(
                      name,
                      file.relative_filepath!,
                   );
                   expect(read).toBeDefined();
-                  expect(withoutRevision(read as { source: object })).toEqual(
-                     withoutRevision(
-                        (await here.getSkillSetFile(
-                           name,
-                           file.relative_filepath!,
-                        )) as { source: object },
-                     ),
+                  expect(read).toEqual(
+                     await here.getSkillSetFile(name, file.relative_filepath!),
                   );
                }
             }

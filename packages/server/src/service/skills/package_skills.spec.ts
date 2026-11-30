@@ -507,6 +507,15 @@ describe("resolveSkills", () => {
       });
    });
 
+   it("wraps each bundled skill once, however many times a package's skills are resolved", () => {
+      const first = resolveSkills(bundled);
+      const second = resolveSkills(bundled, own([]));
+      expect(second[0]).toBe(first[0]!);
+      expect(second[1]).toBe(first[1]!);
+      // A different bundle's skill is its own wrapper.
+      expect(resolveSkills([{ ...bundled[0]! }])[0]).not.toBe(first[0]!);
+   });
+
    it("replaces a bundled skill, in place, only when the default set overrides its name", async () => {
       const resolved = resolveSkills(
          bundled,

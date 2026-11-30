@@ -7,8 +7,6 @@
  * given, for a consumer that pins them in a golden check:
  *
  *   bun scripts/generate-skill-directory-replies.ts <out-dir>
- *
- * `source.servedRevision` is different on every run, so a check ignores it.
  */
 import fs from "fs";
 import path from "path";

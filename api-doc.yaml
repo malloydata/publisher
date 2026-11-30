@@ -7695,9 +7695,6 @@ components:
             The package's `sourceContentSha` at the load this reply came from.
             Bare hex, unlike `definitionSha` and a set's `digest`, which carry
             the `sha256:` prefix.
-        servedRevision:
-          type: string
-          description: The package's `servedRevision` at the load this reply came from.
         definitionSha:
           type: string
           pattern: "^sha256:[0-9a-f]{64}$"
@@ -7710,7 +7707,6 @@ components:
         - environment
         - package
         - sourceContentSha
-        - servedRevision
 
     WorkflowSummary:
       type: object
