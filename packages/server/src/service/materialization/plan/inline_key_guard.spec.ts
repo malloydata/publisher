@@ -42,7 +42,6 @@ const ARGS_AND_TYPES = `##! experimental.parameters
 source: adsp(p::number is 5) is duckdb.sql("""
   select * from (values (1, 'a', 5), (1, 'a', 6), (1, 'a', 6)) as t(id, c, cost)
 """) extend { where: cost = p }
-source: adsp6 is adsp(p is 6) -> { select: * }
 source: lines(p::number is 5) is duckdb.sql("""
   select * from (values (1, 1, 5), (2, 1, 6)) as t(line_id, order_id, cost)
 """) extend { primary_key: line_id; where: cost = p }
@@ -75,8 +74,7 @@ describe("inline= over a joined source invoked with arguments", () => {
                "the build checks the uniqueness of its key on `adsp` as declared, " +
                "at its default arguments, so the check could pass while the rows " +
                "the join reads repeat a key; the join answers live. Remove the " +
-               "arguments, or join a query source over the invocation " +
-               "(`source: adsp_bound is adsp(p is …) -> { select: * }`) to inline it",
+               "arguments to inline it",
          );
       },
       { timeout: 30000 },
@@ -102,10 +100,6 @@ describe("inline= over a joined source invoked with arguments", () => {
    for (const [label, join] of [
       ["no arguments, its defaults", "join_one: j is adsp on j.id = id"],
       ["its defaults written out", "join_one: j is adsp(p is 5) on j.id = id"],
-      [
-         "a query source over the invocation",
-         "join_one: j is adsp6 on j.id = id",
-      ],
    ] as const) {
       it(
          `plans a join_one to a parameterized source with ${label}`,

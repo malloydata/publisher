@@ -947,15 +947,12 @@ function boundArgumentsRefusal(
       splitSourceID(join.sourceID ?? "")?.name ?? join.name,
    );
    const params = bound.map(quotedName).join(", ");
-   const call = `${source.slice(1, -1)}(${bound.map((p) => `${p} is …`).join(", ")})`;
    return (
       `${subject} joins ${source} with arguments (${params}), and the build ` +
       `checks the uniqueness of its key on ${source} as declared, at its ` +
       "default arguments, so the check could pass while the rows the join " +
-      "reads repeat a key; the join answers live. Remove the arguments, or " +
-      "join a query source over the invocation " +
-      `(\`source: ${source.slice(1, -1)}_bound is ${call} -> { select: * }\`) ` +
-      "to inline it"
+      "reads repeat a key; the join answers live. Remove the arguments to " +
+      "inline it"
    );
 }
 

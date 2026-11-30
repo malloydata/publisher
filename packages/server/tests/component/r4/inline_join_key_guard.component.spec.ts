@@ -15,8 +15,9 @@
  *    matches to one parent.
  *
  * Each source is now refused (`inline_unsupported`) and answers live. The
- * remedies the refusals name build, and their check reads what the join
- * reads.
+ * type refusal's remedy (a dimension that casts to the key's type) builds,
+ * and serves equal to live. Also a decimal key against a double, and a path
+ * of join_manys keyed across types.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -44,7 +45,6 @@ const seedSql = [
 
 const JOINED = `##! experimental.parameters
 source: adsp(p::number is 5) is duckdb.table('spend') extend { where: cost = p }
-source: adsp6 is adsp(p is 6) -> { select: * }
 source: keyed is duckdb.table('keyed') extend { primary_key: k }
 source: dkeyed is duckdb.table('dkeyed') extend { primary_key: k }
 
@@ -87,7 +87,7 @@ describe("R4: inline= over a join invoked with arguments is refused, and answers
          fixture().materializeRefusals.map((r) => [r.sourceName, r.reason]),
       ).toEqual([["orders", "inline_unsupported"]]);
       expect(fixture().materializeRefusals[0].message).toMatch(
-         /joins `adsp` with arguments \(`p`\)/,
+         /joins `adsp` with arguments \(`p`\).*the join answers live\. Remove the arguments to inline it$/,
       );
    });
 
@@ -104,26 +104,6 @@ describe("R4: inline= over a join invoked with arguments is refused, and answers
          { id: 1, order_rows: 1 },
          { id: 2, order_rows: 1 },
       ]);
-   });
-});
-
-describe("R4: inline= over a query source over the invocation checks its arguments", () => {
-   const fixture = scenario("join_one: j is adsp6 on j.id = id");
-
-   it("plans it, and its check fails on the rows p = 6 keeps", () => {
-      expect(fixture().materializeRefusals).toEqual([]);
-      expect(Object.keys(fixture().checkFailures)).toEqual(["orders"]);
-   });
-
-   it("answers live, equal to live", async () => {
-      const malloy =
-         "run: orders -> { group_by: id, j.c; aggregate: order_rows; order_by: id }";
-      const run = await fixture().run({
-         name: malloy,
-         malloy,
-         expectLive: true,
-      });
-      expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });
 

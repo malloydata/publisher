@@ -20,7 +20,7 @@
     "warnings": [
       {
         "code": "materialize-not-built",
-        "message": "#(materialize) on source \"customers_shipped\" is not built, so the source is served live: inline= names `shipped`, which joins `orders_in` with arguments (`s`), and the build checks the uniqueness of its key on `orders_in` as declared, at its default arguments, so the check could pass while the rows the join reads repeat a key; the join answers live. Remove the arguments, or join a query source over the invocation (`source: orders_in_bound is orders_in(s is …) -> { select: * }`) to inline it.",
+        "message": "#(materialize) on source \"customers_shipped\" is not built, so the source is served live: inline= names `shipped`, which joins `orders_in` with arguments (`s`), and the build checks the uniqueness of its key on `orders_in` as declared, at its default arguments, so the check could pass while the rows the join reads repeat a key; the join answers live. Remove the arguments to inline it.",
         "subject": "customers_shipped"
       },
       {
