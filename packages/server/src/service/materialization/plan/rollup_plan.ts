@@ -86,6 +86,7 @@ import type { ModelDef, SourceDef } from "@malloydata/malloy";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
    gateKindName,
+   gateKindsName,
    gateRefusalReason,
    type GateRefusalReason,
 } from "../domain/gate_refusal";
@@ -1333,7 +1334,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         `the source's row-level gate (\`${gateKindName(gate.reason.base)}\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
+         `the source's row-level gate (${gate.baseKinds ?? `\`${gateKindName(gate.reason.base)}\``}) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
       );
    }
    // A gate on a source the base joins is not the base's to graft: the
@@ -1900,6 +1901,8 @@ function gateFieldNames(
    lockOnly: boolean;
    /** The refusal name for the base's own gates, and for its joins' ({@link gateRefusalReason}). */
    reason: { base: GateRefusalReason; joined: GateRefusalReason };
+   /** Every kind of the base's own gates, quoted, as a message names them ({@link gateKindsName}). */
+   baseKinds?: string;
 } {
    const dimensions = new Set<string>();
    const unkeepable = new Set<string>();
@@ -1981,6 +1984,10 @@ function gateFieldNames(
          base: gateRefusalReason(entries.map((e) => e.route)),
          joined: gateRefusalReason(joinedRoutes),
       },
+      baseKinds: gateKindsName(
+         entries.map((e) => e.route),
+         true,
+      ),
       lockOnly: locksReadNoRowField(entries, dimensions, unkeepable),
       own:
          entries.length > 0 &&

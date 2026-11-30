@@ -47,3 +47,27 @@ export function gateRefusalReason(
 export function gateKindName(reason: GateRefusalReason): string {
    return reason === "access_filter" ? "#(access_filter)" : "#(authorize)";
 }
+
+/**
+ * Every gate kind on these routes, as a message names them: `#(access_filter)`,
+ * `#(authorize)`, or `#(access_filter) and an #(authorize)` when both are
+ * there, so an author who fixes one is not then refused for the other. Read
+ * after "an" and before "gate". Routes as {@link gateRefusalReason} reads
+ * them; none reads as a lock. `code` quotes each kind in backticks.
+ */
+export function gateKindsName(
+   routes: Iterable<string | undefined>,
+   code = false,
+): string {
+   let filter = false;
+   let lock = false;
+   for (const route of routes) {
+      if (route === "access_filter") filter = true;
+      else lock = true;
+   }
+   const kinds = [
+      ...(filter ? [gateKindName("access_filter")] : []),
+      ...(lock || !filter ? [gateKindName("authorize")] : []),
+   ].map((k) => (code ? `\`${k}\`` : k));
+   return kinds.join(" and an ");
+}

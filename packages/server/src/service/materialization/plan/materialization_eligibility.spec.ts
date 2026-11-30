@@ -16,6 +16,7 @@ import {
 } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as gatePolicy from "../domain/gate_policy";
+import { gateKindsName } from "../domain/gate_refusal";
 import { MaterializationEligibilityError } from "../../../errors";
 import { deriveAnnotationFields, plannedSources } from "./build_plan";
 import {
@@ -1158,6 +1159,30 @@ source: locked is base -> { aggregate: c is count() }`);
             "it is protected by an #(authorize) gate",
          );
          expect(refused.message).not.toContain("#(access_filter)");
+      });
+
+      it("names both kinds when both are there, so fixing one does not refuse on the other", async () => {
+         const sources = await persistSources(`${GATED_STATIONS}
+given: role :: string
+#(authorize) $role = 'analyst'
+#@ persist name="both"
+source: both is trips extend {
+  join_one: s is gated_stations with station_id
+} -> { group_by: s.region; aggregate: c is count() }`);
+         const refused = gateRefusalOf(() =>
+            assertDatabasePersistNotAuthorizeGated(sources.both),
+         );
+         expect(refused.reason).toBe("access_filter");
+         expect(refused.message).toContain(
+            "it is protected by an #(access_filter) and an #(authorize) gate (its own, a joined source's",
+         );
+         expect(gateKindsName(["authorize", "access_filter"])).toBe(
+            "#(access_filter) and an #(authorize)",
+         );
+         expect(gateKindsName(["access_filter"], true)).toBe(
+            "`#(access_filter)`",
+         );
+         expect(gateKindsName([])).toBe("#(authorize)");
       });
 
       it("words the storage tier's refusal by the same kind", async () => {
