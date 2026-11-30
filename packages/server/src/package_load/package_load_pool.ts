@@ -51,6 +51,7 @@ import {
    databaseBusyMarker,
    databaseRefusedRead,
    duckDBRefusalOfMessage,
+   isDuckDBRefusal,
    isLoadRefusal,
    type LoadRefusal,
 } from "../errors";
@@ -101,6 +102,7 @@ import {
    managedSchemasOf,
    remoteConnectionTypeOf,
 } from "../service/connection_type";
+import { isKillerMessage } from "../service/duckdb_fatal";
 import { SchemaRefetches } from "./schema_refetch";
 import {
    backoffDelayMs,
@@ -179,6 +181,14 @@ interface JobContext {
     * The worker boundary keeps no error class, so only this keeps the type.
     */
    refusal?: LoadRefusal;
+   /**
+    * Set once a read of the load failed with a fatal error that killed the
+    * DuckDB instance (not its invalidation answer): the load's own read is
+    * the cause, so it ends as its compile error. The refusals its siblings
+    * meet on the dead instance never settle it, so a package that kills
+    * DuckDB is not rerun elsewhere as a transient outage.
+    */
+   killedInstance?: boolean;
    /**
     * A served copy's pass only: each connection a schema read found busy,
     * with the database's words. A later read on it is answered with those
@@ -1044,7 +1054,9 @@ export class PackageLoadPool {
     * is a refusal (the typed error this thread caught, or the text a read
     * reports: a busy database's words, or a DuckDB refusal's own): mark the
     * job so every later request for it is answered at once, and so it settles
-    * with that 503 once the worker is done with it. Without this the compile
+    * with that 503 once the worker is done with it, unless one of the reads
+    * killed the instance ({@link JobContext.killedInstance}), which takes
+    * back any DuckDB refusal and takes none. Without this the compile
     * waits on each of the package's tables in turn (each up to a session
     * wait, then a compile error), holding the worker for many minutes, and the
     * load ends as a compile error that reads as a broken package. A served
@@ -1058,16 +1070,29 @@ export class PackageLoadPool {
       connectionName: string,
       failures: readonly unknown[],
    ): boolean {
-      if (ctx.refusal) return true;
+      // A read that lands after its job settled marks nothing.
+      if (this.jobs.get(ctx.jobId) !== ctx) return false;
       const messages = failures.map((failure) =>
          failure === undefined || typeof failure === "string"
             ? failure
             : errMessage(failure),
       );
+      if (
+         ctx.kind === "load" &&
+         messages.some((m) => m !== undefined && isKillerMessage(m))
+      ) {
+         ctx.killedInstance = true;
+         if (isDuckDBRefusal(ctx.refusal)) ctx.refusal = undefined;
+      }
+      if (ctx.refusal) return true;
       if (ctx.kind === "load") {
          const refusal =
-            failures.find(isLoadRefusal) ??
-            messages.map(duckDBRefusalOfMessage).find((found) => found);
+            failures
+               .filter(isLoadRefusal)
+               .find((f) => !(ctx.killedInstance && isDuckDBRefusal(f))) ??
+            (ctx.killedInstance
+               ? undefined
+               : messages.map(duckDBRefusalOfMessage).find((found) => found));
          if (refusal) {
             ctx.refusal = refusal;
             logger.warn(

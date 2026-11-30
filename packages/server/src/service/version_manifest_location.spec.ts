@@ -805,7 +805,7 @@ describe("a local run of a host-bound package or version", () => {
       expect(await total(pkg)).toBe(1);
    });
 
-   it("retries a replaced DuckDB refusal of a store rebind like a busy one, and unloads on an invalidated one", async () => {
+   it("retries a replacing DuckDB refusal of a store rebind that has nothing to keep, and unloads on an unrecoverable one", async () => {
       await publish("1.0.0");
       await loadedVersion("1.0.0");
       const cache = versions().cache;

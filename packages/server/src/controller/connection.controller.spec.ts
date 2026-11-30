@@ -1961,7 +1961,7 @@ describe("ConnectionController table and SQL-source routes pass a refusal throug
          .catch((e: unknown) => e);
       expect(unreachable).toBeInstanceOf(ConnectionFailedError);
       expect(
-         internalErrorToHttpError(unreachable, { log: false }),
+         internalErrorToHttpError(unreachable as Error, { log: false }),
       ).toMatchObject({ status: 502, json: { reason: "CONNECTION_FAILED" } });
 
       const other = await buildController(
@@ -1971,7 +1971,7 @@ describe("ConnectionController table and SQL-source routes pass a refusal throug
          .catch((e: unknown) => e);
       expect(other).toBeInstanceOf(ConnectionError);
       expect(logError.calledOnce).toBe(true);
-      expect(logError.firstCall.args[1]).toMatchObject({
+      expect((logError.firstCall.args as unknown[])[1]).toMatchObject({
          tableKey: expect.anything(),
          tablePath: "main.orders",
       });

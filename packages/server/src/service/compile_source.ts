@@ -758,7 +758,7 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
             ...result.problems,
             ...ctx.tagProblems([
                materializationCheckSkipped(
-                  error instanceof ServiceUnavailableError
+                  isLoadRefusal(error)
                      ? error.message
                      : "the package did not compile with this file in it",
                ),

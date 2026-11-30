@@ -48,6 +48,7 @@ import {
    DatabaseBusyError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    internalErrorToHttpError,
 } from "../errors";
 import { packageLoadFailureStatus } from "../service/package";
@@ -1103,6 +1104,12 @@ source: orders is duckdb.table('shared_t') extend {
             "DUCKDB_INSTANCE_UNRECOVERABLE",
             "error",
          ],
+         [
+            "a lost DuckLake catalog",
+            () => new DuckLakeCatalogUnavailableError("lake"),
+            "DUCKDB_INSTANCE_REPLACING",
+            "pool_unavailable",
+         ],
       ];
 
       /** The 503 `error` answers with, and the status label its load metric carries. */
@@ -1188,26 +1195,124 @@ source: orders is duckdb.table('shared_t') extend {
          30_000,
       );
 
-      it("stops a load whose .sql() read reports it only as text", async () => {
-         fs.writeFileSync(
-            path.join(tempDir, "m.malloy"),
-            `source: q is duckdb.sql("select 4 as a")\n`,
-         );
-         const { duckdb, load, tearDown } = await setUp(() =>
-            Promise.resolve(),
-         );
-         duckdb.fetchSchemaForSQLStruct = async () => ({
-            error: new DuckDBInstanceReplacingError().message,
-         });
-         try {
-            const err = await loadOutcomeOrThrow(load(false)).then(
-               () => undefined,
-               (e: unknown) => e,
+      it.each(refusals)(
+         "stops a load whose .sql() read reports it only as text, %s, with the typed refusal",
+         async (_name, make, reason, label) => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               `source: q is duckdb.sql("select 4 as a")\n`,
             );
-            expect(err).toBeInstanceOf(DuckDBInstanceReplacingError);
-         } finally {
-            await tearDown();
-         }
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            duckdb.fetchSchemaForSQLStruct = async () => ({
+               error: make().message,
+            });
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(make().constructor);
+               expect(answered(err)).toEqual({ status: 503, reason, label });
+            } finally {
+               await tearDown();
+            }
+         },
+         30_000,
+      );
+
+      describe("when a read of the load killed the instance", () => {
+         const KILLER =
+            "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
+
+         it.each(refusals)(
+            "keeps the compile error when the first table's read raises the fatal error and its siblings come back with the text of %s",
+            async (_name, make) => {
+               fs.writeFileSync(
+                  path.join(tempDir, "m.malloy"),
+                  [0, 1, 2]
+                     .map(
+                        (i) => `source: s${i} is duckdb.table('killed_t${i}')`,
+                     )
+                     .join("\n") + "\n",
+               );
+               const { duckdb, load, tearDown } = await setUp(() =>
+                  Promise.resolve(),
+               );
+               duckdb.fetchSchemaForTables = async (tables) => ({
+                  schemas: {},
+                  errors: Object.fromEntries(
+                     Object.keys(tables).map((key, i) => [
+                        key,
+                        i === 0 ? `${KILLER}` : make().message,
+                     ]),
+                  ),
+               });
+               try {
+                  const outcome = await loadOutcomeOrThrow(load(false)).then(
+                     (ok) => ({ ok }),
+                     (err: unknown) => ({ err }),
+                  );
+                  expect((outcome as { err?: unknown }).err).toBeUndefined();
+                  const { models } = (
+                     outcome as {
+                        ok: { models: { compilationError?: unknown }[] };
+                     }
+                  ).ok;
+                  expect(models.map((m) => m.compilationError)).toEqual([
+                     expect.anything(),
+                  ]);
+               } finally {
+                  await tearDown();
+               }
+            },
+            30_000,
+         );
+
+         it("takes back a refusal an earlier read set once a later read reports the fatal error", async () => {
+            for (const i of [0, 1]) {
+               fs.writeFileSync(
+                  path.join(tempDir, `m${i}.malloy`),
+                  `source: s${i} is duckdb.table('ordered_t${i}')\n`,
+               );
+            }
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            // Both reads are in flight at once; m1's answers the fatal error only after m0's refusal has marked the job.
+            let m1Called!: () => void;
+            const m1Asked = new Promise<void>((r) => (m1Called = r));
+            let m0Answered!: () => void;
+            const m0Done = new Promise<void>((r) => (m0Answered = r));
+            duckdb.fetchSchemaForTables = async (tables) => {
+               const keys = Object.keys(tables);
+               const first = Object.values(tables)[0] === "ordered_t0";
+               if (first) {
+                  await m1Asked;
+                  setTimeout(m0Answered, 50);
+               } else {
+                  m1Called();
+                  await m0Done;
+               }
+               const message = first
+                  ? new DuckDBInstanceReplacingError().message
+                  : KILLER;
+               return {
+                  schemas: {},
+                  errors: Object.fromEntries(keys.map((k) => [k, message])),
+               };
+            };
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeUndefined();
+            } finally {
+               await tearDown();
+            }
+         }, 30_000);
       });
 
       it("keeps a table that merely quotes a refusal's words a compile error", async () => {

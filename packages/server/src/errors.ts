@@ -115,7 +115,9 @@ export type ErrorReason =
    | "CONNECTION_AUTH_FAILED"
    // 424: the model names a connection the environment does not have.
    | "CONNECTION_NOT_FOUND"
-   // 503: the connection's DuckDB instance is being replaced; retry shortly.
+   // 503: the connection's DuckDB instance is being replaced, or its DuckLake
+   // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
+   // reason); retry shortly.
    | "DUCKDB_INSTANCE_REPLACING"
    // 503: the connection's DuckDB instance cannot be closed safely; a restart clears it.
    | "DUCKDB_INSTANCE_UNRECOVERABLE"
@@ -1954,6 +1956,20 @@ export function isLoadRefusal(error: unknown): error is LoadRefusal {
    );
 }
 
+/** Whether `error` is one of the refusals a DuckDB instance's loss or replacement raises. */
+export function isDuckDBRefusal(
+   error: unknown,
+): error is
+   | DuckDBInstanceReplacingError
+   | DuckDBInstanceUnrecoverableError
+   | DuckLakeCatalogUnavailableError {
+   return (
+      error instanceof DuckDBInstanceReplacingError ||
+      error instanceof DuckDBInstanceUnrecoverableError ||
+      error instanceof DuckLakeCatalogUnavailableError
+   );
+}
+
 /**
  * The DuckDB refusal whose own message `message` starts with, for a read that
  * reports a failure only as text (Malloy returns a table's error message).
@@ -1962,7 +1978,11 @@ export function isLoadRefusal(error: unknown): error is LoadRefusal {
  */
 export function duckDBRefusalOfMessage(
    message: string | undefined,
-): DuckDBInstanceReplacingError | DuckDBInstanceUnrecoverableError | undefined {
+):
+   | DuckDBInstanceReplacingError
+   | DuckDBInstanceUnrecoverableError
+   | DuckLakeCatalogUnavailableError
+   | undefined {
    if (!message) return undefined;
    const driverMessage = driverMessageOf(message);
    if (driverMessage.startsWith(DUCKDB_REPLACING_MESSAGE)) {
@@ -1971,11 +1991,20 @@ export function duckDBRefusalOfMessage(
    if (driverMessage.startsWith(DUCKDB_UNRECOVERABLE_MESSAGE)) {
       return new DuckDBInstanceUnrecoverableError();
    }
-   return undefined;
+   const lake = DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE.exec(driverMessage);
+   return lake ? new DuckLakeCatalogUnavailableError(lake[1]) : undefined;
 }
 
 /** The log and error code for {@link DuckLakeCatalogUnavailableError}, and its kind. */
 export const DUCKLAKE_CATALOG_UNAVAILABLE = "ducklake_catalog_unavailable";
+
+/**
+ * The typed error's message as a compile's problem or a table's read error
+ * quotes it, with the catalog name captured. Anchored: text quoting some other
+ * error that happens to contain this (a table named after it) must not match.
+ */
+export const DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE =
+   /^DuckLake catalog "([^"]+)" is not attached on its DuckDB instance/;
 
 /**
  * A DuckLake catalog is missing from the locked DuckDB instance that should
@@ -2082,7 +2111,7 @@ const SCHEMA_READ_PREFIXES = [
 ];
 
 /** The driver's own message inside a schema read's error. */
-function driverMessageOf(message: string): string {
+export function driverMessageOf(message: string): string {
    let driverMessage = message;
    for (const prefix of SCHEMA_READ_PREFIXES) {
       driverMessage = driverMessage.replace(prefix, "");

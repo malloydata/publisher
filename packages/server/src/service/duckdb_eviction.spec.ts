@@ -118,7 +118,7 @@ describe("the status a query answers for a DuckDB instance's death", () => {
       ).toBe(503);
    });
 
-   it("is transient in this process for a draining instance only, by its type", () => {
+   it("is transient in this process for an instance being replaced only, by its type", () => {
       expect(new DuckDBInstanceReplacingError()).toBeInstanceOf(
          ServiceUnavailableError,
       );

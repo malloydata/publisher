@@ -16,6 +16,12 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
+import {
+   DatabaseBusyError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
+} from "../errors";
 import { PackageLoadPool } from "../package_load/package_load_pool";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { unrecordedAudit } from "./access_record";
@@ -136,6 +142,70 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
       ]);
       // The dropped one fails alone, as its table now stands.
       await expect(run("run: gone -> { select: * }")).rejects.toThrow();
+   });
+
+   describe("a reload the pool refuses", () => {
+      const refusals: Array<[string, () => Error]> = [
+         ["a busy database", () => new DatabaseBusyError("duckdb", "busy")],
+         [
+            "a DuckDB instance being replaced",
+            () => new DuckDBInstanceReplacingError(),
+         ],
+         [
+            "a lost DuckDB instance",
+            () => new DuckDBInstanceUnrecoverableError(),
+         ],
+         [
+            "a lost DuckLake catalog",
+            () => new DuckLakeCatalogUnavailableError("lake"),
+         ],
+      ];
+
+      it.each(refusals)(
+         "keeps serving the models compiled before it when it is %s",
+         async (_name, make) => {
+            const before = pkg.getModel("m.malloy")!;
+            loads = spyOn(
+               PackageLoadPool.prototype,
+               "loadPackage",
+            ).mockRejectedValue(make());
+
+            expect(await pkg.reloadAllModels({})).toBe(false);
+
+            expect(pkg.getModel("m.malloy")).toBe(before);
+            expect(before.getCompilationError()).toBeUndefined();
+            expect(
+               recompileWarnings()
+                  .map((w) => w.model)
+                  .sort(),
+            ).toEqual(["base.malloy", "m.malloy", "user.malloy"]);
+            expect(env.getStaleCompileErrors().get("pkg")?.message).toContain(
+               "did not recompile",
+            );
+            const result = await run(
+               "run: kept -> { select: b, n; order_by: b }",
+            );
+            expect(result.compactResult).toEqual([
+               { b: "x", n: 1 },
+               { b: "y", n: 2 },
+            ]);
+         },
+      );
+
+      it("rethrows the refusal when a file a kept model read changed since it compiled, so the caller answers it", async () => {
+         await fs.writeFile(
+            path.join(pkg.getPackagePath(), "m.malloy"),
+            `${MODEL}\n-- an edit\n`,
+         );
+         loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockRejectedValue(new DuckDBInstanceReplacingError());
+
+         await expect(pkg.reloadAllModels({})).rejects.toBeInstanceOf(
+            DuckDBInstanceReplacingError,
+         );
+      });
    });
 
    it("installs the new model, and clears the warning, once the file compiles again", async () => {

@@ -92,6 +92,8 @@ import {
    BadRequestError,
    BuildPlanRefreshingError,
    DatabaseBusyError,
+   isLoadRefusal,
+   type LoadRefusal,
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
@@ -3648,8 +3650,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
       } catch (error) {
          if (
-            error instanceof DatabaseBusyError &&
-            (await this.keepModelsThroughBusyReload(error, entries, observed))
+            isLoadRefusal(error) &&
+            (await this.keepModelsThroughRefusedReload(
+               error,
+               entries,
+               observed,
+            ))
          ) {
             return false;
          }
@@ -3820,8 +3826,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * A reload whose database was busy compiled nothing, but this package
-    * serves: keep serving its models, as a reload whose every file failed
+    * A reload the database (busy) or its DuckDB instance (being replaced or
+    * lost) refused compiled nothing, but this package serves: a lookup has
+    * already waited out a replacement before refusing, so the caller's own
+    * retries would only take the version out of service. Keep serving its
+    * models, as a reload whose every file failed
     * to compile keeps them ({@link keepLastGoodModels}). Each model that
     * compiled is kept, with `error` as its compile error; its sources whose
     * upstream changed stop serving their stored tables and answer live
@@ -3832,10 +3841,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Only when no file a kept model read changed on disk since it compiled:
     * an author's edit is never served from the model before it. Returns
     * false, keeping nothing, otherwise or when no model compiled; the
-    * caller then answers the busy database as a load would.
+    * caller then answers the refusal as a load would.
     */
-   private async keepModelsThroughBusyReload(
-      error: DatabaseBusyError,
+   private async keepModelsThroughRefusedReload(
+      error: LoadRefusal,
       entries: FreshnessManifest,
       observed: Awaited<
          ReturnType<PackageMaterialization["readDatabaseColumns"]>
@@ -3868,8 +3877,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             .sort(),
       }));
       logger.warn(
-         "The database was busy during a reload; serving the models compiled before it",
-         { packageName: this.packageName, modelCount: kept.length },
+         "A reload was refused; serving the models compiled before it",
+         {
+            packageName: this.packageName,
+            modelCount: kept.length,
+            refusal: error.kind,
+         },
       );
       const withdrawn = await this.withdrawChangedUpstreams({
          modelPaths: kept.map((k) => k.modelPath),

@@ -1,7 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { DUCKLAKE_CATALOG_UNAVAILABLE } from "../errors";
+import {
+   DUCKLAKE_CATALOG_UNAVAILABLE,
+   DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE,
+} from "../errors";
 
 // The class is in errors.ts, which the error table reads; its readers import it from here.
 export {
@@ -14,12 +17,6 @@ export {
  * with it, and the next lookup attaches again.
  */
 export const DUCKLAKE_ATTACH_FAILED = "ducklake_attach_failed";
-
-/** The typed error's message, as a compile's problem quotes it. */
-// Anchored: a problem quoting some other error that happens to contain this
-// text (a table named after it) must not match.
-const UNAVAILABLE_MESSAGE =
-   /^DuckLake catalog "[^"]+" is not attached on its DuckDB instance/;
 
 /** The problem code Malloy gives a table whose schema read failed. */
 const SCHEMA_FETCH_FAILED = "failed-to-fetch-table-schema";
@@ -46,7 +43,7 @@ export function isDuckLakeCatalogUnavailable(error: unknown): boolean {
             (p: { code?: unknown; message?: unknown }) =>
                p?.code === SCHEMA_FETCH_FAILED &&
                typeof p.message === "string" &&
-               UNAVAILABLE_MESSAGE.test(p.message),
+               DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE.test(p.message),
          )
       ) {
          return true;
