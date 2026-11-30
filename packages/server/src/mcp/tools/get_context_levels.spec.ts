@@ -289,6 +289,16 @@ describe("get_context with no package named", () => {
          (await call(TWO_ENVS, { environment: "prod", offset: 5 })).payload
             .error,
       ).toContain("Invalid offset: a listing of packages is not paged");
+      // entity_offset too: refused, not silently ignored.
+      expect(
+         (await call(TWO_ENVS, { entity_offset: 5 })).payload.error,
+      ).toContain(
+         "Invalid entity_offset: a listing of environments is not paged",
+      );
+      expect(
+         (await call(TWO_ENVS, { environment: "prod", entity_offset: 5 }))
+            .payload.error,
+      ).toContain("Invalid entity_offset: a listing of packages is not paged");
    });
 
    it("keeps offset when it enters the lone package, so its pages can be read", async () => {

@@ -20,6 +20,7 @@ import { stringReadsRefusal } from "../domain/string_reads";
 import {
    chainBuildStringReads,
    INLINE_RAW_SQL,
+   SQL_SOURCE,
    inlineUnstoredJoin,
    UNNAMED_BASE,
 } from "./chain_string_reads";
@@ -119,6 +120,7 @@ source: raw_named is bytes_raw_base -> { group_by: q }
 source: unnamed_inline is (bytes -> { select: id, v }) extend { dimension: w is v } -> {
   group_by: w
 }
+source: sql_over_stored is duckdb.sql("""SELECT v, count(*) AS n FROM %{ bytes } GROUP BY v""")
 `;
 
 describe("chainBuildStringReads over a DuckDB source", () => {
@@ -296,6 +298,13 @@ describe("chainBuildStringReads over a DuckDB source", () => {
       expect(await readsOf("deep_inline")).toEqual({ refused: UNNAMED_BASE });
    });
 
+   it("refuses a .sql() source as one whose strings no walk reads, never asking to name a base", async () => {
+      expect(await readsOf("sql_over_stored")).toEqual({
+         refused: SQL_SOURCE,
+      });
+      expect(SQL_SOURCE).not.toContain("by name");
+   });
+
    it("refuses a query over a base with no name of its own, saying to name it", async () => {
       expect(await readsOf("unnamed_inline")).toEqual({
          refused: UNNAMED_BASE,
@@ -307,7 +316,11 @@ describe("chainBuildStringReads over a DuckDB source", () => {
 
    it("refuses raw SQL that interpolates no field, which may name a column in its text", async () => {
       expect(await readsOf("raw_named")).toEqual({
-         refused: "a string it compares could not be followed to a column",
+         refused:
+            "a string it compares could not be followed to a column of an " +
+            "upstream's table, so nothing shows its strings compare in its " +
+            "storage= destination as live does; drop storage= here and on " +
+            "the upstreams it reads so the chain builds in the warehouse",
       });
    });
 
@@ -463,7 +476,10 @@ source: by_both is aj -> { group_by: name, bn is b.name; aggregate: n is count()
       });
       expect(
          stringReadsRefusal(reads, new Map([[a, named("name", "exact")]])),
-      ).toContain("from a table no stored upstream holds");
+      ).toContain(
+         "from a warehouse table that no upstream stored in its storage= " +
+            "destination holds",
+      );
    });
 });
 
@@ -545,7 +561,7 @@ source: cc_renamed is two -> { group_by: ci is cc; aggregate: n is count() }
       ]) {
          expect([downstream, await refusal(downstream)]).toEqual([
             downstream,
-            expect.stringContaining("compared unlike live"),
+            expect.stringContaining("compared unlike byte order"),
          ]);
       }
    });

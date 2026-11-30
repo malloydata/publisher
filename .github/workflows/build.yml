@@ -7,6 +7,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue: its required checks run here on the queue's own commit
+  # (main, the PRs queued ahead, and this one), not on the PR branch.
+  merge_group:
 
 env:
   BUN_VERSION: 1.4.4

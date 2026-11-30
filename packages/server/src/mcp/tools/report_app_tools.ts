@@ -68,12 +68,12 @@ export function reportAppOrigin(
       url = new URL(raw);
    } catch {
       throw new Error(
-         `Invalid MCP_APP_ORIGIN "${raw}": expected an origin such as http://localhost:4000 or https://publisher.example.com.`,
+         `Invalid PUBLISHER_MCP_APP_ORIGIN "${raw}": expected an origin such as http://localhost:4000 or https://publisher.example.com.`,
       );
    }
    if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error(
-         `Invalid MCP_APP_ORIGIN "${raw}": expected an http or https origin.`,
+         `Invalid PUBLISHER_MCP_APP_ORIGIN "${raw}": expected an http or https origin.`,
       );
    }
    return url.origin;

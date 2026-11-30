@@ -104,6 +104,8 @@ import {
 } from "../stored_column_types";
 import { STORAGE_DIALECT } from "../domain/dialect";
 
+import { reportedVariantCompile } from "./compile_timing";
+
 type VirtualMap = Map<string, Map<string, string>>;
 
 /** What the leg reads from the model that owns it. */
@@ -568,7 +570,9 @@ export class PersistedViewServe {
       return this.compiled.get(
          key,
          (scope) =>
-            this.compile(plan, localName, table).then((v) => ({
+            reportedVariantCompile("view", () =>
+               this.compile(plan, localName, table),
+            ).then((v) => ({
                ...v,
                cacheScope: `persisted_view\u0000${scope}\u0000${plan.buildSourceID}\u0000${localName}`,
             })),

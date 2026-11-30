@@ -326,6 +326,27 @@ export class SourceMap {
       }
       return out;
    }
+
+   /**
+    * `sourceID` and the sources it refines, nearest first: each next id is
+    * the base its predecessor's `extends` or rename names. The walk ends at
+    * a query-shaped hop (whose output is rows of its own), at a source with
+    * no base or whose base names no sourceID, and after a source this map
+    * does not hold, so the last id may be one with no node. `sourceID`
+    * itself is always first, held or not. At most 64 hops.
+    */
+   refinementChain(sourceID: string): string[] {
+      const out = [sourceID];
+      for (let hops = 0; hops < 64; hops++) {
+         const base = this.nodesById.get(out[out.length - 1])?.base;
+         if (!base || base.hop === "query" || base.sourceID === undefined) {
+            break;
+         }
+         if (out.includes(base.sourceID)) break;
+         out.push(base.sourceID);
+      }
+      return out;
+   }
 }
 
 /**
@@ -589,6 +610,8 @@ interface ReachedSources {
    rawLeaves: string[];
    /** The non-persisted sources that reach them (`daily_regional`). */
    rawVia: string[];
+   /** Each path to the warehouse as a pair: its table, and the source that reached it. */
+   rawReaches: { leaf: string; via: string }[];
    /**
     * Every named source the walk passed through or stopped at, root excluded:
     * exactly the sources a build over the stored parents needs declared.
@@ -647,18 +670,8 @@ function joinsHeldOnChain(
 ): ReadonlySet<string> {
    const held = new Set<string>();
    if (typeof sourceID !== "string" || !storedJoins) return held;
-   let at: string | undefined = sourceID;
-   let hop: string | undefined;
-   for (
-      let hops = 0;
-      at !== undefined && hop !== "query" && hops < 64;
-      hops++
-   ) {
+   for (const at of chain.refinementChain(sourceID)) {
       for (const join of storedJoins(at) ?? []) held.add(join);
-      const next: { hop: string; sourceID: string | undefined } | undefined =
-         chain.node(at)?.base;
-      hop = next?.hop;
-      at = next?.sourceID;
    }
    return held;
 }
@@ -706,25 +719,16 @@ export function reachPersisted(
    const chainedOver = (
       sourceID: string,
    ): { name: string; sourceID: string } | undefined => {
-      let at: string | undefined = chain.node(sourceID)?.base?.sourceID;
-      let hop: string | undefined = chain.node(sourceID)?.base?.hop;
-      for (
-         let hops = 0;
-         at !== undefined && hop !== "query" && hops < 64;
-         hops++
-      ) {
+      for (const at of chain.refinementChain(sourceID).slice(1)) {
          const name =
             ctx.sourceNameById.get(at) ?? splitSourceID(at)?.name ?? at;
          if (isPersisted(name, at)) return { name, sourceID: at };
-         const next: { hop: string; sourceID: string | undefined } | undefined =
-            chain.node(at)?.base;
-         hop = next?.hop;
-         at = next?.sourceID;
       }
       return undefined;
    };
    const rawLeaves = new Set<string>();
    const rawVia = new Set<string>();
+   const rawReaches = new Map<string, { leaf: string; via: string }>();
    const visited = new Set<string>();
    const seen = new Set<unknown>();
    const defName = (def: MappedSourceDef): string | undefined => {
@@ -734,6 +738,7 @@ export function reachPersisted(
    const reachRaw = (leaf: string, via: string): void => {
       rawLeaves.add(leaf);
       rawVia.add(via);
+      rawReaches.set(JSON.stringify([leaf, via]), { leaf, via });
    };
    // A `sourceID` is `name@<model URL>`; only the name may appear in a reason,
    // since the URL is the server's file path.
@@ -887,6 +892,7 @@ export function reachPersisted(
       raw: rawLeaves.size > 0,
       rawLeaves: [...rawLeaves],
       rawVia: [...rawVia],
+      rawReaches: [...rawReaches.values()],
       visited: [...visited],
    };
 }

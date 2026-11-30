@@ -3,7 +3,8 @@
 
 // admitRead's zone rule, pinned at each place it applies: before the gate
 // (the row scope, the caller's filters, the result) and past it, and on a
-// zoned type nested in a record or list.
+// zoned type nested in a record or list; and its number-given rule, with the
+// reason it declines by on each side of the gate.
 
 import { describe, expect, it } from "bun:test";
 
@@ -148,5 +149,51 @@ describe("admitRead's zone rule past the gate", () => {
    it("does not read a zone into a type that only names one", () => {
       const t = stored(["STRUCT(timestamptz_label VARCHAR)"]);
       expect(reasonOf(admitRead("served", [t], past))).toBe(true);
+   });
+});
+
+describe("admitRead's number-given rule", () => {
+   const EXACT = (type: string): TableRead => ({
+      ...stored([type]),
+      gateColumnsExactRecorded: true,
+   });
+   const scoped = facts({ reads: { scoped: true, gated: false } });
+   const past = facts({
+      pastEntryPointGate: true,
+      reads: { scoped: false, gated: true },
+   });
+   const doubled = (f: ReadFacts): ReadFacts => ({
+      ...f,
+      doubleNumberGiven: true,
+   });
+
+   it("declines a row scope over an exact number column compared as a double as row_scope_inexact", () => {
+      for (const type of ["DECIMAL(20,0)", "BIGINT", "INTEGER"]) {
+         expect(reasonOf(admitRead("served", [EXACT(type)], scoped))).toBe(
+            true,
+         );
+         expect(
+            reasonOf(admitRead("served", [EXACT(type)], doubled(scoped))),
+         ).toBe("row_scope_inexact");
+      }
+   });
+
+   it("keeps no gate over an exact number column compared as a double, past the gate, as row_level_gate", () => {
+      for (const leg of ["served", "rollup"] as const) {
+         expect(reasonOf(admitRead(leg, [EXACT("DECIMAL(20,0)")], past))).toBe(
+            true,
+         );
+         expect(
+            reasonOf(admitRead(leg, [EXACT("DECIMAL(20,0)")], doubled(past))),
+         ).toBe("row_level_gate");
+      }
+   });
+
+   it("leaves a string column and a database table as they are", () => {
+      expect(
+         reasonOf(admitRead("served", [EXACT("VARCHAR")], doubled(past))),
+      ).toBe(true);
+      const db: TableRead = { tier: "database", gateColumnTypes: ["BIGINT"] };
+      expect(reasonOf(admitRead("served", [db], doubled(past)))).toBe(true);
    });
 });

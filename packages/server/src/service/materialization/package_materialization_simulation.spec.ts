@@ -58,6 +58,7 @@ const build = () =>
       builtAt: "2026-11-29T00:00:00.000Z",
       entries: {},
       notes: [],
+      reads: { read: 0, failed: 0, timedOut: 0, budgetSpent: 0 },
       tables: new Map([[ADDRESS, { observed: OBSERVED, facts: [] } as never]]),
    }) as Parameters<PackageMaterialization["applySimulation"]>[0];
 

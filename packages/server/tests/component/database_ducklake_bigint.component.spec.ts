@@ -233,7 +233,8 @@ describe.skipIf(process.platform === "win32")(
       for (const [name, query] of Object.entries(QUERIES)) {
          it(`${name}: equals live after a rebind`, async () => {
             await f.pkg.reloadAllModels(
-               f.pkg.materialization().boundDatabaseEntries() ?? {},
+               f.pkg.materialization().boundTables().boundDatabaseEntries() ??
+                  {},
             );
             const answer = await ask(f, query);
             expect(answer.rows.map((r) => String(r.total))).toEqual([SUM, SUM]);

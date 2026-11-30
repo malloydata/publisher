@@ -15,17 +15,15 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { KeyCheckCompiler } from "../domain/key_check";
-import type { EligibilityRefusals, PackagePlan } from "../domain/package_plan";
+import type { PackagePlan } from "../domain/package_plan";
+import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import { modelDefOf, primaryKeyOf } from "../../governance/ir/compiled_model";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
-import { logger } from "../../../logger";
-import {
-   recordConnectionDigestSkipped,
-   recordEligibilityRefused,
-} from "../../../materialization_metrics";
 import type { PackageAnnotationFinding } from "../../annotation_reader";
 import {
    collectModelBuildPlan,
+   modelPlanArgs,
+   collectPlanDiagnostics,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
@@ -230,40 +228,24 @@ async function collectPackageParts(
       const { runtime, materializer } = await authorFiles.loadModel();
       const malloyModel = await materializer.getModel();
       if (keyChecks) addKeyCheckInputs(keyChecks, malloyModel, materializer);
-      await collectModelBuildPlan(parts, {
-         modelPath,
-         packagePath: pkg.getPackagePath(),
-         materializer,
-         malloyModel,
-         runtime,
-         getRuntime: (overlay) => authorFiles.runtime(overlay),
-         ...(keyChecks
-            ? { keyCheckCompilers: keyChecks.keyCheckCompilers }
-            : {}),
-         crossFileCompanions,
-         ...(pkg.planChainBuildText
-            ? { chainBuildText: pkg.planChainBuildText }
-            : {}),
-         ...(pkg.boundStorageColumns
-            ? { boundStorageColumns: pkg.boundStorageColumns }
-            : {}),
-         ...(pkg.boundTableContract
-            ? { boundTableContract: pkg.boundTableContract }
-            : {}),
-         ...(pkg.planChainStringReads
-            ? {
-                 stringReads: {
-                    read: pkg.planChainStringReads,
-                    ...(pkg.boundStorageContract
-                       ? { boundContract: pkg.boundStorageContract }
-                       : {}),
-                    ...(pkg.upstreamStringCapability
-                       ? { capability: pkg.upstreamStringCapability }
-                       : {}),
-                 },
-              }
-            : {}),
-      });
+      await collectModelBuildPlan(
+         parts,
+         modelPlanArgs(
+            {
+               modelPath,
+               packagePath: pkg.getPackagePath(),
+               materializer,
+               malloyModel,
+               runtime,
+               getRuntime: (overlay) => authorFiles.runtime(overlay),
+            },
+            pkg,
+            {
+               crossFileCompanions,
+               keyCheckCompilers: keyChecks?.keyCheckCompilers,
+            },
+         ),
+      );
    }
    return parts;
 }
@@ -286,8 +268,8 @@ function upstreamReaderOf(
 
 /**
  * A run's build plan, compiled on this thread against the package's live
- * connections, its key checks included. A connection that did not resolve
- * is reported here.
+ * connections, its key checks included. Its findings (`plan_diagnostics.ts`)
+ * go to the caller's collection.
  */
 export async function compilePackageBuildPlan(
    pkg: BuildPlanPackage,
@@ -310,40 +292,44 @@ export async function compilePackageBuildPlan(
    // The build path reads this plan directly: a `#(materialize)` source
    // refused for its table name, or a source whose incremental declaration
    // this deployment cannot honour, must not build here either.
-   const { compiled, digestSkipped } = await finishPackagePlan(parts, {
+   return finishPackagePlan(parts, {
       getMalloyConnection: (name) => pkg.getMalloyConnection(name),
       versionScoped: versionOwnsTables(pkg),
       keyCheckCompilers: keyChecks.keyCheckCompilers,
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
    });
-   reportDigestSkipped(digestSkipped);
-   return compiled;
 }
 
 /**
  * A load's package plan, derived on this thread when the load worker left it
- * at its soft deadline: the worker's plan, compiled from the files on disk.
- * Reports nothing: the caller reports `digestSkipped` and records the
- * plan's eligibility refusals, as it does the worker's.
+ * at its soft deadline: the worker's plan, compiled from the files on disk,
+ * with the findings its derivation reported. Logs and records nothing: the
+ * caller logs the findings and records the plan's eligibility refusals, as
+ * it does the worker's.
  */
 export async function computeLoadPlan(
    pkg: BuildPlanPackage,
    signal?: AbortSignal,
+   /**
+    * Where its findings are gathered, which the caller can pass to keep what
+    * a derivation that throws found before it threw.
+    */
+   diagnostics: PlanDiagnostic[] = [],
 ): Promise<{
    packagePlan: PackagePlan<PackageAnnotationFinding>;
-   digestSkipped: string[];
+   diagnostics: PlanDiagnostic[];
 }> {
-   const parts = await collectPackageParts(pkg, signal, undefined);
-   const { compiled, digestSkipped } = await finishPackagePlan(parts, {
-      getMalloyConnection: (name) => pkg.getMalloyConnection(name),
-      versionScoped: versionOwnsTables(pkg),
-      ...upstreamReaderOf(pkg, "load"),
+   const packagePlan = await collectPlanDiagnostics(diagnostics, async () => {
+      const parts = await collectPackageParts(pkg, signal, undefined);
+      const compiled = await finishPackagePlan(parts, {
+         getMalloyConnection: (name) => pkg.getMalloyConnection(name),
+         versionScoped: versionOwnsTables(pkg),
+         ...upstreamReaderOf(pkg, "load"),
+      });
+      return derivePackagePlan(compiled, pkg.getMaterializationConfig());
    });
-   return {
-      packagePlan: derivePackagePlan(compiled, pkg.getMaterializationConfig()),
-      digestSkipped,
-   };
+   return { packagePlan, diagnostics };
 }
 
 /** {@link computeLoadPlan}'s package plan alone. */
@@ -355,39 +341,15 @@ export async function computePackageBuildPlan(
 }
 
 /**
- * Report connections whose digest could not be read: the connection did not
- * resolve (already warned where it was resolved), so the sources on it are
- * left out of the plan. A discrete correctness signal, not a silent skip.
- */
-export function reportDigestSkipped(connectionNames: readonly string[]): void {
-   for (const connectionName of connectionNames) {
-      recordConnectionDigestSkipped();
-      logger.warn("Skipping connection digest; connection did not resolve", {
-         connectionName,
-      });
-   }
-}
-
-/** Record each eligibility refusal a derivation counted. */
-export function recordEligibilityRefusals(counts: EligibilityRefusals): void {
-   for (const [reason, count] of Object.entries(counts)) {
-      for (let i = 0; i < (count ?? 0); i++) {
-         recordEligibilityRefused(reason as keyof EligibilityRefusals);
-      }
-   }
-}
-
-/**
  * The load gate's text over a package plan a run derived
  * (plan/load_gate_text.ts), so the run refuses what the load refuses: empty
- * when the files carry no invalid materialization annotation. The plan's
- * eligibility refusals are recorded, as every adopted plan's are.
+ * when the files carry no invalid materialization annotation. The caller
+ * records the plan's eligibility refusals, as every adopted plan's are.
  */
 export function runLoadGateText(
    packagePlan: PackagePlan<PackageAnnotationFinding>,
    judgement: { versionScoped: boolean },
 ): string {
-   recordEligibilityRefusals(packagePlan.eligibilityRefused);
    return loadGateText(packagePlan, judgement);
 }
 
