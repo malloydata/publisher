@@ -326,6 +326,27 @@ export class SourceMap {
       }
       return out;
    }
+
+   /**
+    * `sourceID` and the sources it refines, nearest first: each next id is
+    * the base its predecessor's `extends` or rename names. The walk ends at
+    * a query-shaped hop (whose output is rows of its own), at a source with
+    * no base or whose base names no sourceID, and after a source this map
+    * does not hold, so the last id may be one with no node. `sourceID`
+    * itself is always first, held or not. At most 64 hops.
+    */
+   refinementChain(sourceID: string): string[] {
+      const out = [sourceID];
+      for (let hops = 0; hops < 64; hops++) {
+         const base = this.nodesById.get(out[out.length - 1])?.base;
+         if (!base || base.hop === "query" || base.sourceID === undefined) {
+            break;
+         }
+         if (out.includes(base.sourceID)) break;
+         out.push(base.sourceID);
+      }
+      return out;
+   }
 }
 
 /**
