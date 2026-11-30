@@ -22,6 +22,8 @@
  *   inside BEGIN…COMMIT (on `duckdb`, after an uncommitted write).
  * - `store [txn]`: the same invalidation on the publisher.db store; `txn` fires it
  *   inside `transaction()`, after an uncommitted write.
+ * - `invalidated-text`: the trigger on a bare instance, and what the next
+ *   statement on it answers.
  *
  * Both new modes work under FATAL_FIXTURE_DIR, which the parent removes once
  * the child has exited: Windows holds DuckDB's files past a close, and an
@@ -441,6 +443,29 @@ async function store(txn: boolean) {
    };
 }
 
+/** The engine's own answers, on a bare instance: the trigger's error, then what the next statement on the dead instance says. */
+async function invalidatedText() {
+   const dir = scratchDir("text-");
+   const parquet = join(dir, "enc.parquet");
+   await writeEncryptedParquet(parquet);
+   const instance = await DuckDBInstance.create(":memory:");
+   const connection = await instance.connect();
+   await connection.run(PARQUET_KEY);
+   await connection.run("SET parquet_metadata_cache = true");
+   let error: unknown = null;
+   for (let attempt = 0; attempt < 3 && !error; attempt++) {
+      error = await connection.run(triggerSQL("duckdb", parquet)).then(
+         () => null,
+         (e: unknown) => e,
+      );
+   }
+   const after = await connection.run("SELECT 1").then(
+      () => null,
+      (e: unknown) => message(e),
+   );
+   return { error: error ? message(error) : null, after };
+}
+
 const [mode, scenarioName, table] = process.argv.slice(2);
 const result =
    mode === undefined
@@ -458,10 +483,12 @@ const result =
               )
             : mode === "store"
               ? await store(scenarioName === "txn")
-              : (() => {
-                   throw new Error(
-                      `Unknown fixture scenario: ${mode} ${scenarioName}`,
-                   );
-                })();
+              : mode === "invalidated-text"
+                ? await invalidatedText()
+                : (() => {
+                     throw new Error(
+                        `Unknown fixture scenario: ${mode} ${scenarioName}`,
+                     );
+                  })();
 console.log(`RESULT ${JSON.stringify(result)}`);
 process.exit(0);

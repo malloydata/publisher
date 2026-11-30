@@ -37,6 +37,7 @@ import {
 } from "../errors";
 import { livenessFault, resetLivenessForTests } from "../liveness";
 import { logger } from "../logger";
+import { DUCKDB_INVALIDATED_ERROR } from "./duckdb_fatal";
 import { duckDBInstanceId } from "./duckdb_lockdown";
 import * as hardClose from "./duckdb_hard_close";
 import {
@@ -1491,5 +1492,18 @@ describe("a real DuckDB invalidation, in a child process", () => {
          rounds[0].error ?? "the trigger did not raise",
          "A second read of a cached encrypted Parquet file no longer raises: DuckDB fixed duckdb#24311, so the child-process invalidation tests have no trigger left",
       ).toMatch(INTERNAL);
+   });
+
+   // Who keeps the 400 rests on telling the killer's error from the invalidation answer every later statement gets.
+   it("DuckDB's own invalidation answer matches DUCKDB_INVALIDATED_ERROR, and the killer's error does not", async () => {
+      const { error, after } = await fixtureResult<{
+         error: string | null;
+         after: string | null;
+      }>("invalidated-text");
+      expectRaised(error);
+      expect(error).not.toMatch(DUCKDB_INVALIDATED_ERROR);
+      expect(after ?? "the next statement succeeded").toMatch(
+         DUCKDB_INVALIDATED_ERROR,
+      );
    });
 });
