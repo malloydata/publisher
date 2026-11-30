@@ -337,7 +337,7 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
                .catch(() => {});
             await conn.all("SELECT v FROM k");
 
-            const logged = error.mock.calls.find(
+            const logged = (error.mock.calls as unknown[][]).find(
                ([, fields]) =>
                   (fields as { code?: string })?.code ===
                   "duckdb_store_invalidated",
