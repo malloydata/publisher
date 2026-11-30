@@ -432,9 +432,12 @@ export function withMaterializeReadEdges<
          table && table.kind !== "view" && table.kind !== "rollup" ? [id] : [],
       ),
    );
+   // By sourceID and the edges it already has: a source listed in two
+   // builds with other edges is probed against each.
    const edges = new Map<string, string[]>();
    const edgesOf = (sourceID: string, reads: readonly string[]): string[] => {
-      let found = edges.get(sourceID);
+      const key = JSON.stringify([sourceID, reads]);
+      let found = edges.get(key);
       if (found !== undefined) return found;
       const table = tables[sourceID];
       const first =
@@ -458,7 +461,7 @@ export function withMaterializeReadEdges<
                     ]),
                  )
                  .sort();
-      edges.set(sourceID, found);
+      edges.set(key, found);
       return found;
    };
    return builds.map((build) => {
