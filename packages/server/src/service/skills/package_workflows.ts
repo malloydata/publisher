@@ -1757,21 +1757,23 @@ function readSkillSet(
    }
 
    // Every served file is in the catalog with its as-written sha, inline or listed.
-   const digest = canonicalSha({
-      skills: skills.map((skill) => ({
-         name: skill.dirName,
-         files: Object.fromEntries(
-            Object.entries(skill.catalog.files).map(([relative, file]) => [
-               relative,
-               file.digest,
-            ]),
-         ),
-         ...(skill.skillignoreSha !== null && {
-            skillignore: skill.skillignoreSha,
-         }),
-      })),
-      overrides: decl.overrides,
-   });
+   const digest =
+      SHA_PREFIX +
+      canonicalSha({
+         skills: skills.map((skill) => ({
+            name: skill.dirName,
+            files: Object.fromEntries(
+               Object.entries(skill.catalog.files).map(([relative, file]) => [
+                  relative,
+                  file.digest,
+               ]),
+            ),
+            ...(skill.skillignoreSha !== null && {
+               skillignore: skill.skillignoreSha,
+            }),
+         })),
+         overrides: decl.overrides,
+      });
    return {
       set: {
          name: decl.name,
@@ -2458,17 +2460,19 @@ function walkPackageWorkflows(
          },
          sets,
          shadowing,
-         definitionSha: canonicalSha({
-            name,
-            ...(decl.description !== undefined && {
-               description: decl.description,
+         definitionSha:
+            SHA_PREFIX +
+            canonicalSha({
+               name,
+               ...(decl.description !== undefined && {
+                  description: decl.description,
+               }),
+               instructions: decl.instructions.sha,
+               skillSets: sets.map((set) => ({
+                  name: set.name,
+                  digest: set.digest,
+               })),
             }),
-            instructions: decl.instructions.sha,
-            skillSets: sets.map((set) => ({
-               name: set.name,
-               digest: set.digest,
-            })),
-         }),
       });
       result.contentShas.set(decl.instructions.rel, decl.instructions.sha);
       notes[i]!.push(...shadowing);

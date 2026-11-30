@@ -226,7 +226,10 @@ describe("package workflows", () => {
          { name: "other", description: "Other", skill_set_names: [] },
       ]);
       expect(pkg.listSkillSets()).toEqual([
-         { name: HOUSE, digest: expect.stringMatching(/^[0-9a-f]{64}$/) },
+         {
+            name: HOUSE,
+            digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
+         },
       ]);
       const metadata = pkg.getPackageMetadata();
       expect(metadata).not.toHaveProperty("workflows");
@@ -241,7 +244,7 @@ describe("package workflows", () => {
             {
                name: HOUSE,
                path: MAIN,
-               digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+               digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
                skills: [
                   {
                      relative_filepath: "conventions/SKILL.md",
@@ -259,7 +262,7 @@ describe("package workflows", () => {
             environment: "env",
             package: "pkg",
             sourceContentSha: pkg.getSourceContentSha(),
-            definitionSha: expect.stringMatching(/^[0-9a-f]{64}$/),
+            definitionSha: expect.stringMatching(/^sha256:[0-9a-f]{64}$/),
             servedRevision: pkg.getServedRevision(),
          },
       });
@@ -1452,7 +1455,7 @@ describe("package workflows", () => {
       it("pins the hashes of a package whose workflows ship no assets", async () => {
          const pkg = await load();
          expect(pkg.getWorkflow("analyst")!.source.definitionSha).toBe(
-            "a482a92c1b78d1d45b134156d952b415cda1dad9162129fc5cbc29923c564e22",
+            "sha256:4f7a62e371fa3730e57f307e03a54e5b04adedebe756886e547da0a148029301",
          );
          expect(pkg.getSourceContentSha()).toBe(
             "aced6284c25d47b331c136f51e89822ca2828cba56f67205ac44c59777cf40c5",

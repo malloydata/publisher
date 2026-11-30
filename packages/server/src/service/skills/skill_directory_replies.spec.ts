@@ -11,7 +11,7 @@ it("serves the fixture's workflow with its set exactly as the set's own read doe
    // The same bytes, key order included: a consumer pins one and reads either.
    expect(JSON.stringify(workflow.skill_sets[0])).toBe(JSON.stringify(own));
    expect(source?.definitionSha).toBeUndefined();
-   expect(workflow.source.definitionSha).toMatch(/^[0-9a-f]{64}$/);
+   expect(workflow.source.definitionSha).toMatch(/^sha256:[0-9a-f]{64}$/);
    expect(
       skillSet.skills.find((f) => f.relative_filepath === "pricing/SKILL.md")
          ?.file_contents,

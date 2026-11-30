@@ -7411,8 +7411,9 @@ components:
           description: The set's description. Absent when the manifest sets none.
         digest:
           type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
           description: >-
-            SHA-256 over what the set serves: each served file's path and
+            `sha256:<hex>` over what the set serves: each served file's path and
             as-written SHA-256, inline and listed files alike, each skill's
             applied `.skillignore` SHA-256, and the set's sorted `overrides`. It
             does not cover the set's name, path or description, so two sets with
@@ -7516,6 +7517,7 @@ components:
             gateway in front of it may withhold it.
         digest:
           type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
           description: See `SkillSetSummary.digest`.
         skills:
           type: array
@@ -7570,6 +7572,7 @@ components:
             never served as a body.
         digest:
           type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
           description: The set's `digest`.
         source:
           $ref: "#/components/schemas/ServedSource"
@@ -7595,14 +7598,18 @@ components:
             to fetch the same reply again after `latest` moves.
         sourceContentSha:
           type: string
-          description: The package's `sourceContentSha` at the load this reply came from.
+          description: >-
+            The package's `sourceContentSha` at the load this reply came from.
+            Bare hex, unlike `definitionSha` and a set's `digest`, which carry
+            the `sha256:` prefix.
         servedRevision:
           type: string
           description: The package's `servedRevision` at the load this reply came from.
         definitionSha:
           type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
           description: >-
-            SHA-256 over a workflow's name, description, the SHA-256 of its
+            `sha256:<hex>` over a workflow's name, description, the SHA-256 of its
             instructions, and each listed set's name and digest, in the order
             listed. Present on a `Workflow` and absent on a skill set. Editing
             another workflow, or a model, does not move it.

@@ -216,7 +216,7 @@ describe("readPackageWorkflows", () => {
             },
             shadowing: [],
          });
-         expect(workflow.definitionSha).toMatch(/^[0-9a-f]{64}$/);
+         expect(workflow.definitionSha).toMatch(/^sha256:[0-9a-f]{64}$/);
          expect(workflow.sets).toHaveLength(1);
          expect(workflow.sets[0]!).toMatchObject({
             name: HOUSE,
@@ -224,7 +224,7 @@ describe("readPackageWorkflows", () => {
             overrides: [],
             findings: [],
          });
-         expect(workflow.sets[0]!.digest).toMatch(/^[0-9a-f]{64}$/);
+         expect(workflow.sets[0]!.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
          expect(result.sets.get(HOUSE)).toBe(workflow.sets[0]!);
          expect([...result.contentShas.keys()].sort()).toEqual([
             INSTRUCTIONS,

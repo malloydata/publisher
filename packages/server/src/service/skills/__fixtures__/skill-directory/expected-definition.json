@@ -6,7 +6,7 @@
       {
          "name": "house",
          "path": "workflows/analyst/skill_sets/main",
-         "digest": "72b7f9bd99e937c84670ff56c20048c2883258c9f68f4eb3bc80ce46deb31b59",
+         "digest": "sha256:72b7f9bd99e937c84670ff56c20048c2883258c9f68f4eb3bc80ce46deb31b59",
          "skills": [
             {
                "relative_filepath": "pricing/NOTES.md",
@@ -78,6 +78,6 @@
    ],
    "warnings": [],
    "source": {
-      "definitionSha": "ba5cb6ee5b1d62955baa20234ab2fb62d92b1ef07ff172d984584bd8e2202585"
+      "definitionSha": "sha256:9418ca46a3142ba3391f6ef7cdaa7036195c2fc4c8c8d61a34c0d86eb7951b4b"
    }
 }

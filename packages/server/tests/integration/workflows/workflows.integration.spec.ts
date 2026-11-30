@@ -195,7 +195,7 @@ describe("Package skills and workflows (E2E)", () => {
    describe("skill sets", () => {
       const defaultPath = "skill_sets/house";
       const financePath = "workflows/analyst/skill_sets/analysis";
-      const digest = expect.stringMatching(/^[0-9a-f]{64}$/);
+      const digest = expect.stringMatching(/^sha256:[0-9a-f]{64}$/);
 
       it("lists every declared set by name, whether or not a workflow lists it", async () => {
          const { status, body } = await get("/skill-sets");
@@ -465,7 +465,7 @@ describe("Package skills and workflows (E2E)", () => {
          expect(body.warnings).toEqual([]);
          expect(JSON.stringify(body)).not.toContain("has_instructions");
          expect(body.source.sourceContentSha).toMatch(/^[0-9a-f]{64}$/);
-         expect(body.source.definitionSha).toMatch(/^[0-9a-f]{64}$/);
+         expect(body.source.definitionSha).toMatch(/^sha256:[0-9a-f]{64}$/);
       });
 
       it("gives two workflows that list one set that set's digest, and each its own definitionSha", async () => {

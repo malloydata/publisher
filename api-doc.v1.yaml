@@ -8385,7 +8385,8 @@ components:
                 own, so two sets that hold the same skill name have two different resources.
             contentHash:
               type: string
-              description: "The skill set's `contentHash`: the hash of everything the set serves, which this file is one part of."
+              pattern: ^sha256:[0-9a-f]{64}$
+              description: "The skill set's `contentHash` (`sha256:<hex>`): the hash of everything the set serves, which this file is one part of."
             message:
               type: string
               description: Set instead of `content` when the file is binary, and so is never served as a body.
@@ -8467,7 +8468,8 @@ components:
           description: The set's description. Absent when `publisher.json` sets none.
         contentHash:
           type: string
-          description: "SHA-256 (hex) over each served file's path and its as-written hash, each skill's applied `.skillignore`,
+          pattern: ^sha256:[0-9a-f]{64}$
+          description: "`sha256:<hex>` over each served file's path and its as-written hash, each skill's applied `.skillignore`,
             and the set's sorted `overrides`. It does not cover the set's name, path or description, so two sets with the same
             content have the same hash, which makes it safe as a cache key. A read of the set returns exactly what it covers.
             It is the set's own, not the version's `contentHash`."
@@ -9575,9 +9577,10 @@ components:
             $ref: "#/components/schemas/Problem"
         definitionHash:
           type: string
-          description: SHA-256 (hex) over this workflow's name, description, the hash of its instructions, and each listed
+          pattern: ^sha256:[0-9a-f]{64}$
+          description: "`sha256:<hex>` over this workflow's name, description, the hash of its instructions, and each listed
             set's name and `contentHash`, in the order listed, so a runner can prove which definition ran. Editing another
-            workflow, a set this one does not list, or a model, does not move it.
+            workflow, a set this one does not list, or a model, does not move it."
         contentHash:
           type: string
           description: "SHA-256 (hex) of the version's content this definition was read from: the version's
