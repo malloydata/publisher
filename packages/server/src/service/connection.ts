@@ -14,6 +14,7 @@ import {
    recordedAttachments,
    type RecordedAttachment,
    serializeAttachRun,
+   withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import "@malloydata/db-duckdb/native";
 import "@malloydata/db-mysql";
@@ -1620,6 +1621,31 @@ export function buildEnvironmentMalloyConfig(
       return closePromise;
    }
 
+   // The first configured connection, which a lookup naming none resolves to
+   // (Malloy's managed lookup).
+   const defaultConnectionName = Object.keys(assembled.pojo.connections)[0];
+   /**
+    * Build `name`'s connection inside its DuckDB isolation scope: this
+    * environment's (or destination root's) connections never share a DuckDB
+    * instance with another's, whatever db-duckdb's share key digests
+    * (duckdb_instance_sharing.ts).
+    */
+   function inIsolationScope<T>(name: string | undefined, build: () => T): T {
+      const resolved = name ?? defaultConnectionName;
+      return withDuckDBIsolationScope(
+         {
+            owner:
+               origin === "storage-destination" ? "destination" : "environment",
+            root: environmentPath,
+            kind:
+               (resolved !== undefined
+                  ? assembled.metadata.get(resolved)?.apiConnection.type
+                  : undefined) ?? "unknown",
+         },
+         build,
+      );
+   }
+
    const malloyConfig = new MalloyConfig(assembled.pojo, {
       config: contextOverlay({ rootDirectory: environmentPath }),
       // Resolves bigquery `authClient: {gcpImpersonation}` references (see
@@ -1636,7 +1662,7 @@ export function buildEnvironmentMalloyConfig(
          !isDuckDBConnection(connection) ||
          // Declaring none still detaches what an earlier generation attached.
          (metadata.attachedDatabases.length === 0 &&
-            !mayHoldAttachments(connectionName))
+            !mayHoldAttachments(connection, connectionName))
       ) {
          return;
       }
@@ -1867,7 +1893,9 @@ export function buildEnvironmentMalloyConfig(
          let connectionPromise = duckLakeCache.get(name);
          if (!connectionPromise) {
             const entry = assembled.pojo.connections[name];
-            const built = buildDuckLakeConnection(metadata, entry);
+            const built = inIsolationScope(name, () =>
+               buildDuckLakeConnection(metadata, entry),
+            );
             ownDuckDBConnection(malloyConfig, built);
             connectionPromise = Promise.resolve(built);
             duckLakeCache.set(name, connectionPromise);
@@ -2006,7 +2034,9 @@ export function buildEnvironmentMalloyConfig(
                let connectionPromise = azureDuckDBCache.get(name!);
                if (!connectionPromise) {
                   const entry = assembled.pojo.connections[name!];
-                  const built = buildAzureDuckDBConnection(metadata, entry);
+                  const built = inIsolationScope(name, () =>
+                     buildAzureDuckDBConnection(metadata, entry),
+                  );
                   ownDuckDBConnection(malloyConfig, built);
                   connectionPromise = Promise.resolve(built);
                   azureDuckDBCache.set(name!, connectionPromise);
@@ -2039,7 +2069,11 @@ export function buildEnvironmentMalloyConfig(
                return connection;
             }
 
-            const connection = await base.lookupConnection(name);
+            // Malloy's registry builds a DuckDB or MotherDuck connection
+            // inside this lookup, so the scope reaches its constructor.
+            const connection = await inIsolationScope(name, () =>
+               base.lookupConnection(name),
+            );
             // This generation's lookup created it, so releasing the generation
             // hard-closes it.
             ownDuckDBConnection(malloyConfig, connection);
