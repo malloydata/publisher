@@ -334,6 +334,14 @@ export interface ServeVerdictFacts {
     */
    servedCopyOutcome?(sourceID: string): ServedCopyOutcome | undefined;
    /**
+    * For a source with no table of its own (refused at plan), the name of
+    * the stored source it refines (by `extend` or rename) that some model's
+    * served copy re-roots and does not decline for a gate: its queries read
+    * that source's table through the served copy, by name. Undefined when
+    * none does, or the copy has yet to compile. Absent: never judged.
+    */
+   readThroughBase?(sourceID: string): string | undefined;
+   /**
     * A persisted view's generated build source (`#@ persist` on a view),
     * by its plan sourceID: the source and view it stores. A query reaches it
     * by calling the view on that source, so reach and gates are the source's.
@@ -448,13 +456,29 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
          tier: refused.tier === "storage" ? "storage" : "database",
          verdict: "live",
          reason: "refused",
-         message: `Not built, so queries on it are answered live: ${refused.message}`,
+         message: refusedMessage(
+            refused.message,
+            facts.readThroughBase?.(sourceID),
+         ),
          fixes: [
             "Remove what the refusal names, or drop the annotation if the source is not meant to be materialized.",
          ],
       });
    }
    return out;
+}
+
+/**
+ * A refused source's verdict message: answered live, unless the served copy
+ * reads it through the stored source it refines, whose table then answers
+ * its queries although its own is never built.
+ */
+function refusedMessage(why: string, base: string | undefined): string {
+   return base === undefined
+      ? `Not built, so queries on it are answered live: ${why}`
+      : `Not built, so it has no table of its own: ${why} Its queries ` +
+           `read the table of \`${base}\`, the stored source it refines, ` +
+           `through the served copy.`;
 }
 
 function verdictFor(

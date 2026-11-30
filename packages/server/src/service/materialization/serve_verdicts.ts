@@ -465,6 +465,10 @@ export class ServeVerdicts {
                     (id) => buildPlan?.sources?.[id]?.sourceEntityId,
                  )
                : undefined,
+         readThroughBase: (sourceID) =>
+            servedCopy.on && !servedCopy.uncompiled
+               ? readThroughBaseIn(sourceID, servedCopy.compiled)
+               : undefined,
          persistedViewOf: (sourceID) => persistedViews.get(sourceID),
          declaredMaterialize: (sourceID) =>
             this.declaredMaterialize(buildPlan, sourceID),
@@ -1101,6 +1105,36 @@ export function servedCopyOutcomeOf(
    }
    notServedIn.sort((a, b) => a.model.localeCompare(b.model));
    return { serves, notServedIn };
+}
+
+/**
+ * The name of the stored source `sourceID` refines (by `extend` or rename,
+ * never across a query) that a compiled copy re-roots and does not decline
+ * for a gate: a source with no table of its own, left as written, reads that
+ * table by name. Undefined when no copy does.
+ */
+function readThroughBaseIn(
+   sourceID: string,
+   compiled: readonly CompiledServedCopy[],
+): string | undefined {
+   for (const copy of compiled) {
+      const map = SourceMap.of(copy.modelDef);
+      let node = map.node(sourceID);
+      for (let hops = 0; node && hops < 64; hops++) {
+         const base = node.base;
+         if (!base || base.hop === "query" || base.sourceID === undefined) {
+            break;
+         }
+         if (
+            copy.rerooted.has(base.sourceID) &&
+            !gateDeclinedIn(copy, base.sourceID)
+         ) {
+            return map.node(base.sourceID)?.name ?? base.sourceID;
+         }
+         node = map.node(base.sourceID);
+      }
+   }
+   return undefined;
 }
 
 /**
