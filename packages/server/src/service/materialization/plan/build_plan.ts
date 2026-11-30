@@ -1460,7 +1460,8 @@ async function chainedStringReads(
    // A persisted SQL source is a stored upstream here, as the chained build
    // stacks on its table: without it, a query over one recorded no reads and
    // its build refused ("its string reads were not recorded").
-   const stored = reachedUpstreams(def, modelDef, map)
+   const upstreams = reachedUpstreams(def, modelDef, map);
+   const stored = upstreams
       .filter(
          (u) => u.storage === destination && u.sourceID !== source.sourceID,
       )
@@ -1477,9 +1478,7 @@ async function chainedStringReads(
    if (!("refused" in reads) || !reads.unstored) return reads;
    // Name what it reads instead, as a run would: the warehouse table and the
    // source that reaches it (`regions` through `daily_regional`).
-   const persisted = new Set(
-      reachedUpstreams(def, modelDef, map).map((u) => u.sourceID),
-   );
+   const persisted = new Set(upstreams.map((u) => u.sourceID));
    const reached = reachPersisted(
       authorModelReachContext(modelDef),
       source.name,
