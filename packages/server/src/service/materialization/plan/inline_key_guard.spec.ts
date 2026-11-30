@@ -127,7 +127,7 @@ describe("inline= join_one key types", () => {
          "a bigint key against a double",
          "join_one: j is big on j.k = kf",
          "inline= names `j`, whose condition compares `j.k` (number, bigint) " +
-            "to `kf` (number, float), so the warehouse converts one to the " +
+            "to `kf` (number, float or decimal), so the warehouse converts one to the " +
             "other's type before comparing, and two rows of `j` its uniqueness " +
             "check tells apart can match one source row; the join answers " +
             "live. Compare `j.k` to a field of exactly its type, such as a " +
@@ -136,7 +136,7 @@ describe("inline= join_one key types", () => {
       [
          "an integer key against a float",
          "join_one: j is big on j.i = f",
-         /compares `j\.i` \(number, integer\) to `f` \(number, float\)/,
+         /compares `j\.i` \(number, integer\) to `f` \(number, float or decimal\)/,
       ],
       [
          "a string key against a number",
@@ -165,7 +165,14 @@ describe("inline= join_one key types", () => {
       [
          "a number key against a cast to number, of no recorded width",
          "join_one: j is big on j.f = kf::number",
-         /compares `j\.f` \(number, float\) to a cast to number, of a width the model does not record/,
+         /compares `j\.f` \(number, float or decimal\) to a cast to number, of a width the model does not record/,
+      ],
+      [
+         // DuckDB records DOUBLE and DECIMAL alike (`float`, no native type),
+         // so even two doubles are not proven to compare without a conversion.
+         "a float key against a float, whose native types are not recorded",
+         "join_one: j is big on j.f = f",
+         /compares `j\.f` \(number, float or decimal\) to `f` \(number, float or decimal\), so its uniqueness check cannot prove/,
       ],
       [
          "a key of a type outside the scalar key types",
@@ -214,7 +221,6 @@ describe("inline= join_one key types", () => {
          'join_one: j is big on j.k = kf_big\n  dimension: kf_big is kf::"BIGINT"',
          "k",
       ],
-      ["a float key against a float", "join_one: j is big on j.f = f", "f"],
       // An exact widening: every integer equals one bigint.
       [
          "a bigint key against an integer",

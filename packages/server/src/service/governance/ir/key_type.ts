@@ -90,7 +90,8 @@ export function joiningKeySide(
  * compare in one type, or undefined when they provably do: the joined
  * column of a scalar key type, and the other side of the same Malloy type,
  * the same number width for a number, and the same native type where both
- * record one; or two integers of one family ({@link exactIntegerWidening}),
+ * record one (a `float`, which may be any fractional type, only when both
+ * record one native type); or two integers of one family ({@link exactIntegerWidening}),
  * an integer against a bigint, which compare exactly. `unsupported`: the joined column's type is not a scalar key
  * type (or is not recorded). `different`: the sides differ, or a type or
  * width either needs is not recorded (`proven` false), so they cannot be
@@ -113,6 +114,15 @@ export function keyTypeProblem(
    }
    if (joined.type !== joining.type) {
       return { problem: "different", proven: true };
+   }
+   if (joined.numberType === "float" && joining.numberType === "float") {
+      // `float` is any fractional number: a double, a real, or a decimal
+      // of any precision (DuckDB and Postgres record DECIMAL and NUMERIC so,
+      // with no native type). Only one native type on both sides proves
+      // the two compare without a conversion.
+      return joined.rawType !== undefined && joined.rawType === joining.rawType
+         ? undefined
+         : { problem: "different", proven: false };
    }
    if (
       joined.numberType === joining.numberType &&
@@ -155,7 +165,9 @@ export function describeKeyType(t: KeyType): string {
    return [
       t.type,
       t.type === "number"
-         ? (t.numberType ?? "of a width the model does not record")
+         ? t.numberType === "float" && t.rawType === undefined
+            ? "float or decimal"
+            : (t.numberType ?? "of a width the model does not record")
          : undefined,
       t.rawType,
    ]

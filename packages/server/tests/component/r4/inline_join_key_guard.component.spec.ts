@@ -34,6 +34,9 @@ const seedSql = [
    `CREATE TABLE spend AS SELECT * FROM (VALUES
       (1, 'a', 5), (1, 'a', 6), (1, 'a', 6)
     ) AS t(id, c, cost)`,
+   `CREATE TABLE dkeyed AS SELECT * FROM (VALUES
+      (9007199254740992::DECIMAL(38,0), 'first'), (9007199254740993::DECIMAL(38,0), 'second')
+    ) AS t(k, label)`,
    `CREATE TABLE keyed AS SELECT * FROM (VALUES
       (9007199254740992::BIGINT, 'first'), (9007199254740993::BIGINT, 'second')
     ) AS t(k, label)`,
@@ -43,6 +46,7 @@ const JOINED = `##! experimental.parameters
 source: adsp(p::number is 5) is duckdb.table('spend') extend { where: cost = p }
 source: adsp6 is adsp(p is 6) -> { select: * }
 source: keyed is duckdb.table('keyed') extend { primary_key: k }
+source: dkeyed is duckdb.table('dkeyed') extend { primary_key: k }
 
 // Built in every scenario, so the companion compiles when orders is refused.
 #(materialize) storage="lake"
@@ -131,11 +135,39 @@ describe("R4: inline= keyed across types (bigint against double) is refused, and
          fixture().materializeRefusals.map((r) => [r.sourceName, r.reason]),
       ).toEqual([["orders", "inline_unsupported"]]);
       expect(fixture().materializeRefusals[0].message).toContain(
-         "compares `j.k` (number, bigint) to `k` (number, float)",
+         "compares `j.k` (number, bigint) to `k` (number, float or decimal)",
       );
    });
 
    it("answers live, one row per order (a table storing order 1 twice, once per bigint it matches as a double, counted it twice)", async () => {
+      const malloy =
+         "run: orders -> { group_by: id; aggregate: order_rows; order_by: id }";
+      const run = await fixture().run({
+         name: malloy,
+         malloy,
+         expectLive: true,
+      });
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+      expect(run.live).toEqual([
+         { id: 1, order_rows: 1 },
+         { id: 2, order_rows: 1 },
+      ]);
+   });
+});
+
+describe("R4: inline= keyed decimal against double is refused, and answers live", () => {
+   const fixture = scenario("join_one: j is dkeyed on j.k = k");
+
+   it("is refused, as DuckDB records both as float", () => {
+      expect(
+         fixture().materializeRefusals.map((r) => [r.sourceName, r.reason]),
+      ).toEqual([["orders", "inline_unsupported"]]);
+      expect(fixture().materializeRefusals[0].message).toContain(
+         "compares `j.k` (number, float or decimal) to `k` (number, float or decimal)",
+      );
+   });
+
+   it("answers live, one row per order (a table storing order 1 twice, once per decimal it matches as a double, counted it twice)", async () => {
       const malloy =
          "run: orders -> { group_by: id; aggregate: order_rows; order_by: id }";
       const run = await fixture().run({

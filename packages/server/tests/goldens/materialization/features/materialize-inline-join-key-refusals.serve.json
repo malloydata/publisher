@@ -25,7 +25,7 @@
       },
       {
         "code": "materialize-not-built",
-        "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
+        "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
         "subject": "orders_by_amount"
       }
     ]
