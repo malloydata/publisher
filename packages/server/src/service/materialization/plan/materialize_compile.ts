@@ -574,10 +574,10 @@ async function withoutLeakedBuilds(
 /**
  * Each plan with its build source's compiled output columns
  * ({@link MaterializePlan.storedColumns}): what a database build writes,
- * which its serve binding declares. A nested column is kept only on DuckDB,
- * whose tables hold nests natively; elsewhere a nest is stored as JSON, which
- * the served copy cannot declare, so the column is left out and the source
- * serves live.
+ * which its serve binding declares. A nested column is kept only where a
+ * table holds nests natively (`nestedColumns`: DuckDB, BigQuery); elsewhere a
+ * nest is stored as JSON, which the served copy cannot declare, so the column
+ * is left out and the source serves live.
  */
 function withStoredColumns(
    generated: GeneratedMaterialize,
