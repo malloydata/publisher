@@ -3,7 +3,7 @@
     "annotationFindings": [
       {
         "code": "persist-not-built",
-        "message": "#@ persist source \"rollup\" is not built, so it is answered live: it reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for; a downstream is never built by recomputing its upstreams from raw.",
+        "message": "#@ persist source \"rollup\" is not built, so it is answered live: a downstream is never built by recomputing its upstreams from raw, and it reads 'regions' from the warehouse through 'daily_regional', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'regions' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse.",
         "model": "owr.malloy",
         "refused": {
           "name": "rollup",
@@ -61,7 +61,7 @@
     "omittedSources": [],
     "refusedSources": {
       "rollup@<hammer>/owr/owr.malloy": {
-        "message": "#@ persist source \"rollup\" is not built, so it is answered live: it reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for; a downstream is never built by recomputing its upstreams from raw.",
+        "message": "#@ persist source \"rollup\" is not built, so it is answered live: a downstream is never built by recomputing its upstreams from raw, and it reads 'regions' from the warehouse through 'daily_regional', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'regions' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse.",
         "modelPath": "owr.malloy",
         "name": "rollup",
         "origin": "persist",

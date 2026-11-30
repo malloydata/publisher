@@ -128,10 +128,10 @@ export interface PackageMaterializationOwner {
       | undefined;
 }
 
-/** The facade as `Package.materialization()` hands it out: without the plan's state. */
 /** How long a `/status` digest is reused while what it reads stands. */
 const DIGEST_TTL_MS = 5_000;
 
+/** The facade as `Package.materialization()` hands it out: without the plan's state. */
 export type PackageMaterializationView = Omit<PackageMaterialization, "plan">;
 
 export class PackageMaterialization {

@@ -71,11 +71,6 @@ import {
 import { authorSqlCause } from "../domain/same_catalog_build";
 
 /**
- * What an eligible source carries into the build. Returned by the gate rather
- * than re-derived, because it is only valid because the gate proved it: where
- * each term sits.
- */
-/**
  * Compile-time HARD REFUSE gate for materializing a persist source into a
  * *storage* destination (a DuckDB/DuckLake table). Such a table is built once
  * and served frozen, losing per-query recomputation and per-tenant filtering,

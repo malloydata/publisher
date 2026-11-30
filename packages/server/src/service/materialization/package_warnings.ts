@@ -995,10 +995,6 @@ function nativeSchemaMissingMessage(n: NativeSchemaNotice): string {
 }
 
 /**
- * A caller-safe sentence for why a served copy leaves a source unserved. The
- * compiler's own message stays in the logs: it can name the destination alias.
- */
-/**
  * A dropped storage table's problem, said of the source the database table
  * now serves: the reason, then that the served copy reads its database table
  * instead of leaving the source as written.
@@ -1014,6 +1010,10 @@ function fellBackMessage(message: string): string {
       : `${head}${instead}`;
 }
 
+/**
+ * A caller-safe sentence for why a served copy leaves a source unserved. The
+ * compiler's own message stays in the logs: it can name the destination alias.
+ */
 function servedCopyProblemMessage(
    problem: ServedCopyProblem,
    inlinedButKept = false,
