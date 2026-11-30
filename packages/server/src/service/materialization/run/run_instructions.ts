@@ -70,7 +70,10 @@ import {
    tierGateInputs,
    unkeyableRefusal,
 } from "./run_plan";
-import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
+import {
+   edgesBySourceID,
+   sourcesInBuildOrder,
+} from "../domain/compiled_build_plan";
 import {
    BuildInstruction,
    BuildPlan,
@@ -1217,12 +1220,7 @@ function upstreamClosure(
 ): Set<string> {
    const out = new Set<string>();
    if (!include) return out;
-   const reads = new Map<string, readonly string[]>();
-   for (const build of compiled.builds) {
-      for (const [id, deps] of Object.entries(build.dependsOn)) {
-         reads.set(id, [...(reads.get(id) ?? []), ...deps]);
-      }
-   }
+   const reads = edgesBySourceID(compiled.builds);
    const queue = Object.entries(compiled.tables)
       .filter(([, t]) => include.has(t.source.name))
       .map(([id]) => id);

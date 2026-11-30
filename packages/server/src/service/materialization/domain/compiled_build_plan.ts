@@ -195,7 +195,7 @@ export function edgesBySourceID(
 ): Map<string, string[]> {
    const out = new Map<string, string[]>();
    for (const build of builds) {
-      for (const [sourceID, reads] of Object.entries(build.dependsOn)) {
+      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
          out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
       }
    }

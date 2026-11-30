@@ -99,6 +99,7 @@ import {
    storedColumnTypeMismatches,
 } from "../stored_column_types";
 import {
+   edgesBySourceID,
    materializePlansOf,
    sourcesInDependencyOrder,
 } from "../domain/compiled_build_plan";
@@ -282,17 +283,6 @@ interface GatedSource {
    sourceEntityId: string;
    /** The physical table it writes ({@link tableKey}). */
    target: string;
-}
-
-/** sourceID -> the sourceIDs it reads, merged across every connection's build. */
-function upstreamsBySourceID(builds: RunPlan["builds"]): Map<string, string[]> {
-   const out = new Map<string, string[]>();
-   for (const build of builds) {
-      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
-         out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
-      }
-   }
-   return out;
 }
 
 /**
@@ -546,7 +536,7 @@ export class InstructedBuild {
          failures: {},
          resolvedInstructions: new Set(),
          failedBySourceID: new Map(),
-         upstreamsBySourceID: upstreamsBySourceID(builds),
+         upstreamsBySourceID: edgesBySourceID(builds),
          failedReasons: [],
          refusals: [],
          pendingRefusals: [],
