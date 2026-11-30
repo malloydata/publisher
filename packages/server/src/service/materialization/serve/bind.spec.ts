@@ -243,7 +243,8 @@ describe("storedColumnsOfOutput", () => {
          { name: "arr", type: "BIGINT[]" },
          { name: "rows", type: 'STRUCT("x" DATE)[]' },
       ]);
-      // Off DuckDB a nest is stored as JSON: never declared as a record.
+      // Where a nest is stored as JSON (Postgres, Snowflake): never declared
+      // as a record.
       expect(
          storedColumnsOfOutput(fields, { nested: false }).map((c) => c.name),
       ).toEqual(["s", "i", "f", "b", "d", "t", "shown"]);
@@ -366,12 +367,16 @@ describe("persistStoredColumnsOf", () => {
          { name: "total", type: "DOUBLE" },
          { name: "by_status", type: 'STRUCT("status" VARCHAR)[]' },
       ]);
-      // Off DuckDB a nest is stored as JSON, which no type: declares.
+      // On Postgres a nest is stored as JSON, which no type: declares.
       expect(
          persistStoredColumnsOf({ ...def, dialect: "postgres" })?.map(
             (c) => c.name,
          ),
       ).toEqual(["region", "total"]);
+      // BigQuery stores it as an ARRAY of STRUCTs, which reads back as built.
+      expect(
+         persistStoredColumnsOf({ ...def, dialect: "standardsql" }),
+      ).toEqual(persistStoredColumnsOf(def));
       expect(persistStoredColumnsOf(undefined)).toBeUndefined();
    });
 });

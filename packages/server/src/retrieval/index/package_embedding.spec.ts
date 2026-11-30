@@ -98,7 +98,7 @@ describe("getPackageEmbeddingStatus", () => {
                );
                expect(status.status).toBe("error");
                expect(status.lastError?.message).toContain(
-                  "EMBEDDING_API_BASE",
+                  "PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL",
                );
             },
          );

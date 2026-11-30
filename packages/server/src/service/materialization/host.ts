@@ -144,6 +144,16 @@ interface MaterializationPackage extends BuildPlanPackage {
       failures: Readonly<Record<string, { reason: string }>>,
    ): void;
    /**
+    * Re-derive the package's plan when a run's own plan (`planned`, its
+    * sources by sourceID) plans a source the package's plan refused for what
+    * it read of the warehouse, before the run's manifest binds (see
+    * Package.replanWhereRunPlans). Nothing when they agree.
+    */
+   replanWhereRunPlans?(
+      planned: ReadonlySet<string>,
+      options?: { isStale?: () => boolean },
+   ): Promise<boolean>;
+   /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of
     * them (Reclaimer.dropConnectionTable).
@@ -201,6 +211,12 @@ export interface MaterializationEnvironment {
     * last reload did not compile (a `stale: true` load error).
     */
    getRefusedReloads(): ReadonlyMap<string, unknown>;
+   /**
+    * Re-derive the package's plan when a container it refused sources for
+    * as `container_not_found` exists now (Environment.replanIfContainersAppeared).
+    * Never throws.
+    */
+   replanIfContainersAppeared?(pkg: MaterializationPackage): Promise<boolean>;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /**
     * Whether a compiled copy of the package is in memory; never loads it

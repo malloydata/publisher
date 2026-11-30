@@ -21,6 +21,7 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
+import { assertAttachableCatalogName } from "../../reserved_catalog_names";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -80,7 +81,7 @@ import {
    storageBuildCasts,
    type DeclaredColumn,
 } from "../stored_column_types";
-import { recordStoredColumnTypeMismatch } from "../../../materialization_metrics";
+import { recordStoredColumnTypeMismatch } from "./run_telemetry";
 import {
    buildSQLOf,
    plannedSources,
@@ -99,6 +100,7 @@ import {
    attachDuckLakeReadWrite,
 } from "../../connection";
 import { hardCloseWhenIdle } from "../../duckdb_hard_close";
+import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
 import { withStatementGate } from "../../duckdb_statement_gate";
 import { managedSearchPathSql } from "../../dialects/ducklake";
 import { showAliasAsConnection } from "../../dialects/postgres";
@@ -562,13 +564,14 @@ export function createIsolatedBuildSession(sessionName: string): {
       // the default would truncate a wide table's schema: the delta path would
       // see a shape mismatch and rebuild forever, and the manifest would declare
       // a short schema.
-      session = new IsolatedSessionConnection(
-         sessionName,
-         ":memory:",
-         workDir,
-         {
-            rowLimit: Number.MAX_SAFE_INTEGER,
-         },
+      // Its own isolation scope too, keyed by the unique directory, so the
+      // session stays private whatever db-duckdb's share key digests.
+      session = withDuckDBIsolationScope(
+         { owner: "session", root: workDir, kind: "session" },
+         () =>
+            new IsolatedSessionConnection(sessionName, ":memory:", workDir, {
+               rowLimit: Number.MAX_SAFE_INTEGER,
+            }),
       );
    } catch (err) {
       rmSync(workDir, { recursive: true, force: true });
@@ -829,7 +832,7 @@ export async function withDestinationSession<T>(
 }
 
 /**
- * The bounds for an admin table load or copy, which runs beside the server's
+ * The bounds for an admin table load, which runs beside the server's
  * other work in a pod sized for it: a memory cap below the pod's (the
  * operator's own `duckdb.memoryLimit` when that is lower), a spill cap under
  * its ephemeral storage, unordered output (so the writer streams), and
@@ -2135,6 +2138,7 @@ async function attachDestinationReadOnly(
    }
    const dbPath = storageDestinationFile(environmentPath, destinationName);
    if (!existsSync(dbPath)) return;
+   assertAttachableCatalogName(alias);
    await session.runSQL(
       `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(alias, STORAGE_DIALECT)} (READ_ONLY)`,
    );
@@ -2163,6 +2167,7 @@ async function attachDestinationReadWrite(
    // Created here because a build may be the first thing to touch it.
    mkdirSync(storageDestinationRoot(environmentPath), { recursive: true });
    const dbPath = storageDestinationFile(environmentPath, destinationName);
+   assertAttachableCatalogName(alias);
    await session.runSQL(
       `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(alias, STORAGE_DIALECT)}`,
    );

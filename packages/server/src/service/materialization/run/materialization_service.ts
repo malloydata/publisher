@@ -33,7 +33,7 @@ import {
 import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
-import { MaterializationMode } from "../../../materialization_metrics";
+import type { MaterializationMode } from "../../../materialization_metrics";
 import {
    Materialization,
    ResourceRepository,
@@ -288,6 +288,8 @@ interface RunTarget {
     * `compiled`, so an instruction naming one is failed with its refusal.
     */
    planRefusals: Record<string, RefusedSource>;
+   /** The sources the run's own plan plans, by sourceID. */
+   plannedSourceIDs: ReadonlySet<string>;
 }
 
 /** A run's instructions, and what deriving them decided. */
@@ -849,8 +851,11 @@ export class MaterializationService {
       }
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
-         // edit re-derives it (build_plan_connection_refresh.spec.ts).
+         // edit re-derives it (build_plan_connection_refresh.spec.ts), and so
+         // does a container it refused sources for being created since, so
+         // a host that read the plan after that may instruct them.
          await pkg.whenBuildPlanCurrent();
+         await environment.replanIfContainersAppeared?.(pkg);
          // Never against a plan that failed to derive: after a failed
          // re-derivation the pre-edit plan is gone, and validating against
          // nothing would let stale ledger entries through to the build.
@@ -1021,7 +1026,9 @@ export class MaterializationService {
                {
                   "malloy.package": packageName,
                   "publisher.materialization.id": created.id,
-                  "publisher.materialization.mode": orchestrated
+                  // `run_mode`: `mode` on a query is how its tables came
+                  // to be (`malloy.materialization.mode`), another list.
+                  "publisher.materialization.run_mode": orchestrated
                      ? "orchestrated"
                      : "auto",
                },
@@ -1199,6 +1206,12 @@ export class MaterializationService {
             incremental,
             state,
          );
+         // The warehouse may have moved since the package's plan was
+         // derived (a `name=` schema created after the load): a source this
+         // run's plan built that the package's plan refused would serve
+         // live from it until a reload. Derive it again first, so the bind
+         // below, and a host's bind of this run's manifest, can admit it.
+         await this.replanWhereRunPlans(run, target);
          const committed = await this.commitRun(run, target, derived, built);
          // The failures as the run records them: package-relative, redacted.
          pkg.noteRunOutcome?.(Object.keys(built.entries), committed.failures);
@@ -1359,9 +1372,9 @@ export class MaterializationService {
       // no lock; an unversioned package's can be replaced under it.
       const { runPlan: compiled, packagePlan } =
          versionId !== undefined
-            ? await compileRunPlan(pkg, signal)
+            ? await compileRunPlan(pkg, signal, packageName)
             : await environment.withPackageLock(packageName, () =>
-                 compileRunPlan(pkg, signal),
+                 compileRunPlan(pkg, signal, packageName),
               );
 
       // A `#@ persist` source Malloy's build walk did not plan fails the
@@ -1399,6 +1412,9 @@ export class MaterializationService {
          reader,
          compiled,
          planRefusals: packagePlan.plan?.refusedSources ?? {},
+         plannedSourceIDs: new Set(
+            Object.keys(packagePlan.plan?.sources ?? {}),
+         ),
       };
    }
 
@@ -1757,6 +1773,33 @@ export class MaterializationService {
             this.buildInFlight(run, instruction.physicalTableName);
          },
       });
+   }
+
+   /**
+    * See {@link RunTarget.pkg}'s `replanWhereRunPlans`. Never fails the run:
+    * its tables are built, and a plan not derived again serves them live.
+    */
+   private async replanWhereRunPlans(
+      run: RunScope,
+      target: RunTarget,
+   ): Promise<void> {
+      try {
+         // A plan derived from files the package's last reload refused is
+         // not the package's, as for a connection edit's re-derivation.
+         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs, {
+            isStale: () =>
+               target.versionId === undefined &&
+               target.environment.getRefusedReloads().has(run.packageName),
+         });
+      } catch (err) {
+         logger.warn(
+            "Could not re-derive the build plan for the sources a run built that it refused",
+            {
+               packageName: run.packageName,
+               code: errorCodeOf(err),
+            },
+         );
+      }
    }
 
    /**

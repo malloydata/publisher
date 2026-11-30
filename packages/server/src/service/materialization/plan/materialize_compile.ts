@@ -28,7 +28,7 @@ import {
 import * as path from "path";
 import { identifier, stringLiteral } from "../../malloy_text";
 import { fileURLToPath, pathToFileURL } from "url";
-import { logger } from "../../../logger";
+import { reportPlanDiagnostic } from "./plan_diagnostics";
 import type { Omission } from "../domain/omitted_sources";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
@@ -214,7 +214,9 @@ export async function tryCompileMaterializeCompanion(args: {
       ).catch((error: unknown): CrossFileParents => {
          // Each extension whose chain reaches a persisted source in another
          // file is refused, never built over the raw chain.
-         logger.warn(
+         reportPlanDiagnostic(
+            "warn",
+            "cross_file_chain_failed",
             "A model's extension tables could not be chained on parents in other files; they are refused",
             {
                modelPath: args.modelPath,
@@ -437,7 +439,9 @@ async function unchainStoredChainsNotCompiling(
    for (const [sourceID, why] of unstored) {
       const plan = planOf(round.plans, sourceID);
       if (!plan) continue;
-      logger.warn(
+      reportPlanDiagnostic(
+         "warn",
+         "storage_extension_unchained",
          "A storage= extension table does not compile over its parent's stored table alone; it is refused",
          { modelPath: args.modelPath, sourceName: plan.sourceName },
       );
@@ -574,10 +578,10 @@ async function withoutLeakedBuilds(
 /**
  * Each plan with its build source's compiled output columns
  * ({@link MaterializePlan.storedColumns}): what a database build writes,
- * which its serve binding declares. A nested column is kept only on DuckDB,
- * whose tables hold nests natively; elsewhere a nest is stored as JSON, which
- * the served copy cannot declare, so the column is left out and the source
- * serves live.
+ * which its serve binding declares. A nested column is kept only where a
+ * table holds nests natively (`nestedColumns`: DuckDB, BigQuery); elsewhere a
+ * nest is stored as JSON, which the served copy cannot declare, so the column
+ * is left out and the source serves live.
  */
 function withStoredColumns(
    generated: GeneratedMaterialize,
@@ -1813,7 +1817,9 @@ function nextRound(
          plan.sourceID,
          (omissionRounds.get(plan.sourceID) ?? 0) + 1,
       );
-      logger.warn(
+      reportPlanDiagnostic(
+         "warn",
+         "chained_copy_omits_declarations",
          "A chained #(materialize) build copy leaves out declarations that do not compile over the parent's build source",
          {
             modelPath,
@@ -1835,7 +1841,9 @@ function nextRound(
       );
    }
    if (plan?.buildsOver) {
-      logger.warn(
+      reportPlanDiagnostic(
+         "warn",
+         "extension_not_over_parent",
          "An extension table of a #(materialize) model did not compile over its parent's build source; it is refused",
          { modelPath, sourceName: plan.sourceName, code: errorCodeOf(error) },
       );
@@ -1848,7 +1856,9 @@ function nextRound(
       return plans.filter((p) => p !== plan);
    }
    if (plan) {
-      logger.error(
+      reportPlanDiagnostic(
+         "error",
+         "generated_build_failed",
          "A #(materialize) source's generated build did not compile; it is not built, and the model's other sources are",
          { modelPath, sourceName: plan.sourceName, code: errorCodeOf(error) },
       );
@@ -1870,7 +1880,9 @@ function nextRound(
    if (plans.some((p) => p.buildsOver)) {
       // No source to blame: every extension over its parent's table is
       // refused, never built over the raw chain.
-      logger.warn(
+      reportPlanDiagnostic(
+         "warn",
+         "extensions_not_over_parents",
          "Extension tables of a #(materialize) model did not compile over their parents' build sources; they are refused",
          { modelPath, code: errorCodeOf(error) },
       );
@@ -2025,7 +2037,7 @@ async function compileCrossFileCompanion(
       crossFileStack: stack,
       crossFileCompanions: companions,
    });
-   if (failure) logCompanionFailure(failure, modelPath);
+   if (failure) reportCompanionFailure(failure, modelPath);
    // A file that plans nothing is kept too: a chain may pass through it to
    // a parent in a file beyond.
    return {
@@ -2071,7 +2083,9 @@ async function crossFileParents(
       if (!found) {
          found = compileCrossFileCompanion(args, file, stack, companions).catch(
             (error: unknown) => {
-               logger.warn(
+               reportPlanDiagnostic(
+                  "warn",
+                  "cross_file_parent_unplanned",
                   "An extension table's parent in another file could not be planned here; the extension is refused",
                   {
                      modelPath: args.modelPath,
@@ -2557,7 +2571,9 @@ function crossFileCopy(
       liftAccess,
    });
    if ("reason" in made) {
-      logger.warn(
+      reportPlanDiagnostic(
+         "warn",
+         "cross_file_parent_not_rerooted",
          "An extension table's build copy could not read its parent in another file re-rooted; it is refused",
          { sourceName: plan.sourceName, reason: made.reason },
       );
@@ -2665,7 +2681,9 @@ async function withCrossFileColumnsKept(
    }
    if (differ.length === 0) return round;
    for (const plan of differ) {
-      logger.warn(
+      reportPlanDiagnostic(
+         "warn",
+         "cross_file_columns_differ",
          "An extension table over its parent in another file does not keep its columns over the parent's build source; it is refused",
          { modelPath: args.modelPath, sourceName: plan.sourceName },
       );
@@ -2694,15 +2712,21 @@ const COMPANION_FAILURE_TEXT: Record<CompanionFailure["kind"], string> = {
 };
 
 /**
- * Log a generated companion's failure once, at `error`: a publisher bug,
+ * Report a generated companion's failure once, at `error`: a publisher bug,
  * since the text is generated.
  */
-export function logCompanionFailure(
+export function reportCompanionFailure(
    failure: CompanionFailure,
    modelPath: string,
 ): void {
-   logger.error(COMPANION_FAILURE_TEXT[failure.kind], {
-      modelPath,
-      code: errorCodeOf(failure.error),
-   });
+   reportPlanDiagnostic(
+      "error",
+      "companion_failed",
+      COMPANION_FAILURE_TEXT[failure.kind],
+      {
+         modelPath,
+         kind: failure.kind,
+         code: errorCodeOf(failure.error),
+      },
+   );
 }

@@ -89,20 +89,10 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    "service/query_serving.ts -> service/materialization/text/source_map": "2n",
    "service/skills/package_skills.ts -> service/materialization/run/cron_evaluator":
       "2n",
-   // H5: logger and metrics only in run/, the facade and the query pipeline.
-   "service/materialization/plan/build_plan.ts -> logger": "2o",
-   "service/materialization/plan/build_plan.ts -> materialization_metrics":
-      "2o",
-   "service/materialization/plan/build_plan_compile.ts -> logger": "2o",
-   "service/materialization/plan/build_plan_compile.ts -> materialization_metrics":
-      "2o",
-   "service/materialization/plan/eligibility_collect.ts -> logger": "2o",
    // H6: plan/, serve/, domain/ and text/ read no setting; the shell reads
    // the switches once and passes them down (2q, the domain model's switches).
    "service/materialization/plan/addressing.ts -> config": "2q",
-   "service/materialization/plan/materialize_compile.ts -> logger": "2o",
-   "service/materialization/plan/persist_source_fields.ts -> logger": "2o",
-   "service/materialization/plan/rollup_compile.ts -> logger": "2o",
+   // H5: logger and metrics only in run/, the facade and the query pipeline.
    "service/materialization/serve/rollup_variants.ts -> logger": "2o",
    "service/materialization/serve/served_copy_serve.ts -> logger": "2o",
    "service/materialization/serve/view_variants.ts -> logger": "2o",

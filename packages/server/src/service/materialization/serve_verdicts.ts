@@ -15,7 +15,10 @@
 import { isRollupOrigin, originOf } from "./domain/table_plans";
 import { isSourceDef, type SourceDef } from "@malloydata/malloy";
 import { logger } from "../../logger";
-import { recordNotRerooted } from "../../materialization_metrics";
+import {
+   recordNotRerooted,
+   recordServeVerdictsDuration,
+} from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
 import type { Model } from "../model";
 import { collectEntryPointGates } from "../gate_classification";
@@ -46,6 +49,8 @@ import {
    type ContractVerdict,
    type PersistedResultOf,
    type NotServedIn,
+   type ReadThroughBase,
+   refusedMessage,
    type ServedCopyOutcome,
    type ServeVerdict,
    type ViewServeVerdict,
@@ -187,9 +192,13 @@ export class ServeVerdicts {
    verdicts(views?: ReadonlyMap<string, ViewServeVerdict[]>): ServeVerdict[] {
       const plan = this.host.plan.buildPlan;
       if (!plan) return [];
+      const start = performance.now();
       try {
-         return this.compute(views);
+         const computed = this.compute(views);
+         recordServeVerdictsDuration(performance.now() - start, "computed");
+         return computed;
       } catch (error) {
+         recordServeVerdictsDuration(performance.now() - start, "failed");
          const fields = {
             packageName: this.host.packageName(),
             code: errorCodeOf(error),
@@ -465,6 +474,14 @@ export class ServeVerdicts {
                     (id) => buildPlan?.sources?.[id]?.sourceEntityId,
                  )
                : undefined,
+         readThroughBase: (sourceID) =>
+            servedCopy.on && !servedCopy.uncompiled
+               ? readThroughBaseIn(
+                    sourceID,
+                    servedCopy.compiled,
+                    (id) => buildPlan?.sources?.[id]?.sourceEntityId,
+                 )
+               : undefined,
          persistedViewOf: (sourceID) => persistedViews.get(sourceID),
          declaredMaterialize: (sourceID) =>
             this.declaredMaterialize(buildPlan, sourceID),
@@ -710,8 +727,23 @@ export class ServeVerdicts {
       const throughBase = new Set<string>();
       const gateDeclined = new Set<string>();
       const problems = new Map<string, string>();
-      for (const model of host.models().values()) {
+      // Each model's preview copy, for what a refused refinement reads
+      // through: judged from the preview's own bindings, never the bind's.
+      const copies: CompiledServedCopy[] = [];
+      for (const [modelPath, model] of host.models()) {
          const preview = await model.previewServedCopy?.(bindings);
+         if (preview) {
+            copies.push({
+               modelPath,
+               modelDef: model.getModelDef?.(),
+               rerooted: preview.rerooted,
+               throughBase: preview.throughBase,
+               gateDeclined: preview.gateDeclined,
+               gateDeclinesSource: preview.gateDeclinesSource,
+               chainDeclined: preview.chainDeclined,
+               problems: preview.problems,
+            });
+         }
          for (const id of preview?.rerooted ?? []) rerooted.add(id);
          for (const id of preview?.throughBase ?? []) throughBase.add(id);
          for (const id of preview?.gateDeclined ?? []) gateDeclined.add(id);
@@ -721,13 +753,23 @@ export class ServeVerdicts {
             }
          }
       }
-      return verdicts.map((v) => {
-         const path = servePathOf(v, {
-            rerooted,
-            throughBase,
-            gateDeclined,
-            problems,
-         });
+      const buildPlan = plan.buildPlan;
+      return verdicts.map((verdict) => {
+         const v = refusedReadThrough(verdict, buildPlan, (sourceID) =>
+            readThroughBaseIn(
+               sourceID,
+               copies,
+               (id) => buildPlan?.sources?.[id]?.sourceEntityId,
+            ),
+         );
+         const path = v.readsThrough
+            ? { path: "served_copy" as const, reason: "through_base" }
+            : servePathOf(v, {
+                 rerooted,
+                 throughBase,
+                 gateDeclined,
+                 problems,
+              });
          return {
             ...v,
             servePath: path.path,
@@ -947,16 +989,22 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
       }
       const problems = model.servedCopyProblems?.() ?? [];
       const throughBase = model.servedCopyThroughBaseIDs?.() ?? new Set();
+      const gateDeclined = model.servedCopyGateDeclinedIDs?.() ?? new Set();
       compiled.push({
          modelPath,
          modelDef: model.getModelDef?.(),
          rerooted: reread,
          throughBase,
+         gateDeclined,
+         gateDeclinesSource: (name) =>
+            model.servedCopyGateDeclinesSource?.(name) ?? false,
+         chainDeclined: model.servedCopyChainDeclinedIDs?.() ?? new Set(),
          problems,
       });
       parts.push(
          `${modelPath}=${problems.map((p) => `${p.reason}/${p.sourceID ?? ""}`).join(";")}` +
-            `/${[...throughBase].sort().join(";")}`,
+            `/${[...throughBase].sort().join(";")}` +
+            `/${[...gateDeclined].sort().join(";")}`,
       );
    }
    // A source another model re-rooted on its storage table is not database-only.
@@ -1020,6 +1068,23 @@ interface CompiledServedCopy {
    rerooted: ReadonlySet<string>;
    /** The sources it left as written, read through a base it re-rooted. */
    throughBase: ReadonlySet<string>;
+   /**
+    * The sources it re-roots, or serves through a re-rooted base, whose
+    * row-level gate it cannot graft: their queries are answered live.
+    */
+   gateDeclined?: ReadonlySet<string>;
+   /**
+    * Whether it would decline a query on the source of this name for a
+    * row-level gate it cannot graft, for a source it holds no binding for.
+    * Absent: never.
+    */
+   gateDeclinesSource?(name: string): boolean;
+   /**
+    * The sources whose presence on a query's chain makes it decline the
+    * query (opted out of persist, or exposing an uncarried field), as
+    * `checkOptOut` reads them. Absent: none.
+    */
+   chainDeclined?: ReadonlySet<string>;
    /** What its `served-copy-not-served` warnings are read from. */
    problems: readonly ServedCopyProblem[];
 }
@@ -1033,10 +1098,14 @@ interface CompiledServedCopy {
  * not read that table. Every model that holds it (its compiled model
  * declares or imports it, or a warning names it) and does not read it is
  * listed, with every `served-copy-not-served` reason it gives for the source
- * (its own, and its whole copy's), most actionable first. When no model
+ * (its own, and its whole copy's), most actionable first; with none,
+ * `inherited_gate` (re-rooted, or read through a re-rooted base, but the
+ * copy cannot graft its row-level gate, so its queries are answered live), `through_base` (a refinement left as written
+ * by design, read through a re-rooted base that does not share its table)
+ * or `not_rerooted` (no reason at all: a Publisher defect). When no model
  * holds it and none reads it, the declaring model is listed, `not_rerooted`.
  */
-function servedCopyOutcomeOf(
+export function servedCopyOutcomeOf(
    sourceID: string,
    declaredIn: string | undefined,
    compiled: readonly CompiledServedCopy[],
@@ -1050,7 +1119,14 @@ function servedCopyOutcomeOf(
          copy.throughBase.has(sourceID) &&
          entity !== undefined &&
          [...copy.rerooted].some((id) => entityOf(id) === entity);
-      if (copy.rerooted.has(sourceID) || sharesRerootedTable) {
+      // Declined at query time and answered live, under the author's gate:
+      // its own gate, or the re-rooted base's it is read through, cannot be
+      // grafted on the copy.
+      const gateDeclined = gateDeclinedIn(copy, sourceID);
+      if (
+         !gateDeclined &&
+         (copy.rerooted.has(sourceID) || sharesRerootedTable)
+      ) {
          serves = true;
          continue;
       }
@@ -1065,7 +1141,16 @@ function servedCopyOutcomeOf(
       const reasons = byActionability([...own, ...whole].map((p) => p.reason));
       notServedIn.push({
          model: copy.modelPath,
-         reasons: reasons.length > 0 ? reasons : ["not_rerooted"],
+         // Left as written by design, reading a re-rooted base by name
+         // (`through_base`): its own table is unread, and that is no defect.
+         reasons:
+            reasons.length > 0
+               ? reasons
+               : gateDeclined
+                 ? ["inherited_gate"]
+                 : copy.throughBase.has(sourceID)
+                   ? ["through_base"]
+                   : ["not_rerooted"],
       });
    }
    if (!serves && notServedIn.length === 0 && declaredIn !== undefined) {
@@ -1073,6 +1158,99 @@ function servedCopyOutcomeOf(
    }
    notServedIn.sort((a, b) => a.model.localeCompare(b.model));
    return { serves, notServedIn };
+}
+
+/**
+ * The stored source `sourceID` refines (by `extend` or rename, never across
+ * a query) that a compiled copy re-roots and does not decline for a gate: a
+ * source with no table of its own, left as written, reads that table by
+ * name. Its name, and its table's `tableId` as the plan addresses it.
+ * Undefined when no copy does.
+ */
+export function readThroughBaseIn(
+   sourceID: string,
+   compiled: readonly CompiledServedCopy[],
+   entityIdOf: (sourceID: string) => string | undefined,
+): ReadThroughBase | undefined {
+   for (const copy of compiled) {
+      const map = SourceMap.of(copy.modelDef);
+      let node = map.node(sourceID);
+      // A query on it that the copy declines for its own gate is answered
+      // live, whatever base it reads: judged as a query on it is, by name
+      // (it holds no binding, so it is never in `throughBase`).
+      if (
+         !node ||
+         gateDeclinedIn(copy, sourceID) ||
+         (node.name !== undefined &&
+            copy.gateDeclinesSource?.(node.name) === true)
+      ) {
+         continue;
+      }
+      // Nor is one whose chain holds a source the copy declines every query
+      // through (opted out of persist, or exposing an uncarried field), as
+      // `checkOptOut` declines it.
+      if (map.chainOf(node.def).some((id) => copy.chainDeclined?.has(id))) {
+         continue;
+      }
+      for (let hops = 0; node && hops < 64; hops++) {
+         const base = node.base;
+         if (!base || base.hop === "query" || base.sourceID === undefined) {
+            break;
+         }
+         if (
+            copy.rerooted.has(base.sourceID) &&
+            !gateDeclinedIn(copy, base.sourceID)
+         ) {
+            const tableId = entityIdOf(base.sourceID);
+            return {
+               sourceName: map.node(base.sourceID)?.name ?? base.sourceID,
+               sourceID: base.sourceID,
+               ...(tableId !== undefined ? { tableId } : {}),
+            };
+         }
+         node = map.node(base.sourceID);
+      }
+   }
+   return undefined;
+}
+
+/**
+ * Whether `copy` declines `sourceID` for a row-level gate it cannot graft,
+ * as a query on it is declined: by the copy's own set, which names each
+ * re-rooted source and each one read through a re-rooted base by its own
+ * name's check (`gateDeclinedSourceIDs`), as the dry run's serve path reads
+ * it.
+ */
+function gateDeclinedIn(copy: CompiledServedCopy, sourceID: string): boolean {
+   return copy.gateDeclined?.has(sourceID) ?? false;
+}
+
+/**
+ * A plan-refused source's verdict, its `readsThrough` and message judged
+ * again by `readThrough` (the dry run's preview copies, in place of the
+ * bind's). Any other verdict is returned as it is.
+ */
+function refusedReadThrough(
+   v: ServeVerdict,
+   buildPlan: BuildPlan | null | undefined,
+   readThrough: (sourceID: string) => ReadThroughBase | undefined,
+): ServeVerdict {
+   const refused = buildPlan?.refusedSources?.[v.sourceID];
+   if (
+      !refused ||
+      v.sourceID in (buildPlan?.sources ?? {}) ||
+      v.verdict !== "live" ||
+      v.reason !== "refused"
+   ) {
+      return v;
+   }
+   const base = readThrough(v.sourceID);
+   const { readsThrough: _bind, ...rest } = v;
+   return {
+      ...rest,
+      message: refusedMessage(refused.message, base?.sourceName),
+      ...(base ? { readsThrough: base } : {}),
+   };
 }
 
 /** A plan source's wire columns with both a name and a type. */

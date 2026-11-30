@@ -32,7 +32,7 @@ import { errorCodeOf } from "../error_code";
 import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
-import { assertSafePackageName } from "../path_safety";
+import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
 import { redactConnectionSecretShapes } from "../pg_helpers";
 import { runWithQueryTimeout } from "../query_timeout";
 import {
@@ -51,6 +51,7 @@ import {
 import {
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
+   validateReservedAttachNames,
 } from "../service/connection_config";
 import { managedSchemas } from "../service/connection_type";
 import {
@@ -147,6 +148,13 @@ function validateAdminAuthoredConnection(
 
    try {
       validateDuckdbApiSurface(connectionConfig);
+      // The path's name is the one stored (a create refuses a body naming
+      // another, and an update stores under the path's), so it is the one
+      // checked: a body may omit its own.
+      validateReservedAttachNames({
+         ...connectionConfig,
+         name: connectionName,
+      });
    } catch (error) {
       throw new BadRequestError((error as Error).message);
    }
@@ -1647,7 +1655,7 @@ export class ConnectionController {
             // connector, not just streaming ones.
             recordQueryCapExceeded("rows", "connection_sql");
             throw new PayloadTooLargeError(
-               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`,
+               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
             );
          }
 
@@ -1823,6 +1831,7 @@ export class ConnectionController {
       // any ATTACH is tried.
       try {
          validateConnectionSqlFields(connectionConfig);
+         validateReservedAttachNames(connectionConfig);
       } catch (error) {
          throw new BadRequestError((error as Error).message);
       }
@@ -1872,6 +1881,10 @@ export class ConnectionController {
       if (!connectionConfig || typeof connectionConfig !== "object") {
          throw new BadRequestError("Connection configuration is required");
       }
+      // Before anything else: the connection created is the one the URL
+      // names, so every check below reads the name that is stored.
+      assertBodyNamesPath("connection", connectionName, connectionConfig);
+      connectionConfig = { ...connectionConfig, name: connectionName };
 
       if (!connectionConfig.type) {
          throw new BadRequestError("Connection type is required");

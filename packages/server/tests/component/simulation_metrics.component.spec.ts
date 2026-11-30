@@ -15,6 +15,8 @@
  * counts, and nothing more, once the labelled query durations are folded
  * into their unlabelled series: on DuckDB, and on a Postgres warehouse with
  * a DuckLake destination when `PUBLISHER_TEST_POSTGRES_URL` names a server.
+ * The one exception is the simulation's own read count, which the
+ * environment records after the unmetered scope has ended.
  * A real run's served query still counts its route.
  */
 
@@ -152,9 +154,17 @@ async function loadAndQuery(
 const SIMULATED_MODE = "malloy.materialization.mode";
 
 /**
+ * The one metric that measures the simulation itself (the warehouse reads
+ * its predictions made), recorded once `bindSimulation`'s `withoutMetrics`
+ * scope has returned, never inside it.
+ */
+const SIMULATION_ONLY = "publisher_materialization_simulation_reads_total";
+
+/**
  * `recorded` with each query duration labelled simulated folded into the
  * same series without that label, as a server with simulation off records
- * it: the one series simulation is meant to add.
+ * it: the one series simulation is meant to add. The simulation's own read
+ * count, recorded outside the scope, is left out.
  */
 function withSimulatedLabelFolded(
    recorded: Record<string, number>,
@@ -163,6 +173,7 @@ function withSimulatedLabelFolded(
    for (const [key, value] of Object.entries(recorded)) {
       const at = key.indexOf("{");
       const name = key.slice(0, at);
+      if (name === SIMULATION_ONLY) continue;
       const attributes = JSON.parse(key.slice(at)) as Record<string, unknown>;
       if (attributes[SIMULATED_MODE] === "simulated") {
          delete attributes[SIMULATED_MODE];
@@ -204,6 +215,13 @@ function expectNothingSimulationAdds(recorded: {
          k.startsWith("publisher_query_route_"),
       ),
    ).toEqual([]);
+   // It counted the reads its predictions made, and only it does.
+   expect(
+      Object.keys(simulated).some((k) => k.startsWith(SIMULATION_ONLY)),
+   ).toBe(true);
+   expect(Object.keys(live).some((k) => k.startsWith(SIMULATION_ONLY))).toBe(
+      false,
+   );
    // Every series, and every count, as with simulation off.
    expect(withSimulatedLabelFolded(simulated)).toEqual(live);
 }

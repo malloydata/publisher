@@ -253,6 +253,8 @@ paths:
         Creates a new Malloy environment with the specified configuration. An environment serves as a
         container for packages, connections, and other resources. The environment will be initialized
         with the provided metadata and can immediately accept packages and connections.
+        A name that differs only in letter case from an existing environment's is refused with a
+        400: on a case-insensitive file system both would resolve to one directory.
       requestBody:
         required: true
         content:
@@ -338,6 +340,8 @@ paths:
         Updates the configuration and metadata of an existing environment. This allows you to
         modify environment settings, update the README, change the location, or update other
         environment-level properties. The environment must exist and be accessible.
+        The update applies only to the environment the path names: a body whose `name` names
+        another environment is refused with a 400.
       parameters:
         - name: environmentName
           in: path
@@ -477,7 +481,8 @@ paths:
       operationId: create-connection
       summary: Create a new database connection
       description: |
-        Creates a new database connection in the specified environment.
+        Creates a new database connection in the specified environment, named as the path names
+        it: a body whose `name` names another connection is refused with a 400.
       parameters:
         - name: environmentName
           in: path
@@ -3212,7 +3217,8 @@ paths:
         BUILD_PLAN_UNAVAILABLE; reloading the package derives it again, and
         retrying the read does not. After an edit to a connection the
         package's persisted sources build on, the plan is re-derived (a
-        content address folds in its connection's digest) and the read waits
+        content address folds in its connection's digest), or once a
+        container it refused sources for now exists, and the read waits
         for it; past 10 seconds it answers 503 with `reason`
         BUILD_PLAN_REFRESHING and a `Retry-After` header. A failed
         re-derivation answers 409 BUILD_PLAN_UNAVAILABLE, as at load, and run
@@ -5431,6 +5437,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MaterializationFact"
+        readsThrough:
+          $ref: "#/components/schemas/ReadsThrough"
+          description: >-
+            On a `refused` item, as `ServeVerdict.readsThrough`: the stored
+            source whose table answers its queries through the served copy.
 
     MaterializationSummary:
       type: object
@@ -5693,7 +5704,8 @@ components:
             the like), the verdict's own `reason`, or `not_rerooted` when none
             names one. With a `served_copy` `servePath`: `through_base` (an
             extension of a re-rooted source, left as written, which reads that
-            source's table by name). An open string.
+            source's table by name, a plan-refused one with `readsThrough`
+            included). An open string.
         views:
           type: array
           description: >-
@@ -5704,6 +5716,47 @@ components:
             reproduce).
           items:
             $ref: "#/components/schemas/ViewServeVerdict"
+        readsThrough:
+          $ref: "#/components/schemas/ReadsThrough"
+          description: >-
+            With a `refused` reason: present when the source has no table of
+            its own but the served copy answers its queries from the table of
+            a stored source it refines (by `extend` or rename, never across a
+            query), with that source's row-level gate applied, so a query on
+            it reports `path.servedBy.kind: materialized` with
+            `via: served_copy`. `verdict` and `reason` still describe its own
+            table, which is never built. Read off the compiled served copies
+            and the build plan as they stand, never by running a query; absent
+            when no served copy reads it through a base (the base is reached
+            across a query, the served copy declines the base or the source
+            itself for a gate, or the copy has yet to compile). On a dry run
+            it is judged from the preview's served copy, compiled over
+            bindings declared from the plan, as `servePath` is, and such a
+            source's `servePath` is `served_copy` with `servePathReason`
+            `through_base`.
+
+    ReadsThrough:
+      type: object
+      description: >-
+        The stored source a refused refinement is read through, and the table
+        that answers its queries.
+      required: [sourceName, sourceID]
+      properties:
+        sourceName:
+          type: string
+          description: The stored source it refines, by name.
+        sourceID:
+          type: string
+          description: >-
+            That source's identity, as `ServeVerdict.sourceID` gives one
+            (package-relative on a `MaterializationItem`, as its own
+            `sourceID` is): a name alone is ambiguous across models.
+        tableId:
+          type: string
+          description: >-
+            That source's table: its `sourceEntityId` in the build plan, the
+            `tableId` a query's `path.servedBy` names when this table answers
+            it. Absent when the plan does not address the source.
 
     NotServedIn:
       type: object
@@ -5723,7 +5776,7 @@ components:
             Every reason the served copy gives for not reading the source's
             table in this model: the `reason` of each `served-copy-not-served`
             package warning on that model that names the source or the model's
-            whole copy, the codes `publisher_served_copy_bind_total` counts,
+            whole copy, the codes `publisher_served_copy_outcome_total` counts,
             most actionable first (for example `cross_connection_join` before
             `fields_not_carried`): `cross_connection_join`,
             `cross_connection_unbuilt`, `sql_embed_cross_connection` (a
@@ -5732,13 +5785,22 @@ components:
             catalog read through one), `sql_embed_bare` (a `.sql()`
             source embeds it bare, `%{ x }`, which its stored table cannot be
             embedded as), `inline_join_kept`,
-            `read_terms_not_kept`, `fields_not_carried`, `column_types`,
-            `classification_not_kept`, `pair_join_not_found`,
+            `read_terms_not_kept`, `refinement_left_as_written` (declared by
+            refinement alone over a base whose filter or gate its table does
+            not hold, and reading no re-rooted base), `fields_not_carried`,
+            `column_types`, `classification_not_kept`, `pair_join_not_found`,
             `pair_not_compiled`, `definition_not_parsed`, `compile_failed`,
-            `no_declaration`, `reroot_not_compiled`. `not_rerooted` alone when
-            no warning names one (also `servePathReason`'s value for that
-            case). Never empty. An open set: treat an unknown value as
-            `not_rerooted`.
+            `no_declaration`, `reroot_not_compiled`. With no warning naming
+            one, `inherited_gate` alone (it is re-rooted, or read through a
+            re-rooted base, but a row-level gate declared on a source the
+            re-root replaces cannot be grafted on the copy, so its queries
+            are answered live, under that gate), `through_base` alone (a
+            refinement left as written by design, which reads the re-rooted
+            source it refines by name, so that source's table answers its
+            queries and its own is unread), or `not_rerooted` alone (no
+            reason at all, a Publisher defect; also `servePathReason`'s
+            value for that case). Never empty. An open set: treat an
+            unknown value as `not_rerooted`.
     ViewServeVerdict:
       type: object
       required: [view, verdict]
@@ -6638,6 +6700,7 @@ components:
                   `column_types`, `no_declaration`, `definition_not_parsed`,
                   `pair_join_not_found`, `pair_not_compiled`,
                   `fields_not_carried`, `read_terms_not_kept`,
+                  `refinement_left_as_written`,
                   `cross_connection_join`, `inline_join_kept`,
                   `reroot_not_compiled`, `classification_not_kept`,
                   `sql_embed_cross_connection`, `sql_embed_bare`; an

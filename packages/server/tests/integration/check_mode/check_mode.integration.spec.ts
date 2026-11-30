@@ -216,6 +216,10 @@ describe("check mode", () => {
          .join("/")
          .replace(/:/g, "%3A")
          .replace(/,/g, "%2C");
+      // The finding line itself keeps the platform's separators.
+      expect(lines).toContainEqual(
+         `${path.join(broken, "a.malloy")}:3:1: error: unexpected '}' (syntax-error) [${ENV}/broken]`,
+      );
       expect(lines).toContainEqual(
          `::error file=${file},line=3,col=1,title=Malloy check%3A ${ENV}/broken::unexpected '}' (syntax-error)`,
       );
