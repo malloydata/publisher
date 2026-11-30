@@ -12,7 +12,6 @@ import type { RequestExtra } from "../request_extra";
 import { jsonResource } from "../tool_response";
 import { parseEnvironmentName, parsePackageName } from "../../service/identity";
 import {
-   fileTextChars,
    INSTALL_RULE,
    restQuery,
    sendLadder,
@@ -159,6 +158,8 @@ export function registerGetWorkflowTool(
          const rest = `${API_PREFIX}/environments/${scope.environment}/packages/${scope.package}`;
          const whole = pkg.getWorkflow(name, params.skills ?? "full")!;
          const read = `Read one set whole with get_skill_set, or use REST, which has no such limit: GET ${rest}/workflows/${name}${restQuery(whole.source, "skills=summary")}`;
+         // Each set's size was recorded when its rows were built, so a view the sets alone overfill is skipped unmeasured.
+         const chars = pkg.skillSetChars(whole.skillSets.map((s) => s.name));
          // The instructions are what a caller adopts a workflow for, so they stay whenever they fit, beside each set's pin.
          return sendLadder(uri, id, WORKFLOWS, available, [
             ...(params.skills === "summary"
@@ -166,12 +167,13 @@ export function registerGetWorkflowTool(
                : [
                     {
                        view: "full",
-                       floor: fileTextChars(whole.skillSets),
+                       floor: chars.full,
                        build: () => ({ workflow: whole }),
                     },
                  ]),
             {
                view: "summary",
+               floor: chars.summary,
                build: (prior) => ({
                   workflow:
                      params.skills === "summary"

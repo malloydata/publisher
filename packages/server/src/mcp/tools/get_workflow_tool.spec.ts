@@ -47,6 +47,7 @@ function getWorkflow(
 ): Handler {
    const pkg = {
       listWorkflows: () => WORKFLOWS,
+      skillSetChars: () => ({ full: 0, summary: 0 }),
       workflowNotServed: notServed(WORKFLOWS),
       getWorkflow: (name: string, skills: string) => ({
          name,
@@ -331,6 +332,7 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
    it("never measures a view whose file text alone is over the limit", async () => {
       const handler = getWorkflow(undefined, {
          getWorkflow: withFileText(FCJ_MAX_CHARS + 1),
+         skillSetChars: () => ({ full: FCJ_MAX_CHARS + 1, summary: 100 }),
       });
       let result: Awaited<ReturnType<Handler>> | undefined;
       const measured = await measuredWhile(async () => {
@@ -344,6 +346,27 @@ describe("get_workflow: the reply stays within the tool-result limit", () => {
          undefined,
       );
       expect(payload.message).toContain("The full view would be at least");
+      expect(wire(result!)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+   });
+
+   it("measures no oversized view, the summary included, when the sets' recorded sizes already overfill it", async () => {
+      const handler = getWorkflow(undefined, {
+         getWorkflow: () => withInstructions("Do the job.", text),
+         skillSetChars: () => ({
+            full: FCJ_MAX_CHARS + 1,
+            summary: FCJ_MAX_CHARS + 1,
+         }),
+      });
+      let result: Awaited<ReturnType<Handler>> | undefined;
+      const measured = await measuredWhile(async () => {
+         result = await handler(call);
+      });
+      // Only the pinned view, which fits, is measured: the two above it were known to overfill.
+      expect(measured).toHaveLength(1);
+      expect(JSON.stringify(measured)).not.toContain(text);
+      expect(parse(result!).message).toContain(
+         "The summary view would be at least",
+      );
       expect(wire(result!)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
    });
 

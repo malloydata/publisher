@@ -13,6 +13,7 @@ import {
    resolveSkills,
    skillFileList,
    skillFilePath,
+   skillSetChars,
    skillSetView,
    type ServedSkill,
 } from "./package_skills";
@@ -113,6 +114,33 @@ describe("a skill set read through a workflow", () => {
          expect(builds).toHaveBeenCalledTimes(2);
       } finally {
          builds.mockRestore();
+      }
+   });
+
+   it("records the JSON size of each view of a set when its rows are built, and measures no view again", () => {
+      writeSkill("real", "---\nname: real\ndescription: d\n---\n\nbody\n");
+      writeReference("real", "one.md", "# One\n");
+      fs.mkdirSync(path.join(pkg, "skills", "real", "assets"));
+      fs.writeFileSync(
+         path.join(pkg, "skills", "real", "assets", "a.txt"),
+         "a",
+      );
+      const set = readSet().result.sets.get("default")!;
+      const stringify = spyOn(JSON, "stringify");
+      try {
+         const full = skillSetChars(set, "full");
+         // One measure per view, the two the rows were built with.
+         expect(stringify).toHaveBeenCalledTimes(2);
+         expect(skillSetChars(set, "summary")).toBeLessThan(full);
+         expect(skillSetChars(set, "full")).toBe(full);
+         expect(stringify).toHaveBeenCalledTimes(2);
+      } finally {
+         stringify.mockRestore();
+      }
+      for (const view of ["full", "summary"] as const) {
+         expect(skillSetChars(set, view)).toBe(
+            JSON.stringify(skillSetView(set, view)).length,
+         );
       }
    });
 

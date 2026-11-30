@@ -129,6 +129,7 @@ import {
    BUNDLED_SKILL_NAMES,
    NO_DEFAULT_SKILLS,
    readSkillSetFile,
+   skillSetChars,
    skillSetFilePath,
    skillSetSummary,
    skillSetView,
@@ -918,6 +919,22 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const set = this.readable({ skillSet: name }).sets.get(name);
       if (!set) return undefined;
       return { ...skillSetView(set, skills), source: this.servedSource() };
+   }
+
+   /** The JSON characters of the named served sets in each view, summed: what a reply carrying them weighs at least, known without building or measuring them. */
+   public skillSetChars(names: readonly string[]): {
+      full: number;
+      summary: number;
+   } {
+      const { sets } = this.readable();
+      const chars = { full: 0, summary: 0 };
+      for (const name of names) {
+         const set = sets.get(name);
+         if (!set) continue;
+         chars.full += skillSetChars(set, "full");
+         chars.summary += skillSetChars(set, "summary");
+      }
+      return chars;
    }
 
    /** One file of a skill set by its `<skill>/<file>` path, looked up in the set's served files and never joined onto the filesystem; a listed file is matched exactly, then read from disk and re-checked against its listed sha. A binary one answers with a message, not its bytes, and one that changed since load with `changed`. */

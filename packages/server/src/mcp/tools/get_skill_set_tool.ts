@@ -13,7 +13,6 @@ import type { RequestExtra } from "../request_extra";
 import { jsonResource } from "../tool_response";
 import { parseEnvironmentName, parsePackageName } from "../../service/identity";
 import {
-   fileTextChars,
    INSTALL_RULE,
    restQuery,
    sendLadder,
@@ -220,18 +219,21 @@ export function registerGetSkillSetTool(
 
          const whole = pkg.getSkillSet(name, params.skills ?? "full")!;
          const read = `REST has no such limit: GET ${rest}${restQuery(whole.source, "skills=summary")}, and one file is read by skill_path`;
+         // The set's size was recorded when its rows were built, so a view it alone overfills is skipped unmeasured.
+         const chars = pkg.skillSetChars([name]);
          return sendLadder(uri, id, SKILL_SETS, available, [
             ...(params.skills === "summary"
                ? []
                : [
                     {
                        view: "full",
-                       floor: fileTextChars([whole]),
+                       floor: chars.full,
                        build: () => ({ skillSet: whole }),
                     },
                  ]),
             {
                view: "summary",
+               floor: chars.summary,
                build: (prior) => ({
                   skillSet:
                      params.skills === "summary"

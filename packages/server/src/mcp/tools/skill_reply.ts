@@ -27,19 +27,6 @@ export function restQuery(
    return parts.length === 0 ? "" : `?${parts.join("&")}`;
 }
 
-/** Characters of file text in `sets`: a floor for any reply that carries it, since JSON never shortens a text. */
-export function fileTextChars(
-   sets: ReadonlyArray<{
-      skills: ReadonlyArray<{ file_contents?: string }>;
-   }>,
-): number {
-   let chars = 0;
-   for (const set of sets) {
-      for (const file of set.skills) chars += file.file_contents?.length ?? 0;
-   }
-   return chars;
-}
-
 /** What names a list in a reply: its key and the plural noun a note about it uses. */
 export interface ListShape {
    key: string;
@@ -93,7 +80,7 @@ export function withAvailable<T>(
 export interface Rung {
    /** Named in the note of the next step, as "the <view> view would be N characters". */
    view: string;
-   /** A floor on the reply's size, such as the file text it carries; over the limit, the rung is skipped unmeasured. */
+   /** A floor on the reply's size, such as the JSON of the sets it carries; over the limit, the rung is skipped unmeasured. */
    floor?: number;
    /** The reply this rung sends. `prior` says what the step before it weighed. */
    build: (prior?: {

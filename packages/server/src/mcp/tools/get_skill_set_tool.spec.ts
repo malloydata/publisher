@@ -42,6 +42,7 @@ function getSkillSet(
 ): Handler {
    const pkg = {
       listSkillSets: () => SETS,
+      skillSetChars: () => ({ full: 0, summary: 0 }),
       skillSetNotServed: notServed(SETS),
       getSkillSet: (name: string, skills: string) => ({
          name,
@@ -336,9 +337,38 @@ describe("get_skill_set: the reply stays within the tool-result limit", () => {
       );
    });
 
+   it("measures no oversized view, the summary included, when the set's recorded sizes already overfill it", async () => {
+      const big = "z".repeat(FCJ_MAX_CHARS);
+      const handler = getSkillSet(undefined, {
+         getSkillSet: (name: string) => ({
+            name,
+            digest: "d",
+            skills: [{ relative_filepath: "guide/SKILL.md", name: big }],
+            warnings: [],
+            source,
+         }),
+         skillSetChars: () => ({
+            full: FCJ_MAX_CHARS + 1,
+            summary: FCJ_MAX_CHARS + 1,
+         }),
+      });
+      let result: Awaited<ReturnType<Handler>> | undefined;
+      const measured = await measuredWhile(async () => {
+         result = await handler(call);
+      });
+      // Only the pin, which fits, is measured: the two views above it were known to overfill.
+      expect(measured).toHaveLength(1);
+      expect(JSON.stringify(measured)).not.toContain(big);
+      expect(parse(result!).message).toContain(
+         "The summary view would be at least",
+      );
+      expect(wire(result!)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+   });
+
    it("never measures a view or a file whose text alone is over the limit", async () => {
       const handler = getSkillSet(undefined, {
          getSkillSet: withFileText(FCJ_MAX_CHARS + 1),
+         skillSetChars: () => ({ full: FCJ_MAX_CHARS + 1, summary: 100 }),
          getSkillSetFile: async (_name: string, path: string) => ({
             relative_filepath: path,
             file_contents: "x".repeat(FCJ_MAX_CHARS + 1),

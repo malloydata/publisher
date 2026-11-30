@@ -41,30 +41,53 @@ export interface ResolvedSkill extends ServedSkill {
    origin: SkillOrigin;
 }
 
-/** A set's rows, built on the first read of its load: a reload adopts new set objects, so they last exactly as long as the content they hold. */
-const rowsOfSet = new WeakMap<SkillSet, SkillSetRows>();
+type SetView = "full" | "summary";
+
+const projection = (
+   set: SkillSet,
+   rows: SkillSetRows,
+   view: SetView,
+): ApiSkillSet => ({
+   name: set.name,
+   ...(set.description !== undefined && { description: set.description }),
+   path: set.path,
+   digest: set.digest,
+   ...(set.overrides.length > 0 && { overrides: set.overrides }),
+   skills: view === "full" ? rows.full : rows.summary,
+   ...(view === "full" && rows.assets.length > 0 && { assets: rows.assets }),
+   warnings: set.findings,
+});
+
+/** A set's rows and the JSON size of each view, built on the first read of its load: a reload adopts new set objects, so they last exactly as long as the content they hold. */
+const rowsOfSet = new WeakMap<
+   SkillSet,
+   { rows: SkillSetRows; chars: Record<SetView, number> }
+>();
+
+function rowsFor(set: SkillSet) {
+   let entry = rowsOfSet.get(set);
+   if (!entry) {
+      const rows = skillSetRows(set);
+      entry = {
+         rows,
+         chars: {
+            full: JSON.stringify(projection(set, rows, "full")).length,
+            summary: JSON.stringify(projection(set, rows, "summary")).length,
+         },
+      };
+      rowsOfSet.set(set, entry);
+   }
+   return entry;
+}
 
 /** The one projection of a skill set a reply carries. The full view holds each inline file's text and every listed file; the summary swaps each text for its size on disk. Files are sorted by path. Every route embeds this same value, so a set inside a workflow is the set route's reply. */
-export function skillSetView(
-   set: SkillSet,
-   view: "full" | "summary",
-): ApiSkillSet {
-   let rows = rowsOfSet.get(set);
-   if (!rows) {
-      rows = skillSetRows(set);
-      rowsOfSet.set(set, rows);
-   }
-   return {
-      name: set.name,
-      ...(set.description !== undefined && { description: set.description }),
-      path: set.path,
-      digest: set.digest,
-      ...(set.overrides.length > 0 && { overrides: set.overrides }),
-      skills: view === "full" ? rows.full : rows.summary,
-      ...(view === "full" && rows.assets.length > 0 && { assets: rows.assets }),
-      warnings: set.findings,
-   };
+export function skillSetView(set: SkillSet, view: SetView): ApiSkillSet {
+   return projection(set, rowsFor(set).rows, view);
 }
+
+/** The JSON characters of `set` in `view`, measured once when its rows were built: a floor for any reply that carries the view, which only grows when the reply is wrapped. */
+export const skillSetChars = (set: SkillSet, view: SetView): number =>
+   rowsFor(set).chars[view];
 
 /** A set without its skills: its name, description and digest, which is also the pin a cut reply keeps. */
 export function skillSetSummary(set: SkillSet): ApiSkillSetSummary {
