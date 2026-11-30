@@ -1649,7 +1649,7 @@ function warnOnCaseVariantEnvironments(names: string[]): void {
       const variant = caseVariantOf(name, seen);
       if (variant !== undefined) {
          logger.warn(
-            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory; rename one of them.`,
+            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory, and "${name}"'s DuckDB connections that share a name with "${variant}"'s fail with DuckDBFileScopeConflictError; rename one of them.`,
             { code: "ENVIRONMENT_NAME_CASE_VARIANT" },
          );
       }

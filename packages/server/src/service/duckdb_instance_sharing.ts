@@ -101,7 +101,7 @@ interface OpenFile {
  */
 export interface DuckDBIsolationScope {
    /** What owns the connection. */
-   owner: "environment" | "destination" | "package" | "session" | "storage";
+   owner: "environment" | "destination" | "package" | "session";
    /**
     * The owner's root: the environment, destination or package directory as
     * configured (not resolved through symlinks, so two packages reached
