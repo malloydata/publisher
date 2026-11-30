@@ -37,7 +37,6 @@ import {
 import {
    recordQueryRoute,
    recordQueryRouteDuration,
-   routeLegOf,
    type RouteReason,
 } from "../materialization_metrics";
 
@@ -111,7 +110,9 @@ export interface Variant<Extra = unknown> {
     * skips that answer (`row_level_gate`) as if the candidate did not keep
     * the contracts. For a candidate that keeps them only for some of the
     * tables it may read (the served copy, judged by the tables its answer
-    * read). Absent: every answer keeps them.
+    * read). Absent: every answer keeps them. A throw declines the answer
+    * for another reason, as a failed {@link attempt} does
+    * (`does_not_answer`, explained by {@link explain}).
     */
    keepsContractsFor?(extra: Extra): boolean | Promise<boolean>;
 }
@@ -181,15 +182,25 @@ export async function routeQuery<Extra>(
     * when the caller counts after the run instead ({@link recordVariantRouting}),
     * so a variant whose run fails and falls back live is not counted `used`.
     */
-   { recordMetrics = true }: { recordMetrics?: boolean } = {},
+   {
+      recordMetrics = true,
+      timed = true,
+   }: {
+      recordMetrics?: boolean;
+      /**
+       * Record `publisher_query_route_duration_ms`. Off for a simulated
+       * query, whose stored legs route to tables that do not exist.
+       */
+      timed?: boolean;
+   } = {},
 ): Promise<RouteDecision<Extra>> {
    const startedAt = performance.now();
    const decision = await decideRoute(variants, blockedByGate);
    // Timed only when a leg applied: otherwise there was nothing to choose.
-   if (variants.some((v) => v.applicable)) {
+   if (timed && variants.some((v) => v.applicable)) {
       recordQueryRouteDuration(
          performance.now() - startedAt,
-         routeLegOf(decision.served === "variant" ? decision.kind : "live"),
+         decision.served === "variant" ? decision.kind : "live",
       );
    }
    if (recordMetrics) recordVariantRouting(decision.considered);
@@ -211,10 +222,10 @@ export function recordVariantRouting(
    for (const c of considered) {
       if (c.outcome === "used") {
          if (runFailed) {
-            recordQueryRoute(routeLegOf(c.kind), "fallback", "READ_FAILED");
-         } else recordQueryRoute(routeLegOf(c.kind), "used", "NONE");
+            recordQueryRoute(c.kind, "fallback", "READ_FAILED");
+         } else recordQueryRoute(c.kind, "used", "NONE");
       } else if (c.reason !== "not_applicable") {
-         recordQueryRoute(routeLegOf(c.kind), "skipped", routeReasonOf(c));
+         recordQueryRoute(c.kind, "skipped", routeReasonOf(c));
       }
    }
    const counted = considered.some((c) => c.reason !== "not_applicable");

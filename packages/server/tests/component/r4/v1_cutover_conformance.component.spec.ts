@@ -45,12 +45,10 @@ describe("the dry run's verdicts", () => {
       try {
          const pkg = (await loader.bind({ includeRollups: true })).pkg;
          const verdicts = await pkg.previewServeVerdicts();
-         // The deprecated names carry the same values, this release only.
+         // The deprecated cutoverPath / cutoverReason names are gone.
          for (const v of verdicts) {
-            expect([v.cutoverPath, v.cutoverReason]).toEqual([
-               v.servePath,
-               v.servePathReason,
-            ]);
+            expect(v).not.toHaveProperty("cutoverPath");
+            expect(v).not.toHaveProperty("cutoverReason");
          }
          return Object.fromEntries(
             verdicts.map((v) => [
@@ -141,8 +139,7 @@ source: inherited is rows_base -> { select: id, region, amount }
  * preview bindings for v1 storage= sources must equal the bindings the bind
  * derives from the built table. And the dry run names the rollup leg for
  * every v1 `#@ preaggregate` rollup, but never for a storage= rollup over an
- * access-filtered source without PUBLISHER_MATERIALIZE_GATED_SOURCES, which
- * is never built or read under the cutover.
+ * access-filtered source, which is never built or read under the cutover.
  */
 describe("the dry run against what serves", () => {
    describe("dry-run cutover path vs what serves: every shape", () => {

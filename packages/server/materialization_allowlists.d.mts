@@ -11,6 +11,7 @@ export declare const MATERIALIZATION_IMPORT_ALLOWLIST: Record<string, Step>;
 export declare const MATERIALIZATION_HEADER_ALLOWLIST: Record<string, Step>;
 export declare const MATERIALIZATION_HISTORY_ALLOWLIST: Counted;
 export declare const MATERIALIZATION_UNIMPORTED_EXPORTS: Record<string, Step>;
+export declare const MATERIALIZATION_TEST_SEAMS: Record<string, string>;
 export declare const RATCHET_ANNOTATION_READS: Counted;
 export declare const RATCHET_IR_READS: Counted;
 export declare const RATCHET_CLOCK_READS: Counted;

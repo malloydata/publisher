@@ -23,7 +23,6 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -208,7 +207,6 @@ const CASES: [string, string, Outcome][] = [
 for (const tier of ["storage"] as const) {
    describe(`R4: a v1 #@ persist table's zone, read through a join or inherited [${tier}]`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": modelFor(tier) },

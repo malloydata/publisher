@@ -36,8 +36,6 @@ empty range and skip — correct, but nothing a test can watch advance.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.iv_orders
 
 Batches 1 and 2, as an upstream that loads in batches would deliver them.

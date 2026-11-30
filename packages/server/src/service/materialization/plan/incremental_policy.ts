@@ -74,9 +74,13 @@ const MODE = `refresh="incremental"`;
 
 /** How a message names the declaration: the author's source, or view. */
 function declaredOn(source: IncrementalPolicySource): string {
+   const route =
+      source.invalidCode === "materialize-invalid"
+         ? "#(materialize)"
+         : "#@ persist";
    // malloy-text: names quoted in a rejection message, not generated Malloy
    return source.viewName === undefined
-      ? `#@ persist source "${source.sourceName}"`
+      ? `${route} source "${source.sourceName}"`
       : `#@ persist on view "${source.viewName}" of source "${source.sourceName}"`;
 }
 
@@ -185,19 +189,28 @@ export function incrementalUnbuildableReason(
 }
 
 /**
- * A source's incremental rules, split by outcome: `invalid` (the
- * declaration says something wrong; it fails the load) and `unbuildable`
- * (valid, but this deployment cannot honour it; the source is refused alone).
+ * The rejections of a declaration's own keys, read as written with no
+ * compiled source (rules 4, 5, 1, 3 and 2): a refresh mode that is not one,
+ * a malformed value, and each broken link of the chain merge_key ⇒
+ * watermark ⇒ incremental. `where` names the declaration, as the message's
+ * subject. The first rules {@link incrementalPolicyRejections} runs, and the
+ * ones a source with no build source (an unbound parameter) is judged by, so
+ * an incoherent declaration fails the load whatever else refuses it.
  */
-function judgeSource(source: IncrementalPolicySource): {
-   invalid: string[];
-   unbuildable: string[];
-} {
-   const { declaration: d } = source;
-   const where = declaredOn(source);
+export function incrementalDeclarationRejections(
+   where: string,
+   d: Pick<
+      IncrementalDeclaration,
+      | "refresh"
+      | "incremental"
+      | "invalidRefresh"
+      | "declaredWatermark"
+      | "declaredMergeKey"
+      | "declaredLookback"
+      | "malformed"
+   >,
+): string[] {
    const out: string[] = [];
-   const unbuildable: string[] = [];
-
    // Rule 4: the mode itself must be one of the two known values. Checked first
    // because a misspelled mode is why the coherence rules below see no mode.
    if (d.invalidRefresh !== undefined) {
@@ -263,6 +276,38 @@ function judgeSource(source: IncrementalPolicySource): {
             `boundary to advance and nothing to bound the delta.`,
       );
    }
+
+   return out;
+}
+
+/**
+ * {@link incrementalDeclarationRejections} of one source, named as the gate
+ * names it: the rules a source refused before it is built is judged by.
+ */
+export function writtenDeclarationRejections(
+   source: IncrementalPolicySource,
+): string[] {
+   return incrementalDeclarationRejections(
+      declaredOn(source),
+      source.declaration,
+   );
+}
+
+/**
+ * A source's incremental rules, split by outcome: `invalid` (the
+ * declaration says something wrong; it fails the load) and `unbuildable`
+ * (valid, but this deployment cannot honour it; the source is refused alone).
+ */
+function judgeSource(source: IncrementalPolicySource): {
+   invalid: string[];
+   unbuildable: string[];
+} {
+   const { declaration: d } = source;
+   const where = declaredOn(source);
+   const out: string[] = [];
+   const unbuildable: string[] = [];
+
+   out.push(...incrementalDeclarationRejections(where, d));
 
    // The remaining rules are about machinery; on a non-incremental source rule 1
    // has already named the real problem.

@@ -4,6 +4,7 @@
 import { MalloyError } from "@malloydata/malloy";
 import {
    BadRequestError,
+   DatabaseBusyError,
    ModelCompilationError,
    PackageManifestError,
    ServiceUnavailableError,
@@ -28,7 +29,7 @@ export interface LoadGatedPackage {
    getPackageName(): string;
    prepareCeilingQueries(): Promise<PreparedCeilingQueries>;
    underListing<T>(listing: Listing | undefined, judge: () => T): T;
-   formatInvalidExplores(exploresOverride?: string[]): string;
+   formatInvalidExplores(): string;
    formatInvalidPersistencePolicy(): string;
    formatLoadGateText(): string;
    formatClassificationLeaks(): string;
@@ -60,7 +61,9 @@ export async function loadOutcomeOrThrow(
          realError instanceof MalloyError ||
          realError instanceof ModelCompilationError ||
          realError instanceof PackageManifestError ||
-         realError instanceof PackageLoadProtocolError
+         realError instanceof PackageLoadProtocolError ||
+         // Already a 503, and its message names the connection and the cause.
+         realError instanceof DatabaseBusyError
       ) {
          throw realError;
       }

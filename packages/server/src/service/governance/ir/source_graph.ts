@@ -1049,6 +1049,135 @@ export function filterJoinReads(def: unknown): FieldJoinReads | undefined {
 }
 
 /**
+ * Whether column `name` of `def` (a field with no expression of its own)
+ * holds a value a query upstream computed through a join. The column is
+ * followed up the source's chain by name, across a rename or an extension,
+ * to a query-shaped source (`q is f -> { select: region is carriers.region }`)
+ * whose pipeline computes it from a joined field, or from a field of its
+ * input that reads through a join, at any stage. Such a query runs when a
+ * table over it is built, so the table holds the joined value as of that
+ * build.
+ *
+ * False for a column read from a table or SQL, for a computed field met
+ * before any query (it is computed wherever the source is read), and where
+ * the walk cannot follow the column (an output no stage names, a reference
+ * the compiler did not record).
+ */
+export function columnComputedThroughJoin(
+   def: unknown,
+   name: string,
+   modelDef: unknown,
+): boolean {
+   const fieldOf = (d: unknown, n: string): IrField | undefined =>
+      (((d as { fields?: unknown[] } | undefined)?.fields ?? []) as IrField[])
+         .filter((f) => fieldName(f) === n)
+         .at(-1);
+   // Each answer once per definition, name and side of a query: dimensions
+   // that read each other in a diamond (`a2 is concat(a1, b1)`, `b2 is
+   // concat(b1, a1)`) would otherwise be walked once per path, 2^N of them.
+   // A walk still in progress reads false, which also ends a cycle.
+   const memo = new Map<unknown, Map<string, boolean>>();
+   const readers = new Map<unknown, ReturnType<typeof joinReader>>();
+   const readerOf = (d: unknown) => {
+      let reader = readers.get(d);
+      if (!reader) {
+         reader = joinReader(d);
+         readers.set(d, reader);
+      }
+      return reader;
+   };
+   const walk = (
+      d: unknown,
+      n: string,
+      pastQuery: boolean,
+      depth: number,
+   ): boolean => {
+      let byName = memo.get(d);
+      if (!byName) {
+         byName = new Map();
+         memo.set(d, byName);
+      }
+      const key = `${pastQuery ? "q" : "-"}:${n}`;
+      const known = byName.get(key);
+      if (known !== undefined) return known;
+      byName.set(key, false);
+      const result = walkOnce(d, n, pastQuery, depth);
+      byName.set(key, result);
+      return result;
+   };
+   const walkOnce = (
+      d: unknown,
+      n: string,
+      pastQuery: boolean,
+      depth: number,
+   ): boolean => {
+      if (depth > 64) return false;
+      const f = fieldOf(d, n);
+      if (!f || isJoin(f)) return false;
+      if (f.e !== undefined) {
+         // Computed where the source is read, unless a query past it ran it.
+         if (!pastQuery) return false;
+         const reads = readerOf(d).visit(n);
+         if (reads === undefined || reads.nested || reads.joins.size > 0) {
+            return true;
+         }
+         return (fieldNameReads(f) ?? []).some(
+            (read) => read !== n && walk(d, read, true, depth + 1),
+         );
+      }
+      const edge = sourceBaseEdge(d, modelDef);
+      if (!edge?.def) return false;
+      if (edge.hop !== "query") return walk(edge.def, n, pastQuery, depth + 1);
+      const input = edge.def;
+      const pipeline = (
+         d as { query?: { pipeline?: { queryFields?: unknown[] }[] } }
+      ).query?.pipeline;
+      if (!Array.isArray(pipeline)) return false;
+      // Output `out` of stage `k`: what it reads in the stage before, or, at
+      // the first stage, in the query's input. Memoized like `walk`.
+      const stages = new Map<string, boolean>();
+      const stageReadsJoin = (k: number, out: string): boolean => {
+         const key = `${k}:${out}`;
+         const known = stages.get(key);
+         if (known !== undefined) return known;
+         stages.set(key, false);
+         const result = stageOnce(k, out);
+         stages.set(key, result);
+         return result;
+      };
+      const stageOnce = (k: number, out: string): boolean => {
+         const fields = pipeline[k]?.queryFields;
+         if (!Array.isArray(fields)) return false;
+         const qf = (fields as (IrField & { type?: unknown; path?: unknown })[])
+            .filter((q) =>
+               q.type === "fieldref" && Array.isArray(q.path)
+                  ? q.path.at(-1) === out
+                  : fieldName(q) === out,
+            )
+            .at(-1);
+         if (!qf) return false;
+         const paths: unknown[][] =
+            qf.type === "fieldref" && Array.isArray(qf.path)
+               ? [qf.path as unknown[]]
+               : Array.isArray(qf.refSummary?.fieldUsage)
+                 ? qf.refSummary.fieldUsage.map((u) =>
+                      Array.isArray(u.path) ? (u.path as unknown[]) : [],
+                   )
+                 : expressionPaths(qf.e);
+         return paths.some((path) => {
+            const head = path[0];
+            if (typeof head !== "string") return false;
+            if (k > 0) return path.length === 1 && stageReadsJoin(k - 1, head);
+            if (path.length > 1) return isJoin(fieldOf(input, head));
+            return walk(input, head, true, depth + 1);
+         });
+      };
+      return stageReadsJoin(pipeline.length - 1, n);
+   };
+   return walk(def, name, false, 0);
+}
+
+/**
  * The joined source of `join`, read as {@link sourceJoins} and
  * {@link fieldJoinUsage} read a declared source: its joins, and what each of
  * its fields reads through them.

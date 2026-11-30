@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [
       {
@@ -35,19 +34,15 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "daily@<hammer>/cmx/cmx.malloy": [],
-          "daily_regional@<hammer>/cmx/cmx.malloy": []
+          "daily@<hammer>/cmx/cmx.malloy": []
         },
         "order": [
-          "daily@<hammer>/cmx/cmx.malloy",
-          "daily_regional@<hammer>/cmx/cmx.malloy"
+          "daily@<hammer>/cmx/cmx.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/cmx/cmx.malloy": "persist",
-      "daily_regional@<hammer>/cmx/cmx.malloy": "persist"
+      "daily@<hammer>/cmx/cmx.malloy": "persist"
     },
     "materializePlans": {},
     "rollupPlans": {},
@@ -55,15 +50,10 @@
       "daily@<hammer>/cmx/cmx.malloy": {
         "attributed": true,
         "classification": "row_level"
-      },
-      "daily_regional@<hammer>/cmx/cmx.malloy": {
-        "attributed": true,
-        "classification": "row_level"
       }
     },
     "sourceModelPaths": {
-      "daily@<hammer>/cmx/cmx.malloy": "cmx.malloy",
-      "daily_regional@<hammer>/cmx/cmx.malloy": "cmx.malloy"
+      "daily@<hammer>/cmx/cmx.malloy": "cmx.malloy"
     }
   },
   "rollupsKeepingGates": [],
@@ -76,10 +66,6 @@
             {
               "dependsOn": [],
               "sourceID": "daily@<hammer>/cmx/cmx.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "daily_regional@<hammer>/cmx/cmx.malloy"
             }
           ]
         ]
@@ -144,44 +130,6 @@
         "refresh": null,
         "sourceEntityId": "6c78dad00d882fc718ce688bee839aa9a7f485814d626bdee75c57e674110350",
         "sourceID": "daily@<hammer>/cmx/cmx.malloy",
-        "sql": "sha256:529b7fccb9a7bcd6"
-      },
-      "daily_regional@<hammer>/cmx/cmx.malloy": {
-        "annotationFields": {
-          "name": "cmx_daily",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "order_date",
-            "type": "date"
-          },
-          {
-            "name": "region_id",
-            "type": "number"
-          },
-          {
-            "name": "total_amount",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "cmx.malloy",
-        "name": "daily_regional",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.cmx_orders"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "6c78dad00d882fc718ce688bee839aa9a7f485814d626bdee75c57e674110350",
-        "sourceID": "daily_regional@<hammer>/cmx/cmx.malloy",
         "sql": "sha256:529b7fccb9a7bcd6"
       }
     }

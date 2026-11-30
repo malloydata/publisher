@@ -22,7 +22,7 @@ import {
 import type { RouteTag } from "./declaration";
 
 /** The keys of a `freshness` group. */
-export const FRESHNESS_GROUP_KEYS: ReadonlySet<string> = new Set([
+const FRESHNESS_GROUP_KEYS: ReadonlySet<string> = new Set([
    "window",
    "fallback",
 ]);

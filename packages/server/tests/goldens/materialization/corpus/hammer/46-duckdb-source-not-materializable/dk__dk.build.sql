@@ -17,3 +17,23 @@ FROM (
 ) as base
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/dk/dk.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: dk_orders is dk.sql("""
+  SELECT 'US' AS region, 100 AS amount
+  UNION ALL SELECT 'EU', 200
+""")
+
+                                       
+source: dk_daily is dk_orders -> {
+  group_by: region
+  aggregate: total is amount.sum()
+}
+
+#@ persist name="dk_daily" storage=lake
+source: dk_daily__persist is dk_daily

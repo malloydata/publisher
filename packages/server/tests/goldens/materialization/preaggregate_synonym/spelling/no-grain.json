@@ -1,0 +1,15 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" needs grain=[…], a list of the dimensions to store it at, such as grain=[\"category\"]. [rollup-invalid]"
+  ],
+  "findings": [
+    {
+      "code": "rollup-invalid",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\" needs grain=[…], a list of the dimensions to store it at, such as grain=[\"category\"]"
+    }
+  ]
+}

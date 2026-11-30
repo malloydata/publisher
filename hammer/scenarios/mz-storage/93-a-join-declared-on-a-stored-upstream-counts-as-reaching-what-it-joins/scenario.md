@@ -26,8 +26,6 @@ or without `strictUpstreams`, and answers live.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.sjs_orders
 
 | order_id:int | order_date:date | amount:num |

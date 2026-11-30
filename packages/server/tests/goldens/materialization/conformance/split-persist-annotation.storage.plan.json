@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "split_daily@<pkg>/m.malloy": "persist"
     },

@@ -18,7 +18,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
    loadFixture,
@@ -369,7 +368,6 @@ for (const storage of [false, true]) {
       let fixture: LoadedFixture;
       let movingAt: number;
       const live: Record<string, number[] | string> = {};
-      useMaterializationOn();
       beforeAll(async () => {
          await freshLoadPool();
          movingAt = Math.ceil((Date.now() + LEAD_MS) / 1000) * 1000;

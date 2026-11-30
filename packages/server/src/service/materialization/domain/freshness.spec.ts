@@ -146,4 +146,33 @@ describe("declaredFreshnessFacts", () => {
          declaredFreshnessFacts([{ fallback: "fail" }, { fallback: "live" }]),
       ).toEqual({ freshnessFallback: "live" });
    });
+
+   it("counts a sharer with no fallback as live, so stale_ok never loosens it", () => {
+      // A window and no fallback, beside stale_ok: no stale serving.
+      expect(
+         declaredFreshnessFacts([{ window: "5s" }, { fallback: "stale_ok" }]),
+      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "live" });
+      // No declaration at all, beside a window and stale_ok: the same.
+      expect(
+         declaredFreshnessFacts([null, { window: "5s", fallback: "stale_ok" }]),
+      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "live" });
+      // stale_ok holds only when every sharer says it.
+      expect(
+         declaredFreshnessFacts([
+            { window: "5s", fallback: "stale_ok" },
+            { fallback: "stale_ok" },
+         ]),
+      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "stale_ok" });
+      // An explicit fail keeps its place before live's default.
+      expect(
+         declaredFreshnessFacts([
+            { fallback: "fail" },
+            { fallback: "stale_ok" },
+            {},
+         ]),
+      ).toEqual({ freshnessFallback: "live" });
+      expect(
+         declaredFreshnessFacts([{ window: "5s" }, { fallback: "fail" }]),
+      ).toEqual({ freshnessWindowSeconds: 5, freshnessFallback: "fail" });
+   });
 });

@@ -23,10 +23,7 @@ source: raw is duckdb.sql("""
 source: a is raw -> { select: cat, region, amt }
 `;
 
-const packages = planPackages({
-   PUBLISHER_MATERIALIZE: "true",
-   PERSIST_STORAGE_MODE: "on",
-});
+const packages = planPackages({});
 
 type Stored = {
    upstreams: { sourceID: string; columns: { name: string; type: string }[] }[];
@@ -193,32 +190,70 @@ query: q is m -> { group_by: region; aggregate: n is count() }
       ).find((r) => r.name === name.split("__")[0] || r.name === name);
    };
 
-   it("is refused at plan over a pair table, which holds a row per pair", async () => {
-      const refused = await refusalOf(
-         {
-            "m.malloy": `##! experimental { persistence }
+   const PAIR = `##! experimental { persistence }
 source: items is duckdb.sql("select 1 as item_id, 1 as order_id, 2.5 as price") extend {
   primary_key: item_id
 }
 #(materialize) storage="lake" inline=["items"]
-source: orders is duckdb.sql("select 1 as id, 'x' as cust") extend {
+source: orders is duckdb.sql("select 1 as id, 'x' as cust, 4.0 as amount") extend {
   primary_key: id
   join_many: items is items on items.order_id = id
+  measure: total is amount.sum()
+}
+`;
+
+   it("is planned over a pair table, its text re-rooting the table with its join put back", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${PAIR}
+source: s is orders extend {
+  #@ persist storage="lake"
+  view: by_cust is {
+    group_by: cust
+    aggregate: total, n is count(), price_sum is items.price.sum(), avg_amount is amount.avg()
+  }
 }
 
 #@ persist storage="lake"
-query: q is orders -> { group_by: id; aggregate: n is count() }
+query: q is orders -> { group_by: id; aggregate: n is count(), items_n is items.count() }
 `,
-         },
-         "q__query",
-      );
-      expect(refused?.reason).toBe(UPSTREAM_TABLE_UNUSABLE_REASON);
-      expect(refused?.message).toContain(
-         "its upstream 'orders' is a pair table, one row per pair of an inlined join_many",
-      );
+      });
+      const plan = derivePackagePlan(c, null).plan!;
+      expect(plan.refusedSources ?? {}).toEqual({});
+      for (const name of ["s__by_cust__view", "q__query"]) {
+         const table = Object.values(c.tables).find(
+            (t) => t.source.name === name,
+         ) as
+            | {
+                 storedInDestination?: Stored & {
+                    files: [string, string][];
+                    upstreams: { pairLeafKeys?: string[] }[];
+                 };
+              }
+            | undefined;
+         const stored = table?.storedInDestination;
+         expect(stored?.downstreamName).toBe(name);
+         expect(stored?.upstreams.map((u) => u.sourceID.split("@")[0])).toEqual(
+            ["orders"],
+         );
+         // The build relies on the leaf key check the pair table recorded.
+         expect(stored?.upstreams[0].pairLeafKeys).toEqual([
+            "leaf:items.item_id",
+         ]);
+         // One row per parent (the parent-row flag), and the join put back
+         // as a join_many over the same table, keyed by the leaf's key: never
+         // the flat record the served copy reads.
+         const text = (stored?.files ?? []).map(([, t]) => t).join("\n");
+         expect(text).toContain("where: __parent_row");
+         expect(text).toMatch(
+            /join_many: items is \w+\.virtual\('publisher_stand_in_0'\)::\w+ -> \{/,
+         );
+         expect(text).toContain("where: items__item_id is not null");
+         expect(text).toContain("primary_key: item_id");
+         expect(text).not.toContain("join_many: items is items");
+      }
    });
 
-   it("is refused at plan over an extension of a pair parent, built over the pair table", async () => {
+   it("is still refused at plan over an extension of a pair parent, built over the pair table", async () => {
       const files = {
          "m.malloy": `##! experimental { persistence }
 source: items is duckdb.sql("select 1 as item_id, 1 as order_id, 2.5 as price") extend {
@@ -273,7 +308,7 @@ query: q is m -> { group_by: region; aggregate: n is count() }
 });
 
 describe("a storage= #@ persist source over a #(materialize) table in its own destination", () => {
-   it("is refused at plan, naming the table, rather than recomputed from raw", async () => {
+   it("is planned over that table, with an edge to it, rather than recomputed from raw", async () => {
       const { c } = await packages.plan({
          "m.malloy": `${MATERIALIZED}
 #@ persist storage="lake"
@@ -286,21 +321,136 @@ source: joins is raw -> { group_by: id, region } extend {
 `,
       });
       const plan = derivePackagePlan(c, null).plan!;
-      const refused = Object.values(plan.refusedSources ?? {}) as {
-         name: string;
-         reason: string;
-         message: string;
-      }[];
-      const p = refused.find((r) => r.name === "p");
-      expect(p?.reason).toBe(UPSTREAM_TABLE_UNUSABLE_REASON);
-      expect(p?.message).toContain(
-         "its upstream 'm' is a #(materialize) table in its storage= destination 'lake', which a #@ persist source is not yet built over",
+      expect(Object.values(plan.refusedSources ?? {})).toEqual([]);
+      const ids = Object.fromEntries(
+         Object.values(plan.sources).map((s) => [s.name, s.sourceID]),
       );
-      expect(p?.message).toContain("never built by recomputing");
+      const dependsOn = new Map<string, string[]>();
+      for (const graph of plan.graphs) {
+         for (const level of graph.nodes) {
+            for (const node of level) {
+               dependsOn.set(node.sourceID, node.dependsOn ?? []);
+            }
+         }
+      }
+      expect(dependsOn.get(ids.p)).toEqual([ids.m]);
       // A join only its read applies is not what its build reads.
-      expect(refused.find((r) => r.name === "joins")).toBeUndefined();
+      expect(dependsOn.get(ids.joins)).toEqual([]);
+   });
+
+   it("is not built over a #(materialize) table in another destination", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${MATERIALIZED.replace('storage="lake"', 'storage="other"')}
+#@ persist storage="lake"
+source: p is m -> { group_by: region; aggregate: n is count() }
+`,
+      });
+      const plan = derivePackagePlan(c, null).plan!;
+      const p = Object.values(plan.sources).find((s) => s.name === "p");
+      for (const graph of plan.graphs) {
+         for (const level of graph.nodes) {
+            for (const node of level) {
+               if (node.sourceID === p?.sourceID) {
+                  expect(node.dependsOn ?? []).toEqual([]);
+               }
+            }
+         }
+      }
+   });
+});
+
+describe("a storage= view or query over a persisted .sql() source in its own destination", () => {
+   it("is planned over the .sql() source's table, the upstream stood in by its output", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `##! experimental { persistence }
+#@ persist storage="lake"
+source: raw is duckdb.sql("""
+  select * from (values (1, 'a', 'x', 1.5), (2, 'b', 'y', 2.5)) as t(id, cat, region, amt)
+""")
+
+source: s is raw extend {
+  #@ persist storage="lake"
+  view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
+}
+
+#@ persist storage="lake"
+query: q is raw -> { group_by: region; aggregate: n is count() }
+`,
+      });
+      for (const name of ["s__by_cat__view", "q__query"]) {
+         const table = Object.values(c.tables).find(
+            (t) => t.source.name === name,
+         ) as { storedInDestination?: Stored } | undefined;
+         const stored = table?.storedInDestination;
+         expect(stored?.downstreamName).toBe(name);
+         expect(stored?.upstreams.map((u) => u.sourceID.split("@")[0])).toEqual(
+            ["raw"],
+         );
+      }
+   });
+});
+
+describe("a storage= #@ persist source over a stage whose source joins a stored upstream", () => {
+   const CRM = `##! experimental { persistence }
+source: crm_raw is duckdb.sql("""
+  select * from (values ('a', 'east', 1.5), ('b', 'west', 2.5)) as t(category, region, amount)
+""")
+
+#@ persist storage="lake"
+source: crm_current is crm_raw -> {
+  group_by: category, region
+  aggregate: amt is amount.sum()
+}
+`;
+
+   it("is planned when its build never reads the join", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${CRM}
+source: d_raw is duckdb.sql("""
+  select * from (values ('a', 'east', 3.0)) as t(category, region, amount)
+""") extend {
+  join_one: cur is crm_current on category = cur.category and region = cur.region
+}
+
+#@ persist storage="lake"
+source: p is d_raw -> { group_by: category }
+`,
+      });
+      const plan = derivePackagePlan(c, null).plan!;
+      expect(Object.values(plan.refusedSources ?? {})).toEqual([]);
       expect(
-         Object.values(c.tables).some((t) => t.source.name === "joins"),
-      ).toBe(true);
+         Object.values(plan.sources)
+            .map((s) => s.name)
+            .sort(),
+      ).toEqual(["crm_current", "p"]);
+   });
+
+   it("over a #(materialize) source joining it, is refused with a reason that names no server path", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${CRM}
+#(materialize) storage="lake"
+source: m is duckdb.sql("""
+  select * from (values ('a', 'east', 3.0)) as t(category, region, amount)
+""") extend {
+  join_one: cur is crm_current on category = cur.category and region = cur.region
+}
+
+#@ persist storage="lake"
+source: p is m -> { group_by: category, c is cur.amt }
+`,
+      });
+      const plan = derivePackagePlan(c, null).plan!;
+      const refused = Object.values(plan.refusedSources ?? {}).find(
+         (r) => r.name === "p",
+      );
+      expect(refused?.reason).toBe(UPSTREAM_TABLE_UNUSABLE_REASON);
+      expect(refused?.message).toContain(
+         "its upstream 'm' is a #(materialize) table in its storage= destination 'lake', which this #@ persist source is not yet built over",
+      );
+      expect(refused?.message).not.toMatch(/file:|\/var\/|\/tmp\//);
+      // Said once.
+      expect(
+         refused?.message?.split("a downstream is never built"),
+      ).toHaveLength(2);
    });
 });

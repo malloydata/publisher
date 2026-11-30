@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [
       {
@@ -24,7 +23,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "orders@<hammer>/pws/pws.malloy": "persist"
     },

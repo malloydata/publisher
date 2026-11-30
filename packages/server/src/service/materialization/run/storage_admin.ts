@@ -27,6 +27,7 @@ import {
    storageDestinationRoot,
 } from "../../connection_config";
 import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
+import { refuseUnderSimulation } from "../../simulation";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    destinationSchemaOf,
@@ -77,6 +78,8 @@ export async function dropStorageTable(params: {
     */
    alsoDrop?: string[];
 }): Promise<void> {
+   // The seam the destination routes and the admin catalog API share.
+   refuseUnderSimulation("dropping a storage destination table");
    const {
       destinationName,
       destinationConnection,
@@ -213,6 +216,7 @@ export async function cleanupStorageFiles(params: {
    snapshotsOlderThan: Date;
    filesOlderThan: Date;
 }): Promise<StorageFileCleanupResult> {
+   refuseUnderSimulation("cleaning up a storage destination's files");
    const {
       destinationName,
       destinationConnection,

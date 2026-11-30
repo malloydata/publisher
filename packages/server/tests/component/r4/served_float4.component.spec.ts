@@ -359,10 +359,7 @@ describe.skipIf(!POSTGRES_URL)(
 
             beforeAll(async () => {
                restore = installSettings({
-                  env: {
-                     PUBLISHER_MATERIALIZE: "true",
-                     PERSIST_STORAGE_MODE: "on",
-                  },
+                  env: {},
                }).restore;
                await freshLoadPool();
                ({ root, db, repo } = await openTempStorage("float4-pg-", {

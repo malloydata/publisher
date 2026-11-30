@@ -650,10 +650,6 @@ source: by_category is orders -> {
    });
 
    describe("a gate enforced at read (R3)", () => {
-      const R3_ON = {
-         PUBLISHER_MATERIALIZE: "true",
-         PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-      };
       const withEnv = <T>(env: Record<string, string>, run: () => T): T => {
          const { restore } = installSettings({ env });
          try {
@@ -681,39 +677,12 @@ source: by_category is orders -> {
          },
       });
 
-      it("admits a #(materialize) source's own row-level gate to the storage tier with the gated-sources switch on or off (G3), and only with v2's switch", async () => {
+      it("admits a #(materialize) source's own row-level gate to the storage tier (G3)", async () => {
          const source = (await persistSources(gatedModel)).by_category;
-         for (const env of [
-            R3_ON,
-            {
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
-         ]) {
-            withEnv(env, () =>
-               assertTierEligible(source, true, inputs(source.sourceID)),
-            );
-         }
-         const envs: Record<string, string>[] = [
-            // A `#(materialize)` plan is v2's: without v2's switch it keeps
-            // no gate, whatever the gated switch says.
-            {
-               PUBLISHER_MATERIALIZE: "false",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-            },
-            {
-               PUBLISHER_MATERIALIZE: "false",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
-         ];
-         for (const env of envs) {
-            const refused = withEnv(env, () =>
-               refusal(() =>
-                  assertTierEligible(source, true, inputs(source.sourceID)),
-               ),
-            );
-            expect(refused.reason).toBe("access_filter");
-         }
+         const env = {};
+         withEnv(env, () =>
+            assertTierEligible(source, true, inputs(source.sourceID)),
+         );
       });
 
       it("keeps refusing what the served copy cannot enforce: an unproven or joined gate", async () => {
@@ -732,23 +701,18 @@ source: by_category is orders -> {
                },
             },
          ]) {
-            expect(withEnv(R3_ON, () => gateEnforcedAtRead(id, plan))).toBe(
-               false,
-            );
-            const refused = withEnv(R3_ON, () =>
+            expect(withEnv({}, () => gateEnforcedAtRead(id, plan))).toBe(false);
+            const refused = withEnv({}, () =>
                refusal(() => assertTierEligible(source, true, plan)),
             );
             expect(refused.reason).toBe("access_filter");
          }
       });
 
-      it("admits a database #(materialize) source's own row-level gate with the gated-sources switch off (G3), and nothing more", async () => {
+      it("admits a database #(materialize) source's own row-level gate (G3), and nothing more", async () => {
          const source = (await persistSources(gatedModel)).by_category;
          const id = source.sourceID;
-         const G3_ONLY = {
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-         };
+         const G3_ONLY = {};
          expect(
             withEnv(G3_ONLY, () => gateEnforcedAtRead(id, inputs(id))),
          ).toBe(true);
@@ -773,8 +737,8 @@ source: by_category is orders -> {
             ),
          ).toBe(true);
          // G3's other conditions hold as for v1: an inherited, unproven or
-         // joined gate, a #@ persist source asked as database (the database
-         // tier check's), and v2's switch off.
+         // joined gate, and a #@ persist source asked as database (the
+         // database tier check's).
          for (const plan of [
             inputs(id, {
                classification: "row_level",
@@ -789,115 +753,65 @@ source: by_category is orders -> {
                false,
             );
          }
-         expect(
-            withEnv({ ...G3_ONLY, PUBLISHER_MATERIALIZE: "false" }, () =>
-               gateEnforcedAtRead(id, inputs(id)),
-            ),
-         ).toBe(false);
-      });
-
-      it("refuses a database #(materialize) source's own row-level gate with v2's switch off, naming the served copy and the #@ persist alternative", async () => {
-         const source = (await persistSources(gatedModel)).by_category;
-         const id = source.sourceID;
-         for (const gated of ["true", "false"]) {
-            const env = {
-               PUBLISHER_MATERIALIZE: "false",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: gated,
-            };
-            expect(withEnv(env, () => gateEnforcedAtRead(id, inputs(id)))).toBe(
-               false,
-            );
-            const refused = withEnv(env, () =>
-               refusal(() => assertTierEligible(source, false, inputs(id))),
-            );
-            expect(refused).toBeInstanceOf(MaterializationEligibilityError);
-            expect(refused.reason).toBe("access_filter");
-            expect(refused.message).toContain("(database '#(materialize)')");
-            expect(refused.message).toContain("PUBLISHER_MATERIALIZE on");
-            expect(refused.message).toContain("'#@ persist'");
-         }
       });
 
       it("builds the same gated source database as a #@ persist, whose own gate the served copy keeps (G3)", async () => {
          const source = (await persistSources(gatedModel)).by_category;
          const id = source.sourceID;
-         withEnv(
-            {
-               PUBLISHER_MATERIALIZE: "false",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
-            () =>
-               assertTierEligible(source, false, inputs(id, undefined, false)),
+         withEnv({}, () =>
+            assertTierEligible(source, false, inputs(id, undefined, false)),
          );
       });
 
-      it("admits a v1 #@ persist storage= source's own row-level gate under G3, whatever the switches, and nothing more", async () => {
+      it("admits a v1 #@ persist storage= source's own row-level gate under G3, and nothing more", async () => {
          const source = (await persistSources(gatedModel)).by_category;
          const id = source.sourceID;
          const v1 = (outcome?: PersistSourceGateOutcome) =>
             inputs(id, outcome, false);
-         for (const env of [
-            R3_ON,
-            {
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
-            {
-               PUBLISHER_MATERIALIZE: "false",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
+         const env = {};
+         expect(withEnv(env, () => gateEnforcedAtRead(id, v1(), true))).toBe(
+            true,
+         );
+         withEnv(env, () => assertTierEligible(source, true, v1()));
+         // Asked as database, it is the database tier check's to decide.
+         expect(withEnv(env, () => gateEnforcedAtRead(id, v1()))).toBe(false);
+         for (const plan of [
+            v1({ classification: "rejected", attributed: true }),
+            v1({ classification: "row_level", attributed: false }),
+            { tables: {} },
          ]) {
-            expect(withEnv(env, () => gateEnforcedAtRead(id, v1(), true))).toBe(
-               true,
-            );
-            withEnv(env, () => assertTierEligible(source, true, v1()));
-            // Asked as database, it is the database tier check's to decide.
-            expect(withEnv(env, () => gateEnforcedAtRead(id, v1()))).toBe(
+            expect(withEnv(env, () => gateEnforcedAtRead(id, plan, true))).toBe(
                false,
             );
-            for (const plan of [
-               v1({ classification: "rejected", attributed: true }),
-               v1({ classification: "row_level", attributed: false }),
-               { tables: {} },
-            ]) {
-               expect(
-                  withEnv(env, () => gateEnforcedAtRead(id, plan, true)),
-               ).toBe(false);
-               const refused = withEnv(env, () =>
-                  refusal(() => assertTierEligible(source, true, plan)),
-               );
-               expect(refused.reason).toBe("access_filter");
-            }
-            const inherited = withEnv(env, () =>
-               refusal(() =>
-                  assertTierEligible(
-                     source,
-                     true,
-                     v1({
-                        classification: "row_level",
-                        attributed: true,
-                        inheritedRowFilter: true,
-                     }),
-                  ),
-               ),
+            const refused = withEnv(env, () =>
+               refusal(() => assertTierEligible(source, true, plan)),
             );
-            expect(inherited.message).toContain(
-               "reads an #(access_filter) row-level gate from a source it derives from",
-            );
-            // A persisted view's or query's build is not a v1 source: its
-            // leg passes a gate only with the gated-sources switch.
-            const view =
-               "v__by_x__view@file:///elig/m.malloy.persist-view.malloy";
-            expect(
-               withEnv(env, () =>
-                  gateEnforcedAtRead(
-                     view,
-                     inputs(view, undefined, false),
-                     true,
-                  ),
-               ),
-            ).toBe(false);
+            expect(refused.reason).toBe("access_filter");
          }
+         const inherited = withEnv(env, () =>
+            refusal(() =>
+               assertTierEligible(
+                  source,
+                  true,
+                  v1({
+                     classification: "row_level",
+                     attributed: true,
+                     inheritedRowFilter: true,
+                  }),
+               ),
+            ),
+         );
+         expect(inherited.message).toContain(
+            "reads an #(access_filter) row-level gate from a source it derives from",
+         );
+         // A persisted view's or query's build is not a v1 source: its
+         // leg passes no gate.
+         const view = "v__by_x__view@file:///elig/m.malloy.persist-view.malloy";
+         expect(
+            withEnv(env, () =>
+               gateEnforcedAtRead(view, inputs(view, undefined, false), true),
+            ),
+         ).toBe(false);
       });
 
       it("collectSourceEligibility asks as storage: a database-planned gated #(materialize) table is admitted for a storage= bind under G3, and marked kept past its own gate", async () => {
@@ -905,10 +819,7 @@ source: by_category is orders -> {
          // and marks a binding kept past its own gate from `gateKept`.
          const source = (await persistSources(gatedModel)).by_category;
          const id = source.sourceID;
-         const G3_ONLY = {
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-         };
+         const G3_ONLY = {};
          const plan = {
             connectionDigests: {},
             tables: { [id]: { ...inputs(id).tables[id], source } },
@@ -956,32 +867,23 @@ source: by_category is orders -> {
 }`)
          ).by_category;
          const id = source.sourceID;
-         for (const env of [
-            R3_ON,
-            {
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
-         ]) {
-            // An ungated source classifies as row-level and attributed (no
-            // gate to reject): only the gate walk tells it from a gated one.
-            for (const materialized of [true, false]) {
-               const { eligible, gateKept } = withEnv(env, () =>
-                  collectSourceEligibility({
-                     connectionDigests: {},
-                     tables: {
-                        [id]: {
-                           ...inputs(id, undefined, materialized).tables[id],
-                           source,
-                        },
+         const env = {};
+         // An ungated source classifies as row-level and attributed (no
+         // gate to reject): only the gate walk tells it from a gated one.
+         for (const materialized of [true, false]) {
+            const { eligible, gateKept } = withEnv(env, () =>
+               collectSourceEligibility({
+                  connectionDigests: {},
+                  tables: {
+                     [id]: {
+                        ...inputs(id, undefined, materialized).tables[id],
+                        source,
                      },
-                  } as unknown as Parameters<
-                     typeof collectSourceEligibility
-                  >[0]),
-               );
-               expect(eligible).toEqual([id]);
-               expect(gateKept).toEqual([]);
-            }
+                  },
+               } as unknown as Parameters<typeof collectSourceEligibility>[0]),
+            );
+            expect(eligible).toEqual([id]);
+            expect(gateKept).toEqual([]);
          }
       });
 
@@ -994,8 +896,8 @@ source: by_category is orders -> {
             inheritedRowFilter: true,
          });
          // Asked by the build, the serve bind and the host-instructed build.
-         expect(withEnv(R3_ON, () => gateEnforcedAtRead(id, plan))).toBe(false);
-         const refused = withEnv(R3_ON, () =>
+         expect(withEnv({}, () => gateEnforcedAtRead(id, plan))).toBe(false);
+         const refused = withEnv({}, () =>
             refusal(() => assertTierEligible(source, true, plan)),
          );
          expect(refused.reason).toBe("access_filter");
@@ -1004,7 +906,7 @@ source: by_category is orders -> {
          );
       });
 
-      it("refuses a database persisted view's build over a gated source with the gated-sources switch off, as storage= does, and builds it with the switch on", async () => {
+      it("refuses a database persisted view's build over a gated source, as storage= does", async () => {
          const author = (await persistSources(gatedModel)).by_category;
          // The same compiled source, as a persisted view's companion build.
          const viewID =
@@ -1014,29 +916,19 @@ source: by_category is orders -> {
                key === "sourceID" ? viewID : Reflect.get(target, key, target),
          });
          const plan = inputs(view.sourceID, undefined, false);
-         const off = withEnv(
-            {
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
-            () => refusal(() => assertTierEligible(view, false, plan)),
+         const off = withEnv({}, () =>
+            refusal(() => assertTierEligible(view, false, plan)),
          );
          expect(off.reason).toBe("access_filter");
-         expect(off.message).toContain("PUBLISHER_MATERIALIZE_GATED_SOURCES");
-         withEnv(R3_ON, () => assertTierEligible(view, false, plan));
+         expect(off.message).toContain("is not read past a gate");
          // A v1 source of the same shape is the database tier check's, as
-         // before: admitted with the switch off.
-         withEnv(
-            {
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-            },
-            () =>
-               assertTierEligible(
-                  author,
-                  false,
-                  inputs(author.sourceID, undefined, false),
-               ),
+         // before: admitted.
+         withEnv({}, () =>
+            assertTierEligible(
+               author,
+               false,
+               inputs(author.sourceID, undefined, false),
+            ),
          );
       });
 
@@ -1051,7 +943,7 @@ source: orders is duckdb.sql("SELECT 10 AS amount, 'A' AS category, 1 AS org_id"
 #@ persist storage="lake"
 source: mine is orders -> { select: * } extend { dimension: r is $REGION }`)
          ).mine;
-         const refused = withEnv(R3_ON, () =>
+         const refused = withEnv({}, () =>
             refusal(() =>
                assertTierEligible(source, true, inputs(source.sourceID)),
             ),

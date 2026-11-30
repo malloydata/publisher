@@ -5,7 +5,8 @@
 
 /**
  * The parts of the versions contract a client generated from api-doc.yaml
- * sees, over HTTP, with package versioning off and on:
+ * sees, over HTTP, for a versioned package and for an unversioned one (as an
+ * earlier release with versioning off installed it):
  *
  *  - a materialization response carries only properties the `Materialization`
  *    schema declares (no top-level `version`), and a versioned run's version
@@ -26,9 +27,9 @@ import path from "path";
 import { RestE2EEnv, startRestE2E } from "../../harness/rest_e2e";
 import { installVariables } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
+import { parseEnvironmentName } from "../../../src/service/identity";
 
 const ENV_NAME = "versions-api-contract-env";
-const FLAG = "PUBLISHER_PACKAGE_VERSIONING";
 const PROMOTION = "PUBLISHER_VERSION_PROMOTION";
 const TERMINAL = ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"];
 
@@ -63,6 +64,28 @@ function setEnv(name: string, value: string | undefined): void {
    variables[name] = value;
    restoreSettings?.();
    restoreSettings = installVariables(variables);
+}
+
+/**
+ * Install `location` as `name` in place, with no versions, as an earlier
+ * release with versioning off left a package: a publish today makes a
+ * version, so the environment installs it directly.
+ */
+async function installUnversioned(
+   name: string,
+   location: string,
+): Promise<void> {
+   const { bootMainServer } = await import("../../harness/main_server");
+   const { environmentStore } = await bootMainServer();
+   const environment = await environmentStore.getEnvironment(
+      parseEnvironmentName(ENV_NAME),
+   );
+   await environment.installPackage(
+      name,
+      (staging) => fs.promises.cp(location, staging, { recursive: true }),
+      { update: { location } },
+   );
+   await environmentStore.addPackageToDatabase(ENV_NAME, name);
 }
 
 /**
@@ -182,7 +205,6 @@ async function everyRunResponse(
 
 describe("the versions contract a generated client sees", () => {
    beforeAll(async () => {
-      setEnv(FLAG, "off");
       setEnv(PROMOTION, undefined);
       root = fs.realpathSync(
          fs.mkdtempSync(path.join(os.tmpdir(), "versions-api-contract-")),
@@ -200,13 +222,12 @@ describe("the versions contract a generated client sees", () => {
       });
       expect(created.status).toBeLessThan(300);
 
-      // Off: installed in place, no versions.
-      expect(
-         (await publish("plain", writePackage("plain", { name: "plain" }, 0)))
-            .status,
-      ).toBe(200);
-      // On: a published version.
-      setEnv(FLAG, "on");
+      // Installed in place, no versions, as an earlier release left it.
+      await installUnversioned(
+         "plain",
+         writePackage("plain", { name: "plain" }, 0),
+      );
+      // A published version.
       const versioned = await publish(
          "ver",
          writePackage("ver-1", { name: "ver", version: "1.0.0" }, 1),
@@ -215,11 +236,9 @@ describe("the versions contract a generated client sees", () => {
          200,
          "1.0.0",
       ]);
-      setEnv(FLAG, "off");
    }, 180_000);
 
    afterEach(() => {
-      setEnv(FLAG, "off");
       setEnv(PROMOTION, undefined);
    });
 
@@ -233,7 +252,7 @@ describe("the versions contract a generated client sees", () => {
    });
 
    it(
-      "answers every materialization route with declared properties only, versioning off",
+      "answers every materialization route with declared properties only, for an unversioned package",
       async () => {
          const answers = await everyRunResponse("plain", {});
          for (const [route, runs] of Object.entries(answers)) {
@@ -251,9 +270,8 @@ describe("the versions contract a generated client sees", () => {
    );
 
    it(
-      "answers every materialization route with declared properties only, versioning on, the version in metadata",
+      "answers every materialization route with declared properties only, for a version, the version in metadata",
       async () => {
-         setEnv(FLAG, "on");
          const answers = await everyRunResponse("ver", { versionId: "1.0.0" });
          for (const [route, runs] of Object.entries(answers)) {
             expect(runs.length).toBeGreaterThan(0);
@@ -366,12 +384,8 @@ describe("the versions contract a generated client sees", () => {
       return out;
    }
 
-   it("answers a malformed versionId 400 VERSION_ID_INVALID on the sampled routes, versioning off and on", async () => {
-      for (const [flag, name] of [
-         ["off", "plain"],
-         ["on", "ver"],
-      ] as const) {
-         setEnv(FLAG, flag);
+   it("answers a malformed versionId 400 VERSION_ID_INVALID on the sampled routes, unversioned and versioned", async () => {
+      for (const name of ["plain", "ver"]) {
          const answers = await malformedOn(name);
          expect(answers).toEqual(
             answers.map(([route]) => [route, 400, "VERSION_ID_INVALID"]),
@@ -380,7 +394,6 @@ describe("the versions contract a generated client sees", () => {
    });
 
    it("publishes a version with a leading zero, refuses it written without, and keeps build metadata digits", async () => {
-      setEnv(FLAG, "on");
       const padded = await publish(
          "zeros",
          writePackage("zeros-padded", { name: "zeros", version: "01.0.0" }, 9),
@@ -427,7 +440,6 @@ describe("the versions contract a generated client sees", () => {
    it(
       "under explicit promotion, builds a default-scope version before anything is latest, and serves its table once promoted",
       async () => {
-         setEnv(FLAG, "on");
          setEnv(PROMOTION, "explicit");
          const published = await publish(
             "held",

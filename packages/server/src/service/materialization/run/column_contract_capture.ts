@@ -5,18 +5,20 @@
  * A built table's column contract (`ManifestEntry.contract`,
  * `domain/column_contract.ts`), captured once its build wrote it.
  *
- * The stored side is read by the bind's own reads (`readTableColumns`,
- * `readTableCollations`), over the table the build just wrote, through the
- * engine that holds it: the warehouse connection for a database table, a
- * destination session for a `storage=` one. A table straight out of a
- * build therefore reads, at its next bind, as its contract recorded it.
+ * The stored side is read by the bind's own reads (`readOneTable`: its
+ * columns, then its collations), over the table the build just wrote,
+ * through the engine that holds it: the warehouse connection for a database
+ * table, a destination session for a `storage=` one. A table straight out
+ * of a build therefore reads, at its next bind, as its contract recorded it.
  *
  * The live side, for a `storage=` table only: how its source's strings
  * compare where live reads them. Read from the build's own warehouse SQL
  * without running it (Postgres: `pg_collation_for` of each column under
  * `WHERE false`; DuckDB: the instance's collation setting and definitions),
  * or, for a table stacked on stored tables, the weakest compare their
- * contracts recorded. Any other dialect reads unknown.
+ * contracts recorded. Any other dialect reads unknown. Each string column
+ * records whether its verdict came from that read or from the fail-closed
+ * fallback of a read that failed (`compareFrom`).
  *
  * A capture whose stored read fails records no contract: the table is then
  * never served from, and the next build rebuilds it (`contract_missing`).
@@ -30,16 +32,21 @@ import {
    type ColumnContract,
    deriveContract,
    parseContract,
-   weakestStringCompare,
+   weakestStringVerdict,
 } from "../domain/column_contract";
 import type { ManifestEntry } from "../domain/types";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import type { Tier } from "../domain/vocabulary";
 import { recordContractCapture } from "../../../materialization_metrics";
 import { isStringNativeType } from "../stored_column_types";
-import { readTableCollations, readTableColumns } from "./database_column_read";
+import { readOneTable } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
-import { liveCollationReads, readsCollations } from "./warehouse_sql";
+import {
+   builtCollationIdentityReads,
+   describedNativeTypeReads,
+   liveCollationReads,
+   readsCollations,
+} from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
 
 type ReadConnection = Pick<Connection, "runSQL" | "dialectName">;
@@ -79,26 +86,15 @@ async function storedFacts(
    | { stored: Parameters<typeof deriveContract>[0]["stored"] }
    | { failed: string }
 > {
-   const one = [{ key: "t", connectionName: "c", tableName }];
-   const open = async () => connection;
-   // One after the other: one connection runs one statement at a time.
-   const columns = await readTableColumns({
-      tables: one,
-      connection: open,
-      ...(asDescribed ? { asDescribed } : {}),
-   });
-   const collations = await readTableCollations({
-      tables: one,
-      connection: open,
-   });
-   const read = columns.get("t");
-   if (!read || "unread" in read) {
-      return {
-         failed: `its columns did not read: ${read?.unread ?? "not_read"}`,
-      };
+   const { columns: read, collations: tableCollations } = await readOneTable(
+      connection,
+      tableName,
+      asDescribed,
+   );
+   if ("unread" in read) {
+      return { failed: `its columns did not read: ${read.unread}` };
    }
    const dialect = connection.dialectName;
-   const tableCollations = collations.get("t");
    if (!tableCollations && readsCollations(dialect)) {
       return { failed: "its column collations did not read" };
    }
@@ -202,6 +198,11 @@ export async function storageContract(args: {
    schema: readonly { name?: string; type?: string }[];
    collations: TableCollations | undefined;
    stackedOn?: readonly (ManifestEntry | undefined)[];
+   /**
+    * Beside `stackedOn`, by position: whether each table's source is on a
+    * dialect whose collations are read; undefined when not known.
+    */
+   stackedOnReadsCollations?: readonly (boolean | undefined)[];
    live?: (columns: string[]) => Promise<Map<string, Collation>>;
    /** The Malloy type the build source declares for each column. */
    declared?: readonly { name: string; type: string }[];
@@ -248,7 +249,13 @@ export async function storageContract(args: {
       return deriveContract({
          tier: "storage",
          stored,
-         stackedOn: weakestStringCompare(contracts),
+         stackedOn: weakestStringVerdict(
+            args.stackedOn.map((e, i) => ({
+               contract: contracts[i],
+               sourceEntityId: e?.sourceEntityId ?? "",
+               sourceReadsCollations: args.stackedOnReadsCollations?.[i],
+            })),
+         ),
          producer: SERVER_VERSION,
          ...(args.declared ? { declared: args.declared } : {}),
          ...(upstreamTypes ? { upstreamTypes } : {}),
@@ -298,17 +305,26 @@ function gateExactThrough(
 
 /**
  * How each of `columns` compares where live reads `sql` on `connection`
- * (a `storage=` build's warehouse SQL), for {@link storageContract}.
+ * (a `storage=` build's warehouse SQL), for {@link storageContract}. A
+ * column left out of the answer was not read: its read failed, and its
+ * contract records the fallback as such (`compareFrom: unread`).
  */
 export function liveCollationsOf(
    connection: ReadConnection,
    sql: string,
    /**
     * BigQuery's read (the host port's `bigqueryBuildCompareBinary`): whether
-    * every string the SQL reads compares byte-exact, read from the catalog.
-    * Absent, BigQuery's strings compare unknown.
+    * every string the SQL reads compares byte-exact, read from the catalog;
+    * `unread` when the read failed, was refused or saw too little. Absent,
+    * BigQuery's strings compare unknown.
     */
-   bigqueryBinary?: () => Promise<boolean>,
+   bigqueryBinary?: () => Promise<boolean | "unread">,
+   /**
+    * Whether a failed read of another dialect fails the same way on every
+    * retry (the run's `classifyBuildError` answering false), so its `none`
+    * is settled rather than unread. Absent, every failure is unread.
+    */
+   failsEveryRetry?: (err: unknown) => boolean,
 ): (columns: string[]) => Promise<Map<string, Collation>> {
    return async (columns) => {
       if (
@@ -317,30 +333,89 @@ export function liveCollationsOf(
       ) {
          // Query-wide, as an answer's check reads BigQuery: every table the
          // build reads holds no collated column, or nothing is known.
-         const binary = await bigqueryBinary().catch(() => false);
+         const binary = await bigqueryBinary().catch(() => "unread" as const);
+         if (binary === "unread") return new Map();
          const judged: Collation = binary ? "binary" : "unknown";
          return new Map(columns.map((c) => [c, judged]));
       }
-      return liveCollations(connection, sql, columns);
+      return liveCollations(connection, sql, columns, failsEveryRetry);
    };
+}
+
+/**
+ * The native type of each of `columns` of `sql`, read without running it
+ * (`describedNativeTypeReads`): what a simulated table's columns hold.
+ * Undefined when the dialect's are not read this way; throws when the read
+ * fails, for the caller to note.
+ */
+export async function describedNativeTypes(
+   connection: ReadConnection,
+   sql: string,
+   columns: readonly string[],
+   abortSignal?: AbortSignal,
+): Promise<Map<string, string> | undefined> {
+   const read = describedNativeTypeReads(connection.dialectName, sql, columns);
+   if (!read) return undefined;
+   const result = await runAsInternalStatement(read.statement, () =>
+      connection.runSQL(read.statement, {
+         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
+         ...(abortSignal ? { abortSignal } : {}),
+      }),
+   );
+   return read.typesOf(result.rows as Record<string, unknown>[]);
+}
+
+/**
+ * The collation identity each of `columns` of `sql` would hold in a
+ * database table built from it (`builtCollationIdentityReads`), read without
+ * running it: what a simulated database table's contract and its bind read
+ * name its strings by. Undefined when the dialect's are not read this way;
+ * throws when the read fails, for the caller to note.
+ */
+export async function builtCollationIdentities(
+   connection: ReadConnection,
+   sql: string,
+   columns: readonly string[],
+   abortSignal?: AbortSignal,
+): Promise<Map<string, string | null> | undefined> {
+   const read = builtCollationIdentityReads(
+      connection.dialectName,
+      sql,
+      columns,
+   );
+   if (!read) return undefined;
+   const result = await runAsInternalStatement(read.statement, () =>
+      connection.runSQL(read.statement, {
+         rowLimit: 1,
+         ...(abortSignal ? { abortSignal } : {}),
+      }),
+   );
+   const row = result.rows[0] as { row?: unknown } | undefined;
+   const value =
+      row && typeof row.row === "object" && row.row !== null
+         ? (row.row as Record<string, unknown>)
+         : (row as Record<string, unknown> | undefined);
+   return read.identities(value);
 }
 
 /**
  * How each of `columns` compares where live reads `sql` (the build's own
  * warehouse SQL), read without running it (`liveCollationReads`). Unknown
- * for a dialect whose collation is not read there, and for any read that
- * fails.
+ * for a dialect whose collation is not read there, and for a read that
+ * fails in a way every retry fails too (`failsEveryRetry`: a rejected
+ * credential, a missing privilege, the warehouse's own error for a
+ * statement wrong in itself); none of them, so each reads as unread, for
+ * any other failure.
  */
 async function liveCollations(
    connection: ReadConnection,
    sql: string,
    columns: readonly string[],
+   failsEveryRetry: ((err: unknown) => boolean) | undefined,
 ): Promise<Map<string, Collation>> {
-   const reads =
-      columns.length > 0
-         ? liveCollationReads(connection.dialectName, sql, columns)
-         : undefined;
-   if (!reads) return new Map();
+   if (columns.length === 0) return new Map();
+   const reads = liveCollationReads(connection.dialectName, sql, columns);
+   if (!reads) return new Map(columns.map((c) => [c, "unknown" as const]));
    try {
       const results: Record<string, unknown>[][] = [];
       for (const statement of reads.statements) {
@@ -350,7 +425,9 @@ async function liveCollations(
          results.push(result.rows as Record<string, unknown>[]);
       }
       return reads.judge(results);
-   } catch {
-      return new Map();
+   } catch (err) {
+      return failsEveryRetry?.(err)
+         ? new Map(columns.map((c) => [c, "unknown" as const]))
+         : new Map();
    }
 }

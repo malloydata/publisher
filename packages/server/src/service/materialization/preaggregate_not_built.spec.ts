@@ -33,7 +33,7 @@ const buildPlanPackages = tempBuildPlanPackages();
 let restore: (() => void) | undefined;
 beforeAll(() => {
    restore = installSettings({
-      env: { PUBLISHER_MATERIALIZE: "true" },
+      env: {},
    }).restore;
 });
 afterAll(() => restore?.());

@@ -233,6 +233,8 @@ import {
    type MaterializePairBlocks,
    type InlineUniquenessCheck,
    pairLeafPath,
+   pairKeyColumns,
+   pairLevelRowColumn,
 } from "../domain/table_plans";
 import type { GivenReadTerm } from "../domain/read_time_terms";
 import type { ownLevelNotes } from "../../annotations";
@@ -274,17 +276,6 @@ export const CARRIED_KEYS = [
  * (see the module comment).
  */
 export const PAIR_PARENT_ROW = "__parent_row";
-
-/**
- * The row flag of a level between the source and the leaf of a path of more
- * than one hop: `__child_row` for the path's first join, `__child_row_2` for
- * its second, and so on. True on one row per distinct row of that level (the
- * keys from the source down to it), a childless row's null-extended row
- * included; past a block's own last hop, true on every row.
- */
-export function pairLevelRowColumn(level: number): string {
-   return level === 1 ? "__child_row" : `__child_row_${level}`;
-}
 
 /**
  * A table that stores more than one inlined path (one block per path) marks
@@ -405,21 +396,6 @@ function emitBuildSource(plan: MaterializePlan): string {
    const body = buildSourceBody(plan);
    const head = `source: ${identifier(plan.buildSourceName)} is ${identifier(importAlias(plan))} -> {`;
    return `${persistLine(plan)}\n${head}\n${body}\n}${readTime}`;
-}
-
-/**
- * The stored key column of each level of a pair's path, the source's first:
- * the source's primary key, then each joined source's key as stored
- * (`items__item_id`, `items__options__option_id`).
- */
-export function pairKeyColumns(pair: MaterializePair): string[] {
-   const names = [pair.join];
-   const keys = [pair.parentKey, `${pair.join}__${pair.childKey}`];
-   for (const hop of pair.hops ?? []) {
-      names.push(hop.join);
-      keys.push(`${names.join("__")}__${hop.key}`);
-   }
-   return keys;
 }
 
 /**

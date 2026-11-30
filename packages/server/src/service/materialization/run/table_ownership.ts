@@ -14,14 +14,12 @@
  * checks who holds the name:
  *
  * - nothing: built, and the table marked as this package's;
- * - a table marked as this package's, or this package's own `name=` view
- *   an earlier release left there (dropped first, leftover_name_views.ts):
- *   built;
+ * - a table marked as this package's: built;
  * - a table with no mark that this package's own committed runs say they
  *   wrote (a table built before the mark existed, or one whose mark could not
  *   be written): built, and marked;
- * - anything else (a table another package marked, another package's view, a
- *   table or view Publisher did not make, or a table with no mark that this
+ * - anything else (a table another package marked, any view, a table
+ *   Publisher did not make, or a table with no mark that this
  *   package's records do not name): refused, `table-owned-elsewhere`, before
  *   anything is written. The source serves live.
  *
@@ -84,7 +82,6 @@ import { capabilitiesOf } from "../domain/dialect";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import {
    OWNED_TABLE_MARK,
-   parseNameViewComment,
    parseOwnedTableComment,
    parseOwnedTableMark,
 } from "./table_mark_sql";
@@ -267,11 +264,8 @@ export function ownedTableMarkSql(
 /** What holds a table's name, as `owner` sees it. */
 export type TableHolder =
    | { state: "free" }
-   /**
-    * A table marked as `owner`'s, or (`view`) `owner`'s own `name=` view an
-    * earlier release left, which a build of the table replaces.
-    */
-   | { state: "ours"; view?: true }
+   /** A table marked as `owner`'s. */
+   | { state: "ours" }
    /** A table with no mark: `owner`'s only if its records say so. */
    | { state: "unmarked" }
    | { state: "taken"; holder: string };
@@ -283,27 +277,11 @@ export function tableHolderOf(
 ): TableHolder {
    if (rows.length === 0) return { state: "free" };
    let unmarked = false;
-   let table = false;
    for (const row of rows) {
       const kind = String(field(row, "kind") ?? "").toUpperCase();
       const comment = field(row, "comment");
-      if (kind === "VIEW") {
-         const view = parseNameViewComment(comment);
-         if (!view) {
-            return {
-               state: "taken",
-               holder: "a view Publisher did not create",
-            };
-         }
-         if (view.owner !== owner) {
-            return {
-               state: "taken",
-               holder: `a name= view package '${view.owner}' made`,
-            };
-         }
-         continue;
-      }
-      table = true;
+      // Publisher builds a table at a name, never a view, and replaces none.
+      if (kind === "VIEW") return { state: "taken", holder: "a view" };
       const marked = parseOwnedTableComment(comment);
       if (marked === undefined) {
          unmarked = true;
@@ -314,14 +292,13 @@ export function tableHolderOf(
          };
       }
    }
-   if (unmarked) return { state: "unmarked" };
-   return table ? { state: "ours" } : { state: "ours", view: true };
+   return unmarked ? { state: "unmarked" } : { state: "ours" };
 }
 
 /**
  * {@link tableHolderOf} for a caller's drop, which accepts a mark as proof
  * only on the very table it names: `ours` becomes `unmarked` (proof must
- * come from a run record) unless every table row's mark names that row's
+ * come from a run record) unless every row's mark names that row's
  * own location ({@link relationLocationOf}), the place the warehouse's catalog reports
  * for it (wherever a search path or default schema resolved the name). A
  * renamed, moved or copied table carries the mark of the table it came from,
@@ -334,9 +311,8 @@ export function markedFor(
    owner: string,
 ): TableHolder {
    const holder = tableHolderOf(rows, owner);
-   if (holder.state !== "ours" || holder.view) return holder;
+   if (holder.state !== "ours") return holder;
    for (const row of rows) {
-      if (String(field(row, "kind") ?? "").toUpperCase() === "VIEW") continue;
       const location = relationLocationOf(row);
       const marked = parseOwnedTableMark(field(row, "comment"))?.table;
       if (location === undefined || marked !== location) {
@@ -402,9 +378,7 @@ export async function probeTableHolder(
  * {@link TableOwnershipError} unless the name is free or `owner`'s
  * (`ownRecords` answers whether this package's records name the table, asked
  * only for a table with no mark). `site` is undefined when the table's
- * connection or destination cannot be reached, which refuses too. Returns
- * whether the name holds `owner`'s own leftover `name=` view, which the
- * caller drops before it builds (leftover_name_views.ts).
+ * connection or destination cannot be reached, which refuses too.
  */
 export async function assertTableOwnable(
    site: Pick<TableSite, "dialect" | "segments" | "run"> | undefined,
@@ -412,7 +386,7 @@ export async function assertTableOwnable(
    owner: string,
    sourceName: string,
    ownRecords: () => Promise<boolean>,
-): Promise<{ ownView: boolean }> {
+): Promise<void> {
    const where = target.storageDestinationName
       ? `in storage destination '${target.storageDestinationName}'`
       : `on connection '${target.connectionName}'`;
@@ -445,7 +419,7 @@ export async function assertTableOwnable(
       throw unverified(errMessage(err));
    }
    if (holder.state === "unmarked") {
-      if (await ownRecords()) return { ownView: false };
+      if (await ownRecords()) return;
       holder = {
          state: "taken",
          holder:
@@ -462,7 +436,6 @@ export async function assertTableOwnable(
             `needs it.`,
       );
    }
-   return { ownView: holder.state === "ours" && holder.view === true };
 }
 
 /**
@@ -584,7 +557,7 @@ export async function uncarryUnownedTables(
                   entry.physicalTableName,
                   owner,
                );
-               return holder.state === "ours" && !holder.view;
+               return holder.state === "ours";
             })) ?? false;
       } catch {
          ours = false;

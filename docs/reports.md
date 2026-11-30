@@ -941,7 +941,10 @@ that are otherwise silent: a control that never appears, a click that goes nowhe
   The warning leaves the source unnamed when the package gates anything with `#(authorize)`.
 
 - **Tags that did not parse**, on the report or on a `given:` declaration, and renderer tags the validator
-  rejects.
+  rejects (`render-tag`, one per finding, on every model in the package, not just reports: `error` for a
+  tag malformed for its field, `warn` for one that is inert where it sits). A package-scope compile reports
+  a model whose render-tag check did not finish as `render-tag-check-failed`, so an empty list for that
+  model means unknown, not clean.
 
 That is the shape of the list rather than the whole of it: the findings on the package page are the
 authoritative set. Findings carry a `severity`, but `warn` is the ordinary default, so read the text, not
@@ -1006,8 +1009,8 @@ report into a package mounted in place (a watched environment) and reloads it. O
 - `403` under `frozenConfig`.
 - `409` with `reason` `PACKAGE_IS_VERSIONED` for a package with published versions, which by default is every
   package outside a watched environment: a version is immutable. Add the report to the package's source, bump
-  `version` in its `publisher.json`, and publish it again. With versioning off, a package installed from a
-  `location` (a publish over the API that named one) answers `409` with `reason`
+  `version` in its `publisher.json`, and publish it again. A package an earlier release installed from a
+  `location` with versioning off answers `409` with `reason`
   `PACKAGE_INSTALLED_FROM_LOCATION` instead: a reload fetches it again and replaces its files, so a report
   written into it would be lost. Only `FILE_EXISTS` means another path may be free.
 

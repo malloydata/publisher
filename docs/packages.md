@@ -187,13 +187,9 @@ with the line and the spelling it meant:
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
   `#(secure)`, `#(index)`, `#(dbmeta)`) but does not reach it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
-  `#@ persist`, `#@ preaggregate`, and, with `PUBLISHER_MATERIALIZE` on, `#(materialize)` and
-  `#(rollup)`, so `#(materialise)`, `#(Materialize)` and `#(preaggregates)` are caught. A
+  `#@ persist`, `#@ preaggregate`, `#(materialize)` and `#(rollup)`, so `#(materialise)`, `#(Materialize)` and `#(preaggregates)` are caught. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
-  the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)). With
-  `PUBLISHER_MATERIALIZE` off, `#(materialize)` and `#(rollup)` spelled exactly are not read,
-  which is the deployment's choice rather than a mistake: `#(rollup)` is then an
-  `annotation-near-miss` warning reaching for `#@ preaggregate`.
+  the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
@@ -233,17 +229,22 @@ compiles it, and serves it. A package that declares no `version` fails to load. 
 - An unversioned (for example watch-mode) package's reload, and a publish, read the columns of
   each table the package reads from the warehouse again, so a column added, dropped or retyped
   there shows up. The recompile watch mode runs on a save, and a boot, reuse the columns already
-  fetched: reload the package to see a warehouse change. With versioning on (the default) a
-  version's reload changes nothing, so a column change is picked up by publishing a new version.
+  fetched: reload the package to see a warehouse change. A version's reload changes nothing, so a column change is picked up by publishing a new version.
 - `--init` deletes `publisher_data/` and publishes everything again from the configured
   locations. Keep your source of truth outside `publisher_data/`.
 
-### Installed packages (versioning off)
+### Installed packages (from an earlier release)
 
-With `PUBLISHER_PACKAGE_VERSIONING=off`, a package can also arrive through the API: a `POST` to an environment's `packages` with a
-`location`, or a `PATCH` on a package that names one. The server downloads it, compiles the new
-copy beside the one that is serving (if any), and swaps it in; the previous copy answers queries
-until the swap. Four things follow from how that is recorded:
+An earlier release with package versioning turned off installed a package from a `location` in
+place instead of publishing a version. Such a package keeps serving, and a reload re-fetches it
+from that location: the server downloads it, compiles the new copy beside the one that is
+serving, and swaps it in; the previous copy answers queries until the swap. A `PATCH` no longer
+installs a different `location` over it, or over a package registered from a directory: it
+answers 409 with `reason` `PACKAGE_NOT_VERSIONED`, and the package keeps serving as it was. To
+serve new content from a location, publish it as a version (`POST …/packages` with that
+`location`, and a semantic `version` in its `publisher.json`); the first publish replaces the
+unversioned package ([package-versions.md](package-versions.md#publish-a-version)). These things
+follow from how an install is recorded:
 
 - The server writes where it fetched the package from into its own file outside the package
   directory, `publisher_data/<env>/.install-records/<pkg>.json`. It never writes that into
@@ -252,16 +253,17 @@ until the swap. Four things follow from how that is recorded:
   the recorded location, so only the server may set it.
 - A `PATCH` whose `location` equals the recorded one is a metadata update. Nothing is fetched or
   recompiled beyond what a new `manifestLocation` requires. A `PATCH` with a different `location`
-  installs from it. A `PATCH` never changes the recorded location by itself. To fetch the same
-  location again, reload the package.
+  is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
+  fetch the same location again, reload the package.
 - A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused, with 400
   `MANIFEST_NOT_FOUND` when nothing is at it, 422 `MANIFEST_INVALID` when what is there is not a
   build manifest, and otherwise 500 `MANIFEST_BIND_FAILED`; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.
 - A `PATCH` that arrives while a load of the package is in progress waits for it, and is applied
-  to whichever copy that load leaves resident. So it lands on the copy being installed, or, if the
-  install failed, on the copy that is still serving.
+  to (or, naming a location that copy was not installed from, refused for) whichever copy that
+  load leaves resident. So it lands on the copy being installed, or, if the install failed, on the
+  copy that is still serving.
 - A reload of an installed package re-fetches from the recorded location and re-applies the
   manifest binding it had. Everything else, the description, `explores`, policy, is what the
   re-fetched `publisher.json` declares.

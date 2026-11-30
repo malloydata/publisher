@@ -1,0 +1,35 @@
+{
+  "rollups": [
+    {
+      "sourceID": "orders__rollup__category__4bc36c1b@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__category__4bc36c1b",
+      "base": "orders",
+      "grain": [
+        "category"
+      ],
+      "measures": [
+        "total"
+      ],
+      "address": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "key": "a1a4e991365d08ea13d02c8d599833b8c060bdde831f77227a823f930941d81e",
+      "table": "pa__m__orders_by_category__pa7cc4640"
+    },
+    {
+      "sourceID": "orders__rollup__region__409e9efb@<root>/pa/m.malloy.preaggregate.malloy",
+      "name": "orders__rollup__region__409e9efb",
+      "base": "orders",
+      "grain": [
+        "region"
+      ],
+      "measures": [
+        "total"
+      ],
+      "address": "44f5b4a9faa98ad192d2909e0bd5daceea18380a2d623c5cf419bb9782129a58",
+      "key": "44f5b4a9faa98ad192d2909e0bd5daceea18380a2d623c5cf419bb9782129a58",
+      "table": "pa__m__orders_by_region__p50b79f40"
+    }
+  ],
+  "refused": [],
+  "gate": [],
+  "findings": []
+}

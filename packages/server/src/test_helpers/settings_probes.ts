@@ -25,11 +25,9 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getMaterializeEnabled,
    getPersistAddressIncludesDestination,
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
    getPostgresPoolMax,
+   getSnowflakeApplicationName,
    getPublisherConfig,
    getQueryMetadataMode,
    getQueryTimeoutMs,
@@ -43,7 +41,6 @@ import {
    isMcpIncludeHiddenFilesAndSources,
    isPackageInlineFieldsEnabled,
    isPublisherConfigFrozen,
-   isVersioningEnabled,
    schemaEmbeddingEnabled,
 } from "../config";
 import { parseFrameAncestors } from "../frame_ancestors";
@@ -83,7 +80,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    rateLimit: () => settings.get("rateLimit"),
    frameAncestors: () => parseFrameAncestors(settings.get("frameAncestors")),
    callerHeader: () => callerHeaderName(),
-   packageVersioning: () => isVersioningEnabled(),
    versionPromotion: () => getVersionPromotionMode(),
    packageInlineFields: () => isPackageInlineFieldsEnabled(),
    modelPage: () => getModelPageMode(),
@@ -103,6 +99,8 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getUnresolvedPublisherConfigPath(serverRoot) === null,
    initializeStorage: () => settings.get("initializeStorage"),
    watchEnvironments: () => settings.get("watchEnvironments"),
+   check: () => settings.get("check"),
+   checkFailOnWarnings: () => settings.get("checkFailOnWarnings"),
 
    "mcp.port": () => readiness().mcpPort,
    "mcp.host": () => settings.get("mcp.host"),
@@ -138,6 +136,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "query.maxConcurrent": () => getMaxConcurrentQueries(),
    "query.metadataEnabled": () => getQueryMetadataMode(),
    "postgres.poolMax": () => getPostgresPoolMax(),
+   "snowflake.applicationName": () => getSnowflakeApplicationName(),
    "memory.maxBytes": () => getMemoryGovernorConfig()?.maxMemoryBytes ?? null,
    "memory.highWaterFraction": () =>
       getMemoryGovernorConfig()?.highWaterFraction,
@@ -170,18 +169,13 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
-   "persist.storageMode": () => getPersistStorageMode(),
    "persist.addressIncludesDestination": () =>
       getPersistAddressIncludesDestination(),
-   "persist.collisionEnforcementEnabled": () => getPersistCollisionEnforce(),
-   "materialize.enabled": () => getMaterializeEnabled(),
-   "materialize.gatedSources": () => settings.get("materialize.gatedSources"),
+   "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
    "materialization.schedulerIntervalMs": () =>
       getMaterializationSchedulerConfig()?.tickIntervalMs,
-   "materialization.schedulerMaxFiresPerTick": () =>
-      getMaterializationSchedulerConfig()?.maxFiresPerTick,
 
    "allow.proxyConnections": () => settings.get("allow.proxyConnections"),
    "allow.duckdbSetupSql": () => isDuckdbSetupSqlAllowed(),
@@ -201,9 +195,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "logging.level": () => settings.get("logging.level"),
    "logging.responseBodiesEnabled": () =>
       settings.get("logging.responseBodiesEnabled"),
-   "workloadLog.store": () => settings.get("workloadLog.store"),
-   "workloadLog.retentionDays": () => settings.get("workloadLog.retentionDays"),
-   "workloadLog.maxRows": () => settings.get("workloadLog.maxRows"),
    "shutdown.drainDurationSeconds": () =>
       settings.get("shutdown.drainDurationSeconds"),
    "shutdown.gracefulCloseTimeoutSeconds": () =>
@@ -245,9 +236,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
    "retrieval.embedding.documentPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.documentPrefix ?? "",
-   // Retired: the one effect left is that a set preset is ignored, with a warning.
-   "retrieval.egress.preset": (context) =>
-      inForce(context, () => loadedRetrievalConfig()?.egressIgnored === true),
    "retrieval.dimensionValues.enabled": (context) =>
       inForce(context, () => getDimensionValueSettings().enabled),
    "retrieval.dimensionValues.givens": (context) =>

@@ -40,11 +40,6 @@ old flight could never be seen: its refresh is not honoured, with a
 `materialize-pair-full-refresh` warning, and it is rebuilt in full instead, still
 built and served.
 
-## Publisher
-
-- PERSIST_STORAGE_MODE: on
-- PUBLISHER_MATERIALIZE: true
-
 ## Data orders_pg.pfx_flights
 
 | id:int | carrier:text | batch:int |

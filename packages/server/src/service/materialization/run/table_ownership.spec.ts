@@ -17,7 +17,6 @@ import {
    versionTableSuffix,
 } from "../../versions/materialization_scope";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
-import { dropOwnNameView, ownNameViewTarget } from "./leftover_name_views";
 import {
    databaseTableSite,
    storageTableSite,
@@ -61,7 +60,7 @@ const B = "env1/pkg_b";
 
 /**
  * The comment an earlier release marked its `name=` views with: Publisher
- * makes none now, but still recognizes this package's own (leftover_name_views.ts).
+ * makes none now, and reads such a view as any other view.
  */
 const nameViewComment = (mark: { target: string; owner: string }) =>
    `malloy-publisher:name-view owner=${encodeURIComponent(mark.owner)} ` +
@@ -274,19 +273,18 @@ describe("the ownership mark", () => {
          state: "taken",
          holder: `a table package '${B}' built`,
       });
-      expect(
-         tableHolderOf([view(nameViewComment({ target: "t", owner: A }))], A),
-      ).toEqual({ state: "ours", view: true });
-      expect(
-         tableHolderOf([view(nameViewComment({ target: "t", owner: B }))], A),
-      ).toEqual({
-         state: "taken",
-         holder: `a name= view package '${B}' made`,
-      });
-      expect(tableHolderOf([view(null)], A)).toEqual({
-         state: "taken",
-         holder: "a view Publisher did not create",
-      });
+      // Any view: an earlier release's `name=` view, this package's or
+      // another's, as much as one Publisher never made.
+      for (const mark of [
+         nameViewComment({ target: "t", owner: A }),
+         nameViewComment({ target: "t", owner: B }),
+         null,
+      ]) {
+         expect(tableHolderOf([view(mark)], A)).toEqual({
+            state: "taken",
+            holder: "a view",
+         });
+      }
       // Two relations a DuckDB two-part name may mean: either taken wins.
       expect(
          tableHolderOf(
@@ -489,7 +487,7 @@ describe("on a DuckDB connection", () => {
       expect(refused.message).toContain("no Publisher mark");
    });
 
-   it("this package's own leftover name= view is its own, replaced by the table; any other view is refused and kept", async () => {
+   it("a view at the name is refused and kept, even an earlier release's own name= view", async () => {
       // A view an earlier release made over a generation-named table, then
       // the package moved that source to `#@ persist name=` (unversioned).
       await run("CREATE TABLE g1 AS SELECT 1 AS x");
@@ -497,32 +495,15 @@ describe("on a DuckDB connection", () => {
       await run(
          `COMMENT ON VIEW named_t IS '${nameViewComment({ target: "g1", owner: A })}'`,
       );
-      const site = databaseTableSite(connection);
-      expect(await check(A)).toEqual({ ownView: true });
-      // Another package never treats it as its own, nor drops it.
-      expect((await check(B).catch((e) => e)).code).toBe(TABLE_OWNED_ELSEWHERE);
-      expect(await dropOwnNameView(site, "named_t", B)).toBe(false);
-      expect(await ownNameViewTarget(site, "named_t", A)).toBe("g1");
-      // Its own package drops it, and the table takes the name.
-      expect(await dropOwnNameView(site, "named_t", A)).toBe(true);
-      expect(await check(A)).toEqual({ ownView: false });
-      // The generation it read is left to the records that name it.
+      for (const owner of [A, B]) {
+         const refused = await check(owner, true).catch((e) => e);
+         expect(refused).toBeInstanceOf(TableOwnershipError);
+         expect(refused.code).toBe(TABLE_OWNED_ELSEWHERE);
+         expect(refused.message).toContain("held by a view");
+      }
+      // Neither the view nor the table it reads is touched.
+      expect((await run("SELECT x FROM named_t")).rows).toEqual([{ x: 1 }]);
       expect((await run("SELECT x FROM g1")).rows).toEqual([{ x: 1 }]);
-      // An unmarked view, even one reading this package's table, is refused
-      // and never dropped.
-      await run("CREATE VIEW named_t AS SELECT * FROM g1");
-      expect((await check(A, true).catch((e) => e)).code).toBe(
-         TABLE_OWNED_ELSEWHERE,
-      );
-      expect(await dropOwnNameView(site, "named_t", A)).toBe(false);
-      // A table at the name is never dropped as a view.
-      await run("DROP VIEW named_t");
-      await run("CREATE TABLE named_t AS SELECT 3 AS x");
-      await run(
-         `COMMENT ON TABLE named_t IS '${nameViewComment({ target: "g1", owner: A })}'`,
-      );
-      expect(await dropOwnNameView(site, "named_t", A)).toBe(false);
-      expect((await run("SELECT x FROM named_t")).rows).toEqual([{ x: 3 }]);
    });
 
    it("a name whose holder cannot be read is refused", async () => {
