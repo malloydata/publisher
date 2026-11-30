@@ -42,6 +42,13 @@ source: runs is duckdb.sql("""
     order_by: started desc
     limit: 30
   }
+  #(doc) Every run in order, oldest first, for one timeline of both loops: an answer run (`kind` run) carries passed of decided, a query replay (`kind` perf) its median and total time over `cases` queries. Compare replays only over the same number of queries.
+  view: timeline is {
+    group_by: run, kind, line, version, started, slice, `full`, cases
+    aggregate: passed is passed.sum(), decided is decided.sum(), p50_ms is p50_ms.max(),
+      total_ms is total_ms.max()
+    order_by: started
+  }
 }
 
 #(doc) One package version: its newest full answer run and newest query replay, and the change from the version before.
@@ -54,7 +61,9 @@ source: versions is duckdb.sql("""
     group_by: version, run, vs, perf_run
     aggregate: pass_rate, passed is passed.sum(), decided is decided.sum(), fixed is fixed.sum(),
       broke is broke.sum(), p50_ms is p50_ms.max(), total_ms is total_ms.max(),
-      faster is faster.sum(), slower is slower.sum(), rows_changed is rows_changed.sum()
+      faster is faster.sum(), slower is slower.sum(), rows_changed is rows_changed.sum(),
+      #(doc) This replay's total time over the earlier replay's. Empty when it was compared with nothing, which is also when faster, slower and rows_changed read 0 without meaning it.
+      total_ratio is total_ratio.max()
     order_by: version desc
   }
 }

@@ -3,37 +3,44 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Agent Quality</title>
+<title>Model Optimization</title>
 <style>
-  /* One reading column. Grey is history, blue is the current version, green/red are verdicts. */
+  /* One reading column. Grey is history, blue is the current main line, amber is an
+     experiment (a candidate measured beside it), green/red are verdicts. */
   :root {
     --bg: #f6f7f5; --surface: #fff; --text: #1c1f1d; --text-2: #5d6360; --border: #e0e3df;
-    --bar: #8a938e; --now: #2f6fb3; --track: #eceeeb; --good: #2e7d32; --bad: #b3261e;
-    --good-bg: #e7f3e8; --bad-bg: #fbe9e7;
+    --bar: #8a938e; --now: #2f6fb3; --exp: #b7791f; --track: #eceeeb; --good: #2e7d32; --bad: #b3261e;
+    --good-bg: #e7f3e8; --bad-bg: #fbe9e7; --exp-bg: #fbf1df;
     --font: system-ui, -apple-system, "Segoe UI", sans-serif;
     --mono: ui-monospace, "SF Mono", Menlo, monospace;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #151716; --surface: #1d201e; --text: #e8ebe9; --text-2: #a1a8a4; --border: #333835;
-            --bar: #6f7873; --now: #6ea8e6; --track: #2a2e2c; --good: #8fd19e; --bad: #f2b8b5;
-            --good-bg: #1f3324; --bad-bg: #3b2321; }
+            --bar: #6f7873; --now: #6ea8e6; --exp: #e0b064; --track: #2a2e2c; --good: #8fd19e; --bad: #f2b8b5;
+            --good-bg: #1f3324; --bad-bg: #3b2321; --exp-bg: #3a2e1a; }
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 var(--font); }
-  main { max-width: 900px; margin: 0 auto; padding: 28px 16px 64px; display: grid; gap: 28px; }
+  main { max-width: 960px; margin: 0 auto; padding: 28px 16px 64px; display: grid; gap: 28px; }
   h1 { margin: 0; font-size: 24px; line-height: 1.25; }
   h2 { margin: 0 0 4px; font-size: 18px; }
-  .lede, .why { color: var(--text-2); margin: 4px 0 12px; max-width: 70ch; }
+  h3 { margin: 0 0 6px; font-size: 15px; }
+  .lede, .why { color: var(--text-2); margin: 4px 0 12px; max-width: 72ch; }
   section > .body { display: grid; gap: 12px; }
-  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
-  .bars { display: grid; gap: 10px; }
-  .bar { display: grid; grid-template-columns: 90px 1fr 140px; gap: 12px; align-items: center; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .kpi { min-height: 112px; }
+  .kpi .k { color: var(--text-2); font-size: 13px; }
+  .kpi .big { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; margin: 4px 0; }
+  .bars { display: grid; gap: 7px; }
+  .bar { display: grid; grid-template-columns: minmax(90px, 160px) 1fr 120px; gap: 10px; align-items: center; }
+  .bar .name { font: 12.5px var(--mono); overflow-wrap: anywhere; }
   .track { height: 14px; background: var(--track); border-radius: 3px; position: relative; overflow: hidden; }
   .fill { position: absolute; inset: 0 auto 0 0; background: var(--bar); border-radius: 3px; }
   .bar.now .fill { background: var(--now); }
-  .v { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 13px; text-align: right; }
-  .changes { margin: 2px 0 0 102px; color: var(--text-2); font-size: 13px; }
-  .changes li { margin: 2px 0; }
+  .bar.exp .fill { background: var(--exp); }
+  .v { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12.5px; text-align: right; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { font-weight: 500; color: var(--text-2); font-size: 13px; }
@@ -42,65 +49,69 @@
   .pill { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 12px; white-space: nowrap; }
   .pill.good { background: var(--good-bg); color: var(--good); }
   .pill.bad { background: var(--bad-bg); color: var(--bad); }
+  .pill.exp { background: var(--exp-bg); color: var(--exp); }
   .pill.plain { border: 1px solid var(--border); color: var(--text-2); }
-  .cause { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--border); }
-  .cause:last-child { border-bottom: 0; }
-  .cause .head { display: flex; justify-content: space-between; gap: 12px; }
-  .cause .ex { color: var(--text-2); font-size: 13px; }
-  .big { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
-  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
-  .stat .k { color: var(--text-2); font-size: 13px; }
   .muted { color: var(--text-2); } .is-error { color: var(--bad); }
-  code { font: 13px var(--mono); }
-  @media (max-width: 520px) { .bar { grid-template-columns: 64px 1fr 104px; } .changes { margin-left: 0; } }
+  .note { color: var(--text-2); font-size: 13px; margin-top: 8px; }
+  @media (max-width: 560px) { .bar { grid-template-columns: 90px 1fr 92px; } }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1>How well the agent answers questions on this package</h1>
-    <p class="lede">Built from judged production traffic and the eval loop's own runs. Read top to bottom: how often it is right, why it was wrong, what the loop changed, and whether the change worked.</p>
+    <h1 id="title">Model optimization</h1>
+    <p class="lede">One served package, both optimization loops. The quality loop edits docs, definitions and skills so the agent answers more questions right. The latency loop adds materialized tables so queries come back faster, within a cost limit. Each edit is measured before it is kept.</p>
   </header>
 
   <section>
-    <h2>1. How often the agent is right, by version</h2>
-    <p class="why">Each production answer is judged against a key derived from the raw tables. A question asked many times counts that many times. Questions with no key are left out, not guessed.</p>
-    <div class="body"><div class="panel" id="versions"><div class="muted">Loading</div></div></div>
+    <h2>1. Where it stands</h2>
+    <div class="kpis">
+      <div class="panel kpi" id="kpi-quality"><div class="muted">Loading</div></div>
+      <div class="panel kpi" id="kpi-latency"><div class="muted">Loading</div></div>
+      <div class="panel kpi" id="kpi-day"><div class="muted">Loading</div></div>
+      <div class="panel kpi" id="kpi-edits"><div class="muted">Loading</div></div>
+    </div>
   </section>
 
   <section>
-    <h2>2. Why answers were wrong</h2>
-    <p class="why">Each wrong answer is diagnosed with a cause, and with who can fix it: the model (its docs and definitions) or the agent.</p>
-    <div class="body"><div class="panel" id="causes"><div class="muted">Loading</div></div></div>
+    <h2>2. Over time</h2>
+    <p class="why">Every eval run and every replay of the stored queries, oldest first. Blue is the main line. Amber is an experiment: a candidate change measured beside it.</p>
+    <div class="two">
+      <div class="panel" id="timeline-quality"><div class="muted">Loading</div></div>
+      <div class="panel" id="timeline-latency"><div class="muted">Loading</div></div>
+    </div>
   </section>
 
   <section>
-    <h2>3. What the loop changed</h2>
-    <p class="why">The loop edits the model for causes the model owns. An edit is kept only if the questions it aims at pass in two fresh runs and nothing that passed before breaks.</p>
+    <h2>3. Quality loop</h2>
+    <p class="why">Which kinds of question fail on the newest eval run, what the loop tried, and which questions changed verdict. An edit is kept only if the questions it aims at pass in two fresh runs and nothing that passed breaks.</p>
     <div class="body">
-      <div class="panel" id="routines"><div class="muted">Loading</div></div>
+      <div class="panel scroll" id="tags"><div class="muted">Loading</div></div>
       <div class="panel scroll" id="attempts"><div class="muted">Loading</div></div>
+      <div class="panel scroll" id="flips"><div class="muted">Loading</div></div>
+      <div class="panel scroll" id="production"><div class="muted">Loading</div></div>
     </div>
   </section>
 
   <section>
-    <h2>4. Did it work</h2>
-    <p class="why">On the eval set, before and after the edits. In production, what the change was predicted to do and what it did, and which questions changed verdict.</p>
+    <h2>4. Latency and cost loop</h2>
+    <p class="why">What each simulated option was forecast to do in a day, beside what happened. Then each version's replay of the stored queries.</p>
     <div class="body">
-      <div class="panel" id="evalset"><div class="muted">Loading</div></div>
-      <div class="panel" id="prediction"><div class="muted">Loading</div></div>
-      <div class="panel scroll" id="prodflips"><div class="muted">Loading</div></div>
+      <div class="panel scroll" id="scenarios"><div class="muted">Loading</div></div>
+      <div class="panel scroll" id="replays"><div class="muted">Loading</div></div>
     </div>
   </section>
 
   <section>
-    <h2>5. What to look at next</h2>
-    <p class="why">Questions that sometimes come out right and sometimes wrong, and right answers that took the agent many tries.</p>
-    <div class="body">
-      <div class="panel scroll" id="mixed"><div class="muted">Loading</div></div>
-      <div class="panel scroll" id="effort"><div class="muted">Loading</div></div>
-      <div class="panel scroll" id="speed" hidden></div>
-    </div>
+    <h2>5. Predictions against outcomes</h2>
+    <p class="why">Before a change ships, the loop records what it should do in production and when to check. Once production has enough traffic on the new version, the measured number is set beside the forecast.</p>
+    <div class="panel scroll" id="predictions"><div class="muted">Loading</div></div>
+  </section>
+
+  <section>
+    <h2>6. Routine log</h2>
+    <p class="why">Each scheduled pass: which loop, run or improve, how it ended, and what it cost in model calls.</p>
+    <div class="panel scroll" id="routines"><div class="muted">Loading</div></div>
   </section>
 </main>
 <script src="/sdk/publisher.js"></script>
