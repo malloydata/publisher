@@ -472,7 +472,7 @@ annotations approved as a set, and any shape change individually with its diff; 
   - one line on the `#@ preaggregate` synonym (#2069): it is read as `#(rollup)` and warns, so write
     `#(rollup)`.
 - `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
-  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/serve/result_reads.ts`) follows a
+  (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/reads/result_reads.ts`) follows a
   field an inline extend declares through its expression to the named upstream's columns (the build
   side of #2073's `stringPaths` fix), so the rule and its shape-change approval now cover only reads
   still untraced, and the named-base remedy only an unnamed or ambiguous base.

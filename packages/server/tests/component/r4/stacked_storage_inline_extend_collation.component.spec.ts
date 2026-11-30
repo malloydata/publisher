@@ -44,7 +44,7 @@ import type { MaterializationService } from "../../../src/service/materializatio
 import {
    INLINE_RAW_SQL,
    inlineUnstoredJoin,
-} from "../../../src/service/materialization/serve/chain_string_reads";
+} from "../../../src/service/materialization/reads/chain_string_reads";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
 import type {
    Materialization,

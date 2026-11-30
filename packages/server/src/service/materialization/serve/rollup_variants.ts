@@ -145,8 +145,8 @@ import {
 } from "../../governance/ir/prepared_query";
 import { servedPackageFiles } from "../text/package_files";
 import { compiledTextsOf } from "../../../utils";
-import { fieldPathsIn } from "./gate_paths";
-import { entryGates, gateIdentifiers } from "./gate_reads";
+import { fieldPathsIn } from "../reads/gate_paths";
+import { entryGates, gateIdentifiers } from "../reads/gate_reads";
 import {
    emitMeasureExpr,
    generateRollupBuildFile,

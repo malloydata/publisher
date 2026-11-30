@@ -6,7 +6,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { type Connection, SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { equalityOnlyExpr, gateReadsOfQuery } from "../gate_reads";
+import { equalityOnlyExpr, gateReadsOfQuery } from "../../reads/gate_reads";
 import { catalogIO } from "./catalog_io";
 import { lookupSourceRefusal, lookupStoredRefusal } from "../admission_lookup";
 import {

@@ -209,7 +209,7 @@ export interface TableRead {
    /**
     * The stored types of the table's columns that the entry point's row-level
     * gates read, and every column those are computed from
-    * (`serve/gate_reads.ts`). Absent when they could not be listed: a
+    * (`reads/gate_reads.ts`). Absent when they could not be listed: a
     * `storage=` table then keeps no gate. A database table is built by the
     * source's own warehouse in the source's own types, so its columns compare
     * as live's do; absent there reads as exact.
@@ -219,7 +219,7 @@ export interface TableRead {
     * The entry point's gates read no column at all: each is an
     * `#(authorize)` lock over givens and literals, decided per request on the
     * live entry point, so no stored row changes its outcome. Set by the
-    * router from the author's compile (`serve/gate_reads.ts`); absent reads
+    * router from the author's compile (`reads/gate_reads.ts`); absent reads
     * false.
     */
    readonly gatesReadNoColumn?: boolean;

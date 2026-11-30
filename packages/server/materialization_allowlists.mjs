@@ -8,7 +8,7 @@
 // src/service/materialization/layer_rules.spec.ts fail on an entry whose
 // violation is gone (delete it) and on a violation no entry names (fix it).
 
-/** Import-direction pairs (R5 to R10, H5), "<importer> -> <module>": step. */
+/** Import-direction pairs (R5 to R11, H5), "<importer> -> <module>": step. */
 export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // R8: plan/, run/ and serve/ never import one another. run/ enters plan/
    // through run_plan.ts alone.

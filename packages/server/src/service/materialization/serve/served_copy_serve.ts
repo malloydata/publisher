@@ -5744,11 +5744,12 @@ function zonedElsewhere(
 }
 
 /**
- * The plan's reader of a stacked build's compared strings, beside
- * {@link planChainBuildText}: the package-load worker's one door into
- * serve/, which must not load the barrel.
+ * The plan's reader of a stacked build's compared strings
+ * (`reads/chain_string_reads.ts`), beside {@link planChainBuildText}, for the
+ * package-load worker, whose one door into the module is this one: it must
+ * not load the barrel.
  */
-export { chainBuildStringReads } from "./chain_string_reads";
+export { chainBuildStringReads } from "../reads/chain_string_reads";
 
 /**
  * {@link chainBuildText} as the plan is handed it, for the package at
