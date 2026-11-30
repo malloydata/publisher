@@ -476,8 +476,9 @@ describe("materialization notes", () => {
          `${file}: note: materialize orders (storage on lake): awaiting build; served from its table once built (materialization-summary) [e/p]`,
          `${file}: note: view orders -> by_region (database): refused; serving not judged, reason given (materialization-summary) [e/p]`,
       ]);
+      // The annotation names it with / on every platform (githubAnnotation).
       expect(githubAnnotation(notes[0])).toStartWith(
-         `::notice file=${file},title=`,
+         "::notice file=pkgs/p/orders.malloy,title=",
       );
       expect(
          checkExitCode(report({ findings: notes }), { failOnWarnings: true }),

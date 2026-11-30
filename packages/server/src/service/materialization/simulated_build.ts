@@ -27,6 +27,7 @@ import type {
 } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
+import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
 import { quoteTablePath } from "../quoting";
@@ -48,6 +49,7 @@ import {
    readsDescribedNativeTypes,
 } from "./run/warehouse_sql";
 import {
+   buildReadsTable,
    buildSQLOf,
    compileRunPlan,
    projectToStoredColumns,
@@ -55,7 +57,7 @@ import {
 } from "./run/run_plan";
 import { deriveSelfInstructions } from "./run/run_instructions";
 import { pairLeafRefusal } from "./run/pair_leaf_gate";
-import type { TablePlan } from "./domain/table_plans";
+import { pairLeafContractKeys } from "./domain/table_plans";
 import {
    predictedCollations,
    predictedObservedColumns,
@@ -661,17 +663,152 @@ async function simulateTable(
    return { ...base, keys, facts, contract, entry };
 }
 
+/** sourceID -> the sourceIDs it reads, merged across every connection's build: the plan's edges, as a run reads them. */
+function planEdges(runPlan: RunPlan): Map<string, string[]> {
+   const out = new Map<string, string[]>();
+   for (const build of runPlan.builds) {
+      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
+         out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
+      }
+   }
+   return out;
+}
+
+/**
+ * Whether the build of the table planned at `sourceID` reads the table of
+ * the upstream at `upstreamID`: the plan's own judgement
+ * (`buildReadsTable`), a render with the upstream's table in its manifest.
+ */
+type BuildReads = (sourceID: string, upstreamID: string) => boolean;
+
+/** {@link BuildReads} over `runPlan`, each answer rendered once. */
+function buildReadsOf(runPlan: RunPlan): BuildReads {
+   const answers = new Map<string, boolean>();
+   return (sourceID, upstreamID) => {
+      const key = `${sourceID}\u0000${upstreamID}`;
+      let answer = answers.get(key);
+      if (answer === undefined) {
+         const table = runPlan.tables[sourceID];
+         answer =
+            table === undefined
+               ? true
+               : buildReadsTable(runPlan, table, upstreamID);
+         answers.set(key, answer);
+      }
+      return answer;
+   };
+}
+
+/** What judges one planned table against its upstreams. */
+interface UpstreamRelation {
+   runPlan: RunPlan;
+   /** The plan's edges ({@link planEdges}). */
+   edges: ReadonlyMap<string, readonly string[]>;
+   /** Each table the run would build, by its sourceID. */
+   plannedBySourceID: ReadonlyMap<string, PlannedInstruction>;
+   reads: BuildReads;
+}
+
+/**
+ * The upstreams whose stored tables `planned`'s build reads, by sourceID, as
+ * a run reads them, each refused when missing, never recomputed from raw.
+ *
+ * `direct`: the tables a build compiled over its upstreams reads
+ * (`overStoredBase`, `storedInDestination`), an extension's parent
+ * (`buildsOver`), and a rollup's base (`overStoredBase`, `storedBase`).
+ *
+ * `edges`: a `#@ persist` or `#(materialize)` table's edges in the plan,
+ * each a stored read only when its build reads the upstream's table
+ * ({@link BuildReads}, asked by the caller only of a missing upstream): an
+ * edge may be a join only a read applies (declared in its `extend`), which
+ * its build never reads, as the plan's own refusals judge it
+ * (`refuseOverMissingUpstreams`). A database build renders strictly, so a
+ * database upstream it reads must have its table, and a `storage=` build is
+ * refused when a persisted upstream it reads (the ones it stacks on,
+ * `buildDownstreamViaParents`) is not in its manifest. A database table's
+ * edge to a `storage=` upstream is left out without a render: the plan
+ * already refuses any database build that reads a `storage=` upstream's
+ * table (`refuseAcrossPlacements`), so such an edge that survives to a run
+ * is unread, and skipping it only saves asking.
+ *
+ * A persisted view's or a rollup's edges (`withDownstreamEdges`) only order
+ * the run: without an over-stored build, its SQL reads the warehouse.
+ */
+function storedUpstreamsOf(
+   planned: PlannedInstruction,
+   relation: UpstreamRelation,
+): { direct: Set<string>; edges: string[] } {
+   const table = relation.runPlan.tables[planned.sourceID];
+   const direct = new Set<string>();
+   const readsAlongEdges = table?.kind !== "view" && table?.kind !== "rollup";
+   const edges = (
+      readsAlongEdges ? (relation.edges.get(planned.sourceID) ?? []) : []
+   ).filter(
+      (id) =>
+         id !== planned.sourceID &&
+         !(
+            planned.tier === "database" &&
+            relation.plannedBySourceID.get(id)?.tier === "storage"
+         ),
+   );
+   const over =
+      table?.kind === "view" ||
+      table?.kind === "persist" ||
+      table?.kind === "rollup"
+         ? table.overStoredBase
+         : undefined;
+   for (const id of over?.upstreamSourceIDs ?? []) direct.add(id);
+   if (over?.rerootedSourceID) direct.add(over.rerootedSourceID);
+   if (
+      over &&
+      table?.kind === "rollup" &&
+      !over.rerootedSourceID &&
+      !over.upstreamSourceIDs?.length &&
+      table.rollup.baseSourceID
+   ) {
+      direct.add(table.rollup.baseSourceID);
+   }
+   const stored =
+      table?.kind === "view" || table?.kind === "persist"
+         ? table.storedInDestination
+         : undefined;
+   for (const u of stored?.upstreams ?? []) direct.add(u.sourceID);
+   const parent = table?.materialize?.buildsOver;
+   if (parent) direct.add(parent.sourceID);
+   const base = table?.kind === "rollup" ? table.storedBase : undefined;
+   if (base) direct.add(base.tableSourceID ?? base.baseSourceID);
+   direct.delete(planned.sourceID);
+   return { direct, edges };
+}
+
+/** One pair table a build relies on the leaf key checks of. */
+interface PairReliance {
+   sourceID: string;
+   leafKeys: readonly string[];
+   /**
+    * Set for a stacked build's edge: relied on only when the build reads
+    * the pair table's table ({@link BuildReads}).
+    */
+   alongEdge?: true;
+}
+
 /**
  * The pair tables a table's build reads with the join put back
  * (text/pair_reroot.ts), each with the leaf key checks the build relies on:
  * a database view or query over one (`overStoredBase`), a `storage=` one
- * over one in its destination (`storedInDestination`), and an extension
- * table over a pair parent (`buildsOver.mode.pair`).
+ * over one in its destination (`storedInDestination`), an extension table
+ * over a pair parent (`buildsOver.mode.pair`), and a `storage=` `#@ persist`
+ * table built over its stored parents in its destination (the run's
+ * `buildDownstreamViaParents`, whose `leafChecked` refuses a pair parent it
+ * reads without the check passed): each pair table along its edges in the
+ * same destination whose table its build reads.
  */
 function pairLeafReliance(
-   table: TablePlan | undefined,
-): { sourceID: string; leafKeys: readonly string[] }[] {
-   const out: { sourceID: string; leafKeys: readonly string[] }[] = [];
+   planned: PlannedInstruction,
+   relation: UpstreamRelation,
+): PairReliance[] {
+   const table = relation.runPlan.tables[planned.sourceID];
+   const out: PairReliance[] = [];
    const over = table?.kind === "view" ? table.overStoredBase : undefined;
    if (over?.pairLeafKeys && over.rerootedSourceID) {
       out.push({
@@ -695,44 +832,124 @@ function pairLeafReliance(
          leafKeys: parent.mode.pair.leafKeys,
       });
    }
+   // Built over its stored parents: a `storage=` `#@ persist` table that
+   // does not build from its own proven text, stacked on the tables its
+   // edges read in its destination.
+   if (
+      table?.kind === "persist" &&
+      planned.tier === "storage" &&
+      planned.destinationName !== undefined &&
+      !stored
+   ) {
+      for (const id of relation.edges.get(planned.sourceID) ?? []) {
+         const upstream = relation.plannedBySourceID.get(id);
+         const plan = relation.runPlan.tables[id]?.materialize;
+         if (
+            id === planned.sourceID ||
+            upstream?.destinationName !== planned.destinationName ||
+            !plan ||
+            !(plan.pair || plan.pairBlocks)
+         ) {
+            continue;
+         }
+         out.push({
+            sourceID: id,
+            leafKeys: pairLeafContractKeys(plan),
+            alongEdge: true,
+         });
+      }
+   }
    return out;
 }
 
 /**
- * Each simulated table a run would refuse because a pair table it builds
- * over does not record its leaf key check passed (pair_leaf_gate.ts), as its
- * predicted contract says, taken out of `tables` and `entries`, so its source
- * is predicted answered live, as one a run refuses is, never served. In run
- * order, so a table over one taken out is judged without it.
+ * Each simulated table a run would refuse, taken out of `tables` and
+ * `entries`, so its source is predicted answered live, as one a run refuses
+ * is, never served. In run order, so a table over one taken out is judged
+ * without it, and the drop cascades down the chain:
+ *
+ * - `upstream_not_built`: a stored upstream its build reads
+ *   ({@link storedUpstreamsOf}) is a table the run would build that the
+ *   simulation did not predict (its build would not render, or it was taken
+ *   out here), which a run refuses as a missing upstream;
+ * - `pair_leaf`: a pair table it builds over does not record its leaf key
+ *   check passed (pair_leaf_gate.ts), as its predicted contract says.
+ *
+ * `reads` defaults to the plan's own judgement ({@link buildReadsOf}); a
+ * spec over a hand-made plan, which has no source to render, passes its own.
  */
-function withoutUncheckedPairBuilds(
+export function withoutRefusedBuilds(
    planned: readonly PlannedInstruction[],
    runPlan: RunPlan,
    tables: Map<string, SimulatedTable>,
    entries: Record<string, ManifestEntry>,
    note: (note: SimulationNote) => void,
+   reads: BuildReads = buildReadsOf(runPlan),
 ): void {
+   const relation: UpstreamRelation = {
+      runPlan,
+      edges: planEdges(runPlan),
+      plannedBySourceID: new Map(planned.map((p) => [p.sourceID, p])),
+      reads,
+   };
+   const plannedAddresses = new Set(planned.map((p) => p.address));
+   const addressOf = (sourceID: string) => {
+      const address = runPlan.addresses?.[sourceID];
+      return typeof address === "string" ? address : undefined;
+   };
+   const nameOf = (sourceID: string) =>
+      runPlan.tables[sourceID]?.source.name ?? sourceID;
+   const drop = (p: PlannedInstruction, n: SimulationNote) => {
+      delete entries[p.address];
+      tables.delete(p.address);
+      note(n);
+   };
    for (const p of planned) {
       if (!entries[p.address]) continue;
-      const refused = pairLeafReliance(runPlan.tables[p.sourceID]).some(
-         ({ sourceID, leafKeys }) => {
-            const address = runPlan.addresses?.[sourceID];
-            const upstream =
-               typeof address === "string" ? entries[address] : undefined;
+      const notBuilt = (id: string) => {
+         const address = addressOf(id);
+         return (
+            address !== undefined &&
+            address !== p.address &&
+            plannedAddresses.has(address) &&
+            !entries[address]
+         );
+      };
+      const upstreams = storedUpstreamsOf(p, relation);
+      // An edge is rendered only when its upstream is missing.
+      const missing =
+         [...upstreams.direct].find(notBuilt) ??
+         upstreams.edges.find(
+            (id) => notBuilt(id) && relation.reads(p.sourceID, id),
+         );
+      if (missing !== undefined) {
+         drop(p, {
+            step: "upstream_not_built",
+            sourceName: p.source.name,
+            code: "chained_upstream_missing",
+            upstreamName: nameOf(missing),
+         });
+         continue;
+      }
+      const unchecked = pairLeafReliance(p, relation).find(
+         ({ sourceID, leafKeys, alongEdge }) => {
+            const address = addressOf(sourceID);
+            const upstream = address ? entries[address] : undefined;
             return (
                pairLeafRefusal(p.source.name, sourceID, leafKeys, upstream) !==
-               undefined
+                  undefined &&
+               (!alongEdge || relation.reads(p.sourceID, sourceID))
             );
          },
       );
-      if (!refused) continue;
-      delete entries[p.address];
-      tables.delete(p.address);
-      note({
-         step: "pair_leaf",
-         sourceName: p.source.name,
-         code: "schema_incompatible",
-      });
+      if (unchecked !== undefined) {
+         drop(p, {
+            step: "pair_leaf",
+            sourceName: p.source.name,
+            code: "schema_incompatible",
+            upstreamName: nameOf(unchecked.sourceID),
+         });
+      }
    }
 }
 
@@ -740,8 +957,19 @@ function withoutUncheckedPairBuilds(
  * Simulate `request.pkg`'s build: every table an auto-run would build, with
  * its build SQL, address, physical name, predicted columns, predicted key
  * checks, facts, contract and manifest entry.
+ *
+ * Records no metric ({@link withoutMetrics}): its plan, renders and reads
+ * reach code a run counts (an eligibility refusal, a key check, a contract
+ * capture), and a simulated table is never built.
  */
-export async function simulateBuild(
+export function simulateBuild(
+   request: SimulateBuildRequest,
+): Promise<SimulatedBuild> {
+   return withoutMetrics(() => simulateBuildUnmetered(request));
+}
+
+/** {@link simulateBuild}'s work. */
+async function simulateBuildUnmetered(
    request: SimulateBuildRequest,
 ): Promise<SimulatedBuild> {
    const builtAt = (request.now ?? new Date()).toISOString();
@@ -806,7 +1034,7 @@ export async function simulateBuild(
       tables.set(p.address, table);
       entries[p.address] = table.entry;
    }
-   withoutUncheckedPairBuilds(planned, runPlan, tables, entries, note);
+   withoutRefusedBuilds(planned, runPlan, tables, entries, note);
    request.cache.retain(new Set(planned.map((p) => p.address)));
    return { builtAt, tables, entries, notes };
 }

@@ -3187,11 +3187,25 @@ function refuseUncomparableStrings<
 /**
  * Whether `table`'s build SQL reads the table of the planned upstream at
  * `upstreamID`, rendered with that upstream's table in its manifest. A
- * render that fails reads it (fail closed).
+ * render that fails reads it (fail closed). A persisted source's edge may be
+ * a join only its read applies, which its build never reads: the plan's
+ * refusals and simulation's prediction (simulated_build.ts) both ask this.
  */
-function buildReadsTable(
-   compiled: Omit<FinishedBuildPlan, "connections">,
-   table: Omit<FinishedBuildPlan, "connections">["tables"][string],
+export function buildReadsTable(
+   compiled: Pick<
+      Omit<FinishedBuildPlan, "connections">,
+      "tables" | "connectionDigests"
+   > &
+      Partial<
+         Pick<
+            Omit<FinishedBuildPlan, "connections">,
+            "tableFolds" | "upstreamSchemas"
+         >
+      >,
+   table: Pick<
+      Omit<FinishedBuildPlan, "connections">["tables"][string],
+      "source" | "target"
+   >,
    upstreamID: string,
 ): boolean {
    const upstream = compiled.tables[upstreamID];

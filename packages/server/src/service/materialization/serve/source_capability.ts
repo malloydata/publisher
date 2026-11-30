@@ -53,7 +53,7 @@ import {
 } from "../domain/collation";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
 import { collationReaderOf } from "./collation";
-import type { BigQueryBuildUnread } from "../domain/collation";
+import type { BigQueryBuildUnread, CapabilityRound } from "../domain/collation";
 import {
    BigQueryCatalog,
    MAX_DATASET_READS,
@@ -63,12 +63,19 @@ import {
    TABLE_TYPES,
    withJobContext,
 } from "./collation/bigquery";
-import type { CatalogIO } from "./collation/catalog_io";
 import {
+   type CatalogIO,
+   CatalogReadReleasedError,
+   type HeldCatalogIO,
+   heldCatalogIO,
+} from "./collation/catalog_io";
+import {
+   isColumnError,
+   isUncollatableType,
    POSTGRES_COLLATION,
    unfinalizedPostgresSQL,
 } from "./collation/postgres";
-import { catalogIO } from "./collation/catalog_io";
+import { errorCodeOf } from "../../../error_code";
 
 /** How many joins deep a source's string fields are read; past it, unknown. */
 export const MAX_JOIN_DEPTH = 4;
@@ -280,8 +287,131 @@ export type CapabilityUnread = BigQueryBuildUnread & {
    readonly connectionName: string;
 };
 
+/** What failed in one {@link CapabilityReadRound}, by connection. */
+interface CapabilityReadFailures {
+   readonly connection: string;
+   /**
+    * Distinct statements the round sent: a repeat answers from the first
+    * send, failure included, and is counted once.
+    */
+   readonly statements: number;
+   readonly failed: number;
+   /** Failures by {@link errorCodeOf}; never a message. */
+   readonly codes: Readonly<Record<string, number>>;
+}
+
+/**
+ * The capability reads of one package load or bind commit, across all of its
+ * models. Each connection's reads share one {@link heldCatalogIO}: on
+ * Postgres one session, one statement at a time, and a statement two models
+ * send (a source both import, the connection's default collation) reaches
+ * the database once. {@link end} it when every model's read is done, or
+ * {@link stop} it when the package is released.
+ */
+export class CapabilityReadRound implements CapabilityRound {
+   readonly kind = "capability-read-round" as const;
+   private readonly ios = new Map<string, Promise<HeldCatalogIO>>();
+   private readonly sent = new Map<string, number>();
+   /** The statements each connection's reads sent, by SQL text. */
+   private readonly seen = new Map<string, Set<string>>();
+   private readonly failed = new Map<string, Map<string, number>>();
+   private stopped = false;
+
+   /** The I/O of connection `name`, opened through `open` on first use. */
+   io(name: string, open: () => Promise<Connection>): Promise<CatalogIO> {
+      if (this.stopped) return Promise.reject(new CatalogReadReleasedError());
+      let held = this.ios.get(name);
+      if (!held) {
+         // A column-scoped reader is Postgres's: one held session.
+         held = open().then(
+            (connection) =>
+               heldCatalogIO(
+                  connection,
+                  collationReaderOf(connection.dialectName)?.scope === "column",
+               ),
+            (err) => {
+               this.noteFailure(name, err);
+               throw err;
+            },
+         );
+         this.ios.set(name, held);
+      }
+      return held.then((io) => this.counted(name, io));
+   }
+
+   /** `io`, counting what it sends and what fails, for the summary. */
+   private counted(name: string, io: HeldCatalogIO): CatalogIO {
+      return {
+         ...io,
+         rows: async (sql) => {
+            const seen = this.seen.get(name) ?? new Set<string>();
+            this.seen.set(name, seen);
+            // `io` answers a repeat from its first send: count each once.
+            const first = !seen.has(sql);
+            seen.add(sql);
+            if (first) this.sent.set(name, (this.sent.get(name) ?? 0) + 1);
+            try {
+               return await io.rows(sql);
+            } catch (err) {
+               // A stopped round, and a column whose type takes no
+               // collation (read again alone), are not failures to report.
+               if (first && !isUncollatableType(err)) {
+                  this.noteFailure(name, err);
+               }
+               throw err;
+            }
+         },
+      };
+   }
+
+   private noteFailure(name: string, err: unknown): void {
+      // A stopped round's reads fail because it was stopped: not reported.
+      if (this.stopped || err instanceof CatalogReadReleasedError) return;
+      const code = errorCodeOf(err);
+      const byCode = this.failed.get(name) ?? new Map<string, number>();
+      byCode.set(code, (byCode.get(code) ?? 0) + 1);
+      this.failed.set(name, byCode);
+   }
+
+   /**
+    * Every read is done: release the sessions, and say what failed, for the
+    * caller to log (a probe that fails is otherwise silent: the comparison
+    * over its field answers live).
+    */
+   end(): CapabilityReadFailures[] {
+      this.release();
+      if (this.stopped) return [];
+      return [...this.failed].map(([connection, byCode]) => ({
+         connection,
+         statements: this.sent.get(connection) ?? 0,
+         failed: [...byCode.values()].reduce((a, b) => a + b, 0),
+         codes: Object.fromEntries(byCode),
+      }));
+   }
+
+   /** The package is released: refuse every later read and free the sessions. */
+   stop(): void {
+      this.stopped = true;
+      this.release();
+   }
+
+   private release(): void {
+      for (const held of this.ios.values()) {
+         held.then(
+            (io) => io.release(),
+            () => undefined,
+         );
+      }
+   }
+}
+
 /** What reading a model's capabilities goes through. */
 interface CapabilityReadArgs {
+   /**
+    * The round this read shares connections and answers with; absent, the
+    * read is a round of its own.
+    */
+   readonly round?: CapabilityRound;
    readonly modelDef: ModelDef;
    /** Compiles a query in the model as it serves (`Model.authorQueryLoader`). */
    readonly load: (query: string) => QueryMaterializer;
@@ -302,6 +432,22 @@ interface CapabilityReadArgs {
 export async function readStringCapabilities(
    args: CapabilityReadArgs,
 ): Promise<StringCapabilities> {
+   // The one CapabilityRound there is; a model hands it on as the token.
+   if (args.round instanceof CapabilityReadRound) {
+      return readWithin(args.round, args);
+   }
+   const round = new CapabilityReadRound();
+   try {
+      return await readWithin(round, args);
+   } finally {
+      round.end();
+   }
+}
+
+async function readWithin(
+   round: CapabilityReadRound,
+   args: CapabilityReadArgs,
+): Promise<StringCapabilities> {
    const contents = ((args.modelDef as unknown as { contents?: unknown })
       .contents ?? {}) as Record<string, SourceShape>;
    const named = Object.entries(contents).filter(
@@ -318,7 +464,7 @@ export async function readStringCapabilities(
    const ios = new Map<string, CatalogIO>();
    for (const name of connectionNames) {
       try {
-         const io = catalogIO(await args.connection(name));
+         const io = await round.io(name, () => args.connection(name));
          ios.set(name, io);
          const dialect = named.find(([, s]) => s.connection === name)?.[1]
             .dialect as string;
@@ -622,16 +768,21 @@ async function postgresFields(
          if (c?.[0]) reads.push({ leaf: leaves[j], ...c[0] });
       });
    }
-   // One statement per batch; a batch that fails (one column of a type
-   // Postgres collates nothing of, a `bytea` or an `interval` Malloy reads
-   // as a string, fails the whole statement) is read column by column, so
-   // only the column that fails is unknown.
+   // One statement per batch. A batch that fails on an error only a column
+   // can cause (a type that takes no collation, a `bytea` or an `interval`
+   // Malloy reads as a string; a value the column cannot read) is read
+   // column by column, so only that column is unknown. Any other failure
+   // (the source's SQL refused, a lock timeout, a refused or lost
+   // connection) leaves the batch unknown: every single-column statement
+   // carries the same source SQL and would fail the same way.
    const read = async (
       batch: typeof reads,
    ): Promise<(Record<string, unknown> | undefined)[]> => {
-      const rows = await io
-         .rows(collationStatement(batch))
-         .catch(() => undefined);
+      let failure: unknown;
+      const rows = await io.rows(collationStatement(batch)).catch((err) => {
+         failure = err;
+         return undefined;
+      });
       if (rows !== undefined) {
          const row = rows[0];
          return batch.map((_, j) =>
@@ -640,7 +791,9 @@ async function postgresFields(
                : undefined,
          );
       }
-      if (batch.length === 1) return [undefined];
+      if (batch.length === 1 || !isColumnError(failure)) {
+         return batch.map(() => undefined);
+      }
       const each: (Record<string, unknown> | undefined)[] = [];
       for (const r of batch) each.push(...(await read([r])));
       return each;
