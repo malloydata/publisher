@@ -176,7 +176,7 @@ export class DuckDBConnectionUnavailableError extends ConnectionError {
    }
 }
 
-/** A file's invalidated instance cannot be closed (a transaction may be open), so only a restart reopens it. */
+/** A file's invalidated instance cannot be closed (a transaction may be open on a catalog it attached), so only a restart reopens it. */
 export class DuckDBInstanceInvalidatedError extends ConnectionError {
    constructor(readonly file: string) {
       super(
@@ -206,6 +206,16 @@ export function mustEvictDuckDBConnection(
    );
 }
 
+/** Whether `databasePath` names a MotherDuck catalog, which DuckDB attaches at open with no ATTACH statement to show it. */
+export function isMotherDuckDatabasePath(
+   databasePath: string | undefined,
+): boolean {
+   return (
+      databasePath !== undefined &&
+      (databasePath.startsWith("md:") || databasePath.startsWith("motherduck:"))
+   );
+}
+
 /**
  * The file a DuckDB connection opens, in one canonical spelling per file, or
  * undefined when it opens no file (in-memory, MotherDuck). Symlinks are
@@ -219,8 +229,7 @@ export function canonicalDuckDBFile(
    if (
       !databasePath ||
       databasePath === ":memory:" ||
-      databasePath.startsWith("md:") ||
-      databasePath.startsWith("motherduck:")
+      isMotherDuckDatabasePath(databasePath)
    ) {
       return undefined;
    }
@@ -621,7 +630,12 @@ function bindHandle(
       return;
    }
    if (activeDB?.connections.includes(handle as never)) {
-      bindDuckDBHandle(wrapper, handle, activeDB);
+      bindDuckDBHandle(
+         wrapper,
+         handle,
+         activeDB,
+         isMotherDuckDatabasePath(connection.normalized.databasePath),
+      );
    }
 }
 

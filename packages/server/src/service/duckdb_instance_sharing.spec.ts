@@ -10,6 +10,7 @@ import {
    expect,
    it,
    mock,
+   spyOn,
 } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
@@ -23,6 +24,7 @@ import {
    DuckDBInstanceSettingsChangedError,
    installDuckDBInstanceSharing,
    instanceKeyOf,
+   isMotherDuckDatabasePath,
    openDuckDBFilesForTesting,
    serializeAttachRun,
    setDuckDBCloseWaitMsForTesting,
@@ -32,6 +34,7 @@ import {
 import { attachmentDigest } from "./connection";
 import { ConnectionError } from "../errors";
 import { livenessFault, resetLivenessForTests } from "../liveness";
+import * as hardClose from "./duckdb_hard_close";
 import {
    deadInstanceClosed,
    hardCloseOutcome,
@@ -168,6 +171,54 @@ function holdStatement(connection: DuckDBConnection) {
    };
    return { release, started };
 }
+
+describe("isMotherDuckDatabasePath", () => {
+   it("is true for md: and motherduck: paths only", () => {
+      expect(isMotherDuckDatabasePath("md:analytics")).toBe(true);
+      expect(isMotherDuckDatabasePath("motherduck:analytics")).toBe(true);
+      for (const local of [
+         undefined,
+         "",
+         ":memory:",
+         "/data/md:x.duckdb",
+         "./a.duckdb",
+      ]) {
+         expect(isMotherDuckDatabasePath(local)).toBe(false);
+      }
+   });
+
+   it("is what each open binds as its catalog", async () => {
+      const bind = spyOn(hardClose, "bindDuckDBHandle");
+      try {
+         const connection = open({
+            databasePath: ":memory:",
+            workingDirectory: dir,
+            threads: 1,
+         });
+         await connection.runSQL("SELECT 1");
+         expect(bind.mock.calls.at(-1)?.[3]).toBe(false);
+
+         // The path is read when the open settles, and this one opened locally.
+         const first = handleOf(connection);
+         const wrapper = connection as unknown as {
+            normalized: { databasePath: string };
+            init(): Promise<void>;
+         };
+         wrapper.normalized.databasePath = "md:analytics";
+         await wrapper.init();
+         expect(bind.mock.calls.at(-1)?.[3]).toBe(true);
+
+         // The first handle is no longer the wrapper's, so nothing else detaches it.
+         const activeDB = activeDBOf(connection);
+         activeDB.connections = activeDB.connections.filter(
+            (held) => held !== (first as never),
+         );
+         first.disconnectSync();
+      } finally {
+         bind.mockRestore();
+      }
+   });
+});
 
 describe("canonicalDuckDBFile", () => {
    it("names no file for in-memory and MotherDuck databases", () => {
@@ -971,7 +1022,8 @@ describe("a DuckDB instance that died of a fatal error", () => {
       const dead = activeDBOf(a);
       const handle = handleOf(a);
       const run = handle.run.bind(handle);
-      // A transaction left open on the handle abandons the instance at death.
+      // A transaction left open on the handle abandons an instance that attached a catalog.
+      await a.runSQL("ATTACH ':memory:' AS x");
       await a.runSQL("BEGIN");
       await kill(a);
       try {
@@ -1111,7 +1163,7 @@ async function fixtureResult<T>(...args: string[]): Promise<T> {
          new Response(child.stderr).text(),
          child.exited,
       ]);
-      // Exit 134 (SIGABRT) is DuckDB 1.5 destroying a handle that holds a transaction on a dead instance.
+      // Exit 134 (SIGABRT) is DuckDB 1.5 destroying a handle that holds a transaction against an attached catalog on a dead instance.
       expect({
          exitCode,
          signal: child.signalCode,
@@ -1175,9 +1227,29 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(livenessFault).toBe(false);
    }
 
+   // A plain file has no catalog to roll back, so the instance closes and the file reopens with its committed rows, without the uncommitted write.
+   async function recoversInTransaction(rounds: number) {
+      const args = ["duckdb", "txn", ...(rounds > 1 ? [String(rounds)] : [])];
+      const result = await fixtureResult<Serving>("serving", ...args);
+      expect(result.rounds).toHaveLength(rounds);
+      for (const round of result.rounds) {
+         expectRaised(round.error);
+         expect(round.invalidated).toBe(true);
+         // The ROLLBACK after the fatal error finds the wrapper closed by the death.
+         expect(round.rollback).toContain("is closed");
+         expect(round.freshWrapper).toBe(true);
+         expect(round.refusal).toBeNull();
+         expect(round.rows).toEqual([1, 2, 3]);
+         expect(round.abandoned).toBe(0);
+         expect(round.livenessFault).toBe(false);
+      }
+      expect(result.abandoned).toBe(0);
+      expect(result.livenessFault).toBe(false);
+   }
+
    // The transaction's handle is held for good, and with it the connection's file: the next lookup opens a wrapper that is refused.
-   async function abandonedInTransaction(kind: "duckdb" | "lake") {
-      const { round, abandoned } = await recovered([kind, "txn"]);
+   async function abandonedInTransaction() {
+      const { round, abandoned } = await recovered(["lake", "txn"]);
       // The ROLLBACK after the fatal error finds the wrapper closed by the death.
       expect(round.rollback).toContain("is closed");
       expect(round.abandoned).toBe(1);
@@ -1191,10 +1263,10 @@ describe("a real DuckDB invalidation, in a child process", () => {
       recoversOnNextLookup("duckdb"));
    it("a real invalidation is recovered on the next lookup: lake", () =>
       recoversOnNextLookup("lake"));
-   it("a real invalidation inside a transaction is abandoned, not aborted: duckdb txn", () =>
-      abandonedInTransaction("duckdb"));
-   it("a real invalidation inside a transaction is abandoned, not aborted: lake txn", () =>
-      abandonedInTransaction("lake"));
+   it("a real invalidation inside a transaction on a plain file is recovered: duckdb txn", () =>
+      recoversInTransaction(1));
+   it("a real invalidation inside a transaction on an attached catalog is abandoned, not aborted: lake txn", () =>
+      abandonedInTransaction());
 
    it("the same bad query five times recovers five times", async () => {
       const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
@@ -1214,10 +1286,13 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(livenessFault).toBe(false);
    });
 
-   it("each transaction death on a file-backed connection fails liveness", async () => {
+   it("the same bad transaction five times recovers five times: duckdb txn 5", () =>
+      recoversInTransaction(5));
+
+   it("each transaction death on an attached catalog fails liveness: lake txn 5", async () => {
       const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
          "serving",
-         "duckdb",
+         "lake",
          "txn",
          "5",
       );

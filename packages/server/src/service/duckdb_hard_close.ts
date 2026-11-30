@@ -36,12 +36,14 @@
  *
  * An INTERNAL or FATAL error invalidates the whole shared instance, not the
  * statement. This module marks that instance dead on the failing statement,
- * and at the disconnect decides per instance: with no transaction open on any
- * of its handles every one is disconnected, but disconnecting (or collecting)
- * a handle with an open DuckLake transaction on an invalidated instance aborts
- * the process, so such an instance is abandoned, its handles held for good.
- * The death also closes every wrapper still bound to the instance, so it
- * drains at once instead of waiting for each holder's release.
+ * and at the disconnect decides per instance: every handle is disconnected and
+ * the instance closed, except that disconnecting (or collecting) a handle with
+ * a transaction open against a non-native catalog (DuckLake, Postgres, any
+ * ATTACH, MotherDuck) aborts the process, so such an instance is abandoned, its
+ * handles held for good. DuckDB's own storage rolls back cleanly, so a plain
+ * instance is closed and its file reopens with the committed rows. The death
+ * also closes every wrapper still bound to the instance, so it drains at once
+ * instead of waiting for each holder's release.
  *
  * Callers say which connections Publisher owns ({@link ownDuckDBConnection})
  * and release them through {@link closeMalloyConfig} or
@@ -59,6 +61,7 @@ import {
    firstDuckDBWord,
    tokenizeDuckDBSQL,
 } from "./duckdb_lockdown";
+import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 
 /** The node-api handle, as far as this module touches it. */
 interface NativeConnection {
@@ -117,8 +120,8 @@ let available = false;
 /**
  * Where a connection's hard close stands: skipped (still open, or no handle
  * yet), deferred (waiting for its calls to drain), disconnected, abandoned (its
- * instance died with a transaction possibly open, so the handle is kept), or
- * failed.
+ * instance died with a transaction possibly open on a catalog, so the handle is
+ * kept), or failed.
  */
 export type HardCloseOutcome =
    | "skipped"
@@ -245,34 +248,48 @@ function exit(connection: object): void {
    }
 }
 
-/** What a call does to the transaction on its handle: the last verb wins, and `opened` is whether any statement began one. */
+/**
+ * What a call does to the transaction on its handle: the last verb wins, and
+ * `opened` is whether any statement began one. `attaches` is whether any
+ * statement attached a catalog.
+ */
 interface TransactionEffect {
    effect: "opens" | "closes" | "none";
    opened: boolean;
+   attaches: boolean;
 }
-const NO_EFFECT: TransactionEffect = { effect: "none", opened: false };
+const NO_EFFECT: TransactionEffect = {
+   effect: "none",
+   opened: false,
+   attaches: false,
+};
 const OPENS_TRANSACTION = new Set(["begin", "start"]);
 const CLOSES_TRANSACTION = new Set(["commit", "end", "rollback", "abort"]);
+const ATTACHES = "attach";
 /** DuckDB's answer to a COMMIT or ROLLBACK with nothing open. */
 const NO_TRANSACTION = /no transaction is active/;
 
-function startsWithTransactionVerb(sql: string): boolean {
+function startsWithTrackedVerb(sql: string): boolean {
    const word = firstDuckDBWord(sql);
    return (
       word !== undefined &&
-      (OPENS_TRANSACTION.has(word) || CLOSES_TRANSACTION.has(word))
+      (OPENS_TRANSACTION.has(word) ||
+         CLOSES_TRANSACTION.has(word) ||
+         word === ATTACHES)
    );
 }
 
 /**
- * What `sql` does to a transaction, read from each statement's leading verb. A
- * single statement that does not start with one (a CASE … END, a column named
+ * What `sql` does to a transaction, and whether it attaches a catalog, read
+ * from each statement's leading verb (ATTACH only ever runs as one). A single
+ * statement that does not start with one (a CASE … END, a column named
  * "begin") is never lexed.
  */
 export function transactionEffect(sql: string): TransactionEffect {
-   if (!sql.includes(";") && !startsWithTransactionVerb(sql)) return NO_EFFECT;
+   if (!sql.includes(";") && !startsWithTrackedVerb(sql)) return NO_EFFECT;
    let effect: TransactionEffect["effect"] = "none";
    let opened = false;
+   let attaches = false;
    let atStart = true;
    for (const token of tokenizeDuckDBSQL(sql)) {
       if (token.kind === "comment") continue;
@@ -286,10 +303,14 @@ export function transactionEffect(sql: string): TransactionEffect {
             opened = true;
          } else if (CLOSES_TRANSACTION.has(token.value)) {
             effect = "closes";
+         } else if (token.value === ATTACHES) {
+            attaches = true;
          }
       }
    }
-   return effect === "none" ? NO_EFFECT : { effect, opened };
+   return effect === "none" && !attaches
+      ? NO_EFFECT
+      : { effect, opened, attaches };
 }
 
 /** The shared instance each native handle was opened on. */
@@ -302,8 +323,12 @@ const failedDisconnects = new WeakSet<object>();
 const mayHoldTransaction = new WeakMap<object, boolean>();
 /** Wrappers opened with database invalidation off: a fatal error fails the statement and the instance lives. */
 const invalidationOff = new WeakMap<object, boolean>();
+/** Wrappers that ran an ATTACH, one that did so before binding included: its instance carries the catalog once bound. */
+const attachingWrappers = new WeakSet<object>();
+/** Instances that attached a non-native catalog, or open as one; never cleared, since a dead instance cannot say what it held. */
+const carriesCatalog = new WeakSet<DuckDBActiveInstance>();
 
-/** How a dead instance ended: closed, or kept for good because a handle may hold a transaction. */
+/** How a dead instance ended: closed, or kept for good because a handle may hold a transaction on a catalog. */
 export type DeadInstanceOutcome = "closed" | "abandoned";
 
 /** A dead instance and the handles on it that are not yet disconnected. */
@@ -317,9 +342,10 @@ interface DeadInstance {
 let deadInstances = new WeakSet<DuckDBActiveInstance>();
 /**
  * Dead instances held by strong references, with their handles: a handle with
- * a DuckLake transaction open aborts the process when it is disconnected or
- * garbage-collected, so it must outlive any chance of either until it is known
- * safe. An abandoned instance stays here for the life of the process.
+ * a transaction open against a catalog aborts the process when it is
+ * disconnected or garbage-collected, so it must outlive any chance of either
+ * until it is known safe. An abandoned instance stays here for the life of the
+ * process.
  */
 const pinned = new Map<DuckDBActiveInstance, DeadInstance>();
 /** Abandoned instances a spec reset took out of `pinned`; never cleared, since collecting them aborts the process. */
@@ -355,17 +381,23 @@ function recordHandle(
 /**
  * Tie a handle to the shared instance it opened on, and its wrapper to that
  * instance. Called when a connection's open settles with a live instance.
+ * `catalogAtOpen` is whether DuckDB attached a catalog while opening it (a
+ * MotherDuck path), which no statement shows.
  */
 export function bindDuckDBHandle(
    wrapper: DuckDBConnection,
    handle: object,
    activeDB: DuckDBActiveInstance,
+   catalogAtOpen: boolean,
 ): void {
    // With detection off nothing reads the record, and it would hold every handle strongly.
    if (!available) return;
    handleInstance.set(handle, activeDB);
    wrapperInstance.set(wrapper, activeDB);
    recordHandle(activeDB, handle, wrapper);
+   if (catalogAtOpen || attachingWrappers.has(wrapper)) {
+      carriesCatalog.add(activeDB);
+   }
    // A connect that joined an instance already dead is held, and closed so it cannot keep the instance open.
    const dead = deadInstanceOf(handle);
    if (dead) closeHolders(dead, [[handle, new WeakRef(wrapper)]]);
@@ -399,7 +431,7 @@ export function isInvalidatedDuckDBConnection(connection: Connection): boolean {
 /** Past this many abandoned instances (each a leaked pool and buffers), only a restart frees the process. */
 const MAX_ABANDONED_INSTANCES = 4;
 
-/** Dead instances kept for good because a handle on them may hold a transaction. */
+/** Dead instances kept for good because a handle on them may hold a transaction on a catalog. */
 export function abandonedDuckDBInstanceCount(): number {
    let count = 0;
    for (const dead of pinned.values()) if (dead.abandoned) count++;
@@ -538,6 +570,20 @@ function disconnectOrphan(dead: DeadInstance, handle: NativeConnection): void {
    }
 }
 
+/** Record that a call attaches a catalog before it runs, so an ATTACH that is itself the fatal statement still counts. */
+function noteAttach(wrapper: object, transaction: TransactionEffect): void {
+   if (!transaction.attaches) return;
+   attachingWrappers.add(wrapper);
+   const instance = wrapperInstance.get(wrapper);
+   if (instance) carriesCatalog.add(instance);
+}
+
+/** The part of a Malloy-shaped text that db-duckdb streams: the last, since it runs every earlier one through `runDuckDBQuery`. */
+function streamedPart(sql: string): string {
+   const at = sql.lastIndexOf(DUCKDB_STATEMENT_SEPARATOR);
+   return at < 0 ? sql : sql.slice(at + DUCKDB_STATEMENT_SEPARATOR.length);
+}
+
 function transactionSucceeded(
    handle: object | null,
    transaction: TransactionEffect,
@@ -617,17 +663,19 @@ function abandon(dead: DeadInstance): void {
    }
 }
 
-/** Whether any handle left on a dead instance may hold a transaction, or failed to disconnect; once true, it stays true. */
+/** Whether a handle left on a dead instance failed to disconnect, or may hold a transaction on an instance that carries a catalog; once true, it stays true. */
 function mustAbandon(dead: DeadInstance): boolean {
-   if (
-      !dead.abandoned &&
-      [...dead.handles].some(
-         (candidate) =>
-            mayHoldTransaction.get(candidate) === true ||
-            failedDisconnects.has(candidate),
-      )
-   ) {
-      abandon(dead);
+   if (!dead.abandoned) {
+      const catalog = carriesCatalog.has(dead.instance);
+      if (
+         [...dead.handles].some(
+            (candidate) =>
+               (catalog && mayHoldTransaction.get(candidate) === true) ||
+               failedDisconnects.has(candidate),
+         )
+      ) {
+         abandon(dead);
+      }
    }
    return dead.abandoned;
 }
@@ -665,7 +713,8 @@ async function* countedStream(
    inner: AsyncIterableIterator<unknown>,
    sql: string,
 ): AsyncIterableIterator<unknown> {
-   const transaction = transactionEffect(sql);
+   const transaction = transactionEffect(streamedPart(sql));
+   noteAttach(connection, transaction);
    enter(connection);
    try {
       yield* inner;
@@ -699,6 +748,7 @@ export function installDuckDBHardClose(): void {
 
    proto.runDuckDBQuery = async function (this: Internals, sql: string) {
       const transaction = transactionEffect(sql);
+      noteAttach(this, transaction);
       // The handle this statement runs on: a retired wrapper's error says nothing of the instance that replaced it.
       const handle = this.connection;
       enter(this);
@@ -813,7 +863,7 @@ export function hardCloseWhenIdle(connection: DuckDBConnection): void {
    const disconnect = () => {
       neverDrained.unregister(token);
       const dead = deadInstanceOf(handle);
-      // TODO(duckdb-2.0): a dispose after a fatal error with a DuckLake transaction open is clean; delete transaction tracking, the abandon set and the cap.
+      // TODO(duckdb-2.0): a dispose after a fatal error with a catalog transaction open is clean; delete transaction tracking, the catalog bit, the abandon set and the cap.
       if (dead && mustAbandon(dead)) {
          outcomes.set(connection, "abandoned");
          return;

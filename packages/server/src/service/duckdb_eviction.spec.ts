@@ -383,7 +383,8 @@ describe("an environment's DuckDB connection whose instance died", () => {
       const dead = activeDBOf(first);
       const handle = handleOf(first);
       const run = handle.run.bind(handle);
-      // A transaction left open on the handle abandons the instance at death.
+      // A transaction left open on the handle abandons an instance that attached a catalog.
+      await rawSQL(first, "ATTACH ':memory:' AS x");
       await rawSQL(first, "BEGIN");
       await kill(first);
       try {

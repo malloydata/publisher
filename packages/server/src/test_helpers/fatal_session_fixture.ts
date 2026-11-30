@@ -19,7 +19,7 @@
  *   PUBLISHER_ALLOW_DUCKDB_SETUP_SQL in the child's environment, since a child
  *   ignores in-process settings overrides). Each round fires the fatal error,
  *   looks the connection up again and reads the committed rows; `txn` fires it
- *   inside BEGIN…COMMIT.
+ *   inside BEGIN…COMMIT (on `duckdb`, after an uncommitted write).
  * - `store`: the same invalidation on the publisher.db store.
  *
  * Both new modes work under FATAL_FIXTURE_DIR, which the parent removes once
@@ -245,10 +245,11 @@ async function fire(
    connection: MalloyDuckDBConnection,
    sql: string,
    txn: boolean,
+   write: string,
 ): Promise<Error | null> {
    if (txn) {
       // Publisher's own BEGIN…COMMIT script, as database_build_strategy.ts runs a swap.
-      const script = `BEGIN TRANSACTION; ${sql}; ${sql}; ${sql}; COMMIT`;
+      const script = `BEGIN TRANSACTION; ${write}${sql}; ${sql}; ${sql}; COMMIT`;
       try {
          await runAsInternalStatement(script, () => connection.runSQL(script));
       } catch (error) {
@@ -321,25 +322,28 @@ async function committedIds(
 }
 
 /**
- * A real invalidation of a serving instance. Without `txn` it is recovered on
- * the next lookup, `rounds` times over. With `txn` the fatal error lands inside
- * an open transaction, so the instance is abandoned and its file stays held:
- * each round is a connection of its own, and a single round's next lookup is
- * probed for the refusal that follows.
+ * A real invalidation of a serving instance, `rounds` times over. Each round
+ * looks the connection up again and reads the committed rows, or reports the
+ * refusal when it cannot. With `txn` the fatal error lands inside a
+ * transaction: a plain file recovers as without one, while an instance that
+ * attached a catalog is abandoned and its file stays held, so each later round
+ * is a connection of its own.
  */
 async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    const out: Record<string, unknown>[] = [];
-   const environments: Array<{ releaseConnections(): Promise<void> }> = [];
    let current = await servingEnvironment(kind);
+   const environments = [current.environment];
    let connection = current.first;
+   // An uncommitted write, which a recovered round must have lost.
+   const write = kind === "duckdb" ? "INSERT INTO kept VALUES (9); " : "";
    for (let round = 0; round < rounds; round++) {
-      if (txn && round > 0) {
-         current = await servingEnvironment(kind);
-         connection = current.first;
-      }
-      if (round === 0 || txn) environments.push(current.environment);
       const { lookup, parquet } = current;
-      const error = await fire(connection, triggerSQL(kind, parquet), txn);
+      const error = await fire(
+         connection,
+         triggerSQL(kind, parquet),
+         txn,
+         write,
+      );
       const result: Record<string, unknown> = {
          error: error && message(error),
          invalidated: isInvalidatedDuckDBConnection(connection),
@@ -351,21 +355,25 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
          );
          result.abandoned = abandonedDuckDBInstanceCount();
          result.livenessFault = livenessFault();
-         if (rounds === 1) {
-            const fresh = await lookup();
-            result.freshWrapper = fresh !== connection;
-            result.refusal = await committedIds(fresh, kind).then(
-               () => null,
-               (e: Error) => e.name,
-            );
-         }
-      } else {
-         const fresh = await lookup();
-         result.freshWrapper = fresh !== connection;
-         result.freshInvalidated = isInvalidatedDuckDBConnection(fresh);
+      }
+      const fresh = await lookup();
+      result.freshWrapper = fresh !== connection;
+      result.freshInvalidated = isInvalidatedDuckDBConnection(fresh);
+      result.refusal = null;
+      try {
          result.rows = await committedIds(fresh, kind);
+      } catch (e) {
+         result.refusal = (e as Error).name;
+      }
+      if (!txn) {
          result.abandoned = abandonedDuckDBInstanceCount();
          result.livenessFault = livenessFault();
+      }
+      if (result.refusal !== null && round + 1 < rounds) {
+         current = await servingEnvironment(kind);
+         environments.push(current.environment);
+         connection = current.first;
+      } else {
          connection = fresh;
       }
       out.push(result);

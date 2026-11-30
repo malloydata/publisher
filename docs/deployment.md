@@ -111,11 +111,14 @@ with a transient `502`. When it cannot, `GET /health/liveness`
 answers `503 {"status":"DOWN","reason":"duckdb_instance_unrecoverable"}` and a restart is the fix:
 
 - more than four abandoned instances;
-- a file-backed instance that had to be abandoned because it cannot be closed safely (a transaction may be
-  open on it, or a connection failed to disconnect). Only `duckdb` connections are file-backed; an abandoned
-  `ducklake` instance is replaced on the next lookup and counts toward the first item. Only a materialization
-  swap or incremental apply opens an explicit transaction, so a user's query alone cannot trigger this. Until the
-  restart, queries on that connection answer `502`;
+- a file-backed instance that had to be abandoned because it cannot be closed safely: it attached a catalog
+  (DuckLake, Postgres, BigQuery, Snowflake, any `ATTACH` in `setupSQL`) and a transaction may be open on it, or a
+  connection failed to disconnect. Closing it would abort the process, a DuckLake's always and a Postgres's once
+  its server connection has died. A plain `duckdb` file with no catalog recovers in-process even with a
+  transaction open. Only `duckdb` connections are file-backed; an abandoned `ducklake` or MotherDuck instance is
+  replaced on the next lookup and counts toward the first item. Only a materialization swap or incremental apply
+  opens an explicit transaction, so a user's query alone cannot trigger this. Until the restart, queries on that
+  connection answer `502`;
 - the `publisher.db` store failing to reopen twice.
 
 See [readiness probes](configuration.md#readiness-probes).
