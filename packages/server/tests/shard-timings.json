@@ -698,7 +698,6 @@
     "tests/component/query_boundary.component.spec.ts": 5488,
     "tests/component/query_path.component.spec.ts": 7589,
     "tests/component/r4/conformance.component.spec.ts": 164570,
-    "tests/component/r4/conformance_default_settings.component.spec.ts": 30451,
     "tests/component/r4/contracts_at_read.component.spec.ts": 779,
     "tests/component/r4/coverage_refusals.component.spec.ts": 5894,
     "tests/component/r4/database_persist_gates.component.spec.ts": 1559,

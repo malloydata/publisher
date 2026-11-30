@@ -35,7 +35,7 @@ import type {
 import {
    recordSharedAddressInstructions,
    recordTableCollision,
-} from "../../../materialization_metrics";
+} from "./run_telemetry";
 import type {
    BuildInstruction,
    ManifestEntry,

@@ -101,6 +101,17 @@ describe("storedMalloyTypeFor", () => {
    });
 
    it.each([
+      [
+         "a struct naming one live field twice and lacking the other",
+         "STRUCT(a VARCHAR, a VARCHAR)",
+         {
+            type: "record",
+            fields: [
+               { name: "a", type: "string" },
+               { name: "b", type: "string" },
+            ],
+         },
+      ],
       ["a bigint live keeps every digit of", "BIGINT[]", list(n("bigint"))],
       [
          "a bigint in a struct",

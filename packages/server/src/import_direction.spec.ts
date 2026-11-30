@@ -423,6 +423,29 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual([]);
    });
 
+   it("H7: run/ counts through run_telemetry.ts alone", () => {
+      expect(
+         ruleIds(
+            lint(
+               "service/materialization/run/x.ts",
+               `import { recordKeyCheck } from "../../../materialization_metrics";`,
+            ),
+         ),
+      ).toEqual(["H7"]);
+      expect(
+         lint(
+            "service/materialization/run/x.ts",
+            `import type { BuildTier } from "../../../materialization_metrics";\nimport { recordKeyCheck } from "./run_telemetry";`,
+         ),
+      ).toEqual([]);
+      expect(
+         lint(
+            "service/materialization/run/run_telemetry.ts",
+            `import { recordKeyCheck } from "../../../materialization_metrics";`,
+         ),
+      ).toEqual([]);
+   });
+
    it("H6: plan/, serve/, domain/ and text/ never import config", () => {
       // domain/ and text/ are leaves, so their own rows fire too.
       for (const [layer, ids] of [

@@ -529,7 +529,7 @@ export function deriveDatabaseServeBindings(args: {
          : // What its build captured, else what its compiled output derives
            // (a table built before the capture).
            entry.schema?.length
-           ? entry.schema
+           ? withNestedNative(entry.schema, entry.nativeSchema, source.dialect)
            : args.persistSchema?.(sourceID);
       if (!schema?.length) continue;
       // Built on another connection than the plan names (a manifest from
@@ -606,6 +606,28 @@ function plannedWithCaptured(
          (c) => !named.has(c.name) && ZONED_TIMESTAMP.test(c.type.trim()),
       ),
    ];
+}
+
+/**
+ * A v1 table's captured columns, with each nested (list or record) column
+ * its catalog names that the capture lacks, spelled from its native type
+ * (`spelledNativeType`): a BigQuery table built while its capture left
+ * nests out still holds its `ARRAY<…>` and `STRUCT<…>` columns. A column
+ * whose native type has no nested spelling stays out.
+ */
+function withNestedNative(
+   captured: StoredColumn[],
+   nativeSchema: readonly { name: string; type: string }[] | undefined,
+   dialect: string | undefined,
+): StoredColumn[] {
+   if (!nativeSchema?.length || !dialect) return captured;
+   const named = new Set(captured.map((c) => c.name.toLowerCase()));
+   const nested = (capturedOfNative(nativeSchema, dialect) ?? []).filter(
+      (c) =>
+         !named.has(c.name.toLowerCase()) &&
+         (/\]\s*$/.test(c.type) || /^\s*STRUCT\s*\(/i.test(c.type)),
+   );
+   return nested.length === 0 ? captured : [...captured, ...nested];
 }
 
 /**
@@ -693,8 +715,6 @@ export function persistStoredColumnsOf(
 export interface UnreadTable {
    sourceEntityId: string;
    reason: UnreadReason;
-   /** The driver's message, secrets redacted: for the log alone. */
-   detail?: string;
 }
 
 /**
@@ -780,7 +800,6 @@ export function applyObservedColumns(args: {
          unread.push({
             sourceEntityId: id,
             reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
          });
          left.add(id);
          continue;
@@ -951,7 +970,6 @@ export function holdStorageToContracts(args: {
          unread.push({
             sourceEntityId: id,
             reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
          });
          left.add(id);
          continue;

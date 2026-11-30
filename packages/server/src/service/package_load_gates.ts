@@ -29,7 +29,7 @@ export interface LoadGatedPackage {
    getPackageName(): string;
    prepareCeilingQueries(): Promise<PreparedCeilingQueries>;
    underListing<T>(listing: Listing | undefined, judge: () => T): T;
-   formatInvalidExplores(exploresOverride?: string[]): string;
+   formatInvalidExplores(): string;
    formatInvalidPersistencePolicy(): string;
    formatLoadGateText(): string;
    formatClassificationLeaks(): string;

@@ -215,7 +215,7 @@ source: subs is duckdb.sql("""select 10 as sub_id, 1 as account_id, 5.0 as amoun
          ]),
       ).toEqual([["unservable", "access_filter"]]);
       expect(refused[0]?.message).toContain(
-         "a source it joins has a row-level gate",
+         "a source it joins has an `#(access_filter)` gate",
       );
    });
 });

@@ -277,16 +277,23 @@ export async function resolveLevel(
       };
    };
 
-   const refuseOffset = (level: string): LevelOutcome | undefined =>
-      params.offset
+   /** `offset` or `entity_offset` on a listing that is returned whole: refused, not ignored. */
+   const refuseOffset = (level: string): LevelOutcome | undefined => {
+      const sent = params.offset
+         ? "offset"
+         : params.entity_offset
+           ? "entity_offset"
+           : undefined;
+      return sent
          ? {
               kind: "error",
               ...(environment ? { environment } : {}),
               error: new InvalidArgumentError(
-                 `Invalid offset: a listing of ${level} is not paged; it is returned whole. Fix: drop \`offset\`.`,
+                 `Invalid ${sent}: a listing of ${level} is not paged; it is returned whole. Fix: drop \`${sent}\`.`,
               ),
            }
          : undefined;
+   };
 
    /**
     * List `env`'s packages. `report` is the environments whose failures the

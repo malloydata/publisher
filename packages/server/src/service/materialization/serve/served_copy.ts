@@ -192,6 +192,15 @@ export interface Reroot {
     */
    refinementRooted?: true;
    /**
+    * A v1 `#@ persist` source declared by refinement of a named query
+    * (`query: q is base -> { … }`, then `x is q extend { … }`), through
+    * refinements that filter nothing and carry no gate: its table holds the
+    * query's output, as a `->` declaration's does, so it is re-rooted with
+    * its own `extend` run kept. Without it such a declaration is left as
+    * written (`not_query_shaped`), and its table is never read.
+    */
+   queryRooted?: true;
+   /**
     * For a `#(materialize)` source that inlines a join_many: its stored table
     * is a pair table, read as the source itself with no join
     * ({@link PairReroot}).
@@ -726,7 +735,8 @@ export function buildServedCopy(
             !spans.queryShaped &&
             !spans.connectionRooted &&
             !r.storedDimensions &&
-            !r.refinementRooted
+            !r.refinementRooted &&
+            !r.queryRooted
          ) {
             refused.push({
                sourceName: r.sourceName,

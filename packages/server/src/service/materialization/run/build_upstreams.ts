@@ -330,7 +330,7 @@ export function upstreamReuseFromManifest(params: {
  * not over its upstreams' tables, a database build over a stored table), and
  * a strict render or the moved-upstream check refuses the rest, so `inlined`
  * ({@link upstreamReuseFromManifest}) is expected empty. Should one get
- * through, the build is refused loudly (logged with `reasonCode:
+ * through, the build is refused loudly (logged with `reason:
  * upstream_inlined`, failed as `chained_shape_not_carried`), never written.
  */
 export function refuseInlinedUpstreams(
@@ -340,7 +340,7 @@ export function refuseInlinedUpstreams(
    if (inlined.length === 0) return;
    logger.error(
       "A build would recompute a persisted upstream from its definition; refused",
-      { sourceName, reasonCode: "upstream_inlined", reasons: inlined },
+      { sourceName, reason: "upstream_inlined", reasons: inlined },
    );
    throw new ChainedShapeNotCarriedError(
       `Failed to materialize source '${sourceName}': ${inlined.join("; ")}, ` +

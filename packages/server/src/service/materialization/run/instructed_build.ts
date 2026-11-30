@@ -81,12 +81,8 @@ import {
    SchemaIncompatibleError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import {
-   type KeyCheckKind,
-   recordDuplicateTargetSkipped,
-   recordKeyCheck,
-   recordManifestBindDegraded,
-} from "../../../materialization_metrics";
+import { recordKeyCheck, recordManifestBindDegraded } from "./run_telemetry";
+import type { KeyCheckKind } from "../../../materialization_metrics";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
 import {
@@ -229,7 +225,7 @@ async function checkBuiltKeys(
             notUnique:
                "A stored source holds its primary key more than once or NULL; its queries through a storage #(rollup) rollup read as a join_many are answered live",
          },
-         { source: persistSource.name, keyColumn: stored.keyColumn },
+         { sourceName: persistSource.name, keyColumn: stored.keyColumn },
       );
       const subject = relative?.(persistSource.sourceID);
       if (record && subject) {
@@ -1048,7 +1044,6 @@ export class InstructedBuild {
       const written = run.writtenTargets.get(target);
       if (written && written.sourceEntityId === sourceEntityId) {
          // Another route to the same table: nothing to build or record.
-         recordDuplicateTargetSkipped();
          logger.debug("Skipping a source whose table this run built", {
             sourceName: persistSource.name,
             builtAs: written.sourceName,

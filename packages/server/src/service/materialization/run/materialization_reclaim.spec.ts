@@ -1588,7 +1588,6 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          PKG,
          (stagingPath) =>
             fs.promises.cp(location, stagingPath, { recursive: true }),
-         undefined,
          { update: { location } },
       );
       await server.store.addPackageToDatabase(ENV, PKG);

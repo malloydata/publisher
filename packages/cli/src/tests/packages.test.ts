@@ -107,19 +107,29 @@ describe("Package Commands", () => {
     );
   });
 
-  test("updatePackage should call update API with location", async () => {
+  test("updatePackage refuses a location, naming the publish that replaces it", async () => {
     const mockClient = {
       updatePackage: mock(() => Promise.resolve()),
     } as unknown as PublisherClient;
 
-    await packageCommands.updatePackage(mockClient, "proj", "pkg-1", {
-      location: "/new/location",
-    });
+    await expect(
+      packageCommands.updatePackage(mockClient, "proj", "pkg-1", {
+        location: "/new/location",
+      }),
+    ).rejects.toThrow(/create package --environment proj --package pkg-1/);
+    expect(mockClient.updatePackage).not.toHaveBeenCalled();
 
-    expect(mockClient.updatePackage).toHaveBeenCalledWith("proj", "pkg-1", {
-      name: "pkg-1",
-      location: "/new/location",
-    });
+    // `--package` omitted: the command names a placeholder, not "undefined".
+    await expect(
+      packageCommands.updatePackage(
+        mockClient,
+        "proj",
+        undefined as unknown as string,
+        {
+          location: "/new/location",
+        },
+      ),
+    ).rejects.toThrow(/--package <package> --location/);
   });
 
   test("updatePackage should call update API with description", async () => {

@@ -8,7 +8,12 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../test_helpers/metrics_harness";
-import { recordVariantRouting, routeQuery, type Variant } from "./query_router";
+import {
+   recordRouteDenied,
+   recordVariantRouting,
+   routeQuery,
+   type Variant,
+} from "./query_router";
 
 const runnable = (name: string) => ({ name }) as unknown as QueryMaterializer;
 
@@ -305,6 +310,14 @@ describe("routeQuery metrics", () => {
       expect(
          await count({ leg: "live", outcome: "used", reason: "NONE" }),
       ).toBe(1);
+   });
+
+   it("counts a chosen leg governance refused as denied", async () => {
+      recordRouteDenied("rollup");
+      expect(
+         await count({ leg: "rollup", outcome: "denied", reason: "NONE" }),
+      ).toBe(1);
+      expect(await count({ leg: "live" })).toBe(0);
    });
 
    it("counts a chosen variant whose run failed as fallback READ_FAILED, answered live", async () => {
