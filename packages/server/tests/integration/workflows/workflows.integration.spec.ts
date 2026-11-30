@@ -151,14 +151,20 @@ describe("Package skills and workflows (E2E)", () => {
                name: "malloy-analysis",
                description: "The package's own analysis guide.",
             },
-            files: [{ path: "SKILL.md", size: expect.any(Number) }],
+            files: [
+               { relative_filepath: "SKILL.md", bytes: expect.any(Number) },
+            ],
          });
          expect(body.content).toContain("OUR ANALYSIS GUIDE");
 
          const house = (await get("/skills/house-rules")).body;
          expect(house.content).toBe(text("SKILL.md"));
          expect(house.content).not.toContain("get_skill");
-         expect(house.files.map((f: { path: string }) => f.path)).toEqual([
+         expect(
+            house.files.map(
+               (f: { relative_filepath: string }) => f.relative_filepath,
+            ),
+         ).toEqual([
             "SKILL.md",
             "assets/blob.bin",
             "reference/margin.md",
