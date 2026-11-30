@@ -28,7 +28,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 - `region` is a plain read of the upstream's column: no expression computes it and no join reaches it;
 - the upstream's table is bound on the source's own connection, with a recorded column contract that lists the column;
 - the rollup's manifest entry records that its build read that table (`builtFrom`);
-- the rollup holds the column under the same collation the upstream's contract records.
+- the upstream source's column, as the latest bind read it from the warehouse, compares under the same collation the upstream's contract records and the rollup holds it under. A source column re-collated after the builds sends the query live from the next bind, as it does for a column read directly.
 
 Each condition is looked up from what the build and the bind recorded. Nothing is probed at query time. A computed column (`upper(region)`), a join, another connection, an upstream that is not stored, or a missing record still answers live. A `storage=` table's source-side check is unchanged.
 
