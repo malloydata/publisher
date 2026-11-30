@@ -7,8 +7,11 @@
  * orders a string the base's own pipeline passes through, so the column has
  * no path from the entry point. The rollup's build read the upstream's table
  * in the same warehouse (its entry's `builtFrom`), so the column is judged
- * by the upstream's recorded contract and the rollup answers, equal to live.
- * A base that computes the string (`upper`) still answers live.
+ * by the upstream's recorded contract and the source's field as the bind
+ * read it, and the rollup answers, equal to live. A base that computes the
+ * string (`upper`) still answers live, and so does the rollup once the
+ * upstream's source column is re-collated after the builds (from the next
+ * bind, as an entry path's read does).
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -84,7 +87,7 @@ interface Fixture {
    service: MaterializationService;
 }
 
-async function fixture(warehouse: unknown): Promise<Fixture> {
+async function fixture(warehouse: unknown, model = MODEL): Promise<Fixture> {
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "rollup-query-base-")),
    );
@@ -92,7 +95,7 @@ async function fixture(warehouse: unknown): Promise<Fixture> {
    fs.mkdirSync(envPath);
    writePackageFiles(
       path.join(envPath, PKG),
-      { "m.malloy": MODEL },
+      { "m.malloy": model },
       { manifest: { name: PKG, description: "fixture" } },
    );
    const db = new DuckDBConnection(":memory:");
@@ -235,5 +238,103 @@ describe.skipIf(!POSTGRES_URL)(
             expect(served[c.name].kind).toBe(c.leg);
          });
       }
+   },
+);
+
+const DRIFT_MODEL = `##! experimental { persistence }
+source: raw is warehouse.table('public.src')
+
+#(materialize) name="qd_up"
+source: up is raw extend { primary_key: id }
+
+source: base is up -> { group_by: category, id }
+source: r_base is base extend {
+  #(rollup) grain=["category"]
+  measure: rc is count()
+}
+
+source: live_base is warehouse.table('public.src') -> { group_by: category, id }
+`;
+
+describe.skipIf(!POSTGRES_URL)(
+   "the same rollup once the upstream's source column is re-collated (Postgres)",
+   () => {
+      const Q =
+         "run: r_base -> { group_by: category; aggregate: rc; order_by: rc desc, category }";
+      const LIVE =
+         "run: live_base -> { group_by: category; aggregate: rc is count(); order_by: rc desc, category }";
+      let f: Fixture | undefined;
+      let admin: PostgresConnection | undefined;
+      let warehouse: PostgresConnection | undefined;
+      let database: string | undefined;
+      let before: { rows: unknown; kind?: string } | undefined;
+      let after: { rows: unknown; kind?: string } | undefined;
+      let live: unknown;
+
+      beforeAll(async () => {
+         await freshLoadPool();
+         database = `qd_${process.pid}_${Date.now()}`;
+         admin = new PostgresConnection({
+            name: "admin",
+            connectionString: POSTGRES_URL,
+         });
+         await admin.runSQL(
+            `CREATE DATABASE ${database} LOCALE 'en_US.utf8' ENCODING 'UTF8' TEMPLATE template0`,
+         );
+         const parsed = new URL(POSTGRES_URL!);
+         parsed.pathname = `/${database}`;
+         warehouse = new PostgresConnection({
+            name: "w",
+            connectionString: parsed.toString(),
+         });
+         await warehouse.runSQL(`CREATE TABLE src (id int, category text)`);
+         await warehouse.runSQL(
+            `INSERT INTO src VALUES (1,'electronics'),(2,'books'),(3,'books'),(4,'Books'),(5,'toys'),(6,'apple')`,
+         );
+         f = await fixture(
+            {
+               name: "warehouse",
+               type: "postgres",
+               postgresConnection: {
+                  host: parsed.hostname,
+                  port: Number(parsed.port || 5432),
+                  userName: decodeURIComponent(parsed.username),
+                  password: decodeURIComponent(parsed.password),
+                  databaseName: database,
+               },
+            },
+            DRIFT_MODEL,
+         );
+         await build(f);
+         before = await ask(f, Q);
+         // Out of band, after the builds: live now orders `category` byte-wise.
+         await warehouse.runSQL(
+            `ALTER TABLE src ALTER COLUMN category TYPE text COLLATE "C"`,
+         );
+         // The next run binds again, reading the source's fields afresh.
+         await build(f);
+         after = await ask(f, Q);
+         live = (await ask(f, LIVE)).rows;
+      }, 300_000);
+      afterAll(async () => {
+         await f?.env.closeAllConnections().catch(() => undefined);
+         await f?.db.close();
+         if (f) fs.rmSync(f.root, { recursive: true, force: true });
+         await warehouse?.close();
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+            .catch(() => undefined);
+         await admin?.close();
+         await freshLoadPool();
+      });
+
+      it("answers from the rollup before the change", () => {
+         expect(before?.kind).toBe("rollup");
+      });
+
+      it("answers live after it, equal to live", () => {
+         expect(after?.kind).toBe("live");
+         expect(JSON.stringify(after?.rows)).toBe(JSON.stringify(live));
+      });
    },
 );

@@ -381,11 +381,14 @@ function storedSide(
  * records its build read (its entry's `builtFrom`). That build ran in the
  * same warehouse over that table, so the copy holds the upstream's column,
  * and the bind holds both tables to their contracts. With each, the
+ * collation the upstream source's field compares under live, as the bind
+ * read it (a source re-collated since the builds differs here), and the
  * collations the tables read hold it under, for the comparison to judge as
  * one. Why not, for anything else: a read from elsewhere that lists no
  * column (a composite member's, a join's, a gate's), an expression or a
  * join, an upstream not resolved or not bound, another connection, or a
- * record missing (no `builtFrom`, no contract, the column not in it).
+ * record missing (no `builtFrom`, no contract, the column not in it, the
+ * upstream's live field unread).
  */
 function elsewhereCollations(
    tables: readonly ProbedTable[],
@@ -443,6 +446,23 @@ function elsewhereCollations(
             return "a column from elsewhere in a table not recorded as built over its upstream";
          }
       }
+      // What live compares it under now: the upstream source's field as the
+      // bind read it, as an entry path is judged. The stored contracts say
+      // what the tables hold; a source re-collated since their builds is
+      // caught only here.
+      const fields = entry.capabilities?.sources.get(
+         upstream.sourceName,
+      )?.fields;
+      const live = [...names].flatMap((n) => {
+         const f = fields?.get(fieldKey([n]));
+         return f?.identity === undefined
+            ? []
+            : [postgresColumnCollation(f.identity, f.collation)];
+      });
+      if (live.length === 0) {
+         return "a column from elsewhere whose upstream's live collation is unread";
+      }
+      out.push(...live);
       for (const col of recorded) {
          if (col.collation !== null) out.push(col.collation);
       }

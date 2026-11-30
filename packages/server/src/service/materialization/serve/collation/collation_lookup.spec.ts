@@ -768,6 +768,8 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
             upstreamContract?: boolean;
             upstreamConnection?: string;
             resolveUpstream?: boolean;
+            /** Runs before the bind's reads of the source: a change since the builds. */
+            beforeBind?: () => Promise<void>;
          } = {},
       ) => {
          const runtime = new SingleConnectionRuntime({ connection: pg });
@@ -787,6 +789,7 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
                   : { upstreams: new Set([upID]) }),
             },
          );
+         await options.beforeBind?.();
          recordStringCapabilities(
             runtime,
             await readStringCapabilities({
@@ -891,6 +894,29 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
                resolveUpstream: false,
             }),
          ).toBeDefined();
+      });
+
+      // The stored contracts agree with each other, but live now compares
+      // the source's column under another collation: the rollup's order is
+      // no longer live's.
+      it("refuses once the upstream's source column is re-collated after the builds", async () => {
+         try {
+            expect(
+               await refusal("run: base -> { group_by: region }", {
+                  beforeBind: () =>
+                     pg.runSQL(
+                        `ALTER TABLE ew_src ALTER COLUMN region TYPE text COLLATE "C"`,
+                     ) as Promise<never>,
+               }),
+            ).toBeDefined();
+         } finally {
+            await pg.runSQL(
+               `ALTER TABLE ew_src ALTER COLUMN region TYPE text COLLATE gate_ci`,
+            );
+         }
+         expect(
+            await refusal("run: base -> { group_by: region }"),
+         ).toBeUndefined();
       });
 
       it("refuses a column an expression computes, and one a join reaches", async () => {
