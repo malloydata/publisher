@@ -7488,7 +7488,10 @@ components:
             unchanged, so this is also its size when fetched.
         sha256:
           type: string
-          description: SHA-256 of the file's bytes.
+          pattern: "^[0-9a-f]{64}$"
+          description: >-
+            SHA-256 of the file's bytes, in bare hex as `sha256sum` prints it,
+            unlike the set's `digest`, which carries the `sha256:` prefix.
       required:
         - relative_filepath
         - bytes
