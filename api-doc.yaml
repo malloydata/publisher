@@ -5734,12 +5734,13 @@ components:
             one, `inherited_gate` alone (it is re-rooted, or read through a
             re-rooted base, but a row-level gate declared on a source the
             re-root replaces cannot be grafted on the copy, so its queries
-            are answered live, under that gate), or `through_base` alone (a refinement left as written by
-            design, which reads the re-rooted source it refines by name, so
-            that source's table answers its queries and its own is unread) or
-            `not_rerooted` alone (no reason at all, a Publisher defect; also
-            `servePathReason`'s value for that case). Never empty. An open
-            set: treat an unknown value as `not_rerooted`.
+            are answered live, under that gate), `through_base` alone (a
+            refinement left as written by design, which reads the re-rooted
+            source it refines by name, so that source's table answers its
+            queries and its own is unread), or `not_rerooted` alone (no
+            reason at all, a Publisher defect; also `servePathReason`'s
+            value for that case). Never empty. An open set: treat an
+            unknown value as `not_rerooted`.
     ViewServeVerdict:
       type: object
       required: [view, verdict]

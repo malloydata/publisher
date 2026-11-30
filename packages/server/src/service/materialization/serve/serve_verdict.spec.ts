@@ -674,6 +674,9 @@ describe("reachableSourceIDs", () => {
       expect(ungrafted.message).not.toContain("whose own table answers");
       expect(ungrafted.message).not.toContain("warning");
       expect(ungrafted.message).not.toContain("Publisher defect");
+      expect(ungrafted.fixes).toEqual([
+         "Declare the gate on the source itself, so the served copy keeps it where it serves the source from its table.",
+      ]);
       const byDesign = judged(["through_base"]);
       expect(byDesign.message).toContain("by design");
       expect(byDesign.message).not.toContain("Publisher defect");

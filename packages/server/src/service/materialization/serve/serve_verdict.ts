@@ -776,11 +776,11 @@ function notServedWording(
            "refines by name, whose own table answers its queries."
          : "") +
       (ungrafted
-         ? " Where it is `inherited_gate`, a row-level gate " +
-           "(`#(access_filter)`) declared on a source its read through " +
-           "the served copy replaces cannot be grafted on the copy, so " +
-           "its queries are answered live, under that gate, and no " +
-           "stored table answers them."
+         ? " Where it is `inherited_gate`, the served copy replaces a " +
+           "source that declares a row-level gate (`#(access_filter)`) " +
+           "and cannot graft that gate on the copy, so its queries are " +
+           "answered live, under that gate, and no stored table answers " +
+           "them."
          : "") +
       (unexplained
          ? " Where it is `not_rerooted`, no model names a reason and " +
@@ -797,6 +797,11 @@ function notServedWording(
       ...(byDesign
          ? [
               "To serve it from its own table, declare it as a query (`<base> -> { select: * } extend { … }`); or drop its persist, since the table of the source it refines already answers its queries.",
+           ]
+         : []),
+      ...(ungrafted
+         ? [
+              "Declare the gate on the source itself, so the served copy keeps it where it serves the source from its table.",
            ]
          : []),
       ...(unexplained
