@@ -2374,6 +2374,89 @@ describe("connection integration tests", () => {
          );
 
          it(
+            "should read a .sql() source's schema with a session from the pool, under its cap",
+            async () => {
+               if (!hasPostgresCredentials()) {
+                  console.log(
+                     "Skipping: PostgreSQL credentials not configured",
+                  );
+                  return;
+               }
+
+               class OneSessionShortWait extends EnvironmentPooledPostgresConnection {
+                  protected poolLimits() {
+                     return { max: 1, connectionTimeoutMillis: 200 };
+                  }
+                  schemaReadClient() {
+                     return this.getClient();
+                  }
+               }
+               const connection = new OneSessionShortWait({
+                  name: "pg_sql_schema",
+                  host: process.env.POSTGRES_TEST_HOST,
+                  port: parseInt(process.env.POSTGRES_TEST_PORT || "5432"),
+                  username: process.env.POSTGRES_TEST_USER,
+                  password: process.env.POSTGRES_TEST_PASSWORD,
+                  databaseName: process.env.POSTGRES_TEST_DATABASE,
+               });
+               const sqlRef = (selectStr: string) =>
+                  ({
+                     connection: "pg_sql_schema",
+                     selectStr,
+                  }) as Parameters<
+                     EnvironmentPooledPostgresConnection["fetchSchemaForSQLStruct"]
+                  >[0];
+               try {
+                  const pool = await connection.getPool();
+                  // A free pool: the read takes one of its sessions and
+                  // destroys it after.
+                  const read = await connection.fetchSchemaForSQLStruct(
+                     sqlRef("SELECT 1 AS a, 'x'::text AS b"),
+                     {},
+                  );
+                  expect(read.error).toBeUndefined();
+                  expect(
+                     (
+                        read.structDef as { fields: { name: string }[] }
+                     ).fields.map((f) => f.name),
+                  ).toEqual(["a", "b"]);
+                  expect(pool.totalCount).toBe(0);
+                  // Any other member of the read's client is the pooled
+                  // session's own, not a stub.
+                  const client = await connection.schemaReadClient();
+                  await client.connect();
+                  expect(
+                     typeof (client as unknown as { processID?: unknown })
+                        .processID,
+                  ).toBe("number");
+                  expect(client.listenerCount("error")).toBeGreaterThan(0);
+                  expect((await client.query("SELECT 1 AS one")).rows).toEqual([
+                     { one: 1 },
+                  ]);
+                  await client.end();
+                  expect(pool.totalCount).toBe(0);
+                  // Its one session taken: the read waits for it, and gives up
+                  // as any pooled query does, rather than opening one more.
+                  const holding = connection.runSQL(
+                     "SELECT row_to_json(t) AS row FROM (SELECT pg_sleep(2)::text AS s) t",
+                  );
+                  await new Promise((resolve) => setTimeout(resolve, 100));
+                  const waited = await connection.fetchSchemaForSQLStruct(
+                     sqlRef("SELECT 2 AS c"),
+                     {},
+                  );
+                  expect(waited.error).toContain(
+                     "has no free database session",
+                  );
+                  await holding;
+               } finally {
+                  await connection.close();
+               }
+            },
+            { timeout: 30000 },
+         );
+
+         it(
             "should apply a direct connection's statementTimeoutMilliseconds on the database",
             async () => {
                if (!hasPostgresCredentials()) {
