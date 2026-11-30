@@ -39,8 +39,6 @@ export {
    type PublisherEventType,
    type PublisherGivensPayload,
    type PublisherHandler,
-   type PublisherHelloProof,
-   type PublisherHelloReply,
    type PublisherMessageMeta,
    type PublisherPayload,
    type PublisherPayloads,

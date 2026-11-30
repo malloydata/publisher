@@ -11,12 +11,13 @@
 // and every iframe load with `hello`, transferring a fresh MessagePort. All else rides the port.
 // The page proves the nonce on it with the request `hello`, and the host sends nothing on a port
 // until that checks out, so a document that navigated into the frame gets nothing. The reply to
-// the proof is the bind { token?, givens? }, once per document.
+// the proof is the bind { token?, givens? }, once per document; a later proof of that document is
+// answered { alreadyBound: true }, which only tells the page the host holds that port too.
 
 /** Payload of each known event type. */
 export interface PublisherPayloads {
    offer: undefined;
-   hello: PublisherHelloProof | PublisherHelloReply;
+   hello: PublisherHelloProof | PublisherHelloReply | PublisherHelloAck;
    "handles.changed": ReadyPayload;
    "givens.set": PublisherGivensPayload;
    "givens.changed": PublisherGivensPayload;
@@ -47,6 +48,11 @@ export interface PublisherHelloProof extends ReadyPayload {
 export interface PublisherHelloReply {
    token?: string;
    givens?: Record<string, unknown>;
+}
+
+/** The host's reply to a proof of a document it already bound: not a bind, and a page must not take it for one. */
+export interface PublisherHelloAck {
+   alreadyBound: true;
 }
 
 export interface PublisherGivensPayload {
@@ -129,7 +135,7 @@ export interface DataAppBridge {
     * TypeError before a request exists. Waits for a document that has proved the nonce;
     * rejects after 5 s.
     */
-   send<T extends PublisherEventType>(
+   send<T extends "givens.set" | `app.${string}`>(
       type: T,
       payload?: PublisherPayload<T>,
    ): Promise<unknown>;
@@ -138,7 +144,14 @@ export interface DataAppBridge {
     * `version.unavailable` and `handles.changed`; any other type throws a TypeError.
     * Returns the unsubscribe.
     */
-   on<T extends PublisherEventType>(
+   on<
+      T extends
+         | "query.ran"
+         | "givens.changed"
+         | "version.unavailable"
+         | "handles.changed"
+         | `app.${string}`,
+   >(
       type: T,
       fn: PublisherHandler<T>,
    ): () => void;
@@ -493,12 +506,8 @@ export function createDataAppBridge(
          bindReply(port, m.id, doc!);
       } else {
          // Not the bind, which goes once per document: only the page's word that the host holds this port too.
-         hostPost(
-            port,
-            "hello",
-            { alreadyBound: true },
-            { id: m.id, reply: true },
-         );
+         const ack: PublisherHelloAck = { alreadyBound: true };
+         hostPost(port, "hello", ack, { id: m.id, reply: true });
          setHandles(handlesOf(p));
       }
    }
