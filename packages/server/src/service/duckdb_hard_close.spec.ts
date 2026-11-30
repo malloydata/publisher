@@ -868,6 +868,76 @@ describe("DuckDB instance death", () => {
       });
    });
 
+   it("a stream on a wrapper that had no handle when it started is refused as retryable and abandons the instance when a sibling's death closes it before the first row", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await inTempDir(async (dir) => {
+            const failing = await openIn(dir);
+            const activeDB = activeDBOf(failing);
+            await failing.runSQL("ATTACH ':memory:' AS x");
+            const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
+               sql.includes("SELECT 2"),
+            );
+            // The next handle the instance hands out is the stream wrapper's, opened inside its first read; its BEGIN is in flight until the test fails it.
+            let fail!: (error: Error) => void;
+            let reached!: () => void;
+            const gate = new Promise<never>((_, reject) => (fail = reject));
+            const started = new Promise<void>((resolve) => (reached = resolve));
+            const instance = activeDB.instance as {
+               connect(): Promise<Handle>;
+            };
+            const connect = instance.connect.bind(instance);
+            instance.connect = async () => {
+               instance.connect = connect;
+               const handle = await connect();
+               handle.stream = () => {
+                  reached();
+                  return gate;
+               };
+               return handle;
+            };
+            const streaming = connectionIn(dir);
+            const reading = (async () => {
+               for await (const row of streaming.runSQLStream("BEGIN")) {
+                  void row;
+               }
+            })().catch((error: unknown) => error);
+            await started;
+            const streamingProbe = failOn(streaming, "", () => false);
+
+            // The death closes the stream's wrapper, which nulls its handle and has the release forget it, before any row.
+            await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+            await settle();
+            expect(
+               (streaming as unknown as { connection: unknown }).connection,
+            ).toBeNull();
+
+            fail(new Error("INTERRUPT Error: Interrupted!"));
+            expectDrainingFor(await reading, /^INTERRUPT Error:/);
+            expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+            expect(hardCloseOutcome(streaming)).toBe("abandoned");
+            expect(abandonLogs(error)).toEqual([
+               {
+                  code: "duckdb_instance_abandoned",
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     activeDB.instance,
+                  ),
+                  cause: "catalog_transaction",
+               },
+            ]);
+            expect(failingProbe.disconnects).toBe(1);
+            expect(streamingProbe.disconnects).toBe(0);
+            // No real transaction was ever opened, so the test can free it.
+            streamingProbe.disconnect();
+         });
+      } finally {
+         error.mockRestore();
+      }
+   });
+
    it("a stream whose own error is fatal kills the instance even when its wrapper was retired mid-read", async () => {
       await inTempDir(async (dir) => {
          const streaming = await openIn(dir);
