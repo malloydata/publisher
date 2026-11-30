@@ -138,6 +138,28 @@ describe("the tables a simulated storage= build stacks on", () => {
       ).toEqual(RECORDED);
    });
 
+   it("is a rollup grouped over its base's stored table (storedBase)", () => {
+      for (const storedBase of [
+         { baseSourceID: "parent" },
+         // The base's table is another source's (a base served through it).
+         { baseSourceID: "a_base", tableSourceID: "parent" },
+      ]) {
+         expect(
+            stackedOn(
+               [
+                  PARENT,
+                  {
+                     sourceID: "child",
+                     tier: "storage",
+                     plan: { kind: "rollup", storedBase, rollup: {} },
+                  },
+               ],
+               "child",
+            ),
+         ).toEqual(RECORDED);
+      }
+   });
+
    it("is an extension built over its parent's table (buildsOver)", () => {
       expect(
          stackedOn(
