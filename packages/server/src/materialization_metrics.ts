@@ -372,16 +372,9 @@ const bindRenamedEntriesCounter = lazyCounter(
       "`#@ persist` source the plan holds at the entry's address (an " +
       "extension that once only inherited `#@ persist` was planned at its " +
       "base's address). Counted per entry per bind, so a rebind of an " +
-      "unchanged manifest counts again. While it stays at zero across a " +
-      "deployment, no manifest still needs the rename and the rule can be " +
-      "retired.",
-);
-const duplicateTargetSkipCounter = lazyCounter(
-   "publisher_materialization_duplicate_target_skipped_total",
-   "Sources skipped because the physical table they name was already built in " +
-      "this run. Ordinary for a package that extends a persisted source; a " +
-      "rising count against a package with no extension means the plan is " +
-      "enumerating one table under more names than expected.",
+      "unchanged manifest counts again. Temporary: once it stays at zero " +
+      "across a deployment, no manifest still needs the rename, and this " +
+      "counter is removed with the rule.",
 );
 const sharedAddressInstructionCounter = lazyCounter(
    "publisher_materialization_shared_address_instructions_total",
@@ -485,7 +478,9 @@ const queryWalkCounter = lazyCounter(
    "IR walks a query made for a fact the served copy's compile or the bind " +
       "records, because the record did not cover the query (an inline " +
       "extend, an unrecorded lane or stored set). Labels: site " +
-      "('served_copy_declines'|'scope'|'rollup_candidates'|'path_chain').",
+      "('served_copy_declines'|'scope'|'rollup_candidates'|'path_chain'). " +
+      "Temporary: once a site stays at zero across a deployment, its walk " +
+      "is deleted, and this counter with the last of them.",
 );
 const storageTableRetainedCounter = lazyCounter(
    "publisher_storage_tables_retained_total",
@@ -715,15 +710,6 @@ export function recordAutoLoadOutcome(outcome: "success" | "failure"): void {
  */
 export function recordConnectionDigestSkipped(): void {
    connectionDigestSkipCounter().add(1);
-}
-
-/**
- * Record a source skipped because its physical table was already built in this
- * run. Expected whenever several sources map onto one artifact — a base and its
- * `extend` share a content address — so this is a volume signal, not a fault.
- */
-export function recordDuplicateTargetSkipped(): void {
-   duplicateTargetSkipCounter().add(1);
 }
 
 /**

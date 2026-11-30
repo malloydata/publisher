@@ -75,7 +75,6 @@ export {
    recordChainedStorageBuild,
    recordContractCapture,
    recordDropTables,
-   recordDuplicateTargetSkipped,
    recordEligibilityRefused,
    recordIncrementalStep,
    recordKeyCheck,

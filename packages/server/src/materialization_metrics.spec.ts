@@ -27,7 +27,6 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
    recordBuildReadBytes,
-   recordDuplicateTargetSkipped,
    recordIncrementalStep,
    recordContractCapture,
    recordIncompatibleDetected,
@@ -446,8 +445,6 @@ const EMISSIONS: Record<string, () => void> = {
       recordManifestBindDegraded(),
    publisher_materialization_bind_renamed_entries_total: () =>
       recordBindRenamedEntries(1),
-   publisher_materialization_duplicate_target_skipped_total: () =>
-      recordDuplicateTargetSkipped(),
    publisher_materialization_shared_address_instructions_total: () =>
       recordSharedAddressInstructions(),
    publisher_materialization_table_collision_total: () =>

@@ -81,11 +81,7 @@ import {
    SchemaIncompatibleError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import {
-   recordDuplicateTargetSkipped,
-   recordKeyCheck,
-   recordManifestBindDegraded,
-} from "./run_telemetry";
+import { recordKeyCheck, recordManifestBindDegraded } from "./run_telemetry";
 import type { KeyCheckKind } from "../../../materialization_metrics";
 import { withSpan } from "../../../telemetry";
 import { errMessage } from "../../../utils";
@@ -1048,7 +1044,6 @@ export class InstructedBuild {
       const written = run.writtenTargets.get(target);
       if (written && written.sourceEntityId === sourceEntityId) {
          // Another route to the same table: nothing to build or record.
-         recordDuplicateTargetSkipped();
          logger.debug("Skipping a source whose table this run built", {
             sourceName: persistSource.name,
             builtAs: written.sourceName,
