@@ -11,7 +11,7 @@ DuckLake branch. Phases and dependencies only, no estimates. Examples follow the
 (#2065): `#(materialize)` for sources, `#@ persist` only for named queries and views, `#(rollup)`,
 never `#@ preaggregate`.
 
-Citations: `origin/main` at `b6a73523f`, by symbol where possible. `server/` is
+Citations: `origin/main` at `8448af8ad`, by symbol where possible. `server/` is
 `packages/server/src/`, `mat/` is `server/service/materialization/`, `cli/` is `packages/cli/src/`.
 
 ---
@@ -442,9 +442,9 @@ labelled table-stats band.
 
 ---
 
-## Step 4: Skills land with #2065, in #2039's shape
+## Step 4: Skills, shipped in #2065, in #2039's shape
 
-The content ships with #2065 (held) or stacked on it. In #2039's shape a new bundled skill name is a
+The content shipped in #2065. In #2039's shape a new bundled skill name is a
 breaking change, so it goes into existing skills: the **validate-before-publish workflow** is a section
 of `malloy-materialization/SKILL.md`, reached from `malloy-modeling` once a model works and run by
 `malloy-publish`. A package can make it a named job: a `workflows` entry following that section, with
@@ -465,13 +465,13 @@ annotations approved as a set, and any shape change individually with its diff; 
   - the workflow;
   - the "why does this answer live" ladder, each rung with its field and fix: `refused` with
     `refusedSources`, `awaiting_build`, `served_copy` with `notServedIn`, `upstream_table_unusable`,
-    `upstream_contract_insufficient` (#2076), `upstream_contract_unread` (#2077), `free_parameter`
+    `upstream_contract_insufficient` (#2076, merged), `upstream_contract_unread` (#2077, merged), `free_parameter`
     (#2080, a `#(materialize)` source with an unbound parameter), collation refusals, and
     `storage_source_unsupported` with what simulation shows instead;
   - the standalone-build guidance ("Trigger one explicitly (`malloy-pub materialize …`)" and rung 0,
     "Did a build actually run?"): with simulation on in a scaffold, those builds answer 409, so say to
     restart with `--no-materialize-simulate` for a real local build;
-  - one line on the `#@ preaggregate` synonym (#2069): it is read as `#(rollup)` and warns, so write
+  - one line on the `#@ preaggregate` synonym (designed in #2069, shipped in the persist flip, #2085): it is read as `#(rollup)` and warns, so write
     `#(rollup)`.
 - `reference/chaining.md`: the named-base rule (below). The fix has landed: `chainedStringReads`
   (`mat/plan/build_plan.ts`, through `chainBuildBaseOf` in `mat/serve/result_reads.ts`) follows a
@@ -557,6 +557,10 @@ source: orders_by_region is (orders_base extend { dimension: r is sql_string("lo
   ([above](#the-hosts-ducklake-as-a-metadata-only-proxy)); forward the stats GETs; and turn `cred dev`
   simulation on by default from the release that ships #2097. Until each lands, its facts are
   `not_knowable_locally`.
+- **Refusals that say what, why and what to do:** not shipped. "its string reads were not recorded"
+  (`stringReadsVerdict`, `mat/domain/string_reads.ts`) still names neither the downstream, the
+  upstream nor the named-base remedy, and the collation refusals there name the column but not the
+  upstream or the destination.
 - **The simulated stacked-build contract:** a simulated build stacked on another does not carry the
   upstream contract through `gateExactThrough` (`mat/run/column_contract_capture.ts`) as a real build
   does. It goes to audit PR 3.
