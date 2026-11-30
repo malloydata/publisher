@@ -27,6 +27,20 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **For API clients:** `ServeVerdict` and `MaterializationItem` gain an optional `readsThrough` object (schema `ReadsThrough`). Nothing else changes, and a client that ignores unknown fields needs no change.
 
+## [Unreleased] — DuckDB isolation between environments and packages no longer rests on a dependency's internals
+
+**[security] Each environment, storage destination and package now gets its own DuckDB instance by Publisher's own rule.** Separation used to depend on how `@malloydata/db-duckdb` keys its shared instances, so a change there could have let two environments or packages share one DuckDB instance, with its tables, attached databases and credentials. Publisher now keys every DuckDB connection to the environment, destination, package or build session it belongs to, with its name and type, and never shares an instance or a database file across them. No deployment was found affected.
+
+**[change] A DuckDB file reachable from two environments is now refused to the second.** Its connection fails with an error naming the file.
+
+**[change] Creating an environment whose name differs only in letter case from an existing one is refused with a 400.** On a case-insensitive file system (macOS, Windows) both names resolve to one directory. A `publisher.config.json` that already declares such a pair still loads, and logs a warning (`ENVIRONMENT_NAME_CASE_VARIANT`) for each.
+
+**[security] An environment update now applies only to the environment its URL names.** `PATCH /environments/{environmentName}` (and the legacy `/projects/{projectName}`) answers 400 when the body's `name` names a different environment, before anything is changed. A body that omits `name`, or repeats the URL's, updates the environment the URL names.
+
+**[security] A connection create now applies only to the connection its URL names.** `POST /environments/{environmentName}/connections/{connectionName}` (and the legacy `/projects/…` form) answers 400 when the body's `name` names a different connection. A body that omits `name`, or repeats the URL's, creates the connection the URL names, and every check on the request, reserved names included, reads that name.
+
+**Who is affected:** a deployment that serves one DuckDB file through two environments, declares environment names that differ only in case, or sends an environment update or connection create whose body names a different environment or connection than its URL. **What to do:** give each environment its own directory, rename one of any pair the warning names, and send each update or create to the URL of the environment or connection it changes.
+
 ## [Unreleased] — docs, skills and scaffolded workspaces use each setting's derived name
 
 **[change] Every doc, skill and example now names a setting by its derived name**, `PUBLISHER_` plus the key and the kebab-case flag: `PUBLISHER_MCP_PORT` / `--mcp-port` rather than `MCP_PORT` / `--mcp_port`, `--root` rather than `--server_root`, `PUBLISHER_WATCH_ENVIRONMENTS`, `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` and the rest. The old names still work and still warn at startup; [configuration.md](docs/configuration.md#environment-variables--cli-flags) lists each one beside its replacement. The server's own messages follow: a busy port names `--mcp-port` or `--admin-port`, the `.mcp.json` notice names `--no-mcp-config-file-enabled`, and every error, warning, startup notice and metric help text that names a setting (the row, byte, concurrency and memory caps, the DuckDB extension-fetch and S3 credential-chain policies, the embedding and LLM keys, `PUBLISHER_MCP_APP_ORIGIN`, the watch list, the package-load worker count) names the derived one.

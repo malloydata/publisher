@@ -101,6 +101,7 @@ import {
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
 import { closeMalloyConfig, ownDuckDBConnection } from "./duckdb_hard_close";
+import { withDuckDBIsolationScope } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import {
    recordReportDiscovery,
@@ -5028,7 +5029,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       malloyConfig.wrapConnections((base) => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
-               const connection = await base.lookupConnection(name);
+               // Built in this package's isolation scope, by its configured
+               // path: two packages never share a sandbox instance, even
+               // when their directories resolve to one (symlinks).
+               const connection = await withDuckDBIsolationScope(
+                  { owner: "package", root: packagePath, kind: "sandbox" },
+                  () => base.lookupConnection(name),
+               );
                // The package's own sandbox: releasing the package frees it.
                ownDuckDBConnection(malloyConfig, connection);
                // Pin the sandbox against implicit auto-install too, or

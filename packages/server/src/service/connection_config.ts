@@ -510,8 +510,9 @@ function declarableDestinationTypes(): string[] {
  * connection name. A connection and a destination may share a name and a
  * config, so without separate roots they would share one pooled instance, and
  * `ATTACH OR REPLACE … AS <name>` would let one replace the other's attach and
- * a query read across the two. (If malloydata/malloy#3006 changes the share
- * key, re-check that it still excludes the name.)
+ * a query read across the two. Publisher's own isolation scope
+ * (duckdb_instance_sharing.ts) keeps them apart too, whatever the share key
+ * digests; the separate root keeps their files apart.
  *
  * Dot-prefixed like `.staging`/`.retired`, so a walk that enumerates an
  * environment for package trees cannot mistake it for one.
