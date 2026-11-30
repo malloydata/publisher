@@ -21,6 +21,31 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — `inline=` inlines a join_one keyed by several columns; a string or Snowflake `timestamptz` key builds only where its check is proven
+
+**[feature] An inlined join_one may be keyed by several columns.** Sessions joined to daily ad spend `on: dt = spend.dt and campaign = spend.campaign` used to be refused (`whose condition is not one equality on a column of the joined source`) and answered live; the workaround was a synthetic combined column on both sides. `#(materialize) inline=["spend"]` now builds it. The `on:` may be any equalities joined by `and`, in either order, with parentheses, over one line or several. Each must compare a field of the joined source to a field of this source, or a cast to a Malloy type, of exactly its type (the single key's rule, per column). The build first checks that no combination of the key's columns repeats in the joined source. A combination with a NULL in any column is left out, since it matches no source row. A repeat fails the build, naming the combination: `holds a ('dt', 'campaign') combination more than once (NULLs aside)`. The check of one column is unchanged byte for byte, so a recorded pass still holds. A parenthesised or repeated single key (`on: (j.k = k)`, `on: j.k = a and j.k = b`), refused before, now builds as the one column it pins.
+
+**[change] Each shape that stays refused says why.** The one message `whose condition is not one equality on a column of the joined source` is replaced by one per shape: an `or`; a `not` or `!=`; a side computed from the joined source (`upper(j.c) = c`); any other term (a filter on either side such as `j.label = 'x'`, `j.a = j.b`, `>`, `= null`); and, for several columns, a side that is not a field or a cast. A message names field paths only, never a literal. A tool that matched the old text no longer finds it; the code (`materialize-not-built`) and the reason (`inline_unsupported`) are unchanged.
+
+**[fix] A Snowflake `timestamptz` key is refused.** Snowflake's `TIMESTAMP_TZ` `=` compares the UTC instant; whether its GROUP BY puts one instant written at two offsets in one group is not yet proven. If it does not, the check passes a key the join matches twice. Any inlined join_one keyed on one, single or one of several, is now refused until a real-warehouse run proves it.
+
+**[fix] A string key builds only where its two sides provably compare under one collation.** The check groups the joined column under its own collation; the join compares under the one both sides resolve to, which, when they differ, can be coarser. On MySQL two charsets compare under the wider one's collation, often case-blind, so `'A'` and `'a'`, kept apart by the check, both match one source row and the table stores it twice. A string key, single or one of several, now builds only where a build can prove one collation:
+
+- DuckDB: the instance sets no `default_collation` and holds no definition naming a `COLLATE`, and neither source's text writes one.
+- Postgres and BigQuery: both sides are plain columns of tables. The build reads both columns' collations from their catalogs, and they must be the same; otherwise it fails before writing anything, naming the key.
+- Any other dialect (Snowflake, MySQL, SQL Server, Trino, Presto, Databricks): refused, since Publisher does not read its collations.
+
+**These sources built before and now answer live** (a `materialize-not-built` warning, refused `inline_unsupported`, whose message starts `inline= names`):
+
+- a join_one keyed on a Snowflake `timestamptz` column;
+- a join_one keyed on a string on Snowflake, MySQL, SQL Server, Trino, Presto or Databricks;
+- on Postgres or BigQuery, a join_one keyed on a string whose joined source, or the source inlining it, is not a table (a `.sql()` source, a query source), or whose key is compared to a computed field;
+- on DuckDB, a join_one keyed on a string whose sources write a `COLLATE`.
+
+**These now fail their build** (`inlined_join_not_unique`, the source answering live): a Postgres or BigQuery string key whose two columns' collations differ, or cannot be read, and a DuckDB string key in an instance that sets a `default_collation` or holds a definition naming a `COLLATE`.
+
+**Who is affected:** packages with `#(materialize) inline=[…]` naming a join_one keyed on a string off DuckDB, or on a Snowflake `timestamptz`. **What to do:** nothing is required; each answers correctly live. To build it again, key it on a column that is not a string (a numeric id, a date), or, on Postgres and BigQuery, compare two table columns of one collation.
+
 ## [Unreleased] — wrong-answer fixes: `inline=` refuses a join whose stored rows could disagree with the live join
 
 These are **wrong-answer fixes**. An inlined join is stored in its source's table. A join_one becomes columns of the source's rows, which holds only if each source row matches at most one joined row. A join_many becomes a pair table, whose levels take each joined row to meet the source rows of one value of its key. Before building, the build checks the joined source's keys: it groups each key column in its own type, reading the joined source by its declaration. Two kinds of join could pass those checks while the live join matched rows the checks had told apart. The table then held a row twice, and its counts and sums were wrong. Each kind is now refused with a `materialize-not-built` package warning (refused `inline_unsupported`). Its source is served live, so it gives the live answer, and no table is built for it.
