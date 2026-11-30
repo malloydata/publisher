@@ -1429,7 +1429,6 @@ export class ModelServing {
          connection: queryResults.connectionName,
          servedFrom: servedFromOf(answer),
          mode: ctx.mode,
-         measuredOn: ran.measuredOn,
       });
       queryExecutionHistogram().record(executionTime, metricAttributes);
       // Only when reported, so the counter is absent rather than a false zero.
@@ -1548,8 +1547,6 @@ export class ModelServing {
       servedFrom?: ServedFrom;
       /** How the package's tables came to be, once pinned. */
       mode?: Snapshot["mode"];
-      /** A routed answer's: what it was measured on. */
-      measuredOn?: Ran["measuredOn"];
    }): Record<string, string | number | undefined> {
       return {
          "malloy.model.path": this.host.modelPath,
@@ -1573,9 +1570,9 @@ export class ModelServing {
          ...(args.servedFrom && args.mode
             ? { "malloy.materialization.mode": args.mode }
             : {}),
-         ...(args.servedFrom && args.measuredOn
-            ? { "malloy.model.query.measured_on": args.measuredOn }
-            : {}),
+         // No `measured_on`: on this histogram it follows from `served_from`
+         // and `mode` (live exactly when live_fallback or simulated), and
+         // would double its series. The query's span carries it.
       };
    }
 
