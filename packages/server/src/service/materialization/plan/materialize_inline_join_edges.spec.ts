@@ -214,9 +214,23 @@ ${ma(["pb"], "  join_one: pb on pb.id = id\n  join_one: pb2 on pb2.id = id\n  di
       ).toEqual([]);
    });
 
-   it("names only the inlined twin when it references a same-placement one under another name", async () => {
+   // A run fills the shared key with whichever reached twin it files last,
+   // so the build may read either: both are upstreams.
+   it("names every same-placement twin it reaches, inlined or referenced", async () => {
       const { reads } = await edgesOf(`${RAW}${twin("")}`, "ma");
-      expect(reads).toEqual(["pa", "pb"]);
+      expect(reads).toEqual(["pa", "pb", "pb2"]);
+   });
+
+   it("names every same-placement twin it reaches when it inlines the one under another name", async () => {
+      const { reads } = await edgesOf(
+         `${RAW}#@ persist name="pb"
+source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
+#@ persist name="pb_other"
+source: pb2 is raw2 -> { group_by: id, e } extend { primary_key: id }
+${ma(["pb2"], "  join_one: pb2 on pb2.id = id\n  join_one: pb on pb.id = id\n  dimension: x is pb2.e")}`,
+         "ma",
+      );
+      expect(reads).toEqual(["pa", "pb", "pb2"]);
    });
 
    it("plans a source extending pa that references pa's storage= twin", async () => {
