@@ -5732,13 +5732,22 @@ components:
             catalog read through one), `sql_embed_bare` (a `.sql()`
             source embeds it bare, `%{ x }`, which its stored table cannot be
             embedded as), `inline_join_kept`,
-            `read_terms_not_kept`, `fields_not_carried`, `column_types`,
-            `classification_not_kept`, `pair_join_not_found`,
+            `read_terms_not_kept`, `refinement_left_as_written` (declared by
+            refinement alone over a base whose filter or gate its table does
+            not hold, and reading no re-rooted base), `fields_not_carried`,
+            `column_types`, `classification_not_kept`, `pair_join_not_found`,
             `pair_not_compiled`, `definition_not_parsed`, `compile_failed`,
-            `no_declaration`, `reroot_not_compiled`. `not_rerooted` alone when
-            no warning names one (also `servePathReason`'s value for that
-            case). Never empty. An open set: treat an unknown value as
-            `not_rerooted`.
+            `no_declaration`, `reroot_not_compiled`. With no warning naming
+            one, `inherited_gate` alone (it is re-rooted, or read through a
+            re-rooted base, but a row-level gate declared on a source the
+            re-root replaces cannot be grafted on the copy, so its queries
+            are answered live, under that gate), `through_base` alone (a
+            refinement left as written by design, which reads the re-rooted
+            source it refines by name, so that source's table answers its
+            queries and its own is unread), or `not_rerooted` alone (no
+            reason at all, a Publisher defect; also `servePathReason`'s
+            value for that case). Never empty. An open set: treat an
+            unknown value as `not_rerooted`.
     ViewServeVerdict:
       type: object
       required: [view, verdict]
@@ -6638,6 +6647,7 @@ components:
                   `column_types`, `no_declaration`, `definition_not_parsed`,
                   `pair_join_not_found`, `pair_not_compiled`,
                   `fields_not_carried`, `read_terms_not_kept`,
+                  `refinement_left_as_written`,
                   `cross_connection_join`, `inline_join_kept`,
                   `reroot_not_compiled`, `classification_not_kept`,
                   `sql_embed_cross_connection`, `sql_embed_bare`; an
