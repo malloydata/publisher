@@ -60,6 +60,7 @@ import {
    type ManifestEntry,
    type SourceFailure,
 } from "../domain/types";
+import { BilledReadNotCapturedError } from "./billed_read_error";
 
 /**
  * Whether a failed build may be retried (`BuildRetryable`,
@@ -70,7 +71,6 @@ type BuildRetryable = boolean | undefined;
 
 /** The run's planned tables (`RunPlan.tables`), as a build's kind reads them. */
 type PlannedTables = { tables: Readonly<Record<string, TablePlan>> };
-import { BilledReadNotCapturedError } from "./billed_read_error";
 
 // The run's other counters. run/ counts through this module alone (lint row
 // H7), so what a run emits is read in one place.
