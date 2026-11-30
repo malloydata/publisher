@@ -15,20 +15,25 @@ import { planModelMaterialize } from "./materialize_plan";
 
 const packages = planPackages({}, { keepIncrementalUnbuildable: true });
 
+// Tables rather than SQL sources, so a string key's two columns are
+// columns of tables, whose collations a build reads.
+const TABLES = [
+   "CREATE OR REPLACE TABLE spend_t AS SELECT DATE '2026-01-01' AS dt, 'c1' AS campaign, 1.5::DOUBLE AS cost, 7::BIGINT AS n, 'x' AS label",
+   "CREATE OR REPLACE TABLE sessions_t AS SELECT 1 AS id, DATE '2026-01-01' AS dt, 'c1' AS campaign, 7::BIGINT AS n, 7.5::DOUBLE AS f",
+];
+
 const MODEL = `##! experimental.parameters
-source: spend is duckdb.sql("""
-  select * from (values
-    (date '2026-01-01', 'c1', 1.5::double, 7::bigint, 7::integer, 1.0::double, 'x')
-  ) as t(dt, campaign, cost, n, i, d, label)
-""")
+source: spend is duckdb.table('spend_t')
 source: spend_p(p::number is 5) is duckdb.sql("""
   select * from (values (date '2026-01-01', 'c1', 5)) as t(dt, campaign, cost)
 """) extend { where: cost = p }
-source: sessions is duckdb.sql("""
-  select * from (values
-    (1, date '2026-01-01', 'c1', timestamp '2026-01-01 10:00', 7::bigint, 7::integer, 7.0::double)
-  ) as t(id, dt, campaign, ts, n, i, f)
-""")
+source: spend_sql is duckdb.sql("""select * from spend_t""")
+source: spend_collated is duckdb.sql("""select dt, campaign COLLATE NOCASE AS campaign, n from spend_t""")
+source: sessions is duckdb.table('sessions_t') extend {
+  dimension: campaign_dim is concat(campaign, '')
+  dimension: ts is dt::timestamp
+  dimension: i is n::"INTEGER"
+}
 `;
 
 /** `orders` inlining `j`, joined `on:` the condition given. */
@@ -42,6 +47,8 @@ source: orders is sessions extend {
 
 async function planOf(model: string) {
    const pkg = await packages.create(model);
+   const duckdb = await pkg.getMalloyConnection("duckdb");
+   for (const sql of TABLES) await duckdb.runSQL(sql);
    return planModelMaterialize(await contentsOf(pkg));
 }
 
@@ -206,10 +213,10 @@ describe("the scope rule: a whole-on: single equality keeps the single key's rul
  */
 describe("D5: a timestamptz key on Snowflake", () => {
    const TZ = `source: tzspend is duckdb.sql("""
-  select * from (values (timestamptz '2026-01-01 10:00+00', 'c1', 1.5)) as t(ts_at, campaign, cost)
+  select * from (values (timestamptz '2026-01-01 10:00+00', 'c1', 1.5, 1)) as t(ts_at, campaign, cost, n)
 """)
 source: tzsessions is duckdb.sql("""
-  select * from (values (1, timestamptz '2026-01-01 10:00+00', 'c1')) as t(id, ts_at, campaign)
+  select * from (values (1, timestamptz '2026-01-01 10:00+00', 'c1', 1)) as t(id, ts_at, campaign, n)
 """)
 #(materialize) storage="lake" inline=["j"]
 source: orders is tzsessions extend {
@@ -231,10 +238,7 @@ source: orders is tzsessions extend {
       "compares it; the join answers live. Key it on a UTC timestamp to inline it";
 
    it("refuses a single key and a key of several columns", async () => {
-      for (const on of [
-         "j.ts_at = ts_at",
-         "ts_at = j.ts_at and campaign = j.campaign",
-      ]) {
+      for (const on of ["j.ts_at = ts_at", "ts_at = j.ts_at and n = j.n"]) {
          const { plans, refused } = await asDialect(on, "snowflake");
          expect(plans).toEqual([]);
          expect(refused.map((r) => r.reason)).toEqual([text]);
@@ -242,13 +246,118 @@ source: orders is tzsessions extend {
    }, 60000);
 
    it("builds the same keys on another dialect", async () => {
-      for (const on of [
-         "j.ts_at = ts_at",
-         "ts_at = j.ts_at and campaign = j.campaign",
-      ]) {
+      for (const on of ["j.ts_at = ts_at", "ts_at = j.ts_at and n = j.n"]) {
          const { plans, refused } = await asDialect(on, undefined);
          expect(refused).toEqual([]);
          expect(plans).toHaveLength(1);
       }
    }, 60000);
+});
+/**
+ * D6: a string key column, single or one of several, is inlined only when a
+ * build can prove both sides compare under one collation: on DuckDB, by the
+ * instance holding no collation (and neither source writing a `COLLATE`);
+ * where collations are read per column, both sides plain columns of tables
+ * whose collations it reads; never on a dialect whose collations Publisher
+ * does not read. The model compiles on DuckDB; the source's dialect is then
+ * read as another's where a case needs it.
+ */
+describe("D6: a string key column", () => {
+   const refused = (why: string) =>
+      "inline= names `j`, whose key `j.campaign` is a string the two sides " +
+      "may compare under different collations, so two of its rows can match " +
+      `one source row, and ${why}; the join answers live. Key it on a ` +
+      "column that is not a string to inline it";
+
+   async function planAs(on: string, dialect?: string, joined?: string) {
+      const pkg = await packages.create(inlining(on, joined));
+      const duckdb = await pkg.getMalloyConnection("duckdb");
+      for (const sql of TABLES) await duckdb.runSQL(sql);
+      const contents = await contentsOf(pkg);
+      if (dialect) {
+         (contents["orders"] as { dialect?: string }).dialect = dialect;
+      }
+      return planModelMaterialize(contents);
+   }
+
+   it("on DuckDB, plans an instance read for each string column, over tables or SQL", async () => {
+      for (const [on, joined] of [
+         ["j.campaign = campaign", undefined],
+         ["dt = j.dt and campaign = j.campaign", undefined],
+         ["dt = j.dt and campaign = j.campaign", "spend_sql"],
+      ] as const) {
+         const { plans, refused } = await planAs(on, undefined, joined);
+         expect(refused).toEqual([]);
+         expect(plans[0].uniquenessChecks?.[0].collationKeys).toEqual([
+            { column: "campaign", scope: "instance" },
+         ]);
+      }
+      // No string column: nothing to read.
+      const { plans } = await planAs("dt = j.dt and n = j.n");
+      expect(plans[0].uniquenessChecks?.[0].collationKeys).toBeUndefined();
+   }, 30000);
+
+   it("on DuckDB, refuses a string key whose source writes a COLLATE", async () => {
+      const { refused: r } = await planAs(
+         "dt = j.dt and campaign = j.campaign",
+         undefined,
+         "spend_collated",
+      );
+      expect(r.map((x) => x.reason)).toEqual([
+         refused("a `COLLATE` is written in the sources it reads"),
+      ]);
+   }, 30000);
+
+   it("where collations are read per column, plans the two table columns", async () => {
+      const { plans, refused: r } = await planAs(
+         "dt = j.dt and campaign = j.campaign",
+         "postgres",
+      );
+      expect(r).toEqual([]);
+      expect(plans[0].uniquenessChecks?.[0].collationKeys).toEqual([
+         {
+            column: "campaign",
+            scope: "column",
+            joinedTable: "spend_t",
+            joinedColumn: "campaign",
+            joiningTable: "sessions_t",
+            joiningColumn: "campaign",
+         },
+      ]);
+   }, 30000);
+
+   it("where collations are read per column, refuses a side that is no table column", async () => {
+      expect(
+         (
+            await planAs(
+               "dt = j.dt and campaign = j.campaign",
+               "postgres",
+               "spend_sql",
+            )
+         ).refused.map((x) => x.reason),
+      ).toEqual([
+         refused(
+            "`j.campaign` is not a column of a table, whose collation Publisher reads",
+         ),
+      ]);
+      expect(
+         (
+            await planAs("dt = j.dt and campaign_dim = j.campaign", "postgres")
+         ).refused.map((x) => x.reason),
+      ).toEqual([
+         refused(
+            "`campaign_dim` is not a column of a table, whose collation Publisher reads",
+         ),
+      ]);
+   }, 30000);
+
+   it("refuses a string key on a dialect whose collations Publisher does not read", async () => {
+      expect(
+         (await planAs("j.campaign = campaign", "mysql")).refused.map(
+            (x) => x.reason,
+         ),
+      ).toEqual([
+         refused("Publisher does not read string collations on mysql"),
+      ]);
+   }, 30000);
 });

@@ -32,6 +32,7 @@ import { incrementalPolicyRejections } from "./incremental_policy";
 import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
+   keyCollationReader,
    runKeyCheck,
 } from "../run/inline_uniqueness";
 import { rollingWindowsOf } from "../domain/read_time_terms";
@@ -524,7 +525,13 @@ source: orders is orders_raw extend {
          const pkg = await packages.create("");
          const duckdb = await pkg.getMalloyConnection("duckdb");
          expect((await duckdb.runSQL(check.sql as string)).rows).toEqual([]);
-         await assertInlinedJoinsUnique(plan, duckdb);
+         await assertInlinedJoinsUnique(
+            plan,
+            duckdb,
+            undefined,
+            undefined,
+            keyCollationReader("duckdb", duckdb),
+         );
       },
       { timeout: 30000 },
    );
@@ -544,9 +551,15 @@ source: orders is orders_raw extend {
          const [plan] = generatedPlans(c);
          const pkg = await packages.create("");
          const duckdb = await pkg.getMalloyConnection("duckdb");
-         await expect(assertInlinedJoinsUnique(plan, duckdb)).rejects.toThrow(
-            /inlines the join_one 'regions'/,
-         );
+         await expect(
+            assertInlinedJoinsUnique(
+               plan,
+               duckdb,
+               undefined,
+               undefined,
+               keyCollationReader("duckdb", duckdb),
+            ),
+         ).rejects.toThrow(/holds a 'code' value more than once/);
          // A plan with no compiled check refuses, and says why.
          const unchecked = {
             ...plan,

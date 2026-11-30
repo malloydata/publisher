@@ -286,6 +286,15 @@ export interface InlineUniquenessCheck {
     * checks always carry one ({@link singleKeyColumn}).
     */
    keyColumns: readonly string[];
+   /**
+    * An inlined join_one's string key columns, each as the two tables'
+    * columns the join compares (paths as the sources declare them): a build
+    * reads both columns' collations and fails unless they are one, since
+    * the check groups the joined column under its own collation and the
+    * join's `=` under the one both sides resolve to. Absent when no key
+    * column is a string.
+    */
+   collationKeys?: readonly InlineCollationKey[];
    /** The generated query's name in the build companion. */
    queryName: string;
    /** The joined source's declaration, which the check groups. */
@@ -317,7 +326,29 @@ export interface InlineUniquenessCheck {
 }
 
 /**
- * The one key column of a check that has one: a pair table's level or leaf
+ * One string key column of an inlined join_one, as a build proves its two
+ * sides compare under one collation. `instance` (DuckDB, whose column
+ * collations are not readable): every string in the instance compares
+ * bytes, since it sets no `default_collation` and no definition it holds
+ * names a `COLLATE` (the sources' own SQL names none, checked at plan).
+ * `column` (Postgres, BigQuery): the two tables' columns, whose
+ * collations are read from their catalogs and must be one.
+ */
+export type InlineCollationKey =
+   | { column: string; scope: "instance" }
+   | {
+        /** The joined column the key names (`j.<column>`). */
+        column: string;
+        scope: "column";
+        joinedTable: string;
+        joinedColumn: string;
+        /** The materialized source's own table and column. */
+        joiningTable: string;
+        joiningColumn: string;
+     };
+
+/**
+ * The one key column of a check that has one:a pair table's level or leaf
  * check, whose key is a declared primary key. Throws for a key of several
  * columns, so no reader that needs one column quietly takes the first.
  */
