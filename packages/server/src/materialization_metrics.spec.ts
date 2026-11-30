@@ -1056,6 +1056,17 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    ],
 };
 
+/** The words after a listed code's family, for a template outside the producers. */
+function knownSuffixes(): string {
+   return [
+      ...new Set(
+         ANNOTATION_FINDING_CODES.map((c) =>
+            c.replace(new RegExp(`^${CODE_FAMILY}-`), ""),
+         ),
+      ),
+   ].join("|");
+}
+
 function templatedCodes(): string[] {
    return Object.values(TEMPLATED).flat();
 }
@@ -1098,35 +1109,45 @@ function codeSites(): {
    templates: string[];
 } {
    const literal = new RegExp(`"(${CODE_FAMILY}-[a-z-]*[a-z])"`, "g");
-   const suffixes = [
-      ...new Set(
-         ANNOTATION_FINDING_CODES.map((c) =>
-            c.replace(new RegExp(`^${CODE_FAMILY}-`), ""),
-         ),
-      ),
-   ].join("|");
-   const builtTail = new RegExp(`-(?:${suffixes})\`$`);
-   const builtHead = new RegExp(`^\`${CODE_FAMILY}-`);
-   const concatenated = new RegExp(
-      `"${CODE_FAMILY}-"\\s*\\+|\\+\\s*"-(?:${suffixes})"`,
+   // In a counted producer, any `code: "<words>-<words>"`, whatever its
+   // first word: a finding with a new prefix is still a finding.
+   const codeField = /\bcode:\s*"([a-z][a-z0-9]*(?:-[a-z0-9]+)+)"/g;
+   // A template or a concatenation that fills in part of a code: a word
+   // joined by a hyphen to a filled-in part, whatever the words are.
+   const builtTail = /\$\{\}(?:-[a-z0-9]+)+`$/;
+   const builtHead = /^`[a-z][a-z0-9]*(?:-[a-z0-9]+)*-\$\{\}/;
+   const builtHeadFamily = new RegExp(`^\`${CODE_FAMILY}-`);
+   const concatenated = /"[a-z][a-z0-9]*-"\s*\+|\+\s*"(?:-[a-z0-9]+)+"/g;
+   const familyConcatenated = new RegExp(
+      `"${CODE_FAMILY}-"\\s*\\+|\\+\\s*"-(?:${knownSuffixes()})"`,
       "g",
    );
    const literals = new Map<string, string[]>();
    const templates = new Set<string>();
+   const add = (code: string, file: string) => {
+      const files = literals.get(code) ?? [];
+      if (!files.includes(file)) literals.set(code, [...files, file]);
+   };
    for (const [file, text] of sourceFiles()) {
-      for (const m of text.matchAll(literal)) {
-         literals.set(m[1], [...(literals.get(m[1]) ?? []), file]);
-      }
+      const counted = COUNTED_PRODUCER.test(file);
+      for (const m of text.matchAll(literal)) add(m[1], file);
+      if (counted) for (const m of text.matchAll(codeField)) add(m[1], file);
       for (const [template] of text.matchAll(/`(?:[^`\\]|\\.)*`/g)) {
          if (!template.includes("${")) continue;
          const shape = template.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "${}");
          // A code is lowercase words and hyphens, whatever fills it in.
-         if (!/^`[a-z${}-]+`$/.test(shape)) continue;
-         if (builtHead.test(shape) || builtTail.test(shape)) {
-            templates.add(`${file}: ${template}`);
-         }
+         if (!/^`[a-z0-9${}-]+`$/.test(shape)) continue;
+         // Every code-shaped template in a counted producer; elsewhere one
+         // in a code family's spelling.
+         const built = counted
+            ? builtHead.test(shape) || builtTail.test(shape)
+            : builtHeadFamily.test(shape) ||
+              new RegExp(`-(?:${knownSuffixes()})\`$`).test(shape);
+         if (built) templates.add(`${file}: ${template}`);
       }
-      for (const [joined] of text.matchAll(concatenated)) {
+      for (const [joined] of text.matchAll(
+         counted ? concatenated : familyConcatenated,
+      )) {
          templates.add(`${file}: ${joined}`);
       }
    }
