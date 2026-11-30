@@ -7,6 +7,9 @@ name: App Playwright E2E
 # another PR's branch changes the Console as much as one into main.
 on:
   pull_request:
+  # The merge queue: `Playwright (packages/app)` is a required check, so it
+  # runs on the queue's commit too.
+  merge_group:
 
 env:
   BUN_VERSION: 1.4.4
