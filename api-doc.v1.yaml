@@ -4016,7 +4016,8 @@ components:
       description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
         `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated is being replaced (`DUCKDB_INSTANCE_REPLACING`)
         or cannot be reopened until the server restarts (`DUCKDB_INSTANCE_UNRECOVERABLE`). Retry after `Retry-After`
-        seconds; for `DUCKDB_INSTANCE_UNRECOVERABLE` a router reruns the request on another replica instead.
+        seconds. A router reruns the request on another replica for either DuckDB reason; they differ in same-pod
+        recovery: a retry for `DUCKDB_INSTANCE_REPLACING`, a restart for `DUCKDB_INSTANCE_UNRECOVERABLE`.
       content:
         application/json:
           schema:

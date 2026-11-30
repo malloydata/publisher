@@ -10902,7 +10902,8 @@ components:
             and is being replaced, or died under this statement. The query
             never ran to an answer, and the next one gets a fresh instance, so
             retry shortly. The fault is this pod's own, so a router reruns the
-            query on another replica.
+            query on another replica. A DuckLake catalog lost from its locked
+            instance carries the same reason and the same advice.
 
             DUCKDB_INSTANCE_UNRECOVERABLE, on a 503 with `Retry-After: 30`,
             means the connection's DuckDB instance was invalidated by a fatal
