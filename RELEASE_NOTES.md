@@ -40,6 +40,12 @@ These are **wrong-answer fixes**, by the rules the `inline=` fixes above apply. 
 
 **Who is affected:** packages with a `#(rollup)` on a parameterized source, or on a source another source joins on a key of another type. **How to tell:** the query's path report names the rollup with `COUNT_SEMANTICS` (through a join) or `GRAIN_TOO_COARSE` (on the source), and a detail that names the arguments, or the key and both sides' types. **What to do:** nothing is required, since these queries answer correctly live. To read the rollup again, remove the arguments, or join on fields of exactly one type, such as a dimension that casts one side to the other's type (`dimension: flight_key is flight_id::"BIGINT"` on the rolled-up source, with the grain on `flight_key`).
 
+## [Unreleased] — `--init` says what it resets and what it keeps, in one line
+
+Starting with `--init` used to print "Database will be dropped and recreated" and a "Dropped table" line per table, at the default log level. That read as data loss, and since the search index is kept it was not true. It now prints one line at info that says what `--init` does. Environments, connections, storage destinations, packages and the theme are reloaded from the config, so a change made through the API and not in the config is discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists. The table list is one debug line.
+
+Messages that pointed at a repository path such as `docs/configuration.md` now give the full GitHub link: the memory-limit warning, the `--help` footer, a `.malloynb` cell's `#(filter)` refusal and the legacy `.malloynb` summary.
+
 ## [Unreleased] — watch mode no longer recompiles the server's own `.retired` folder as a package
 
 **Fixed: in watch mode (`--watch-env`), reinstalling a package logged `Watch: failed to recompile package ".retired"` at `error` several times and counted each as a failed reload.** An install moves the previous copy into the environment's `.retired/` folder and then removes it, and the watcher took any first folder under the environment for a package name. It now skips every folder at the environment root whose name starts with `.` (the server's own `.retired`, `.staging`, `.legacy`, `.install-records` and `.storage-destinations`, and an editor's or VCS's), which no package name may start with, so none is recompiled, counted or announced to open pages. Packages recompile on save as before.
