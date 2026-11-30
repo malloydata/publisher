@@ -368,5 +368,6 @@ function refusedItem(
       message: verdict?.message ?? refusal.message,
       ...(verdict?.fixes &&
          verdict.fixes.length > 0 && { fixes: verdict.fixes }),
+      ...(verdict?.readsThrough && { readsThrough: verdict.readsThrough }),
    };
 }

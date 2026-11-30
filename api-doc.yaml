@@ -5437,6 +5437,11 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/MaterializationFact"
+        readsThrough:
+          $ref: "#/components/schemas/ReadsThrough"
+          description: >-
+            On a `refused` item, as `ServeVerdict.readsThrough`: the stored
+            source whose table answers its queries through the served copy.
 
     MaterializationSummary:
       type: object
@@ -5699,7 +5704,8 @@ components:
             the like), the verdict's own `reason`, or `not_rerooted` when none
             names one. With a `served_copy` `servePath`: `through_base` (an
             extension of a re-rooted source, left as written, which reads that
-            source's table by name). An open string.
+            source's table by name, a plan-refused one with `readsThrough`
+            included). An open string.
         views:
           type: array
           description: >-
@@ -5710,6 +5716,47 @@ components:
             reproduce).
           items:
             $ref: "#/components/schemas/ViewServeVerdict"
+        readsThrough:
+          $ref: "#/components/schemas/ReadsThrough"
+          description: >-
+            With a `refused` reason: present when the source has no table of
+            its own but the served copy answers its queries from the table of
+            a stored source it refines (by `extend` or rename, never across a
+            query), with that source's row-level gate applied, so a query on
+            it reports `path.servedBy.kind: materialized` with
+            `via: served_copy`. `verdict` and `reason` still describe its own
+            table, which is never built. Read off the compiled served copies
+            and the build plan as they stand, never by running a query; absent
+            when no served copy reads it through a base (the base is reached
+            across a query, the served copy declines the base or the source
+            itself for a gate, or the copy has yet to compile). On a dry run
+            it is judged from the preview's served copy, compiled over
+            bindings declared from the plan, as `servePath` is, and such a
+            source's `servePath` is `served_copy` with `servePathReason`
+            `through_base`.
+
+    ReadsThrough:
+      type: object
+      description: >-
+        The stored source a refused refinement is read through, and the table
+        that answers its queries.
+      required: [sourceName, sourceID]
+      properties:
+        sourceName:
+          type: string
+          description: The stored source it refines, by name.
+        sourceID:
+          type: string
+          description: >-
+            That source's identity, as `ServeVerdict.sourceID` gives one
+            (package-relative on a `MaterializationItem`, as its own
+            `sourceID` is): a name alone is ambiguous across models.
+        tableId:
+          type: string
+          description: >-
+            That source's table: its `sourceEntityId` in the build plan, the
+            `tableId` a query's `path.servedBy` names when this table answers
+            it. Absent when the plan does not address the source.
 
     NotServedIn:
       type: object
