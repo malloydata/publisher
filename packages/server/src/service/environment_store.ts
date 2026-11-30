@@ -43,7 +43,12 @@ import {
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { formatDuration, logger } from "../logger";
 import { lazyCounter } from "../telemetry";
-import { assertSafePackageName, safeJoinUnderRoot } from "../path_safety";
+import {
+   assertBodyNamesPath,
+   assertNoCaseVariantEnvironment,
+   assertSafePackageName,
+   safeJoinUnderRoot,
+} from "../path_safety";
 import {
    type ConnectionRecord,
    type EnvironmentRecord as DbEnvironment,
@@ -2232,6 +2237,14 @@ export class EnvironmentStore
          assertSafePackageName(_package.name);
       }
       const existingEnvironment = this.environments.get(environmentName);
+      if (!existingEnvironment && syncPath === "request") {
+         // Refused on a create only: a configured pair that loads today keeps
+         // loading, with a warning (getProcessedPublisherConfig).
+         assertNoCaseVariantEnvironment(environmentName, [
+            ...this.environments.keys(),
+            ...this.failedEnvironments.keys(),
+         ]);
+      }
       if (existingEnvironment) {
          const updatedEnvironment =
             await existingEnvironment.update(environment);
@@ -2330,15 +2343,25 @@ export class EnvironmentStore
       return newEnvironment;
    }
 
-   public async updateEnvironment(environment: ApiEnvironment) {
+   /**
+    * Update the environment `environmentName` (the one the request's URL
+    * names) from `payload`. A payload naming another environment is refused
+    * before anything else, so an update never reaches an environment its URL
+    * does not name.
+    */
+   public async updateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ) {
+      assertSafePackageName(environmentName);
+      assertBodyNamesPath("environment", environmentName, payload);
+      const environment: ApiEnvironment = { ...payload, name: environmentName };
       await this.finishedInitialization;
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
       validateEnvironmentAzureUrls(environment);
       validateEnvironmentConnectionSqlFields(environment, { request: true });
-      assertSafePackageName(environment.name);
-      const environmentName = environment.name;
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }

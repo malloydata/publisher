@@ -1315,7 +1315,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
       expect(mockDbDestinations.map((row) => row.name)).toEqual(["managed"]);
 
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          storageDestinations: [managedDestination("replacement")],
       });
@@ -1453,7 +1453,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
 
       // An ordinary environment write — a readme edit is enough to reach the sync.
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          readme: "touched",
       });
@@ -1493,7 +1493,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
       expect(mockDbDestinations.map((row) => row.name)).toEqual(["managed"]);
 
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          storageDestinations: [],
       });
@@ -2528,7 +2528,7 @@ describe("EnvironmentStore path-injection guards", () => {
 
       it("is a 400 when an environment is updated", async () => {
          await expect(
-            environmentStore.updateEnvironment(environment as never),
+            environmentStore.updateEnvironment("ok-env", environment as never),
          ).rejects.toBeInstanceOf(BadRequestError);
       });
    });
@@ -2538,7 +2538,7 @@ describe("EnvironmentStore path-injection guards", () => {
          "rejects %s as environment.name (%p)",
          async (_label, name) => {
             await expect(
-               environmentStore.updateEnvironment({ name } as never),
+               environmentStore.updateEnvironment(name as never, {} as never),
             ).rejects.toBeInstanceOf(BadRequestError);
          },
       );

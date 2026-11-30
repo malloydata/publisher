@@ -253,6 +253,8 @@ paths:
         Creates a new Malloy environment with the specified configuration. An environment serves as a
         container for packages, connections, and other resources. The environment will be initialized
         with the provided metadata and can immediately accept packages and connections.
+        A name that differs only in letter case from an existing environment's is refused with a
+        400: on a case-insensitive file system both would resolve to one directory.
       requestBody:
         required: true
         content:
@@ -338,6 +340,8 @@ paths:
         Updates the configuration and metadata of an existing environment. This allows you to
         modify environment settings, update the README, change the location, or update other
         environment-level properties. The environment must exist and be accessible.
+        The update applies only to the environment the path names: a body whose `name` names
+        another environment is refused with a 400.
       parameters:
         - name: environmentName
           in: path
@@ -477,7 +481,8 @@ paths:
       operationId: create-connection
       summary: Create a new database connection
       description: |
-        Creates a new database connection in the specified environment.
+        Creates a new database connection in the specified environment, named as the path names
+        it: a body whose `name` names another connection is refused with a 400.
       parameters:
         - name: environmentName
           in: path

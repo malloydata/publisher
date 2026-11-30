@@ -100,6 +100,7 @@ import {
    attachDuckLakeReadWrite,
 } from "../../connection";
 import { hardCloseWhenIdle } from "../../duckdb_hard_close";
+import { withDuckDBIsolationScope } from "../../duckdb_instance_sharing";
 import { withStatementGate } from "../../duckdb_statement_gate";
 import { managedSearchPathSql } from "../../dialects/ducklake";
 import { showAliasAsConnection } from "../../dialects/postgres";
@@ -563,13 +564,14 @@ export function createIsolatedBuildSession(sessionName: string): {
       // the default would truncate a wide table's schema: the delta path would
       // see a shape mismatch and rebuild forever, and the manifest would declare
       // a short schema.
-      session = new IsolatedSessionConnection(
-         sessionName,
-         ":memory:",
-         workDir,
-         {
-            rowLimit: Number.MAX_SAFE_INTEGER,
-         },
+      // Its own isolation scope too, keyed by the unique directory, so the
+      // session stays private whatever db-duckdb's share key digests.
+      session = withDuckDBIsolationScope(
+         { owner: "session", root: workDir, kind: "session" },
+         () =>
+            new IsolatedSessionConnection(sessionName, ":memory:", workDir, {
+               rowLimit: Number.MAX_SAFE_INTEGER,
+            }),
       );
    } catch (err) {
       rmSync(workDir, { recursive: true, force: true });
