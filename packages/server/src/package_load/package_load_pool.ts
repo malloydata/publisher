@@ -53,6 +53,9 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
+import { withMetrics } from "../telemetry";
+import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
+import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
 import type {
@@ -190,6 +193,13 @@ interface JobContext {
    upstreamSchemas?: UpstreamSchemaReader;
    /** See {@link LoadPackageJob.targetContainers}. */
    targetContainers?: TargetContainerReader;
+   /** A load's package, which its unreturned plan findings name. */
+   packageName?: string;
+   /**
+    * A load's plan findings the worker sent as it collected them: handed on
+    * when the job fails or times out, since its plan never comes back.
+    */
+   planFindings?: PlanDiagnostic[];
 }
 
 /**
@@ -677,6 +687,7 @@ export class PackageLoadPool {
             qj.reject(err);
          },
          kind: "load",
+         packageName: qj.request.packageName,
          timeout,
          ...(qj.refreshRequestedAt !== undefined
             ? { refreshRequestedAt: qj.refreshRequestedAt }
@@ -748,7 +759,19 @@ export class PackageLoadPool {
       // The exit handler fails any residual jobs and redispatches.
    }
 
+   /**
+    * A new worker, always made outside any `withoutMetrics` scope
+    * ({@link withMetrics}): a spawn reached from a simulated build's reload
+    * would otherwise leave the worker, on Node, delivering every later
+    * message, and so serving every later job and RPC, unmetered, and its
+    * exit's respawn would spread that to the next.
+    */
    private spawnWorker(): PoolWorker {
+      return withMetrics(() => this.spawnWorkerMetered());
+   }
+
+   /** {@link spawnWorker}'s work. */
+   private spawnWorkerMetered(): PoolWorker {
       this.nextWorkerId += 1;
       const id = this.nextWorkerId;
       logger.info(
@@ -896,6 +919,13 @@ export class PackageLoadPool {
          case "log":
             handleWorkerLog(msg);
             return;
+         case "plan-findings": {
+            const ctx = this.jobs.get(msg.jobId);
+            if (ctx?.kind === "load") {
+               (ctx.planFindings ??= []).push(...msg.diagnostics);
+            }
+            return;
+         }
          case "unhandled-rejection":
             recordUnhandledRejection(
                { message: msg.message, stack: msg.stack },
@@ -920,6 +950,7 @@ export class PackageLoadPool {
       pw.inFlight.delete(msg.requestId);
       if (ctx.databaseBusy) {
          // The compile drained; its result is incomplete, so the load is the 503.
+         handOnPlanFindings(ctx);
          ctx.reject(ctx.databaseBusy);
          this.tryDispatch();
          return;
@@ -949,6 +980,7 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
+      handOnPlanFindings(ctx);
       // A compile the busy answers broke is still the 503.
       ctx.reject(ctx.databaseBusy ?? deserializeError(msg.error));
       this.tryDispatch();
@@ -998,6 +1030,7 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
+      handOnPlanFindings(ctx);
       ctx.reject(ctx.databaseBusy ?? error);
    }
 
@@ -1676,6 +1709,16 @@ function connectionGeneration(conn: object): number {
  * the OpenTelemetry log pipeline (see WorkerLogMessage), naming the package
  * the job loads.
  */
+/**
+ * A failed load's plan findings, which no plan will bring back, to whoever
+ * logs them (`unreturned_plan_findings.ts`).
+ */
+function handOnPlanFindings(ctx: JobContext): void {
+   if (ctx.planFindings && ctx.packageName !== undefined) {
+      reportUnreturnedPlanFindings(ctx.planFindings, ctx.packageName);
+   }
+}
+
 export function handleWorkerLog(msg: WorkerLogMessage): void {
    // As one entry rather than `log(level, message, meta)`, which reads a `%`
    // in the message as a format directive and then drops the meta.

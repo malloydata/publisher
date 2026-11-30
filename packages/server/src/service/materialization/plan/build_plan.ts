@@ -3218,11 +3218,25 @@ function refuseUncomparableStrings<
 /**
  * Whether `table`'s build SQL reads the table of the planned upstream at
  * `upstreamID`, rendered with that upstream's table in its manifest. A
- * render that fails reads it (fail closed).
+ * render that fails reads it (fail closed). A persisted source's edge may be
+ * a join only its read applies, which its build never reads: the plan's
+ * refusals and simulation's prediction (simulated_build.ts) both ask this.
  */
-function buildReadsTable(
-   compiled: Omit<FinishedBuildPlan, "connections">,
-   table: Omit<FinishedBuildPlan, "connections">["tables"][string],
+export function buildReadsTable(
+   compiled: Pick<
+      Omit<FinishedBuildPlan, "connections">,
+      "tables" | "connectionDigests"
+   > &
+      Partial<
+         Pick<
+            Omit<FinishedBuildPlan, "connections">,
+            "tableFolds" | "upstreamSchemas"
+         >
+      >,
+   table: Pick<
+      Omit<FinishedBuildPlan, "connections">["tables"][string],
+      "source" | "target"
+   >,
    upstreamID: string,
 ): boolean {
    const upstream = compiled.tables[upstreamID];
@@ -3627,6 +3641,10 @@ export function derivePackagePlan(
       Object.keys(compiled.stringCapabilityReads).length > 0
          ? { stringCapabilityReads: { ...compiled.stringCapabilityReads } }
          : {}),
+      ...(compiled.missingContainers &&
+      Object.keys(compiled.missingContainers).length > 0
+         ? { missingContainers: { ...compiled.missingContainers } }
+         : {}),
       eligibilityRefused: { ...counts },
    };
 }
@@ -3847,6 +3865,7 @@ function refuseMissingContainers<
    const shared = sharedTables(compiled);
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
+   const missing: Record<string, TargetContainer> = {};
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
       if (shared.has(sourceID)) continue;
       const target = targetContainerOf(source);
@@ -3854,6 +3873,7 @@ function refuseMissingContainers<
       const reading = readings[targetContainerKey(target)];
       if (!reading || "found" in reading || "unread" in reading) continue;
       dropped.add(sourceID);
+      missing[sourceID] = target;
       findings.push(
          notBuiltFinding(
             compiled,
@@ -3863,7 +3883,13 @@ function refuseMissingContainers<
          ),
       );
    }
-   return withoutSources(compiled, findings, dropped);
+   const kept = withoutSources(compiled, findings, dropped);
+   return dropped.size === 0
+      ? kept
+      : {
+           ...kept,
+           missingContainers: { ...kept.missingContainers, ...missing },
+        };
 }
 
 /**

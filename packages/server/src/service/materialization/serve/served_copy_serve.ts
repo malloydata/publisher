@@ -1683,6 +1683,9 @@ export class ServedCopyServe {
                  ...(refinesUnfilteredBase(map.node(node.sourceID), map)
                     ? { refinementRooted: true as const }
                     : {}),
+                 ...(refinesNamedQuery(map.node(node.sourceID), map)
+                    ? { queryRooted: true as const }
+                    : {}),
               }
             : {}),
          sourceID: node.sourceID,
@@ -2569,26 +2572,9 @@ export class ServedCopyServe {
             copy.refused.map((r) => `${r.url}\u0000${r.sourceName}`),
          );
          if (pass === 0) {
-            for (const r of copy.refused) {
-               // A source declared by refinement stays as written by design,
-               // and still reads a re-rooted base by name: nothing to warn of.
-               if (r.reason === "not_query_shaped") continue;
-               // Keyed by the refused re-root's sourceID, as every other
-               // problem of one source is (the dry run reads it by that).
-               const sourceID = state.candidates.find(
-                  (c) =>
-                     c.reroot.url === r.url &&
-                     c.reroot.sourceName === r.sourceName,
-               )?.reroot.sourceID;
-               problems.push({
-                  sourceName: r.sourceName,
-                  ...(sourceID ? { sourceID } : {}),
-                  reason: r.reason,
-                  ...(r.hiddenUnstored
-                     ? { hiddenUnstored: r.hiddenUnstored }
-                     : {}),
-               });
-            }
+            problems.push(
+               ...refusalProblems(copy.refused, state.candidates, throughBase),
+            );
          }
          state.candidates = state.candidates.filter(
             (c) => !refused.has(`${c.reroot.url}\u0000${c.reroot.sourceName}`),
@@ -2596,6 +2582,7 @@ export class ServedCopyServe {
          if (state.candidates.length === 0) {
             // Nothing left to compile: a pair table dropped was the only one.
             problems.push(...state.pairsDropped);
+            problems.push(...baseDroppedProblems(throughBase, [], problems));
             return {
                key,
                generation,
@@ -3160,6 +3147,7 @@ export class ServedCopyServe {
          servedMap,
          problems,
       );
+      problems.push(...baseDroppedProblems(throughBase, candidates, problems));
       const compiled: Compiled = {
          key,
          generation,
@@ -5467,6 +5455,107 @@ function unnamedStoredColumns(
    return schema
       .filter((c) => !names.has(c.name.toLowerCase()))
       .map((c) => ({ name: c.name, type: c.type }));
+}
+
+/**
+ * The problems the text re-root's refusals leave, each keyed by the refused
+ * re-root's sourceID, as every other problem of one source is (the dry run
+ * reads it by that). A source declared by refinement stays as written by
+ * design; one that reads a re-rooted base by name is served through it, so
+ * there is nothing to warn of. Any other is left as written with its table
+ * unread, and says so (`refinement_left_as_written`).
+ */
+function refusalProblems(
+   refused: ReturnType<typeof buildServedCopy>["refused"],
+   candidates: readonly { reroot: AuthorReroot }[],
+   throughBase: NonNullable<Compiled["throughBase"]>,
+): ServedCopyProblem[] {
+   return refused.flatMap((r): ServedCopyProblem[] => {
+      const sourceID = candidates.find(
+         (c) => c.reroot.url === r.url && c.reroot.sourceName === r.sourceName,
+      )?.reroot.sourceID;
+      if (
+         r.reason === "not_query_shaped" &&
+         throughBase.some((t) => t.sourceID === sourceID)
+      ) {
+         return [];
+      }
+      return [
+         {
+            sourceName: r.sourceName,
+            ...(sourceID ? { sourceID } : {}),
+            reason:
+               r.reason === "not_query_shaped"
+                  ? "refinement_left_as_written"
+                  : r.reason,
+            ...(r.hiddenUnstored ? { hiddenUnstored: r.hiddenUnstored } : {}),
+         },
+      ];
+   });
+}
+
+/**
+ * Each source left as written to read a re-rooted base by name
+ * (`throughBase`, decided before the passes) whose base a later pass dropped
+ * (`fields_not_carried`, a refusal, the ladder), and that has no problem of
+ * its own: it reads that base as written too, so its table is unread, and
+ * it says so (`refinement_left_as_written`), as one that never read a
+ * re-rooted base does.
+ */
+function baseDroppedProblems(
+   throughBase: NonNullable<Compiled["throughBase"]>,
+   candidates: readonly { reroot: AuthorReroot }[],
+   problems: readonly ServedCopyProblem[],
+): ServedCopyProblem[] {
+   const ids = new Set(candidates.map((c) => c.reroot.sourceID));
+   const names = new Set(candidates.map((c) => c.reroot.sourceName));
+   return throughBase
+      .filter(
+         (t) =>
+            !t.chain.some((id) => ids.has(id)) &&
+            !(t.baseName !== undefined && names.has(t.baseName)) &&
+            !ids.has(t.sourceID) &&
+            !problems.some((p) => p.sourceID === t.sourceID),
+      )
+      .map((t) => ({
+         sourceName: t.sourceName,
+         sourceID: t.sourceID,
+         reason: "refinement_left_as_written" as const,
+      }));
+}
+
+/**
+ * Whether `node` is declared by refinement (`extend` or rename), through
+ * refinements that carry no filter and no gate of their own, of a named
+ * query (`query: q is base -> { … }`, then `x is q extend { … }`): its
+ * stored table holds that query's output, as a `->` declaration's does, so
+ * it is re-rooted on its table with its own `extend` run kept, by the same
+ * rules. The text of its declaration names the query, not a `->`, so the
+ * re-root's text reading alone does not see it query-shaped. A `->`
+ * declaration answers true too, which changes nothing for it.
+ */
+// A given read in an intermediate refinement (`y is q extend { where: org_id
+// = $ORG }`) is a filter, so this answers false for it; one read elsewhere
+// (a dimension) is not this flag's to catch: the plan refuses a table built
+// over a given (`reads_given`, `inherited_where_with_given`), and the served
+// copy's field check drops a re-root that loses a field (`fields_not_carried`).
+export function refinesNamedQuery(
+   node:
+      | { base?: { hop: string; sourceID?: string; def?: unknown } }
+      | undefined,
+   map: SourceMap,
+): boolean {
+   let at = node;
+   for (let hops = 0; at && hops < 64; hops++) {
+      const base = at.base;
+      if (!base) return false;
+      if (base.hop === "query") return true;
+      // A refinement between it and the query applies a filter or gate its
+      // table (the query's rows) does not hold: as written.
+      if (!refinesUnfilteredBase(at, map)) return false;
+      at = base.sourceID === undefined ? undefined : map.node(base.sourceID);
+   }
+   return false;
 }
 
 /**

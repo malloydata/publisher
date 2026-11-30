@@ -93,7 +93,8 @@ import type {
  * ({@link CompileServedCopyRequest.virtualMap}).
  *
  * 11: a build plan's findings (`WorkerBuildPlan.diagnostics`), in place of
- * its `digestSkipped`.
+ * its `digestSkipped`, and each model's sent as collected
+ * ({@link WorkerPlanFindingsMessage}).
  */
 export const PACKAGE_LOAD_PROTOCOL_VERSION = 11;
 
@@ -367,6 +368,18 @@ export interface WorkerLogMessage {
    message: string;
    /** The entry's other fields, an error's message and stack among them. */
    meta: Record<string, unknown>;
+}
+
+/**
+ * A load's build-plan findings, sent as each model's plan is collected, so
+ * a job that times out or fails, whose plan never comes back, keeps them
+ * (`unreturned_plan_findings.ts`). A plan that does come back carries them
+ * all again in `WorkerBuildPlan.diagnostics`, and these are dropped.
+ */
+export interface WorkerPlanFindingsMessage {
+   type: "plan-findings";
+   jobId: string;
+   diagnostics: PlanDiagnostic[];
 }
 
 /**
@@ -668,5 +681,6 @@ export type WorkerToMainMessage =
    | TargetContainersRequest
    | ReadUrlRequest
    | WorkerLogMessage
+   | WorkerPlanFindingsMessage
    | WorkerUnhandledRejectionMessage
    | ReadyMessage;

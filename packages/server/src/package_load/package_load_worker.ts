@@ -149,6 +149,7 @@ import type {
    SerializedNotebookCell,
    WorkerBuildPlan,
    WorkerLogMessage,
+   WorkerPlanFindingsMessage,
    WorkerUnhandledRejectionMessage,
 } from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
@@ -1084,6 +1085,8 @@ interface LoadContext {
     * when the plan is left to the main thread, which derives it again.
     */
    planDiagnostics?: PlanDiagnostic[];
+   /** How many of {@link planDiagnostics} were sent as collected. */
+   planDiagnosticsSent?: number;
    /**
     * The companions of cross-file parents' files, compiled once for the
     * package's plan and shared by every model it collects.
@@ -1388,6 +1391,8 @@ async function prepareForMainThread(
                message: `${modelPath}: ${errMessage(error)}`,
             };
          }
+      } finally {
+         sendPlanFindings(job.requestId, load);
       }
    }
 
@@ -1636,6 +1641,24 @@ async function loadPackage(
       },
       buildPlan,
    };
+}
+
+/**
+ * Send the plan findings collected since the last send
+ * ({@link WorkerPlanFindingsMessage}), so a job that times out after a
+ * model's plan was collected keeps what that model's plan found.
+ */
+function sendPlanFindings(jobId: string, load: LoadContext): void {
+   const found = load.planDiagnostics ?? [];
+   const sent = load.planDiagnosticsSent ?? 0;
+   if (found.length <= sent) return;
+   const msg: WorkerPlanFindingsMessage = {
+      type: "plan-findings",
+      jobId,
+      diagnostics: found.slice(sent),
+   };
+   port.postMessage(msg);
+   load.planDiagnosticsSent = found.length;
 }
 
 /**

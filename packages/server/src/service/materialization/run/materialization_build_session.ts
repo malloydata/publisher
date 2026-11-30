@@ -21,6 +21,7 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { sourceDefOf } from "../../governance/ir/compiled_model";
+import { assertAttachableCatalogName } from "../../reserved_catalog_names";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
@@ -2135,6 +2136,7 @@ async function attachDestinationReadOnly(
    }
    const dbPath = storageDestinationFile(environmentPath, destinationName);
    if (!existsSync(dbPath)) return;
+   assertAttachableCatalogName(alias);
    await session.runSQL(
       `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(alias, STORAGE_DIALECT)} (READ_ONLY)`,
    );
@@ -2163,6 +2165,7 @@ async function attachDestinationReadWrite(
    // Created here because a build may be the first thing to touch it.
    mkdirSync(storageDestinationRoot(environmentPath), { recursive: true });
    const dbPath = storageDestinationFile(environmentPath, destinationName);
+   assertAttachableCatalogName(alias);
    await session.runSQL(
       `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(alias, STORAGE_DIALECT)}`,
    );

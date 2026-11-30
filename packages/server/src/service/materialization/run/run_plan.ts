@@ -164,6 +164,7 @@ export function projectToStoredColumns(
 export { buildSQLOf, upstreamSchemasOfSource } from "../plan/addressing";
 export {
    addressSQL,
+   buildReadsTable,
    collectIncrementalDeclarations,
    compiledSourceIDOf,
    compilerBuildId,

@@ -268,7 +268,8 @@ export function querySpanAttributes(args: {
 /**
  * `pinned`, counting each built table a lookup finds left out
  * (`publisher_materialization_pin_excluded_total`), once per table per
- * query: the legs look a source up more than once.
+ * query: the legs look a source up more than once. A simulated table was
+ * never built, so none is counted.
  */
 export function countingExclusions(pinned: Pinned): Pinned {
    const counted = new Set<Binding>();
@@ -291,7 +292,11 @@ export function countingExclusions(pinned: Pinned): Pinned {
       serves: (binding: Binding) => pinned.serves(binding),
       tableFor(sourceID: string, kind: Parameters<Pinned["tableFor"]>[1]) {
          const lookup = pinned.tableFor(sourceID, kind);
-         if (lookup.state === "stale" && !counted.has(lookup.binding)) {
+         if (
+            lookup.state === "stale" &&
+            pinned.snapshot.mode !== "simulated" &&
+            !counted.has(lookup.binding)
+         ) {
             counted.add(lookup.binding);
             recordPinExcluded("stale");
          }
@@ -767,7 +772,9 @@ export class ModelServing {
                  ? "entry_point"
                  : true;
          },
-         { recordMetrics: false },
+         // A simulated query's route is to tables that do not exist: no
+         // route metric counts it (nor, below, its considered legs).
+         { recordMetrics: false, timed: ctx.mode !== "simulated" },
       );
       return answerOf(route);
    }
@@ -859,8 +866,13 @@ export class ModelServing {
          );
       } catch (err) {
          // Governance vetoed the stored answer the router chose: the
-         // router's own count of that leg, since report() never runs.
-         if (err instanceof AccessDeniedError && answer.leg !== "live") {
+         // router's own count of that leg, since report() never runs. A
+         // simulated query's route counts nothing, as below.
+         if (
+            err instanceof AccessDeniedError &&
+            answer.leg !== "live" &&
+            ctx.mode !== "simulated"
+         ) {
             recordRouteDenied(answer.leg);
          }
          throw err;
@@ -1546,10 +1558,12 @@ export class ModelServing {
       }
       // Counted once the run answered, so a variant whose run failed and fell
       // back live counts as skipped (`run_failed`), not used.
-      recordVariantRouting(
-         answer.considered,
-         answer.leg !== "live" && answer.runFailed,
-      );
+      if (ctx.mode !== "simulated") {
+         recordVariantRouting(
+            answer.considered,
+            answer.leg !== "live" && answer.runFailed,
+         );
+      }
       const path = await queryPathFor(
          this.host.servingHost(args.servedCopy),
          answer,

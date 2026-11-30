@@ -30,6 +30,9 @@ const SOURCE_DECLINES = {
    column_types: { stage: "served_copy" },
    no_declaration: { stage: "served_copy" },
    definition_not_parsed: { stage: "served_copy" },
+   // Declared by refinement alone over a base whose filter or gate its table
+   // does not hold, and reading no re-rooted base: left as written.
+   refinement_left_as_written: { stage: "served_copy" },
    pair_join_not_found: { stage: "served_copy" },
    pair_not_compiled: { stage: "served_copy" },
    fields_not_carried: { stage: "served_copy" },
@@ -100,6 +103,7 @@ const ACTIONABLE_ORDER: readonly string[] = [
    "sql_embed_bare",
    "inline_join_kept",
    "read_terms_not_kept",
+   "refinement_left_as_written",
    "fields_not_carried",
    "column_types",
    "classification_not_kept",

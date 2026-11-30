@@ -472,6 +472,10 @@ export class ServeVerdicts {
                     (id) => buildPlan?.sources?.[id]?.sourceEntityId,
                  )
                : undefined,
+         readThroughBase: (sourceID) =>
+            servedCopy.on && !servedCopy.uncompiled
+               ? readThroughBaseIn(sourceID, servedCopy.compiled)
+               : undefined,
          persistedViewOf: (sourceID) => persistedViews.get(sourceID),
          declaredMaterialize: (sourceID) =>
             this.declaredMaterialize(buildPlan, sourceID),
@@ -954,16 +958,19 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
       }
       const problems = model.servedCopyProblems?.() ?? [];
       const throughBase = model.servedCopyThroughBaseIDs?.() ?? new Set();
+      const gateDeclined = model.servedCopyGateDeclinedIDs?.() ?? new Set();
       compiled.push({
          modelPath,
          modelDef: model.getModelDef?.(),
          rerooted: reread,
          throughBase,
+         gateDeclined,
          problems,
       });
       parts.push(
          `${modelPath}=${problems.map((p) => `${p.reason}/${p.sourceID ?? ""}`).join(";")}` +
-            `/${[...throughBase].sort().join(";")}`,
+            `/${[...throughBase].sort().join(";")}` +
+            `/${[...gateDeclined].sort().join(";")}`,
       );
    }
    // A source another model re-rooted on its storage table is not database-only.
@@ -1027,6 +1034,11 @@ interface CompiledServedCopy {
    rerooted: ReadonlySet<string>;
    /** The sources it left as written, read through a base it re-rooted. */
    throughBase: ReadonlySet<string>;
+   /**
+    * The sources it re-roots, or serves through a re-rooted base, whose
+    * row-level gate it cannot graft: their queries are answered live.
+    */
+   gateDeclined?: ReadonlySet<string>;
    /** What its `served-copy-not-served` warnings are read from. */
    problems: readonly ServedCopyProblem[];
 }
@@ -1040,10 +1052,14 @@ interface CompiledServedCopy {
  * not read that table. Every model that holds it (its compiled model
  * declares or imports it, or a warning names it) and does not read it is
  * listed, with every `served-copy-not-served` reason it gives for the source
- * (its own, and its whole copy's), most actionable first. When no model
+ * (its own, and its whole copy's), most actionable first; with none,
+ * `inherited_gate` (re-rooted, or read through a re-rooted base, but the
+ * copy cannot graft its row-level gate, so its queries are answered live), `through_base` (a refinement left as written
+ * by design, read through a re-rooted base that does not share its table)
+ * or `not_rerooted` (no reason at all: a Publisher defect). When no model
  * holds it and none reads it, the declaring model is listed, `not_rerooted`.
  */
-function servedCopyOutcomeOf(
+export function servedCopyOutcomeOf(
    sourceID: string,
    declaredIn: string | undefined,
    compiled: readonly CompiledServedCopy[],
@@ -1057,7 +1073,14 @@ function servedCopyOutcomeOf(
          copy.throughBase.has(sourceID) &&
          entity !== undefined &&
          [...copy.rerooted].some((id) => entityOf(id) === entity);
-      if (copy.rerooted.has(sourceID) || sharesRerootedTable) {
+      // Declined at query time and answered live, under the author's gate:
+      // its own gate, or the re-rooted base's it is read through, cannot be
+      // grafted on the copy.
+      const gateDeclined = gateDeclinedIn(copy, sourceID);
+      if (
+         !gateDeclined &&
+         (copy.rerooted.has(sourceID) || sharesRerootedTable)
+      ) {
          serves = true;
          continue;
       }
@@ -1072,7 +1095,16 @@ function servedCopyOutcomeOf(
       const reasons = byActionability([...own, ...whole].map((p) => p.reason));
       notServedIn.push({
          model: copy.modelPath,
-         reasons: reasons.length > 0 ? reasons : ["not_rerooted"],
+         // Left as written by design, reading a re-rooted base by name
+         // (`through_base`): its own table is unread, and that is no defect.
+         reasons:
+            reasons.length > 0
+               ? reasons
+               : gateDeclined
+                 ? ["inherited_gate"]
+                 : copy.throughBase.has(sourceID)
+                   ? ["through_base"]
+                   : ["not_rerooted"],
       });
    }
    if (!serves && notServedIn.length === 0 && declaredIn !== undefined) {
@@ -1080,6 +1112,47 @@ function servedCopyOutcomeOf(
    }
    notServedIn.sort((a, b) => a.model.localeCompare(b.model));
    return { serves, notServedIn };
+}
+
+/**
+ * The name of the stored source `sourceID` refines (by `extend` or rename,
+ * never across a query) that a compiled copy re-roots and does not decline
+ * for a gate: a source with no table of its own, left as written, reads that
+ * table by name. Undefined when no copy does.
+ */
+function readThroughBaseIn(
+   sourceID: string,
+   compiled: readonly CompiledServedCopy[],
+): string | undefined {
+   for (const copy of compiled) {
+      const map = SourceMap.of(copy.modelDef);
+      let node = map.node(sourceID);
+      for (let hops = 0; node && hops < 64; hops++) {
+         const base = node.base;
+         if (!base || base.hop === "query" || base.sourceID === undefined) {
+            break;
+         }
+         if (
+            copy.rerooted.has(base.sourceID) &&
+            !gateDeclinedIn(copy, base.sourceID)
+         ) {
+            return map.node(base.sourceID)?.name ?? base.sourceID;
+         }
+         node = map.node(base.sourceID);
+      }
+   }
+   return undefined;
+}
+
+/**
+ * Whether `copy` declines `sourceID` for a row-level gate it cannot graft,
+ * as a query on it is declined: by the copy's own set, which names each
+ * re-rooted source and each one read through a re-rooted base by its own
+ * name's check (`gateDeclinedSourceIDs`), as the dry run's serve path reads
+ * it.
+ */
+function gateDeclinedIn(copy: CompiledServedCopy, sourceID: string): boolean {
+   return copy.gateDeclined?.has(sourceID) ?? false;
 }
 
 /** A plan source's wire columns with both a name and a type. */

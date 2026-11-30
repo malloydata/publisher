@@ -86,8 +86,12 @@ interface Memo {
 }
 
 /**
- * A read a simulation could not make, by its error's code: the caller (the
- * environment) logs it; the fact or key it would have given stays unknown.
+ * What a simulation could not do, or predicts a run would refuse, by step and
+ * code: the caller (the environment) logs it ({@link simulationNoteMessage}).
+ * A read step (`describe`, `collations`, `key_check`, `stats`) leaves the fact
+ * or key it would have given unknown; a table step (`render`, `pair_leaf`,
+ * `upstream_not_built`) leaves the table out of the prediction, so its source
+ * is predicted answered live.
  */
 export interface SimulationNote {
    step:
@@ -96,9 +100,29 @@ export interface SimulationNote {
       | "render"
       | "key_check"
       | "stats"
-      | "pair_leaf";
+      | "pair_leaf"
+      | "upstream_not_built";
    sourceName: string;
    code: string;
+   /**
+    * With `pair_leaf` and `upstream_not_built`: the upstream the table is
+    * left out for.
+    */
+   upstreamName?: string;
+}
+
+/** The log line of a simulation note, said as what its step means. */
+export function simulationNoteMessage(note: SimulationNote): string {
+   switch (note.step) {
+      case "render":
+         return "Simulated materialization could not render a table's build SQL; the table is not predicted, and its source is predicted answered live";
+      case "pair_leaf":
+         return "Simulated materialization predicts a run would refuse a table: a pair table it builds over is predicted to fail its leaf key check, so the table is not predicted and its source is predicted answered live";
+      case "upstream_not_built":
+         return "Simulated materialization predicts a run would refuse a table: a stored upstream it builds over is not predicted built, so the table is not predicted and its source is predicted answered live";
+      default:
+         return "Simulated materialization could not make a read; what it would have given stays unknown";
+   }
 }
 
 /** Where a simulation's notes go. */
