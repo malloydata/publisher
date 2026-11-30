@@ -98,6 +98,22 @@ def read_replay(run: pathlib.Path) -> list[dict[str, Any]]:
     return [r for r in rows if rules.kind(r) is not None]
 
 
+def replays_newest_first(runs: pathlib.Path) -> list[str]:
+    """Every query replay in the workdir that a table answered a query in,
+    newest first."""
+    out = []
+    for d in runs.iterdir() if runs.is_dir() else []:
+        meta, res = d / "run.json", d / "results.jsonl"
+        if not (meta.is_file() and res.is_file()):
+            continue
+        m = json.loads(meta.read_text())
+        if m.get("phase") != "query-replay":
+            continue
+        if any(rules.kind(r) not in (rules.LIVE, None) for r in ledger.read_jsonl(res)):
+            out.append((m.get("started") or "", d.name))
+    return [n for _, n in sorted(out, reverse=True)]
+
+
 def objective(cfg: Any) -> dict[str, Any]:
     """The speed objective from [performance], with every default said."""
     get = lambda k: cfg.get("performance", k)  # noqa: E731
@@ -1185,7 +1201,8 @@ def main(argv: list[str] | None = None) -> int:
                          "measured for table_read_ms and the build time")
     ap.add_argument("--measured", action="append", default=[],
                     help="a replay of built tables: use what it measured for the queries a table "
-                         "answered there (repeatable)")
+                         "answered there (repeatable; default: every such replay in the workdir, "
+                         "newest first)")
     ap.add_argument("--tables", type=pathlib.Path,
                     help="a JSON list of tables to score instead of proposing rollups: each "
                          "{kind: rollup|materialized, source, grain, measures, rows?, name?, "
@@ -1285,8 +1302,15 @@ def main(argv: list[str] | None = None) -> int:
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])
-    for m in a.measured:
-        obj.setdefault("measured", {}).update(costmodel.measured_reads(read_replay(runs / m)))
+    # Every replay of built tables is a measurement the next forecast should
+    # use, newest first: the loop learns from each build without anyone
+    # listing them. --measured names them instead.
+    replays = a.measured or replays_newest_first(runs)
+    for m in replays:
+        for qid, got in costmodel.measured_reads(read_replay(runs / m), m).items():
+            obj.setdefault("measured", {}).setdefault(qid, []).append(got)
+    if replays:
+        print(f"measured reads from: {', '.join(replays)}", file=sys.stderr)
     if a.count_rows:
         for e in count_rows(cfg, rows, tables, sims / "row-counts.json"):
             print(f"  ! could not count {e}", file=sys.stderr)

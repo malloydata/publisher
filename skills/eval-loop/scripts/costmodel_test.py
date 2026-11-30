@@ -175,5 +175,32 @@ class BilledBytes(unittest.TestCase):
         self.assertIn("1 queries and 0 builds report no bytes", note)
 
 
+class Measurements(unittest.TestCase):
+    OBJ = {"table_read_ms": 50}
+
+    def test_every_replay_is_kept_and_the_matching_one_used(self):
+        import costmodel as cm
+        roll = {"warm_ms": 40.0, "kind": "rollup", "table": "r1", "source": "obs"}
+        copy = {"warm_ms": 9000.0, "kind": "materialized", "table": "c1", "source": "obs"}
+        obj = {**self.OBJ, "measured": {"q": [roll, copy]}}
+        got = cm.read_forecast({"kind": "materialized", "source": "obs"}, {"qid": "q", "median_ms": 900}, obj)
+        self.assertEqual(got["ms"], 9000.0)
+
+    def test_a_copy_of_another_source_does_not_vouch(self):
+        import costmodel as cm
+        copy = {"warm_ms": 300.0, "kind": "materialized", "table": "c1", "source": "observations"}
+        obj = {**self.OBJ, "measured": {"q": [copy]}}
+        got = cm.read_forecast({"kind": "materialized", "source": "fw"}, {"qid": "q", "median_ms": 900}, obj)
+        self.assertTrue(got["method"].startswith("unmeasured"), got["method"])
+
+    def test_the_same_id_with_other_text_is_another_query(self):
+        import costmodel as cm
+        copy = {"warm_ms": 300.0, "kind": "materialized", "source": "obs", "query": "run: obs -> a"}
+        obj = {**self.OBJ, "measured": {"q": [copy]}}
+        got = cm.read_forecast({"kind": "materialized", "source": "obs"},
+                               {"qid": "q", "median_ms": 900, "query": "run: obs -> b"}, obj)
+        self.assertTrue(got["method"].startswith("unmeasured"), got["method"])
+
+
 if __name__ == "__main__":
     unittest.main()

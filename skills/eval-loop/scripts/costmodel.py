@@ -223,10 +223,10 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
        within 4x. So the forecast is the live time, no gain, with a band from
        the small-table time to 30 times live: build it on a draft and measure.
     """
-    m = (obj.get("measured") or {}).get(row.get("qid"))
-    if m and measured_here(m, table):
+    m = next((m for m in measurements(obj, row) if measured_here(m, table)), None)
+    if m:
         return {"ms": m["warm_ms"], "low": m["warm_ms"], "high": max(m["warm_ms"], m.get("median_ms") or 0),
-                "method": "measured"}
+                "method": "measured" + (f" in {m['run']}" if m.get("run") else "")}
     rows = table.get("rows")
     small = obj.get("small_table_rows") or SMALL_TABLE_ROWS
     base = obj["table_read_ms"]
@@ -246,27 +246,40 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
                       + ("" if rows is not None else " (rows unknown)")}
 
 
+def measurements(obj: dict[str, Any], row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every measurement of this query in a replay of built tables, newest
+    replay first: the same query id and, where both say, the same text."""
+    got = (obj.get("measured") or {}).get(row.get("qid")) or []
+    got = got if isinstance(got, list) else [got]
+    return [m for m in got if not (m.get("query") and row.get("query")) or m["query"] == row["query"]]
+
+
 def measured_here(m: dict[str, Any], table: dict[str, Any]) -> bool:
-    """Was measurement `m` taken on `table`? The same kind of table, and for
-    anything but a stored copy (one a source), the same table: a rollup's
-    time says nothing about another grain's."""
+    """Was measurement `m` taken on `table`? The same kind of table on the
+    same source, and for anything but a stored copy (one a source), the same
+    table: a rollup's time says nothing about another grain's."""
     if m.get("kind") and m["kind"] != table.get("kind"):
+        return False
+    if m.get("source") and table.get("source") and m["source"] != table["source"]:
         return False
     if table.get("tableId") or m.get("kind") != "materialized":
         return bool(table.get("tableId")) and m.get("table") == table["tableId"]
     return True
 
 
-def measured_reads(replay_rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def measured_reads(replay_rows: list[dict[str, Any]], run: str | None = None) -> dict[str, dict[str, Any]]:
     """What a replay of built tables measured, per query a table answered:
-    the warm (fastest) call and the median, and the table that answered."""
+    the warm (fastest) call and the median, the table that answered and its
+    source, the query's text, and the replay (`run`)."""
     out = {}
     for r in replay_rows:
         sb = r.get("served_by") or {}
         if sb.get("kind") in ("live", None) or r.get("min_ms") is None:
             continue
         out[r["qid"]] = {"warm_ms": r["min_ms"], "median_ms": r.get("median_ms"),
-                         "table": sb.get("tableId"), "kind": sb.get("kind")}
+                         "table": sb.get("tableId"), "kind": sb.get("kind"),
+                         "source": r.get("source") or (r.get("shape") or {}).get("sourceName"),
+                         "query": r.get("query"), "run": run}
     return out
 
 
@@ -301,5 +314,4 @@ def unmeasured_large(table: dict[str, Any], rows: list[dict[str, Any]], obj: dic
         return False
     if table.get("rows") is not None and table["rows"] <= small:
         return False
-    measured = obj.get("measured") or {}
-    return not any(measured_here(measured[r["qid"]], table) for r in rows if r.get("qid") in measured)
+    return not any(measured_here(m, table) for r in rows for m in measurements(obj, r))
