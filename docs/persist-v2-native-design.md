@@ -963,9 +963,12 @@ refusal, and phase 2.
    release to that one serves an affected base live until its next build. That build writes the
    entry under a name in the current plan, so it recovers without action. The deletion release's
    notes say so. **Done:** the rule and its counter are deleted, before the counter was confirmed
-   at zero everywhere. An auto-run carries a current table under the name its entry records, so
-   "its next build" is the next run that rebuilds the table (a forced refresh, a freshness window,
-   an edit), not the next run.
+   at zero everywhere. In its place, a standalone run that carries a `storage=` `#@ persist`
+   table re-stamps an entry naming a source the plan no longer holds under the first
+   `#@ persist` source at its address in build order (`underHolder`, `run/run_instructions.ts`),
+   so the base recovers at the next run, not only at a rebuild. The same carry covers a source
+   renamed with its SQL unchanged and a deleted twin, which reach the same state. A
+   host-orchestrated deployment is served once the control plane recomposes its manifest.
 
 ### `#@ preaggregate` as a synonym of `#(rollup)`
 
