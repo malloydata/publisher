@@ -130,7 +130,11 @@ type PgResult = { rows: Record<string, unknown>[] };
  * (`service/connection.ts`), which a spec checks satisfies this.
  */
 export interface HeldSessionSource {
-   heldSession(): Promise<{ client: PgClient; waiting: () => number }>;
+   heldSession(): Promise<{
+      client: PgClient;
+      waiting: () => number;
+      heldMs: () => number;
+   }>;
 }
 
 /** One Postgres session, opened on the first statement. */
@@ -184,8 +188,8 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
    let failed: unknown;
    /** How many queries wait for a session of the pool, once one was lent. */
    let waiting = () => 0;
-   /** When the session now held was opened. */
-   let openedAt = 0;
+   /** How long the session now held has been lent. */
+   let heldMs = () => 0;
    const open = async (): Promise<{ client: PgClient; close(): void }> => {
       const lent = await lend();
       const client = lent.client;
@@ -197,7 +201,7 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
          failed ??= err;
       });
       // Destroyed, not returned: the pool keeps no session of ours.
-      openedAt = Date.now();
+      heldMs = lent.heldMs;
       return { client, close: () => client.release(true) };
    };
    let session: ReturnType<typeof open> | undefined;
@@ -266,7 +270,7 @@ function postgresSession(connection: Connection): PostgresSession | undefined {
             // leaves the session usable; one that ended it, or kept it from
             // opening or rolling back, fails the rest.
             if (session === current) {
-               const sliceLeft = SESSION_SLICE_MS - (Date.now() - openedAt);
+               const sliceLeft = SESSION_SLICE_MS - heldMs();
                if (failed !== undefined || (waiting() > 0 && sliceLeft <= 0)) {
                   giveBack();
                } else {
