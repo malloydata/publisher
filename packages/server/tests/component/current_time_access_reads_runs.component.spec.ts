@@ -262,7 +262,7 @@ const tiers: {
                        },
                     },
                     grants: "SELECT * FROM grants",
-                    expire: async (_f, passed) => {
+                    expire: async (_f: Fixture, passed: string) => {
                        await owner.runSQL(
                           `UPDATE grants SET expires_at = TIMESTAMP '${passed}' WHERE doc_id = 20`,
                        );
