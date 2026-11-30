@@ -3720,7 +3720,7 @@
     "mcp": {
       "message": "This connection's DuckDB instance is temporarily unavailable: it is being replaced after an internal error. Retry shortly.",
       "suggestions": [
-        "Retry in a few seconds. The query never ran and is fine: the connection's DuckDB instance is being replaced after an internal error."
+        "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
       ],
       "reason": "DUCKDB_INSTANCE_DRAINING",
       "logs": []
@@ -3728,7 +3728,7 @@
     "mcpSetup": {
       "message": "This connection's DuckDB instance is temporarily unavailable: it is being replaced after an internal error. Retry shortly.",
       "suggestions": [
-        "Retry in a few seconds. The query never ran and is fine: the connection's DuckDB instance is being replaced after an internal error."
+        "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
       ],
       "reason": "DUCKDB_INSTANCE_DRAINING",
       "logs": [

@@ -2918,7 +2918,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: {
          advice: "fixed",
          suggestions: [
-            "Retry in a few seconds. The query never ran and is fine: the connection's DuckDB instance is being replaced after an internal error.",
+            "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error.",
          ],
       },
       mcpSetup: "resource",
