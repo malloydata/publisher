@@ -188,79 +188,29 @@ export function settingsAReloadWouldLose(
    );
 }
 
-/** `body` without what sets `key`, so the package's own value stands. */
-function withoutSetting(body: ApiPackage, key: LostOnAReload): ApiPackage {
-   const rest: ApiPackage = { ...body };
-   delete rest[key];
-   // queryMetadata has a second wire home, inside the materialization block.
-   if (key === "queryMetadata" && rest.materialization?.queryMetadata != null) {
-      const { queryMetadata: _moved, ...materialization } =
-         rest.materialization;
-      rest.materialization = materialization;
-   }
-   return rest;
-}
-
-/** Where the package a PATCH reinstalls is coming from, and what it replaces. */
-export interface Reinstall {
-   /** The new location the PATCH names. */
-   location: string;
-   /** The metadata of the package it replaces, if one was resident. */
-   previous?: ApiPackage;
-}
-
 /**
- * The PATCH `body` to apply to a package installed from a location, or a
- * refusal (409 PACKAGE_INSTALLED_FROM_LOCATION) when it changes a setting a
- * reload would discard. A reload fetches the package again from its location
- * and replaces its files, `publisher.json` included, keeping only the
- * location and the manifest binding (see reloadPackageFrom), so a setting
- * survives it only when the fetched tree already declares it. Interim, until
- * package storage keeps server-side changes apart from the fetched copy
- * (#1560).
- *
- * `target` is the metadata of the tree the body is applied to: the resident
- * package, or, on a `reinstall`, the tree just fetched from the new location.
- * Called under the package lock, against the metadata the apply sees.
- *
- * - Same tree: a package with no location takes the body as it is; any other
- *   is refused a change to a setting (see settingsAReloadWouldLose). A body
- *   that echoes the package back changes nothing.
- * - Reinstall replacing a package installed from another location: clients
- *   send whole objects, so a field the body sets to the value the replaced
- *   package has is an echo. It is dropped from the body, so the new tree's
- *   own value stands and a reload loses nothing. A field that differs from
- *   both the replaced package's value and the new tree's is refused.
- * - First install from a location (nothing resident, or a package with no
- *   location): every field is judged against the fetched tree. What the
- *   package had was its own, not a fetched tree's, so dropping it unasked
- *   would lose it.
+ * The PATCH `body` to apply to `target`, the resident package's metadata, or
+ * a refusal (409 PACKAGE_INSTALLED_FROM_LOCATION) when the package was
+ * installed from a location and the body changes a setting a reload would
+ * discard. A reload fetches such a package again from its location and
+ * replaces its files, `publisher.json` included, keeping only the location
+ * and the manifest binding (see reloadPackageFrom), so a setting survives it
+ * only when the fetched tree already declares it. A package with no location
+ * takes the body as it is. A body that echoes the package back changes
+ * nothing. Called under the package lock, against the metadata the apply
+ * sees. Interim, until package storage keeps server-side changes apart from
+ * the fetched copy (#1560).
  */
 export function admitPatch(
    packageName: string,
    body: ApiPackage,
    target: ApiPackage,
-   reinstall?: Reinstall,
 ): ApiPackage {
-   const location = reinstall ? reinstall.location : target.location;
+   const location = target.location;
    if (!location) return body;
-   let admitted = body;
-   const previous = reinstall?.previous;
-   if (previous?.location) {
-      const was = settingsOf(previous);
-      const sent = resolvePatchedSettings(body, previous);
-      for (const key of settingsAReloadWouldLose(body, target)) {
-         if (sameSetting(key, sent[key], was[key])) {
-            admitted = withoutSetting(admitted, key);
-         }
-      }
-   }
-   const changed = settingsAReloadWouldLose(admitted, target);
-   if (changed.length === 0) return admitted;
-   const where = reinstall
-      ? `is being installed from ${location}, whose publisher.json says otherwise`
-      : `was installed from ${location}`;
+   const changed = settingsAReloadWouldLose(body, target);
+   if (changed.length === 0) return body;
    throw new InstalledFromLocationError(
-      `Package ${packageName} ${where}, and a reload fetches it again from there, which would discard this request's change to ${changed.join(", ")}. Make the change in the package's source and reload it, or publish it as a version.`,
+      `Package ${packageName} was installed from ${location}, and a reload fetches it again from there, which would discard this request's change to ${changed.join(", ")}. Make the change in the package's source and reload it, or publish it as a version.`,
    );
 }
