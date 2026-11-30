@@ -302,14 +302,22 @@ describe("one DuckDB instance per file", () => {
             (key) => key === shareKeyOf(a) || key === shareKeyOf(b),
          ),
       ).toEqual([]);
-
-      // A later connection opens the file afresh, not a closed instance.
-      if (!canReopenAfterClose) return;
-      const c = open({ databasePath: file, setupSQL: "SELECT 3" });
-      expect(
-         (await c.runSQL("SELECT count(*)::INTEGER AS n FROM t")).rows,
-      ).toEqual([{ n: 1 }]);
    });
+
+   it.skipIf(!canReopenAfterClose)(
+      "opens the file afresh for a connection made after the last one closed",
+      async () => {
+         const file = path.join(dir, "reopen.duckdb");
+         const a = open({ databasePath: file, setupSQL: "SELECT 1" });
+         await a.runSQL("CREATE TABLE t AS SELECT 1 AS v");
+         await a.close();
+
+         const c = open({ databasePath: file, setupSQL: "SELECT 3" });
+         expect(
+            (await c.runSQL("SELECT count(*)::INTEGER AS n FROM t")).rows,
+         ).toEqual([{ n: 1 }]);
+      },
+   );
 
    it("keeps the instance open while a joining connection connects, even if the last other one closes meanwhile", async () => {
       const file = path.join(dir, "race.duckdb");
@@ -349,13 +357,20 @@ describe("one DuckDB instance per file", () => {
       await expect(b.runSQL("SELECT 1")).rejects.toBeInstanceOf(
          DuckDBInstanceSettingsChangedError,
       );
-
-      // Once the file is released, the new settings open it.
-      await a.close();
-      if (!canReopenAfterClose) return;
-      const c = open({ databasePath: file, threads: 2 });
-      expect((await c.runSQL("SELECT 1 AS one")).rows).toEqual([{ one: 1 }]);
    });
+
+   it.skipIf(!canReopenAfterClose)(
+      "opens a file with new settings once the file is released",
+      async () => {
+         const file = path.join(dir, "settings-reopen.duckdb");
+         const a = open({ databasePath: file, threads: 1 });
+         await a.runSQL("SELECT 1");
+         await a.close();
+
+         const c = open({ databasePath: file, threads: 2 });
+         expect((await c.runSQL("SELECT 1 AS one")).rows).toEqual([{ one: 1 }]);
+      },
+   );
 });
 
 describe("one shared in-memory DuckDB instance", () => {
@@ -510,11 +525,20 @@ describe("a file-backed connection closed before its first query", () => {
          DuckDBConnection.activeDBs[shareKeyOf(connection)],
       ).toBeUndefined();
       expect(openFilesHere()).toEqual([]);
-      if (canReopenAfterClose) {
+   });
+
+   it.skipIf(!canReopenAfterClose)(
+      "leaves the file free to open again",
+      async () => {
+         const file = path.join(dir, "early-reopen.duckdb");
+         const connection = open({ databasePath: file });
+         await connection.close();
+         await connection.connecting;
+
          const again = open({ databasePath: file });
          expect((await again.runSQL("SELECT 1 AS v")).rows).toEqual([{ v: 1 }]);
-      }
-   });
+      },
+   );
 });
 
 describe("attach runs of one connection on one instance", () => {
@@ -900,14 +924,25 @@ describe("a DuckDB instance that died of a fatal error", () => {
       expect(deadDuckDBFilesForTesting()).not.toContain(
          canonicalDuckDBFile(file)!,
       );
-
-      if (!canReopenAfterClose) return;
-      const b = open({ databasePath: file });
-      expect((await b.runSQL("SELECT 1 AS one")).rows).toEqual([{ one: 1 }]);
-      expect(shareKeyOf(b)).toBe(shareKeyOf(a));
-      expect(activeDBOf(b)).toBeDefined();
-      expect(activeDBOf(b)).not.toBe(dead);
    });
+
+   it.skipIf(!canReopenAfterClose)(
+      "the same share key opens a new instance once the dead one closes",
+      async () => {
+         const file = path.join(dir, "dead-reopen.duckdb");
+         const a = open({ databasePath: file });
+         await a.runSQL("SELECT 1");
+         const dead = activeDBOf(a);
+         await kill(a);
+         await deadInstanceClosed(dead);
+
+         const b = open({ databasePath: file });
+         expect((await b.runSQL("SELECT 1 AS one")).rows).toEqual([{ one: 1 }]);
+         expect(shareKeyOf(b)).toBe(shareKeyOf(a));
+         expect(activeDBOf(b)).toBeDefined();
+         expect(activeDBOf(b)).not.toBe(dead);
+      },
+   );
 
    it("closing a dead instance's wrapper never closes the fresh instance", async () => {
       const options = { databasePath: ":memory:", workingDirectory: dir };
@@ -968,52 +1003,60 @@ describe("a DuckDB instance that died of a fatal error", () => {
       await deadInstanceClosed(dead);
    });
 
-   it("a file reopens after its dead instance closes, with its committed data", async () => {
-      const file = path.join(dir, "committed.duckdb");
-      const a = open({ databasePath: file });
-      await a.runSQL("CREATE TABLE t AS SELECT 42 AS v");
-      const dead = activeDBOf(a);
-      await kill(a);
+   it.skipIf(!canReopenAfterClose)(
+      "a file reopens after its dead instance closes, with its committed data",
+      async () => {
+         const file = path.join(dir, "committed.duckdb");
+         const a = open({ databasePath: file });
+         await a.runSQL("CREATE TABLE t AS SELECT 42 AS v");
+         const dead = activeDBOf(a);
+         await kill(a);
 
-      // The open waits for the dead instance to close: it never opens the file beside it.
-      if (!canReopenAfterClose) return;
-      const b = open({ databasePath: file });
-      expect((await b.runSQL("SELECT v FROM t")).rows).toEqual([{ v: 42 }]);
-      expect(activeDBOf(b)).not.toBe(dead);
-      expect(await deadInstanceClosed(dead)).toBe("closed");
-   });
+         // The open waits for the dead instance to close: it never opens the file beside it.
+         const b = open({ databasePath: file });
+         expect((await b.runSQL("SELECT v FROM t")).rows).toEqual([{ v: 42 }]);
+         expect(activeDBOf(b)).not.toBe(dead);
+         expect(await deadInstanceClosed(dead)).toBe("closed");
+      },
+   );
 
-   it("a file whose dead instance still drains is refused as retryable", async () => {
-      const file = path.join(dir, "draining.duckdb");
-      const a = open({ databasePath: file });
-      await a.runSQL("CREATE TABLE t AS SELECT 7 AS v");
-      const sibling = open({ databasePath: file });
-      await sibling.runSQL("SELECT 1");
-      const dead = activeDBOf(a);
-      const held = holdStatement(sibling);
-      const pending = sibling
-         .runSQL("SELECT 5")
-         .catch((error: unknown) => error);
-      await held.started;
-      await kill(a);
+   it.skipIf(!canReopenAfterClose)(
+      "a file whose dead instance still drains is refused as retryable",
+      async () => {
+         const file = path.join(dir, "draining.duckdb");
+         const a = open({ databasePath: file });
+         await a.runSQL("CREATE TABLE t AS SELECT 7 AS v");
+         const sibling = open({ databasePath: file });
+         await sibling.runSQL("SELECT 1");
+         const dead = activeDBOf(a);
+         const held = holdStatement(sibling);
+         const pending = sibling
+            .runSQL("SELECT 5")
+            .catch((error: unknown) => error);
+         await held.started;
+         await kill(a);
 
-      setDuckDBLockedReopenWaitMsForTesting(50);
-      const refused = open({ databasePath: file });
-      const error = await refused.runSQL("SELECT 1").catch((e: unknown) => e);
-      expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
-      expect(error).toBeInstanceOf(ConnectionError);
-      expect(livenessFault()).toBe(false);
-      expect(deadDuckDBFilesForTesting()).toContain(canonicalDuckDBFile(file)!);
+         setDuckDBLockedReopenWaitMsForTesting(50);
+         const refused = open({ databasePath: file });
+         const error = await refused
+            .runSQL("SELECT 1")
+            .catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
+         expect(error).toBeInstanceOf(ConnectionError);
+         expect(livenessFault()).toBe(false);
+         expect(deadDuckDBFilesForTesting()).toContain(
+            canonicalDuckDBFile(file)!,
+         );
 
-      held.release();
-      await pending;
-      expect(await deadInstanceClosed(dead)).toBe("closed");
-      if (!canReopenAfterClose) return;
-      const retried = open({ databasePath: file });
-      expect((await retried.runSQL("SELECT v FROM t")).rows).toEqual([
-         { v: 7 },
-      ]);
-   });
+         held.release();
+         await pending;
+         expect(await deadInstanceClosed(dead)).toBe("closed");
+         const retried = open({ databasePath: file });
+         expect((await retried.runSQL("SELECT v FROM t")).rows).toEqual([
+            { v: 7 },
+         ]);
+      },
+   );
 
    it("a file whose dead instance is still draining a second window later is unrecoverable, and a burst in one window is not", async () => {
       const file = path.join(dir, "overdue.duckdb");

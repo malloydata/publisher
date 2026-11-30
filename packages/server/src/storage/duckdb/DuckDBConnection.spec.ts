@@ -56,6 +56,26 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
          expect(await conn.isInitialized()).toBe(true);
       });
 
+      it("a failed opening check closes the connection as well as the instance", async () => {
+         const closed = { connection: 0, instance: 0 };
+         const create = spyOn(DuckDBInstance, "create").mockResolvedValueOnce({
+            connect: async () => ({
+               run: async () => {
+                  throw new Error("check failed");
+               },
+               closeSync: () => closed.connection++,
+            }),
+            closeSync: () => closed.instance++,
+         } as never);
+         try {
+            const failing = new DuckDBConnection(path.join(dbDir, "check.db"));
+            await expect(failing.initialize()).rejects.toThrow("check failed");
+            expect(closed).toEqual({ connection: 1, instance: 1 });
+         } finally {
+            create.mockRestore();
+         }
+      });
+
       it("close() is idempotent and a second close does not throw", async () => {
          await conn.close();
          await expect(conn.close()).resolves.toBeUndefined();

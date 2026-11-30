@@ -1081,9 +1081,10 @@ export class Environment {
             false,
             {
                origin: "storage-destination",
-               // A destination reopened without its catalog: serve shapes
-               // compiled against the closed connection recompile.
-               onDuckLakeReopened: () => this.invalidateCompiledLegs(),
+               // A destination reopened after its instance died or lost its
+               // catalog: serve shapes compiled against the closed connection
+               // recompile.
+               onDuckDBReopened: () => this.invalidateCompiledLegs(),
             },
          );
       } catch (error) {

@@ -164,7 +164,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       fs.rmSync(envPath, { recursive: true, force: true });
    });
 
-   function environment(onDuckLakeReopened?: (name: string) => void) {
+   function environment(onDuckDBReopened?: (name: string) => void) {
       const env = buildEnvironmentMalloyConfig(
          [
             {
@@ -175,7 +175,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
          ],
          envPath,
          false,
-         { onDuckLakeReopened },
+         { onDuckDBReopened },
       );
       releases.push(() => env.releaseConnections().catch(() => {}));
       return env;
@@ -475,6 +475,28 @@ describe("a package's DuckDB sandbox whose instance died", () => {
       // Disowned: the release closed the replacement only.
       expect(closed.mock.calls.length).toBe(closesBeforeRelease);
       await expect(fresh.runSQL("SELECT 1")).rejects.toThrow(/closed/);
+   });
+
+   it("replaces a sandbox that died inside its session setup, though the step swallowed the error", async () => {
+      const config = packageConfig();
+      const setup = spyOn(sessionSetup, "applyExtensionSessionSettings");
+      // A step that meets the death and answers normally, as a failed check does.
+      setup.mockImplementationOnce(async (connection) => {
+         const sandbox = connection as DuckDBConnection;
+         await rawSQL(sandbox, "SELECT 1");
+         await kill(sandbox);
+      });
+      try {
+         const sandbox = await sandboxOf(config);
+
+         expect(isInvalidatedDuckDBConnection(sandbox)).toBe(false);
+         expect(setup).toHaveBeenCalledTimes(2);
+         expect((await sandbox.runSQL("SELECT 1 AS one")).rows).toEqual([
+            { one: 1 },
+         ]);
+      } finally {
+         setup.mockRestore();
+      }
    });
 
    it("throws DuckDBInstanceDrainingError when its replacement dies too, after one retry", async () => {

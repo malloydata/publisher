@@ -4900,6 +4900,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      await applyExtensionSessionSettings(connection);
                   } catch (error) {
                      if (!mustEvictDuckDBConnection(connection)) throw error;
+                  }
+                  // A death inside the step, one it swallowed too, replaces the sandbox once.
+                  if (mustEvictDuckDBConnection(connection)) {
                      if (attempt > 0) {
                         throw new DuckDBInstanceDrainingError("duckdb");
                      }

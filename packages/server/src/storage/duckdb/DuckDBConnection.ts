@@ -111,14 +111,19 @@ export class DuckDBConnection {
          this.dbPath,
          duckDBInstanceResourceOptions(),
       );
+      let connection: NeoConnection | undefined;
       try {
-         const connection = await instance.connect();
+         connection = await instance.connect();
          await connection.run("SELECT 42 as answer");
          this.instance = instance;
          this.connection = connection;
       } catch (err) {
-         // A half-opened instance would keep the file locked against the retry.
-         instance.closeSync();
+         // A half-opened connection or instance would keep the file locked against the retry.
+         try {
+            connection?.closeSync();
+         } finally {
+            instance.closeSync();
+         }
          throw err;
       }
    }

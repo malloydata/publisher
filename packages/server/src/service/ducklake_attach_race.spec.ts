@@ -105,7 +105,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       const reopened: string[] = [];
       const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
          origin: "storage-destination",
-         onDuckLakeReopened: (name) => reopened.push(name),
+         onDuckDBReopened: (name) => reopened.push(name),
       });
       try {
          const first = (await env.malloyConfig.connections.lookupConnection(
@@ -134,7 +134,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       const reopened: string[] = [];
       const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
          origin: "storage-destination",
-         onDuckLakeReopened: (name) => reopened.push(name),
+         onDuckDBReopened: (name) => reopened.push(name),
       });
       try {
          const first = (await env.malloyConfig.connections.lookupConnection(
@@ -327,7 +327,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       const reopened: string[] = [];
       const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
          origin: "storage-destination",
-         onDuckLakeReopened: (name) => reopened.push(name),
+         onDuckDBReopened: (name) => reopened.push(name),
       });
       const errorLog = sinon.spy(logger, "error");
       try {
@@ -389,7 +389,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       });
       const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
          origin: "storage-destination",
-         onDuckLakeReopened: () => reopenedSignal.fire(),
+         onDuckDBReopened: () => reopenedSignal.fire(),
       });
       try {
          const first = (await env.malloyConfig.connections.lookupConnection(

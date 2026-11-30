@@ -1396,8 +1396,8 @@ const checkedDuckLakeCatalogs = new WeakMap<object, Set<string>>();
 /** Per instance, the catalogs found missing from it, logged once. */
 const missingDuckLakeCatalogs = new WeakMap<object, Set<string>>();
 
-/** The instances whose loss was reported to `onDuckLakeReopened`, once each. */
-const reportedDuckLakeInstances = new WeakSet<object>();
+/** The instances whose death or lost catalog was reported to `onDuckDBReopened`, once each. */
+const reportedDeadInstances = new WeakSet<object>();
 
 function duckLakeInstanceKey(connection: DuckDBConnection): object {
    return duckDBInstanceOf(connection) ?? connection;
@@ -1482,10 +1482,11 @@ function proxyRemoteType(
  *   prior attach state. Only the DuckLake branch reads it.
  * @param options.origin "storage-destination" for the operator's own storage
  *   destinations, which the S3 credential-chain policy treats differently.
- * @param options.onDuckLakeReopened Called when a DuckLake connection was
- *   found without its catalog on its locked instance and closed so the next
- *   lookup reopens it: anything memoized against the closed connection (a
- *   compiled serve shape) must be dropped.
+ * @param options.onDuckDBReopened Called when a DuckDB connection was closed
+ *   so the next lookup reopens it, because its instance died or a DuckLake
+ *   one was found without its catalog on its locked instance: anything
+ *   memoized against the closed connection (a compiled serve shape) must be
+ *   dropped.
  */
 export function buildEnvironmentMalloyConfig(
    connections: ApiConnection[] = [],
@@ -1494,11 +1495,11 @@ export function buildEnvironmentMalloyConfig(
    {
       origin = "connection",
       openProxy: openTunnel = openProxy,
-      onDuckLakeReopened,
+      onDuckDBReopened,
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
-      onDuckLakeReopened?: (name: string) => void;
+      onDuckDBReopened?: (name: string) => void;
    } = {},
 ): EnvironmentMalloyConfig {
    const assembled = assembleEnvironmentConnections(
@@ -1684,7 +1685,7 @@ export function buildEnvironmentMalloyConfig(
     * {@link DuckLakeCatalogUnavailableError}, which a routed query answers
     * live. A lookup that reopens looks up again onto the fresh instance
     * ({@link resolveDuckDB}), so it succeeds. The loss is logged once per
-    * instance, and `onDuckLakeReopened` is called once per instance, when it
+    * instance, and `onDuckDBReopened` is called once per instance, when it
     * is reopened.
     */
    async function verifyLockedDuckLake(
@@ -1806,9 +1807,9 @@ export function buildEnvironmentMalloyConfig(
          });
       evictions.add(eviction);
       duckDBClosing.set(connection, eviction);
-      if (instanceKey && !reportedDuckLakeInstances.has(instanceKey)) {
-         reportedDuckLakeInstances.add(instanceKey);
-         onDuckLakeReopened?.(name);
+      if (instanceKey && !reportedDeadInstances.has(instanceKey)) {
+         reportedDeadInstances.add(instanceKey);
+         onDuckDBReopened?.(name);
       }
    }
 
@@ -1935,8 +1936,8 @@ export function buildEnvironmentMalloyConfig(
       }
    }
 
-   // Plain, motherduck and Azure-attached DuckDB: every entry Malloy builds
-   // with its `duckdb` factory.
+   // Every entry Malloy builds with its `duckdb` factory: plain, motherduck and
+   // Azure-attached DuckDB, and a `ducklake` one too, so its branch comes first.
    const isMalloyDuckDB = (name: string | undefined): boolean =>
       name !== undefined && assembled.pojo.connections[name]?.is === "duckdb";
 
@@ -2104,10 +2105,6 @@ export function buildEnvironmentMalloyConfig(
             }
             if (metadata) {
                await attachOnce(connection, metadata);
-            }
-            // The DuckDB branches above set theirs up inside their retry.
-            if (isDuckDBConnection(connection)) {
-               await prepareDuckDBSession(connection, name!, metadata);
             }
             return connection;
          };

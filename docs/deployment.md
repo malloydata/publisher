@@ -107,10 +107,10 @@ where plain `/health/readiness` stays `200` once the server is ready
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces
 it in-process: the failing statement errors, and so does every other statement in flight on that instance
 (Publisher interrupts them, so a long query does not hold the replacement), and the next lookup gets a fresh
-instance. A lookup on a file
-whose dead instance is still closing waits up to 45 seconds for it and usually succeeds; past that wait it is refused
-with a transient `502` (`reason: DUCKDB_INSTANCE_DRAINING`). When it cannot, `GET /health/liveness`
-answers `503 {"status":"DOWN","reason":"DUCKDB_INSTANCE_UNRECOVERABLE"}` and a restart is the fix:
+instance. A lookup on a file whose dead instance is still closing waits up to 45 seconds for it and usually
+succeeds; past that wait the lookup is refused with a transient `502` (`reason: DUCKDB_INSTANCE_DRAINING`). When
+Publisher cannot replace an instance, `GET /health/liveness` answers
+`503 {"status":"DOWN","reason":"DUCKDB_INSTANCE_UNRECOVERABLE"}` and a restart is the fix:
 
 - more than four abandoned instances;
 - a file-backed instance that had to be abandoned because it cannot be closed safely: it attached a catalog
