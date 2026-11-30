@@ -235,7 +235,8 @@ describe("a contract over reads that did not answer", () => {
  * gate-exact (`gateExactThrough`, column_contract_capture.ts). The
  * simulated contract has no stacked-on input and keeps every upstream type
  * it is given, so a simulated stacked table may report a gate kept that the
- * real build would not.
+ * real build would not. Tracked by audit PR 3, whose stored-read contract
+ * module applies `gateExactThrough` on its stacked-on input.
  */
 describe("a simulated storage= table stacked on a stored parent", () => {
    const columns = predictStoredColumns({
