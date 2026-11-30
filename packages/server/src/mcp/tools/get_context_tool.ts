@@ -53,20 +53,20 @@ const GET_CONTEXT_DESCRIPTION = `Retrieve the entities in a Malloy package most 
 
 ## Contract rules
 - Use returned names verbatim; never invent one.
-- One target per concept, not a list in one search_text. A source returns only its matched fields, not all of them.
+- One target per concept, not a list in one search_text. A source returns only its matched fields.
 - No search_targets lists environments, packages, sources or fields. A search needs one package in scopes.
 - Read warnings and any error/stale field before trusting a number or calling data absent.
 - A source's joins are all listed: empty means none. In an answer, never write a join; tell the user.
-- Read a source's doc before querying: it holds grain and population rules.
+- Read a source's doc first: it holds grain and population rules.
 - accessFilter/authorize mean gated; a deny-all source never appears here.
 - Empty sources: nothing answered; see unresolved_targets.
 
 ## Parameters
-search_targets: {target_type, search_text}; target_type is source|dimension|measure|view|join|dimensional_value, omitting search_text enumerates that type. dimensional_value: search_text is one value as typed, beside its dimension target; stored strings return in entities[].values (gated sources need givens, as in execute_query). Once its field is known, scope to it (source, entity_name). scopes: {environment, package} + optional model_path, source, entity_name. offset pages sources; entity_offset pages one source's fields (no search_text, scopes[].source set). include_code or a pinned entity_name returns code.
+search_targets: {target_type, search_text}; target_type is source|dimension|measure|view|join|dimensional_value, no search_text enumerates it. dimensional_value: search_text is one value as typed, beside its dimension target; stored strings return in entities[].values (a gated source needs givens). Once its field is known, scope to it (source, entity_name). scopes: {environment, package} + optional model_path, source, entity_name. offset pages sources; entity_offset pages one scoped source's fields. include_code or a pinned entity_name returns code.
 
 ## Response
-sources[], best first; a source repeats once per model_path resolving it, query any. source_info: resource_id (environment/package/model_path/source) -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = truncated), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[] nest under it: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, relevance, entity_id, values[] {value, relevance}, matched_targets[].match_reason.
-ranking, returned of total_available sources, next_offset: more sources (35,000 chars each), next_entity_offset: more of that source's fields, warnings[], clusters, unresolved_targets. retrieval "indexing": still building, retry soon. Errors carry retrieval_reason ("llm-stage-failed" names retrieval_stage).`;
+sources[], best first; a source repeats once per model_path resolving it, query any. source_info: resource_id's fields -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = truncated), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[] nest under it: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, relevance, entity_id, values[] {value, relevance}, matched_targets[].match_reason.
+ranking, returned of total_available sources, next_offset / next_entity_offset: more sources / more of that source's fields (35,000 chars each), warnings[], clusters, unresolved_targets. retrieval "indexing": still building, retry soon. Errors carry retrieval_reason ("llm-stage-failed" names retrieval_stage).`;
 
 /**
  * An error payload keeps the success shape's empty `sources: []`, so a caller
