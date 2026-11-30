@@ -297,13 +297,13 @@ export async function readColumnCollations(
       nativeType: c.nativeType ?? c.type ?? "",
       ...(c.storedAsDouble ? { storedAsDouble: true } : {}),
    }));
-   if (!dialectReadsCollations(dialect) === true || !collations) {
+   if (dialectReadsCollations(dialect) !== true || !collations) {
       return {
          method: "catalog",
          asOf,
          columns: typed,
          collationUnsupported:
-            !dialectReadsCollations(dialect) === true
+            dialectReadsCollations(dialect) !== true
                ? `Collations are not read for ${dialect} connections`
                : kind === "view"
                  ? "Collations are not read for a view"
