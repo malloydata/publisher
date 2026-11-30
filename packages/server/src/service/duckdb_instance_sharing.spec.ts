@@ -1015,6 +1015,42 @@ describe("a DuckDB instance that died of a fatal error", () => {
       ]);
    });
 
+   it("a file whose dead instance is still draining a second window later is unrecoverable, and a burst in one window is not", async () => {
+      const file = path.join(dir, "overdue.duckdb");
+      const a = open({ databasePath: file });
+      await a.runSQL("CREATE TABLE t AS SELECT 7 AS v");
+      const sibling = open({ databasePath: file });
+      await sibling.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      const held = holdStatement(sibling);
+      const pending = sibling
+         .runSQL("SELECT 5")
+         .catch((error: unknown) => error);
+      await held.started;
+      await kill(a);
+      setDuckDBLockedReopenWaitMsForTesting(50);
+      const lookup = () =>
+         open({ databasePath: file })
+            .runSQL("SELECT 1")
+            .catch((error: unknown) => error);
+
+      // Every lookup of one window starts with the instance not yet overdue, so none escalates.
+      const burst = await Promise.all([lookup(), lookup(), lookup()]);
+      for (const error of burst) {
+         expect(error).toBeInstanceOf(DuckDBInstanceDrainingError);
+      }
+      expect(livenessFault()).toBe(false);
+
+      // The next one starts after a full window has passed with no drain.
+      const later = await lookup();
+      expect(later).toBeInstanceOf(DuckDBInstanceInvalidatedError);
+      expect(livenessFault()).toBe(true);
+
+      held.release();
+      await pending;
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+   });
+
    it("a file whose dead instance was abandoned is refused with DuckDBInstanceInvalidatedError", async () => {
       const file = path.join(dir, "abandoned.duckdb");
       const a = open({ databasePath: file });

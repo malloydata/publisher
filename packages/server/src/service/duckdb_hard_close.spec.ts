@@ -223,6 +223,7 @@ const INVALIDATED_ERROR =
 type Handle = {
    run(sql: string): Promise<unknown>;
    stream(sql: string): Promise<unknown>;
+   interrupt(): void;
    disconnectSync(): void;
 };
 const handleOf = (connection: DuckDBConnection) =>
@@ -283,6 +284,32 @@ function failOn(
    handle.disconnectSync = () => {
       probe.disconnects++;
       disconnect();
+   };
+   return probe;
+}
+
+/** Count the interrupts `connection`'s handle is asked for, and run them. */
+function countInterrupts(connection: DuckDBConnection) {
+   const handle = handleOf(connection);
+   const interrupt = handle.interrupt.bind(handle);
+   const probe = { interrupts: 0 };
+   handle.interrupt = () => {
+      probe.interrupts++;
+      interrupt();
+   };
+   return probe;
+}
+
+/** A statement on `connection` that ends only when its handle is interrupted, as a long DuckDB scan does. */
+function holdUntilInterrupted(connection: DuckDBConnection) {
+   const handle = handleOf(connection);
+   let end!: (error: Error) => void;
+   const running = new Promise<never>((_, reject) => (end = reject));
+   const probe = { interrupts: 0, end };
+   handle.run = () => running;
+   handle.interrupt = () => {
+      probe.interrupts++;
+      end(new Error("INTERRUPT Error: Interrupted!"));
    };
    return probe;
 }
@@ -658,6 +685,72 @@ describe("DuckDB instance death", () => {
          await deadInstanceClosed(activeDB);
          expect(hardCloseOutcome(busy)).toBe("disconnected");
          expect(busyProbe.disconnects).toBe(1);
+      });
+   });
+
+   it("death interrupts a sibling's call in flight, so the instance closes without waiting for it", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const busy = await openIn(dir);
+         const idle = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         const failingCalls = countInterrupts(failing);
+         const idleCalls = countInterrupts(idle);
+         failOn(failing, INTERNAL_ERROR);
+         const long = holdUntilInterrupted(busy);
+         const inFlight = busy
+            .runSQL("SELECT 5")
+            .catch((error: unknown) => error as Error);
+         await settle();
+         try {
+            await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+
+            // Bounded by a race: a call nothing interrupts would hold the instance for as long as it runs.
+            const undecided = Symbol("undecided");
+            expect(
+               await Promise.race([
+                  deadInstanceClosed(activeDB),
+                  settle().then(() => undecided),
+               ]),
+            ).toBe("closed");
+            expect(((await inFlight) as Error).message).toMatch(
+               /^INTERRUPT Error:/,
+            );
+            // Only the call in flight is interrupted, never the failing handle or an idle one, and its own error kills nothing again.
+            expect([
+               long.interrupts,
+               failingCalls.interrupts,
+               idleCalls.interrupts,
+            ]).toEqual([1, 0, 0]);
+            expect(hardCloseOutcome(busy)).toBe("disconnected");
+            expect(abandonedDuckDBInstanceCount()).toBe(0);
+         } finally {
+            long.end(new Error("released"));
+         }
+      });
+   });
+
+   it("death interrupts a real long statement on a sibling", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const busy = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         // Over half a minute of work: only the interrupt ends it early.
+         const long = busy
+            .runSQL("SELECT sum(hash(range)) FROM range(4000000000)")
+            .catch((error: unknown) => error as Error);
+         // Let it reach native code before the instance dies.
+         await new Promise((resolve) => setTimeout(resolve, 100));
+         failOn(failing, INTERNAL_ERROR);
+
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         expect(((await long) as Error).message).toMatch(/^INTERRUPT Error:/);
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(isInvalidatedDuckDBConnection(busy)).toBe(true);
       });
    });
 

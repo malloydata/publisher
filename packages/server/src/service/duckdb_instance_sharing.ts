@@ -100,6 +100,8 @@ const openFiles = new Map<string, OpenFile>();
 const registeredOn = new WeakMap<object, ActiveDB>();
 /** Dead instances by file: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, ActiveDB>();
+/** Dead instances a lookup has already waited a full window for without a drain. */
+const overdue = new WeakSet<ActiveDB>();
 /**
  * A first open of a file in flight. A second connection to the same file waits
  * for it rather than opening the file again: both would otherwise find no open
@@ -176,7 +178,7 @@ export class DuckDBConnectionUnavailableError extends ConnectionError {
    }
 }
 
-/** A file's invalidated instance cannot be closed (a transaction may be open on a catalog it attached), so only a restart reopens it. */
+/** A file's invalidated instance cannot be closed (a transaction may be open on a catalog it attached, or a call on it never ends), so only a restart reopens it. */
 export class DuckDBInstanceInvalidatedError extends ConnectionError {
    constructor(readonly file: string) {
       super(
@@ -491,6 +493,8 @@ export function installDuckDBInstanceSharing(): void {
 
       const dead = deadFiles.get(file);
       if (dead) {
+         // Read before waiting, so lookups sharing one window cannot escalate each other.
+         const wasOverdue = overdue.has(dead);
          return closeOutcomeWithin(dead, lockedReopenWaitMs).then((outcome) => {
             if (outcome === "closed") {
                if (deadFiles.get(file) === dead) deadFiles.delete(file);
@@ -498,7 +502,12 @@ export function installDuckDBInstanceSharing(): void {
             }
             if (outcome === "abandoned") {
                this.setupError = new DuckDBInstanceInvalidatedError(file);
+            } else if (wasOverdue) {
+               // A call that ignores the interrupt holds it: no restart signal otherwise, only a 502 that never ends.
+               markUnrecoverable("file_instance");
+               this.setupError = new DuckDBInstanceInvalidatedError(file);
             } else {
+               overdue.add(dead);
                this.setupError = new DuckDBInstanceDrainingError(file);
             }
          });

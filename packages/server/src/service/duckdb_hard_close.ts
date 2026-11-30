@@ -42,8 +42,9 @@
  * ATTACH, MotherDuck) aborts the process, so such an instance is abandoned, its
  * handles held for good. DuckDB's own storage rolls back cleanly, so a plain
  * instance is closed and its file reopens with the committed rows. The death
- * also closes every wrapper still bound to the instance, so it drains at once
- * instead of waiting for each holder's release.
+ * also interrupts each call in flight on the instance and closes every wrapper
+ * still bound to it, so it drains at once instead of waiting for each holder's
+ * release.
  *
  * Callers say which connections Publisher owns ({@link ownDuckDBConnection})
  * and release them through {@link closeMalloyConfig} or
@@ -66,6 +67,7 @@ import { DUCKDB_STATEMENT_SEPARATOR } from "./single_select";
 /** The node-api handle, as far as this module touches it. */
 interface NativeConnection {
    disconnectSync(): void;
+   interrupt(): void;
 }
 
 /**
@@ -517,8 +519,27 @@ function markInstanceDead(
       instance: duckDBInstanceId(undefined, instance.instance),
       fatalType: fatalErrorType(error),
    });
+   interruptInFlight(handle, holders);
    // Last: closing runs the detach and disconnect paths, which must find the instance dead and every handle pinned.
    closeHolders(dead, holders);
+}
+
+/** Interrupt each sibling's call in flight, so a long statement on a dead instance fails now instead of holding its drain for as long as it runs. */
+function interruptInFlight(
+   failing: object,
+   holders: Array<[object, WeakRef<object>]>,
+): void {
+   for (const [handle, ref] of holders) {
+      const wrapper = ref.deref();
+      if (handle === failing || !wrapper || !(inFlight.get(wrapper) ?? 0)) {
+         continue;
+      }
+      try {
+         (handle as NativeConnection).interrupt();
+      } catch {
+         // Best effort: the call then ends when it ends, as before.
+      }
+   }
 }
 
 /** Close every wrapper still on a dead instance, so it drains instead of waiting for each holder's release. */
