@@ -652,7 +652,7 @@ export class PackageMaterialization {
     * stale under `stale_ok`), as table names: what /compile reads. Undefined
     * when nothing is bound.
     */
-   getFreshBuildManifest(
+   private getFreshBuildManifest(
       now: number = Date.now(),
    ): BuildManifest["entries"] | undefined {
       if (!this.databaseEntries) return undefined;
@@ -1055,7 +1055,7 @@ export class PackageMaterialization {
     * `origin` (never the rollup naming convention, which an author's source
     * could share). Memoized on plan identity; the plan is replaced wholesale.
     */
-   getPreaggregateEntityIds(): ReadonlySet<string> {
+   private getPreaggregateEntityIds(): ReadonlySet<string> {
       const plan = this.plan.buildPlan;
       if (this.preaggregateEntityIdCache?.plan === plan) {
          return this.preaggregateEntityIdCache.ids;

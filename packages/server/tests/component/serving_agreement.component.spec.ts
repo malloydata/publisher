@@ -25,6 +25,7 @@ import type { Package } from "../../src/service/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { recordConnectionsAsForTests } from "../../src/service/connection_type";
+import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
 
 let rootDir: string;
 let envPath: string;
@@ -100,7 +101,7 @@ source: orders is duckdb.sql("""
 
 /** Build every planned rollup (one table per address) and bind it database. */
 async function buildRollups(pkg: Package): Promise<string> {
-   const ids = [...pkg.materialization().getPreaggregateEntityIds()];
+   const ids = [...rollupEntityIds(pkg)];
    expect(ids).toHaveLength(1);
    const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
       (s) => s.sourceEntityId === ids[0],
