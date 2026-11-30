@@ -611,8 +611,10 @@ describe("verdicts read the moment a bind's commit returns", () => {
             if (!published) {
                published = true;
                (
-                  mz as unknown as { publish(models?: "installed"): void }
-               ).publish("installed");
+                  mz as unknown as {
+                     binding: { publish(models?: "installed"): void };
+                  }
+               ).binding.publish("installed");
             }
             const recording = record(snapshot);
             recordings.push(recording);
@@ -622,7 +624,8 @@ describe("verdicts read the moment a bind's commit returns", () => {
       const previous = setEventLoopYieldBudgetMsForTesting(0);
       try {
          await mz.bindCompiled({ storage: stored as never });
-         await (mz as unknown as { commitChain: Promise<void> }).commitChain;
+         await (mz as unknown as { binding: { commitChain: Promise<void> } })
+            .binding.commitChain;
          const deadline = Date.now() + 60_000;
          while (recordings.length < 2 && Date.now() < deadline) {
             await Bun.sleep(10);
