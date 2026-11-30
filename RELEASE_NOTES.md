@@ -37,11 +37,13 @@ The plan now adds an edge from each `#(materialize)` table to the persisted tabl
 
 ## [Unreleased] — a refused refinement's serve verdict names the table its queries read
 
+## [0.18.8] — a refused refinement's serve verdict names the table its queries read
+
 **[feature] A serve verdict for a refused refinement read through its base now says which table answers it, in a new optional field, `readsThrough`.** A `#@ persist` refinement refused at plan (for example `refined is base extend { … }` where `base` is persisted with its own `#(access_filter)`) has no table of its own, but the served copy answers its queries from `base`'s table, with the gate applied. Its verdict keeps `verdict: "live"` and `reason: "refused"`, which describe its own table. It now also carries `readsThrough: { sourceName, sourceID, tableId }`: the stored source it refines and that source's table, the same `tableId` a query's `path.servedBy` reports when the table answers it. The same field appears on the refused item in the package's materialization summary. It is read off the compiled served copies and the build plan, never by running a query. It is absent when no served copy reads the source through a base: the base is reached across a query (`x is base -> { … }`), the served copy declines the base or the source itself for a gate it cannot graft, or the copy has yet to compile. A dry run (`POST …/packages?dryRun=true`) judges it from its own preview of the served copy, before any table is built, and reports such a source's `servePath` as `served_copy` with `servePathReason: through_base` rather than `live` / `refused`.
 
 **For API clients:** `ServeVerdict` and `MaterializationItem` gain an optional `readsThrough` object (schema `ReadsThrough`). Nothing else changes, and a client that ignores unknown fields needs no change.
 
-## [Unreleased] — DuckDB isolation between environments and packages no longer rests on a dependency's internals
+## [0.18.8] — DuckDB isolation between environments and packages no longer rests on a dependency's internals
 
 **[security] Each environment, storage destination and package now gets its own DuckDB instance by Publisher's own rule.** Separation used to depend on how `@malloydata/db-duckdb` keys its shared instances, so a change there could have let two environments or packages share one DuckDB instance, with its tables, attached databases and credentials. Publisher now keys every DuckDB connection to the environment, destination, package or build session it belongs to, with its name and type, and never shares an instance or a database file across them. No deployment was found affected.
 
@@ -55,7 +57,7 @@ The plan now adds an edge from each `#(materialize)` table to the persisted tabl
 
 **Who is affected:** a deployment that serves one DuckDB file through two environments, declares environment names that differ only in case, or sends an environment update or connection create whose body names a different environment or connection than its URL. **What to do:** give each environment its own directory, rename one of any pair the warning names, and send each update or create to the URL of the environment or connection it changes.
 
-## [Unreleased] — docs, skills and scaffolded workspaces use each setting's derived name
+## [0.18.8] — docs, skills and scaffolded workspaces use each setting's derived name
 
 **[change] Every doc, skill and example now names a setting by its derived name**, `PUBLISHER_` plus the key and the kebab-case flag: `PUBLISHER_MCP_PORT` / `--mcp-port` rather than `MCP_PORT` / `--mcp_port`, `--root` rather than `--server_root`, `PUBLISHER_WATCH_ENVIRONMENTS`, `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, `PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED` and the rest. The old names still work and still warn at startup; [configuration.md](docs/configuration.md#environment-variables--cli-flags) lists each one beside its replacement. The server's own messages follow: a busy port names `--mcp-port` or `--admin-port`, the `.mcp.json` notice names `--no-mcp-config-file-enabled`, and every error, warning, startup notice and metric help text that names a setting (the row, byte, concurrency and memory caps, the DuckDB extension-fetch and S3 credential-chain policies, the embedding and LLM keys, `PUBLISHER_MCP_APP_ORIGIN`, the watch list, the package-load worker count) names the derived one.
 
@@ -63,7 +65,7 @@ The plan now adds an edge from each `#(materialize)` table to the persisted tabl
 
 **When you upgrade:** nothing to change. To silence the startup warnings, rename what your deployment sets to the names above.
 
-## [Unreleased] — a BigQuery database table serves its ARRAY and STRUCT columns
+## [0.18.8] — a BigQuery database table serves its ARRAY and STRUCT columns
 
 **[fix] A database-tier table on BigQuery now serves a query that reads an `ARRAY` or `STRUCT` column.** A query reading a list (`string[]`) or record column of a `#@ persist` or `#(materialize)` source built in BigQuery answered live, and the path report named the stored table `MISSING_FIELD`: "column `v` (declared `string[]`) is not in the stored table", though the table held it. Publisher treated BigQuery like Postgres, where a nest is stored as JSON that no declaration reads back, so it left every nested column out of what it recorded of the table. BigQuery stores a list as an `ARRAY` and a record as a `STRUCT`, which Malloy reads back as built, so these columns are now recorded and declared on the served copy, and a query reading one is answered from the table, as a `storage=` copy's already was. A table built before this release serves them too: its columns are read from the warehouse types its build recorded (`ARRAY<STRING>`, `STRUCT<first_trip TIMESTAMP, …>`). A nested type with any part Malloy has no basic type for still leaves that column out, so only a query reading it answers live.
 
@@ -71,13 +73,13 @@ On Postgres and Snowflake, where a nest is stored as JSON or as an `ARRAY`, the 
 
 **Who is affected:** BigQuery sources materialized in the warehouse with list or record columns. **What to do:** nothing.
 
-## [Unreleased] — a gate refusal names the gate it refused for
+## [0.18.8] — a gate refusal names the gate it refused for
 
 **[fix] A warning for a declaration refused over a gate now names the gate kind its `reason` carries.** A `#@ persist` source joining a source whose only gate is `#(access_filter)` was refused with `reason: access_filter`, but its `persist-not-built` warning said it "is protected by an #(authorize) gate". The database refusal named `#(authorize)` whatever the gate was. It now names `#(access_filter)` when the reason is `access_filter` and `#(authorize)` when it is `authorize`, and so do the other gate refusals that named both kinds or a fixed one: the `storage=` and database `#(materialize)` refusals, a persisted view's or query's over a gated source, a rollup's over a gated base, and the refusal of a gated source whose build reads the current time. A source carrying both kinds is named with both ("an #(access_filter) and an #(authorize) gate"), so fixing one does not lead to a refusal for the other, and an `#(authorize)` lock is no longer called a row-level gate. Each warning's `code` and `reason` are unchanged.
 
 **Who is affected:** anyone reading these warnings. **What to do:** nothing.
 
-## [Unreleased] — a table built after its schema was created post-load now serves without a reload
+## [0.18.8] — a table built after its schema was created post-load now serves without a reload
 
 **[fix] A table whose `name=` schema was created after the package loaded is now served as soon as it is built.** When a database `#@ persist`, `#(materialize)` or rollup names a schema the warehouse does not hold, the package's load refuses it as `container_not_found`, with a `persist-not-built` (or `rollup-not-built`) warning naming the schema. Once the schema was created, the next run (an auto-run, the CLI or the API) found it and built the table, but the bind checked the table against the plan the load derived, which still refused the source. So the source kept answering live, the warning stayed, and the log said `Serving a source live: its stored table was built from another definition`. Only a reload or a restart served the table. The package's plan is now derived again when the warehouse no longer gives the refusal it was built on:
 
@@ -89,7 +91,7 @@ Each check reads only the refused containers, at most once every 10 seconds per 
 
 **Who is affected:** since 0.18.5 (#2045), any package whose database table names a schema created after the package loaded. This is the usual order when an operator first creates the schema a `name=` asks for. Tables built that way were served live until the next reload or restart, which then served them. Nothing else changes.
 
-## [Unreleased] — a persist declared as an `extend` of a named query is read from its own table
+## [0.18.8] — a persist declared as an `extend` of a named query is read from its own table
 
 **[fix] A `#@ persist` source declared as a refinement of a named query is now answered from its own table.** A source written `query: q is base -> { … }` and then `#@ persist … source: x is q extend { … }` was built, and its table bound, but the served copy never read that table. It left the source as written, so every query on it recomputed the query from the table under it (its upstream's stored table, when that is persisted, else the warehouse). Its serving verdict said `not_serving`, code `served_copy`, reason `not_rerooted`, and pointed at a `served-copy-not-served` warning that did not exist. The same source written `x is base -> { … } extend { … }` was served from its table. Both forms now are, by the same rules: an upstream `#(access_filter)` still refuses its table at plan, an `#(authorize)` lock and givens are kept, and freshness, column contracts and collation are checked as before.
 
@@ -103,7 +105,7 @@ A `#@ persist` refinement refused at plan because it inherits its stored base's 
 
 **For API clients:** a serve verdict's `notServedIn[].reasons` gains three values: `refinement_left_as_written` (also a `served-copy-not-served` warning reason), `through_base` and `inherited_gate`. The field is an open set, and its guidance says to treat an unknown value as `not_rerooted`. A client that follows that guidance reads all three as a Publisher defect until it learns them, although only `not_rerooted` is one.
 
-## [Unreleased] — DuckDB's reserved catalog names are refused as attach names
+## [0.18.8] — DuckDB's reserved catalog names are refused as attach names
 
 **Before you upgrade:** rename any DuckLake connection, `postgres`/`bigquery`/`snowflake` attached database or storage destination named `main`, `memory`, `system`, `temp`, `information_schema` or `pg_catalog` (in any letter case) before your next API write that carries it, because that write now answers 400.
 
@@ -111,17 +113,17 @@ A `#@ persist` refinement refused at plan because it inherits its stored base's 
 
 **When you upgrade:** a config file with one of these names still loads, with a warning naming the field, so the rest of its environment keeps serving. Such a DuckLake connection fails when used, and such an attached database is not attached. Neither was usable before.
 
-## [Unreleased] — a read served from storage across a destination change is metered with the catalog it ran on
+## [0.18.8] — a read served from storage across a destination change is metered with the catalog it ran on
 
 **[fix] A read served from a storage destination is metered with the catalog it ran on, through a cutover or a removal.** A statement served from storage (the served copy, a stored rollup, a persisted view or query) runs on the destination connections its served copy was compiled against. Its `statement_usage` record now names that destination and catalog, captured when the statement is prepared. Before, the record read the destination list as it stood when the statement ran, so a read prepared just before a destination's catalog changed was recorded under the new catalog while it ran on the old, draining one. A destination removed while a read was in flight wrote no record at all, and it now writes one. Nothing else changes: still one record per statement, under the destination's configured name, with the same rules for managed connections. Builds, raw SQL and admin loads are untouched.
 
-## [Unreleased] — `search_database_schema` estimates a DuckDB or MotherDuck table's rows
+## [0.18.8] — `search_database_schema` estimates a DuckDB or MotherDuck table's rows
 
 **[new] `search_database_schema` answers a DuckDB or MotherDuck table's stats from DuckDB's own metadata, where it answered `unsupported`.** The tool never counts rows, so for a DuckDB or MotherDuck table its `stats` were `unsupported`. It now answers DuckDB's `estimated_size` (from `duckdb_tables()`): `method` `catalog`, with a `rowCountBand` from 0 to `rowCount`, since the figure is the rows the table's row groups hold, which every insert raises and no delete lowers. It is never below the table's live rows, and may be well above them after deletes. Reading it scans nothing and writes no access record. A table in a catalog an extension attaches (SQLite, Postgres, MySQL) still answers `unsupported`, as does a view.
 
 Unchanged: the stats route (`GET …/tables/{table}/stats`) and simulated materialization still count a DuckDB or MotherDuck table (`method` `counted`, exact), and the route's count still writes an `ungated` access record. On DuckDB's own storage that count reads row-group counts and delete markers, not column data.
 
-## [Unreleased] — materialization telemetry: renamed, relabelled and new signals
+## [0.18.8] — materialization telemetry: renamed, relabelled and new signals
 
 Several metrics, span attributes and log lines of materialization change meaning, so an alert or dashboard keyed on one of them needs a look. Everything renamed, removed or relabelled is listed here; additions follow.
 
@@ -187,11 +189,11 @@ Several metrics, span attributes and log lines of materialization change meaning
 - `publisher_materialization_simulation_reads_total{outcome}`: a simulation's warehouse reads, which were invisible.
 - Two log events: `materialization.reclaim.finished` (what a reclaim pass dropped, failed to drop, kept and retained) and `materialization.simulation.finished` (what a simulated build predicted and read).
 
-## [Unreleased] — Snowflake sessions can report a partner application name
+## [0.18.8] — Snowflake sessions can report a partner application name
 
 **[new] `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` sets the client application name every Snowflake session reports.** A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, and Snowflake attributes the sessions to it (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). It applies to live queries and connection tests (snowflake-sdk's `application`) and, in the Docker image, to DuckDB-attached Snowflake and `storage=` build passthrough through the ADBC driver shim (`adbc.snowflake.sql.client_option.app_name`). The ADBC driver adds its own prefix, so those sessions report `[ADBC][Go-<driver version>]<name>`. It is an environment variable only, with no flag or config-file key, because the ADBC driver reads only the process environment. A name Snowflake would refuse, including one with leading or trailing whitespace, fails startup. Unset, Publisher sets no name.
 
-## [Unreleased] — a package load sends far fewer collation reads to Postgres
+## [0.18.8] — a package load sends far fewer collation reads to Postgres
 
 **[fix] Reading how Postgres sources compare strings no longer opens a database session per statement.** Since 0.18.1, every package load reads the collation of each string field of each Postgres source. Each model of a package read every source it could see, imported ones included, and each statement opened its own session. One package with 7 models over 29 shared sources opened about 300 sessions per load instead of about 30. When a batch of columns failed for any reason, including a refused connection, it was sent again one column at a time. Every failure was discarded without a log line. Now:
 - a package's models read together, over one session per connection, one statement at a time, and a statement two models send reaches the database once. Each statement runs in a read-only transaction that is rolled back, so a source's SQL cannot change the session for a later one. The session goes back to the pool after a second idle, and at once between two statements whenever a query is waiting for a session, so user queries never wait longer than one statement;
@@ -201,7 +203,7 @@ Several metrics, span attributes and log lines of materialization change meaning
 
 **Who is affected:** packages over Postgres, most of all ones with many models importing shared sources. **What to do:** nothing.
 
-## [Unreleased] — a `storage=` result over a stored pair table in its own destination now builds and serves
+## [0.18.8] — a `storage=` result over a stored pair table in its own destination now builds and serves
 
 **[new] A `storage=` persisted view, named query or `#@ persist` source over a `#(materialize)` pair table in its own destination now builds and serves.** A pair table is a `#(materialize)` source with `inline=` on a join_many, stored one row per pair. A `storage=` view, query or `#@ persist` source over one in the same destination was refused at plan (`upstream_table_unusable`), so its queries answered live. It is now built in the destination from the pair table, with the join put back: one row per parent, and each level of the path a join over the table's own rows. Its counts, sums and averages are live's, through the join or not, a childless parent included, and its queries are answered from its own table. As for a database view over a pair table, the build relies on the pair table's leaf key check. When that check failed or is not recorded, the build is refused `schema_incompatible`, naming the upstream and the check, and its queries answer live; it is never built from raw. Unchanged: a `storage=` view or query over an extension table built on a pair table, and one over a gated pair table, are still refused at plan.
 
@@ -211,11 +213,11 @@ Several metrics, span attributes and log lines of materialization change meaning
 
 **When you upgrade:** a package with this shape plans one more table per such source, built on the next run, and its queries then answer from it. Nothing else is built or moved.
 
-## [Unreleased] — simulated materialization records no production metric
+## [0.18.8] — simulated materialization records no production metric
 
 **[fix] Simulated materialization no longer counts tables that do not exist in production metrics.** On a server started with `--materialize-simulate`, the simulated build and its bind ran through code a real run counts, so the server's metrics counted predicted tables as if they were real: `publisher_materialization_eligibility_refused_total` (a `storage=` source whose column surface could not be read), the bind and served-copy outcomes of the predicted tables, `publisher_report_discovery_duration_ms{during="reload"}` for the recompile over them, and `publisher_query_route_total` and `publisher_query_route_duration_ms`, which counted a query routed to a simulated table as `used`. The simulated build and its bind now record no metric, and on a server with simulation on no query counts a route metric. A query's own duration is still recorded, labelled `malloy.materialization.mode: simulated`, as before. A server with simulation off is unchanged.
 
-## [Unreleased] — the path report gives the real reason a stored answer was declined
+## [0.18.8] — the path report gives the real reason a stored answer was declined
 
 **[change] A read-admission decline now carries its own reason, where it said `ROW_LEVEL_GATE` (or `MISSING_FIELD`).** When a stored table could answer a query but its read would not compare as live does, the query answers live, as before; only the reason reported changes. The path report's `reason` and the `reason` label of `publisher_query_route_total` now say why:
 
@@ -230,7 +232,7 @@ Several metrics, span attributes and log lines of materialization change meaning
 
 **[fix] A gate verdict on a stored answer's own read fails closed.** If read admission ever judged a stored answer's own read not to keep a gate, the stored answer would have been used. Admission does not return that verdict today, so nothing observable changes; such an answer now declines its leg (`ROW_LEVEL_GATE`) and the query answers live.
 
-## [Unreleased] — (BREAKING) upgrading from 0.18.7: the checklist
+## [0.18.8] — (BREAKING) upgrading from 0.18.7: the checklist
 
 This release is breaking: package versioning is always on, and `packageVersioning` and its `/status` field are removed. It also retires settings that did nothing or that a constant now covers. This list says only what to do; each item's section below has the detail.
 
@@ -246,7 +248,7 @@ This release is breaking: package versioning is always on, and `packageVersionin
 
 - **Stop reading `packageVersioning` from `GET /status`**: it is gone, and every server of this release publishes versions. A publish, or a dry run, to an environment whose version registry is not bound (its database row was not written) is refused with `503` naming the environment; it is never installed in place.
 
-## [Unreleased] — (BREAKING) package versioning is always on: `packageVersioning` and the `/status` field are removed
+## [0.18.8] — (BREAKING) package versioning is always on: `packageVersioning` and the `/status` field are removed
 
 A publish from a location always publishes the immutable version its `publisher.json` declares, as it has by default since versions shipped. `packageVersioning` (`PUBLISHER_PACKAGE_VERSIONING`), the transition setting that could turn that off and install a package in place instead, is gone ([#1381](https://github.com/malloydata/publisher/issues/1381)).
 
@@ -255,7 +257,7 @@ A publish from a location always publishes the immutable version its `publisher.
 - **`GET /status` no longer has `packageVersioning`.** A client that read it to tell whether a server publishes versions can assume every server of this release does. A client generated from the old `api-doc.yaml` reads the field as absent.
 - A watched environment (`--watch-env`) is unchanged: it mounts its packages in place, with no versions. A package an earlier release installed in place with versioning off keeps serving as it was; its next publish from a location publishes a version.
 
-## [Unreleased] — (BREAKING) a package `PATCH` no longer installs a new `location` in place
+## [0.18.8] — (BREAKING) a package `PATCH` no longer installs a new `location` in place
 
 **[change] `PATCH …/packages/{pkg}` with a `location` other than the one the package was installed from is refused with 409 `reason` `PACKAGE_NOT_VERSIONED`.** It used to download that location and install it over the package in place. Installing new content from a location is a publish, and a publish is always an immutable version, so the last route that still installed in place goes too. It mattered only for a package with no versions: one an earlier release installed with versioning off, or a directory registered without a location (a versioned package already refused it with `PACKAGE_IS_VERSIONED`). A name that is no package now answers 404, where the `PATCH` used to install it. Nothing of a refused request is applied, and the package keeps serving as it was.
 
@@ -266,7 +268,7 @@ A publish from a location always publishes the immutable version its `publisher.
 
 **[fix] A package `PATCH` after a restart no longer answers 404 for a package the server has not loaded yet.** A `PATCH` on an unversioned package that no request had read since the server started (a Console description edit, say) answered 404, though the package exists; sending it again after any read succeeded. The package is now loaded first, so the `PATCH` applies.
 
-## [Unreleased] — dead settings removed, and the workload log's local store with them
+## [0.18.8] — dead settings removed, and the workload log's local store with them
 
 `retrieval.egress.preset` and `retrieval.indexing.maxEntities` are gone from the settings. Neither did anything: nothing has read `egress.preset` since `#(index)` alone came to decide whether a dimension's values reach the embedding provider and the LLM, and the search index has had no entity cap for `maxEntities` to set since an earlier release. A deployment that still sets one keeps starting, with a startup warning for each name it sets. Remove `PUBLISHER_RETRIEVAL_EGRESS_PRESET`, the `--retrieval-egress-preset` flag, and the `retrieval.egress` and `retrieval.indexing` blocks of `publisher.config.json`. To keep `#(index)` values on the machine, set `retrieval.dimensionValues.enabled` to `false`.
 
@@ -274,41 +276,41 @@ A publish from a location always publishes the immutable version its `publisher.
 
 The workload log's opt-in local store is gone, with its three settings: `workloadLog.store` (`PUBLISHER_WORKLOAD_LOG_STORE`, `--workload-log-store`), `workloadLog.retentionDays` (`PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS`, `--workload-log-retention-days`) and `workloadLog.maxRows` (`PUBLISHER_WORKLOAD_LOG_MAX_ROWS`, `--workload-log-max-rows`). It was off by default and nothing read it; a workload log is built from the access-record log line, which is unchanged (simulated answers still carry `mode` and `path.servedBy.mode`/`measuredOn` there). Setting one only logs a startup warning; remove them, and the `workloadLog` block of `publisher.config.json`. A `workload_log` table an earlier release created in `publisher.db` is dropped at startup, so rows it held (callers and given names) are not kept past the retention the store promised.
 
-## [Unreleased] — a scaffolded workspace's npm start simulates materialization
+## [0.18.8] — a scaffolded workspace's npm start simulates materialization
 
 **[new] `npm create @malloy-publisher/malloy-package` now writes a start that simulates materialization.** The generated `npm start` and `reset` scripts carry `--materialize-simulate` beside `--watch-env`, so an author sees each `#(materialize)` source's predicted plan, verdict and path report (`mode: "simulated"`) before publishing, with rows answered live and no table written. See [simulated materialization](docs/materialization.md#simulated-materialization). **To turn it off:** `npm start -- --no-materialize-simulate` (the last flag wins), or remove the flag from the script. **Who is affected:** newly scaffolded workspaces only. An existing workspace's `package.json` is left as it is, and the scaffolder still adopts a start script written without the flag. A server pinned from before the setting reads the flag as unknown, warns, and starts as before.
 
-## [Unreleased] — a storage build works when a connection and a storage destination share a name
+## [0.18.8] — a storage build works when a connection and a storage destination share a name
 
 **[fix] A `storage=` build no longer fails, and can no longer collide, when a connection and a storage destination share a name.** Connection names and storage destination names are separate namespaces, so one environment may hold a Postgres connection `lake` and a DuckLake destination `lake`. A `storage=` build over that connection attached its warehouse in the build session under the connection's name, beside the destination attached under its own, so the two contended for one name: the build failed with "Database "lake" is already attached" (or "already exists"), every source over the connection was left unbuilt, and its queries were answered live. Only the order and modes of the two attaches kept the collision from substituting one database for the other; no shipped path reached that case, but nothing ruled it out. The build now attaches the warehouse under a fresh internal name no configuration can choose, with an attach that can never replace an existing one, and messages still name the connection. **Who is affected:** deployments with a Postgres connection and a storage destination of the same name; BigQuery and Snowflake sources attach nothing and were unaffected. **What to do:** nothing; run the build again.
 
-## [Unreleased] — reads served from a storage destination are metered
+## [0.18.8] — reads served from a storage destination are metered
 
 **[metering] A read served from a storage destination now logs a `statement_usage` record.** A model query answered from a `storage=` table (a served copy of a materialized source, a stored rollup, a persisted view or a persisted query) runs on the storage destination, and until now logged no `statement_usage` record at all: its statement carries an internal name for the destination, which metering matched to neither a connection nor a destination. It now logs one record per statement, with `connection` set to the destination's configured name (never the internal one), `catalog` set to the DuckLake catalog the destination attaches (its `catalog.metadataSchema`), and `surface: "serve"`. A served read is recorded once, under the destination, even where a `managed` connection shares the destination's name. When a query runs more than one statement (a stored run that fails and is answered live), each statement is recorded once under the source it ran on: the stored one under the destination, the live one under its connection only when that connection is `managed`. Unchanged: live queries on `managed` and unmanaged connections, raw SQL, admin loads and copies, builds, and tables served from a warehouse (the database tier). **Who is affected:** deployments that bill or report from `statement_usage` will see new `serve` records for storage-served reads. A collector that counts `surface: "serve"` per destination now includes them.
 
-## [Unreleased] — `--check` annotations name files with `/` on Windows
+## [0.18.8] — `--check` annotations name files with `/` on Windows
 
 **[server] On a Windows runner, `--check`'s GitHub annotations (`::error file=…`) now write the file with `/` separators**, so they attach to the file in the pull request; the human-readable problem lines keep the native `\`.
 
-## [Unreleased] — statement metering keeps a connection apart from a same-named storage destination
+## [0.18.8] — statement metering keeps a connection apart from a same-named storage destination
 
 **[fix] An unmanaged connection is no longer metered because a storage destination shares its name.** A connection and a storage destination may share a name, and statement metering looked the name up in both. A live query through an unmanaged connection whose name a storage destination also used logged a `statement_usage` record, carrying the destination's catalog, as if the statement had run on the destination. A name that is a connection is now decided by that connection alone: it is metered only when the connection is `managed`, with its own catalog. Affected: deployments where an unmanaged connection and a storage destination share a name. A managed connection, and a name that is not a connection, are metered as before.
 
-## [Unreleased] — a dry-run publish carries the materialization summary
+## [0.18.8] — a dry-run publish carries the materialization summary
 
 **[api] `POST …/packages?dryRun=true` now answers `materializationSummary`**, beside the `buildPlan` and `serveVerdicts` it already carried: one row per materialized item (`#(materialize)` or `#@ persist` source, persisted view or query, `#(rollup)` rollup) as the publish would leave it, in the shape `GET …/packages/{pkg}/status` and a reload carry, each with its `sourceEntityId`. A dry run builds and binds nothing, so no row is `built` and none `serves`: each reads `awaiting_build` (answered `after_build`, or `live` with the reason), `not_buildable`, or `refused` with its reason and fix. The field is additive and optional, absent when the package materializes nothing; a client that ignores it is unaffected. **What to do:** nothing; a pull-request check can now print the per-item lines `malloy-pub materialize --wait` prints, before the publish.
 
-## [Unreleased] — simulated materialization plans, simulates, binds and serves watched packages
+## [0.18.8] — simulated materialization plans, simulates, binds and serves watched packages
 
 **[new] Simulated materialization now simulates.** With `PUBLISHER_MATERIALIZE_SIMULATE=true` (or `--materialize-simulate`) and `--watch-env`, every package watch mode mounts in place is planned, its build simulated (build SQL, real address and physical name, column schema from the build's stored-type rules, column contract, predicted key checks, and a manifest entry with `mode: "simulated"`) and bound through the real router, over tables that are never created. A query routed to a simulated table is answered from live, governed on the author's own source with the same gates as live; the routed SQL never runs, and nothing is written. A save that compiles re-simulates; one that does not keeps the previous simulation, stale. Direct connections only: predicting a host through a `publisher` proxy comes later. See [materialization.md](docs/materialization.md#simulated-materialization).
 
 **[new] `mode` and `measuredOn` say what answered and what it was measured on.** The path report's `servedBy` gains `mode` (`simulated`, `local`, `published`), `tableSql` (the SQL that reads the table, in every mode, in the full response only: a `compactJson` response carries no SQL) and `measuredOn` (`table` or `live`; a stored run that fell back to live is `live`). Under simulation the access record gains `mode: "simulated"`, so a simulated answer is never counted as a stored hit, and query metrics carry `malloy.materialization.mode` with no `served_from`. `servedFrom` on the response and the access record keeps naming the tier that would have answered, so read `mode` and `measuredOn` to tell a stored hit from a live answer. `MaterializationFact` gains `method` and `band`, and a summary item's facts under simulation name each with its `basis`; its `table` and `builtAt` facts are `predicted`. `ManifestEntry` gains `mode`. **Who is affected:** a client that compares `path.servedBy` exactly, which now carries `mode`, `measuredOn` and `tableSql` on a routed answer. **What to do:** accept the new fields.
 
-## [Unreleased] — a source the served copy leaves for no named reason is counted and logged as a defect
+## [0.18.8] — a source the served copy leaves for no named reason is counted and logged as a defect
 
 **[observability] `publisher_materialization_not_rerooted_total{tier}` and one WARN log per source.** A bound materialized source whose serve verdict lists a model with the reason `not_rerooted` is held by that model's served copy, which neither re-roots it on its table nor names why, so its queries are answered live. Every case an author can fix has a reason of its own, so this one is a Publisher defect. It is now counted, by `tier`, and logged once at WARN with `environmentName`, `packageName`, `sourceName`, the models that leave it and `reason: "not_rerooted"`. Both fire once per source per compile of a served copy that leaves it, not on each `/status` poll or query that reads the verdicts, and never for a source a bind's commit has bound but its served copy has not compiled over yet: the verdicts judge the tables queries read until the commit swaps them in. **What to do:** nothing unless it fires; then report it, with the log line. The conformance suite now asserts that every bound materialized source it binds serves or names its reason.
 
-## [Unreleased] — `malloy-pub materialize --wait` prints what each item serves, builds named sources, and waits 15 minutes
+## [0.18.8] — `malloy-pub materialize --wait` prints what each item serves, builds named sources, and waits 15 minutes
 
 **[cli] `malloy-pub materialize --wait` prints the package's materialization summary when the run settles**, one line per item: what it is, where its table lives, its state, whether queries are answered from it, and the reason and fix when they are not. The rows are the server's own `materializationSummary`, now also on `GET …/packages/{pkg}/status`, so the CLI judges nothing itself. A server that predates the field prints a warning instead of the summary, and the exit code is decided as before.
 
@@ -320,11 +322,11 @@ The workload log's opt-in local store is gone, with its three settings: `workloa
 
 **[api] `PackageServingState.materializationSummary` and `MaterializationItem.sourceEntityId`.** `GET …/packages/{pkg}/status` carries the loaded copy's materialization summary, the rows a reload's response carries, recomputed on every read like `serveVerdicts`. Like the `/status` digest it names only the items on the package's published surface and counts the rest in `hiddenItems`. Absent when the package materializes nothing or no copy is loaded. Each planned item now carries its `sourceEntityId`, the key of a run manifest's entries, so a run can be matched to its items.
 
-## [Unreleased] — MCP `execute_query` says where an answer came from
+## [0.18.8] — MCP `execute_query` says where an answer came from
 
 **[new] `servedFrom` and a compact `path` in the MCP `execute_query` result.** An agent can now see whether a materialized table answered its query, which one, and why not when none did. `servedFrom` carries the same value the REST query route returns (`database`, `storage`, `live_fallback`, or `null` for a live answer). `path.servedBy` names what answered: its `kind`, and for a stored answer its `tier`, `tableId` and `via`, plus the package's materialization `mode` (e.g. `local` or `published`; `simulated` under simulation). A live answer that had a table to try adds `path.firstSkip`: the skipped table's reason (the queried source's own table when one was skipped, else the first) (`NOT_BUILT`, `STALE`, `ROW_LEVEL_GATE`, ...), its verdict `code` when it has one, and a short message. `servedFrom` and `path` are cut from what REST already returns for the same request, and `mode` from the package's materialization summary, so they cost no extra work per query and carry no candidate list, no SQL and no storage path. A query a gate denies is still a plain denial, with no path. The full report stays on the REST route (`path`).
 
-## [Unreleased] — (BREAKING) retired materialization wire values, renamed metrics, the admin table copy and the `name=` view cleanup
+## [0.18.8] — (BREAKING) retired materialization wire values, renamed metrics, the admin table copy and the `name=` view cleanup
 
 The enum values removed below have not been produced since 0.15 or earlier, so a client that treats those enums as open sets needs no change for them. Two fields that were still sent, `ServeVerdict.cutoverPath` and `cutoverReason` (deprecated since 0.15.0), are now gone: a client that reads them must read `servePath` and `servePathReason`. A client that matches the removed values by name, or a dashboard that queries the renamed metrics, must change.
 
@@ -357,7 +359,7 @@ The enum values removed below have not been produced since 0.15 or earlier, so a
 - Load admin tables from objects; a table-to-table copy is no longer offered.
 - Drop any leftover `name=` views by hand.
 
-## [Unreleased] — materialization coverage: five legs brought into line
+## [0.18.8] — materialization coverage: five legs brought into line
 
 **[change] A source with an unbound parameter is never stored, on any mechanism.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` under database and `storage=` `#@ persist`, `#(materialize)` on both tiers, and `#(rollup)`, whether or not its rows read the parameter, and every query on it is answered live. The package still loads. A source whose parameters are all bound (`source: east is s(x is 1) -> { … }`), or bound by its defaults, is an ordinary source and is unaffected, even when it shares a database table address with a refused source: the refusal is that source's alone. The refusal now reads "it declares unbound parameter(s) 'x'; a source with an unbound parameter is not stored. Bind it (`s(x is …)`) to store it".
 
@@ -376,15 +378,15 @@ The enum values removed below have not been produced since 0.15 or earlier, so a
 
 - **A database `#@ persist` table over a source with an unbound parameter is no longer built or read.** A source that declares a parameter with no value (`source: s(x::number) is t -> { … }`) is refused `free_parameter` (a `persist-not-built` warning), so its queries answer live; the package still loads. A source whose parameters are all bound, including one that shares that table's address, still builds and serves. To keep storing it, bind the parameter (`s(x is …)`) or persist a query source over a bound invocation.
 
-## [Unreleased] — a metric counts manifest entries the bind reads under another source's name
+## [0.18.8] — a metric counts manifest entries the bind reads under another source's name
 
 **[new] `publisher_materialization_bind_renamed_entries_total` counts manifest entries the bind reads under another source's name.** An extension that only inherited `#@ persist` used to be planned at its base's address, so a manifest written then can name a source that has since left the plan. The bind reads such an entry as the base's table. The counter counts each such entry on every bind. While it stays at zero across a deployment, no manifest still needs that rename and the rule can be retired. **What to do:** nothing.
 
-## [Unreleased] — a package load stops with a `database_busy` 503 when its database has no room
+## [0.18.8] — a package load stops with a `database_busy` 503 when its database has no room
 
 **[fix] A schema read that finds the database busy stops the load with a 503, not compile errors.** Before, a load whose table or `.sql()` schema read was refused for lack of room failed every model that read it with a compile error, which looked like a broken package. Now the load stops at the first such read and answers 503 with the error kind `database_busy`, naming the connection and the database's own words. Matched: this server's own "no free database session"; Postgres's too many clients or connections (for the server, a role or a database), out of shared memory, a statement timeout, and starting up, shutting down, in recovery or not yet accepting connections; PgBouncer's "no more connections allowed"; and MySQL's too many connections and `max_user_connections`. One busy read fails the whole package, models on other connections included. A package that is already serving keeps serving the models it compiled before, reported stale (`stale: true` in `loadErrors`), when a reload or rebind finds its database busy, unless one of its files changed since they compiled. The dry-run compile answers the same `database_busy` 503. A served copy's compile on a load worker is never stopped this way, since a stopped one would be compiled again on the main thread against the same database: after its first busy read, its later reads on that connection fail at once as compile errors, with no session wait. The `malloy_package_load_duration` metric's `status` label gains `database_busy`. A missing table, a refused credential and bad SQL still fail as compile errors. **Who is affected:** packages whose database runs near its connection, memory or timeout limits. **What to do:** retry a `database_busy` load later; Publisher does not retry it. If a statement timeout is shorter than a schema read, raise it, or the load never passes.
 
-## [Unreleased] — a package load retries a database's quick refusals, and `.sql()` schema reads stay within the pool
+## [0.18.8] — a package load retries a database's quick refusals, and `.sql()` schema reads stay within the pool
 
 **[fix] A load whose schema read the database refused for lack of sessions retries it, up to three times.** When the database refuses a read at once because it has no session free, the load reads that table again after a short random wait: up to 0.5, then 1, then 2 seconds, each at least half that. Examples: `sorry, too many clients already`, `too many connections for role`, a server starting up, PgBouncer's `no more connections allowed`, or a session pooler's `EMAXCONNSESSION` (now also matched as busy, with its `ECHECKOUTTIMEOUT`). If the read is still refused, the load stops with the `database_busy` 503 described above. A read that already waited (this server's 30-second wait for a free session, a statement timeout, a pooler's checkout timeout) is not retried, and neither is `out of shared memory`, which the same read would hit again. A session the database drops mid-read is retried too, and fails as before if it still fails. A rebind no longer retries a busy load on top of these retries. A busy rebind keeps the package serving when it can keep the models compiled before (see above). When it cannot, because no model compiled or a file changed since, the rebind now takes the version out of service on the first busy load, where it used to retry up to three times; the version loads again on its next read. **Who is affected:** packages over a database near its connection limit. **What to do:** nothing.
 
@@ -410,7 +412,7 @@ This release is breaking. It removes four materialization settings, turns materi
 - **A source that redefines a field its inherited row filter reads now answers `403` where it served.** Stop redefining that field, or declare the filter you mean on that source with its own `#(access_filter)`.
 - **Update clients that match these values:** a path report's skip code `storage_mode` is now `destination_missing`; the `materialization-storage-mode` warning and the serve verdict's `storage_mode` reason are gone; a query denied because an inherited row filter could not be verified answers `403` `INHERITED_FILTER_UNVERIFIED`, not `ACCESS_DENIED`; an index query on a stored source with no table ready answers `409` `INDEX_SOURCE_UNBUILT`; a readiness probe that sends `strict` with a value other than `true` or `false` now gets `400`; and a dashboard that matches `deprecated-preaggregate-annotation`'s text should match its code.
 
-## [Unreleased] — DuckLake table stats are read from the catalog, never counted
+## [0.18.8] — DuckLake table stats are read from the catalog, never counted
 
 **[change] A DuckLake connection's table stats read its catalog's metadata tables instead of running `count(*)`.** `GET …/tables/{table}/stats` on a `ducklake` connection now answers `method: "catalog"` (it answered `counted`) and writes no access record, since it never reads the table's data files. It holds a query slot like every other stats read: it loads the catalog's shared metadata database, and each statement names the table by its id (on a Postgres catalog, run in Postgres whole) so only totals cross. The row count is the live data files' `record_count` less their live delete files' `delete_count`, plus the rows the catalog holds inlined less its inlined deletes, so it is exact wherever the catalog accounts for every delete. Where it does not (a delete file with no `delete_count`, or an inlined-delete table that does not read), the count is an estimate and carries a `rowCountBand`, as a Postgres estimate does. A catalog that cannot give the rows answers `status: "unsupported"`, never a count. `bytes` (the live data and delete files) and `lastModified` (the latest snapshot that wrote or retired any of the table's files or inlined rows: every row change, and also a compaction or a flush) are now filled in where they were null. `search_database_schema` now reports DuckLake stats too, since they no longer count. DuckDB and MotherDuck still count.
 

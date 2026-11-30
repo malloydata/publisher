@@ -67,7 +67,7 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { declares, tableOwnerOf } from "./declaration";
+import { declares, isQueryShaped, tableOwnerOf } from "./declaration";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -1441,9 +1441,10 @@ function inDestinationStringReads(
 
 /**
  * A chained `storage=` `#@ persist` source's compared strings: one that is
- * a query over upstreams stored in its own destination, which its build
- * stacks on there. Undefined for any other source, and for one that shares
- * the build of a stored upstream ({@link sharesStoredBuild}).
+ * query-shaped (a query or a `.sql()` source) over upstreams stored in its
+ * own destination, which its build stacks on there. Undefined for any other
+ * source, and for one that shares the build of a stored upstream
+ * ({@link sharesStoredBuild}).
  */
 async function chainedStringReads(
    source: PersistSource,
@@ -1458,11 +1459,12 @@ async function chainedStringReads(
    if (!destination) return undefined;
    const map = SourceMap.of(modelDef);
    const def = map.node(source.sourceID)?.def as { type?: unknown } | undefined;
-   if (def?.type !== "query_source") return undefined;
+   if (!isQueryShaped(def)) return undefined;
    // A persisted SQL source is a stored upstream here, as the chained build
    // stacks on its table: without it, a query over one recorded no reads and
    // its build refused ("its string reads were not recorded").
-   const stored = reachedUpstreams(def, modelDef, map)
+   const upstreams = reachedUpstreams(def, modelDef, map);
+   const stored = upstreams
       .filter(
          (u) => u.storage === destination && u.sourceID !== source.sourceID,
       )
@@ -1479,9 +1481,7 @@ async function chainedStringReads(
    if (!("refused" in reads) || !reads.unstored) return reads;
    // Name what it reads instead, as a run would: the warehouse table and the
    // source that reaches it (`regions` through `daily_regional`).
-   const persisted = new Set(
-      reachedUpstreams(def, modelDef, map).map((u) => u.sourceID),
-   );
+   const persisted = new Set(upstreams.map((u) => u.sourceID));
    const reached = reachPersisted(
       authorModelReachContext(modelDef),
       source.name,
@@ -1904,6 +1904,48 @@ export async function collectModelBuildPlan(
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
+
+/**
+ * One model's arguments to {@link collectModelBuildPlan}: its compile, the
+ * package's plan ports (`BuildPlanPackage`, `domain/plan_input.ts`, which
+ * says what each absent port means) and what the package's models share.
+ * The one place a port becomes an argument, so the load worker, the main
+ * thread and the corpus harness plan a model alike.
+ */
+export function modelPlanArgs(
+   model: Pick<
+      CollectArgs,
+      | "modelPath"
+      | "packagePath"
+      | "materializer"
+      | "malloyModel"
+      | "runtime"
+      | "getRuntime"
+   >,
+   ports: Pick<
+      BuildPlanPackage,
+      | "planChainBuildText"
+      | "planChainStringReads"
+      | "boundStorageColumns"
+      | "boundStorageContract"
+      | "boundTableContract"
+      | "upstreamStringCapability"
+   >,
+   shared: Pick<CollectArgs, "crossFileCompanions" | "keyCheckCompilers"> = {},
+): CollectArgs {
+   return {
+      ...model,
+      ...shared,
+      chainBuildText: ports.planChainBuildText,
+      boundStorageColumns: ports.boundStorageColumns,
+      boundTableContract: ports.boundTableContract,
+      stringReads: ports.planChainStringReads && {
+         read: ports.planChainStringReads,
+         boundContract: ports.boundStorageContract,
+         capability: ports.upstreamStringCapability,
+      },
+   };
+}
 
 /** The URL every source the model file declares carries after its `@`. */
 function authorModelHref(

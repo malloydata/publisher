@@ -2360,18 +2360,11 @@ export class ServedCopyServe {
       // Only through refinements (`extend`, rename): a query-shaped source
       // (`child is base -> { … }`) starts rows of its own, which its own table
       // holds, so it is re-rooted on that table even when its base is too.
-      const refinesRerootedSource = (sourceID: string): boolean => {
-         let node = map.node(sourceID);
-         for (let hops = 0; node && hops < 64; hops++) {
-            const base = node.base;
-            if (!base || base.hop === "query" || base.sourceID === undefined) {
-               return false;
-            }
-            if (rerootedIDs.has(base.sourceID)) return true;
-            node = map.node(base.sourceID);
-         }
-         return false;
-      };
+      const refinesRerootedSource = (sourceID: string): boolean =>
+         map
+            .refinementChain(sourceID)
+            .slice(1)
+            .some((id) => rerootedIDs.has(id));
       const readsRerootedBase = (c: (typeof candidates)[number]) => {
          const node = map.node(c.reroot.sourceID);
          const chain = node ? map.chainOf(node.def) : [];
@@ -5751,11 +5744,12 @@ function zonedElsewhere(
 }
 
 /**
- * The plan's reader of a stacked build's compared strings, beside
- * {@link planChainBuildText}: the package-load worker's one door into
- * serve/, which must not load the barrel.
+ * The plan's reader of a stacked build's compared strings
+ * (`reads/chain_string_reads.ts`), beside {@link planChainBuildText}, for the
+ * package-load worker, whose one door into the module is this one: it must
+ * not load the barrel.
  */
-export { chainBuildStringReads } from "./chain_string_reads";
+export { chainBuildStringReads } from "../reads/chain_string_reads";
 
 /**
  * {@link chainBuildText} as the plan is handed it, for the package at

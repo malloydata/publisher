@@ -8,7 +8,7 @@
 // src/service/materialization/layer_rules.spec.ts fail on an entry whose
 // violation is gone (delete it) and on a violation no entry names (fix it).
 
-/** Import-direction pairs (R5 to R10, H5), "<importer> -> <module>": step. */
+/** Import-direction pairs (R5 to R11, H5), "<importer> -> <module>": step. */
 export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // R8: plan/, run/ and serve/ never import one another. run/ enters plan/
    // through run_plan.ts alone.
@@ -320,12 +320,10 @@ export const RATCHET_TIER_DECISIONS = {
    },
    "service/materialization/plan/refusal_key.ts": { count: 1, step: "2q" },
    "service/materialization/plan/rollup_plan.ts": { count: 2, step: "2q" },
-   "service/materialization/run/instructed_build.ts": { count: 2, step: "2q" },
    "service/materialization/run/materialization_service.ts": {
-      count: 2,
+      count: 1,
       step: "2q",
    },
-   "service/materialization/run/run_instructions.ts": { count: 3, step: "2q" },
    "service/materialization/run/source_build.ts": { count: 1, step: "2q" },
    "service/materialization/serve/leg.ts": { count: 4, step: "2q" },
    "service/materialization/serve/query_path.ts": { count: 3, step: "2q" },

@@ -11,14 +11,14 @@ import { describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
 import { setEventLoopYieldBudgetMsForTesting } from "../../event_loop_yield";
 import { makeSnapshot } from "../domain/binding";
-import { gateReadsOfSource } from "./gate_reads";
+import { gateReadsOfSource } from "../reads/gate_reads";
 import {
    carriesAGate,
    recordedReads,
    recordScopeFacts,
    scopeFactsOf,
 } from "./scope_facts";
-import type { GateReads } from "./gate_reads_types";
+import type { GateReads } from "../reads/gate_reads_types";
 
 /**
  * A rendering of gate reads for comparing two of them: every field, sets
