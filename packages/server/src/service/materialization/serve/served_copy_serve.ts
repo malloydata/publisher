@@ -2737,13 +2737,19 @@ export class ServedCopyServe {
       const compiler = packageFiles(packagePath, modelPath, config);
       return async (files) => {
          const offThread = compileStarted("served");
-         const elsewhere = await this.host.compileElsewhere?.({
-            packagePath,
-            modelPath,
-            config,
-            files: keyedOverlay(files),
-            virtualMap,
-         });
+         let elsewhere: Awaited<ReturnType<CopyLoad>> | undefined;
+         try {
+            elsewhere = await this.host.compileElsewhere?.({
+               packagePath,
+               modelPath,
+               config,
+               files: keyedOverlay(files),
+               virtualMap,
+            });
+         } catch (err) {
+            offThread("worker", "failed");
+            throw err;
+         }
          if (elsewhere) {
             offThread("worker", "compiled");
             return elsewhere;
