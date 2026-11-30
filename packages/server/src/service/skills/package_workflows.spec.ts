@@ -2374,8 +2374,7 @@ describe("readPackageWorkflows", () => {
             subject: DEFAULT,
             severity: "warn",
          });
-         expect(said!.message).toContain("aside, malloy-analsis");
-         expect(said!.message).not.toContain("malloy-analysis,");
+         expect(said!.message).toContain("serves: aside, malloy-analsis. Fix:");
          expect(result.sets.get(DEFAULT)!.overrides).toEqual([
             "aside",
             "malloy-analsis",
@@ -3570,6 +3569,10 @@ describe("readPackageWorkflows", () => {
             writeAssets("sets/b", 4);
             writeAssets("sets/c", 4);
             writeAssets("sets/d", 4);
+            // A skill with no description is a finding on each of the two served sets.
+            for (const setPath of ["sets/a", "sets/c"]) {
+               write(`${setPath}/s/SKILL.md`, "---\nname: s\n---\n\nbody\n");
+            }
             const result = read(
                { w: listing("analyst") },
                {
@@ -3592,6 +3595,10 @@ describe("readPackageWorkflows", () => {
                "beta",
                "'default' first and then in name order",
             );
+            const findingSubjects = result.warnings
+               .filter((w) => w.code === SKILL_FINDING)
+               .map((w) => w.subject);
+            expect(findingSubjects).toEqual(["analyst", "default"]);
          });
 
          it("moves no set's digest when workflows are reordered at the cap, and renaming the sets moves which folder is cut", () => {
