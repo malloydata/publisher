@@ -2330,15 +2330,30 @@ export class EnvironmentStore
       return newEnvironment;
    }
 
-   public async updateEnvironment(environment: ApiEnvironment) {
+   /**
+    * Update the environment `environmentName` (the one the request's URL
+    * names) from `payload`. A payload naming another environment is refused
+    * before anything else, so an update never reaches an environment its URL
+    * does not name.
+    */
+   public async updateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ) {
+      assertSafePackageName(environmentName);
+      const bodyName = (payload as { name?: unknown } | undefined)?.name;
+      if (bodyName !== undefined && bodyName !== environmentName) {
+         throw new BadRequestError(
+            `The body names environment "${String(bodyName)}", but the URL names "${environmentName}". An environment update applies only to the environment its URL names, and cannot rename it.`,
+         );
+      }
+      const environment: ApiEnvironment = { ...payload, name: environmentName };
       await this.finishedInitialization;
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
       validateEnvironmentAzureUrls(environment);
       validateEnvironmentConnectionSqlFields(environment);
-      assertSafePackageName(environment.name);
-      const environmentName = environment.name;
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }

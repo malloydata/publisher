@@ -27,9 +27,11 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[change] A DuckDB database file that two environments reach is refused to the second.** One reached through a symlinked environment directory, or a path that differs only in letter case, used to be shared. The second connection now fails with an error naming the file.
 
-**[change] Creating an environment whose name differs only in letter case from an existing one is refused with a 400.** On a case-insensitive file system (macOS, Windows) both names resolve to one directory. A `PATCH` whose body renames an environment only by case is refused the same way. A `publisher.config.json` that already declares such a pair still loads, and logs a warning (`ENVIRONMENT_NAME_CASE_VARIANT`) for each.
+**[change] Creating an environment whose name differs only in letter case from an existing one is refused with a 400.** On a case-insensitive file system (macOS, Windows) both names resolve to one directory. A `publisher.config.json` that already declares such a pair still loads, and logs a warning (`ENVIRONMENT_NAME_CASE_VARIANT`) for each.
 
-**Who is affected:** a deployment that serves one DuckDB file through two environments, or declares environment names that differ only in case. **What to do:** give each environment its own directory, and rename one of any pair the warning names.
+**[security] An environment update now applies only to the environment its URL names.** `PATCH /environments/{environmentName}` (and the legacy `/projects/{projectName}`) answers 400 when the body's `name` names a different environment, before anything is changed. A body that omits `name`, or repeats the URL's, updates the environment the URL names.
+
+**Who is affected:** a deployment that serves one DuckDB file through two environments, declares environment names that differ only in case, or sends an environment update whose body names a different environment than its URL. **What to do:** give each environment its own directory, rename one of any pair the warning names, and send each update to the URL of the environment it changes.
 
 ## [Unreleased] — Snowflake sessions can report a partner application name
 

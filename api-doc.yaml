@@ -340,6 +340,8 @@ paths:
         Updates the configuration and metadata of an existing environment. This allows you to
         modify environment settings, update the README, change the location, or update other
         environment-level properties. The environment must exist and be accessible.
+        The update applies only to the environment the path names: a body whose `name` names
+        another environment is refused with a 400.
       parameters:
         - name: environmentName
           in: path
