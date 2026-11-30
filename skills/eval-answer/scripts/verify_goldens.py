@@ -316,7 +316,7 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
                 if k not in rows[i]:
                     continue  # presentation-only key (rank, label)
                 if not close_enough(v, rows[i][k], places):
-                    return "diff", f"row {i} {k}: golden {v}, query {rows[i][k]}", rows
+                    return "diff", f"row {i} {k}: golden {v!r}, query {rows[i][k]!r}", rows
         return "ok", f"{len(want)} rows", rows
 
     if not rows:
@@ -338,7 +338,7 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
         if k not in got:
             return "diff", f"golden names {k!r}, query returned {sorted(got)}", rows
         if not close_enough(v, got[k], places):
-            return "diff", f"{k}: golden {v}, query {got[k]}", rows
+            return "diff", f"{k}: golden {v!r}, query {got[k]!r}", rows
     return "ok", ", ".join(f"{k}={v}" for k, v in scalars.items()), rows
 
 
