@@ -279,8 +279,13 @@ export interface MaterializeColumn {
 export interface InlineUniquenessCheck {
    /** The join's name on the materialized source. */
    join: string;
-   /** The joined source's column the join is keyed on. */
-   keyColumn: string;
+   /**
+    * The joined source's columns the join is keyed on, distinct, in the
+    * order its condition names them: one for a single key, several for an
+    * inlined join_one keyed by a conjunction of equalities. A pair table's
+    * checks always carry one ({@link singleKeyColumn}).
+    */
+   keyColumns: readonly string[];
    /** The generated query's name in the build companion. */
    queryName: string;
    /** The joined source's declaration, which the check groups. */
@@ -309,6 +314,20 @@ export interface InlineUniquenessCheck {
     * count through the path over the leaf's key only where that check passed.
     */
    recordOnly?: true;
+}
+
+/**
+ * The one key column of a check that has one: a pair table's level or leaf
+ * check, whose key is a declared primary key. Throws for a key of several
+ * columns, so no reader that needs one column quietly takes the first.
+ */
+export function singleKeyColumn(check: InlineUniquenessCheck): string {
+   if (check.keyColumns.length !== 1) {
+      throw new Error(
+         `the check ${check.queryName} has ${check.keyColumns.length} key columns, not one`,
+      );
+   }
+   return check.keyColumns[0];
 }
 
 /** What a caller sets that a left-out dimension's value depends on. */

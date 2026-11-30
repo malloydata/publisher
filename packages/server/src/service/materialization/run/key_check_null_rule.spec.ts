@@ -236,13 +236,13 @@ describe("an inlined join_one's check and a pair table's key check", () => {
                uniquenessChecks: [
                   {
                      join: "regions",
-                     keyColumn: "code",
+                     keyColumns: ["code"],
                      queryName: "orders__mat__unique__regions",
                      joinedSourceID: "regions@file:///pkg/m.malloy",
                   },
                   {
                      join: "",
-                     keyColumn: "id",
+                     keyColumns: ["id"],
                      queryName: "orders__mat__pair_key",
                      joinedSourceID: "orders@file:///pkg/m.malloy",
                      pairLevel: 0,

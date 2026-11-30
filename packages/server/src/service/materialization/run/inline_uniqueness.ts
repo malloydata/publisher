@@ -27,9 +27,10 @@ import { recordKeyCheck } from "./run_telemetry";
 import { isActiveRun } from "./run_status";
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { KeyCheckRecord } from "./tier";
-import type {
-   InlineUniquenessCheck,
-   MaterializePlan,
+import {
+   singleKeyColumn,
+   type InlineUniquenessCheck,
+   type MaterializePlan,
 } from "../domain/table_plans";
 
 /**
@@ -46,7 +47,8 @@ export class InlinedJoinNotUniqueError extends Error {
    constructor(
       readonly sourceName: string,
       readonly join: string,
-      readonly keyColumn: string,
+      /** The key's columns: one, or several for a key of several columns. */
+      readonly keyColumns: readonly string[],
       /**
        * True when the plan carries no compiled check for the join (a plan from
        * a Publisher that did not compile one): refused rather than built
@@ -61,19 +63,41 @@ export class InlinedJoinNotUniqueError extends Error {
    ) {
       super(
          pairLevel !== undefined
-            ? pairKeyMessage(sourceName, join, keyColumn, unchecked)
-            : unchecked
-              ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                `and its build plan carries no uniqueness check for it, so a ` +
-                `duplicate '${keyColumn}' could not be ruled out. Reload the ` +
-                `package to plan the check.`
-              : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
-                `but the joined source holds a '${keyColumn}' value more than once, ` +
-                `so a row would be stored once per match. Make '${keyColumn}' ` +
-                `unique in the joined source, or leave '${join}' out of inline=.`,
+            ? pairKeyMessage(sourceName, join, keyColumns.join(", "), unchecked)
+            : keyColumns.length > 1
+              ? tupleKeyMessage(sourceName, join, keyColumns, unchecked)
+              : unchecked
+                ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                  `and its build plan carries no uniqueness check for it, so a ` +
+                  `duplicate '${keyColumns[0]}' could not be ruled out. Reload the ` +
+                  `package to plan the check.`
+                : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+                  `but the joined source holds a '${keyColumns[0]}' value more than once, ` +
+                  `so a row would be stored once per match. Make '${keyColumns[0]}' ` +
+                  `unique in the joined source, or leave '${join}' out of inline=.`,
       );
       this.name = "InlinedJoinNotUniqueError";
    }
+}
+
+/** {@link InlinedJoinNotUniqueError}'s message for a key of several columns. */
+function tupleKeyMessage(
+   sourceName: string,
+   join: string,
+   keyColumns: readonly string[],
+   unchecked: boolean,
+): string {
+   const tuple = `(${keyColumns.map((c) => `'${c}'`).join(", ")})`;
+   return unchecked
+      ? `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+           `and its build plan carries no uniqueness check for it, so a ` +
+           `duplicate ${tuple} combination could not be ruled out. Reload ` +
+           `the package to plan the check.`
+      : `'${sourceName}' is not built: it inlines the join_one '${join}', ` +
+           `but the joined source holds a ${tuple} combination more than ` +
+           `once (NULLs aside), so a row would be stored once per match. ` +
+           `Make ${tuple} unique in the joined source, or leave '${join}' ` +
+           `out of inline=.`;
 }
 
 /** {@link InlinedJoinNotUniqueError}'s message for a pair table's key check. */
@@ -324,7 +348,7 @@ export async function assertInlinedJoinsUnique(
          throw new InlinedJoinNotUniqueError(
             plan?.sourceName ?? "",
             check.join,
-            check.keyColumn,
+            check.keyColumns,
             true,
             check.pairLevel,
          );
@@ -358,7 +382,7 @@ export async function assertInlinedJoinsUnique(
          throw new InlinedJoinNotUniqueError(
             plan?.sourceName ?? "",
             check.join,
-            check.keyColumn,
+            check.keyColumns,
             false,
             check.pairLevel,
          );
@@ -396,12 +420,12 @@ export function pairLeafKeyChecksOf(
          ? [
               {
                  sourceID: check.joinedSourceID,
-                 keyColumn: check.keyColumn,
+                 keyColumn: singleKeyColumn(check),
                  sql: check.sql,
                  contractKey: contractKeyName(
                     "leaf",
                     check.join,
-                    check.keyColumn,
+                    singleKeyColumn(check),
                  ),
               },
            ]

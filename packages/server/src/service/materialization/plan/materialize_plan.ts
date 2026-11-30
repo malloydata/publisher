@@ -1485,7 +1485,7 @@ function planSource(
          const join = inlined.joins.find((x) => x.name === j) as SourceJoin;
          return {
             join: j,
-            keyColumn: join.keyColumn as string,
+            keyColumns: [join.keyColumn as string],
             queryName: `${build}__unique__${j}`,
             joinedSourceID: join.sourceID as string,
             ...(join.connection ? { connectionName: join.connection } : {}),

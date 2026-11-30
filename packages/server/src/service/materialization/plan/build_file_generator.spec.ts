@@ -35,6 +35,7 @@ import {
    runKeyCheck,
 } from "../run/inline_uniqueness";
 import { rollingWindowsOf } from "../domain/read_time_terms";
+import { singleKeyColumn } from "../domain/table_plans";
 import { buildCopyText } from "./materialize_build_copy";
 import {
    buildSourceName,
@@ -516,7 +517,7 @@ source: orders is orders_raw extend {
          expect(plan.uniquenessChecks).toHaveLength(1);
          const [check] = plan.uniquenessChecks ?? [];
          expect(check.join).toBe("regions");
-         expect(check.keyColumn).toBe("code");
+         expect(check.keyColumns).toEqual(["code"]);
          expect(check.connectionName).toBe("duckdb");
          expect(check.sql).toContain("HAVING");
          // The check finds no duplicate here, and one when there is.
@@ -600,7 +601,7 @@ source: orders is orders_raw extend {
          expect(
             plan.uniquenessChecks?.map((x) => [
                x.pairLevel,
-               x.keyColumn,
+               singleKeyColumn(x),
                x.recordOnly ?? false,
             ]),
          ).toEqual([
@@ -994,7 +995,7 @@ source: orders_one is ${orders} extend {
                ?.uniquenessChecks?.map((x) => [
                   x.pairLevel,
                   x.join,
-                  x.keyColumn,
+                  singleKeyColumn(x),
                   x.recordOnly ?? false,
                ]);
          expect(checksOf("orders_hop")).toEqual([
@@ -1229,7 +1230,7 @@ source: orders is orders_raw extend {
          expect(
             plan.uniquenessChecks?.map((x) => [
                x.pairLevel,
-               x.keyColumn,
+               singleKeyColumn(x),
                x.recordOnly ?? false,
             ]),
          ).toEqual([
