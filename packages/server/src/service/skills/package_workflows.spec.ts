@@ -7,7 +7,10 @@ import fs from "fs";
 import os from "os";
 import { createHash } from "crypto";
 import path from "path";
-import { FCJ_MAX_CHARS } from "../../constants";
+import {
+   FCJ_MAX_CHARS,
+   GET_SKILL_ENVELOPE_RESERVE_CHARS,
+} from "../../constants";
 import { expectWarning } from "../../test_helpers/expect_warning";
 import * as revision from "../package_revision";
 import {
@@ -15,7 +18,11 @@ import {
    MANIFEST_DECLARATION_MAX_BYTES,
 } from "../package_revision";
 import { advertisedSkills, skillSetView } from "./package_skills";
-import { ASSET_PATH_MAX_CHARS, REFERENCE_MAX_EXAMINED } from "./skill_files";
+import {
+   ASSET_MAX_ENTRIES,
+   ASSET_PATH_MAX_CHARS,
+   REFERENCE_MAX_EXAMINED,
+} from "./skill_files";
 import {
    adoptWorkflows,
    emptyWorkflows,
@@ -1767,7 +1774,7 @@ describe("readPackageWorkflows", () => {
    describe("a file get_skill cannot return whole", () => {
       const tooLong = "x".repeat(FCJ_MAX_CHARS + 1);
       const warning = (file: string) =>
-         `Package skill file '${CONVENTIONS}/${file}' is over the ${FCJ_MAX_CHARS}-character reply budget of get_skill, so get_skill cannot return it whole`;
+         `Package skill file '${CONVENTIONS}/${file}' may not come back whole from get_skill`;
 
       const writeLong = () => {
          write(
@@ -1794,13 +1801,32 @@ describe("readPackageWorkflows", () => {
          expect(
             findings.filter((f) =>
                f.includes(
-                  `Package skill file '${MAIN}/long/SKILL.md' is over the ${FCJ_MAX_CHARS}-character reply budget`,
+                  `Package skill file '${MAIN}/long/SKILL.md' may not come back whole from get_skill`,
                ),
             ),
          ).toHaveLength(1);
          expect(findings.join("\n")).not.toContain("short.py");
          // Still served: the warning is for the author.
          expect(result.workflows.has("analyst")).toBe(true);
+      });
+
+      it("is warned of one character past what the reply's envelope leaves, and not at it", () => {
+         // Plain text escapes to itself, and the check counts the two quotes of each escaping.
+         const room = FCJ_MAX_CHARS - GET_SKILL_ENVELOPE_RESERVE_CHARS - 6;
+         write(
+            `${MAIN}/long/SKILL.md`,
+            "---\nname: long\ndescription: d\n---\n",
+         );
+         write(`${CONVENTIONS}/references/edge.md`, "x".repeat(room));
+         write(`${CONVENTIONS}/references/over.md`, "x".repeat(room + 1));
+         const findings = texts(
+            read(
+               { analyst: { ...analyst(), skillSets: [DEFAULT] } },
+               { default: { path: MAIN } },
+            ).sets.get(DEFAULT)!.findings,
+         ).join("\n");
+         expect(findings).toContain(warning("references/over.md"));
+         expect(findings).not.toContain(warning("references/edge.md"));
       });
 
       it("is warned of for the default set though no workflow lists it", () => {
@@ -2167,6 +2193,7 @@ describe("readPackageWorkflows", () => {
       });
 
       it("is not a finding when it is empty, or on the default set", () => {
+         writeSkill(MAIN, "malloy-analysis");
          expect(
             texts(
                read(
@@ -2215,6 +2242,19 @@ describe("readPackageWorkflows", () => {
          },
       );
 
+      it("accepts exactly 64 names, each a served skill, with no finding", () => {
+         const names = Array.from(
+            { length: SKILLS_PER_SET_MAX },
+            (_, i) => `s${String(i).padStart(3, "0")}`,
+         );
+         for (const name of names) writeSkill(MAIN, name);
+         const result = read(undefined, {
+            default: { path: MAIN, overrides: names },
+         });
+         expect(result.sets.get(DEFAULT)!.overrides).toEqual(names);
+         expect(texts(result.warnings)).toEqual([]);
+      });
+
       it("says it once however many workflows list the set", () => {
          const result = withOverrides(["a", "a"], {
             analyst: analyst(),
@@ -2223,6 +2263,73 @@ describe("readPackageWorkflows", () => {
          expect([...result.workflows.keys()]).toEqual(["analyst", "reviewer"]);
          expectWarning(result.warnings, SKILL_FINDING, HOUSE, "'overrides'");
          expect(result.warnings).toHaveLength(1);
+      });
+   });
+
+   describe("an overrides name that matches no skill the default set serves", () => {
+      const findingOf = (result: PackageWorkflows) =>
+         result.sets
+            .get(DEFAULT)!
+            .findings.filter((f) => f.message.includes("'overrides'"));
+
+      it("is one finding listing every such name, a misspelling and a skill set aside at load, and not the correct one", () => {
+         writeSkill(MAIN, "malloy-analysis");
+         write(`${MAIN}/aside/publisher.json`, "{}");
+         writeSkill(MAIN, "aside");
+         const result = read(
+            undefined,
+            {
+               default: {
+                  path: MAIN,
+                  overrides: ["malloy-analsis", "malloy-analysis", "aside"],
+               },
+            },
+            ["malloy-analysis"],
+         );
+         const [said, ...rest] = findingOf(result);
+         expect(rest).toEqual([]);
+         expect(said).toMatchObject({
+            code: SKILL_FINDING,
+            subject: DEFAULT,
+            severity: "warn",
+         });
+         expect(said!.message).toContain("aside, malloy-analsis");
+         expect(said!.message).not.toContain("malloy-analysis,");
+         expect(result.sets.get(DEFAULT)!.overrides).toEqual([
+            "aside",
+            "malloy-analsis",
+            "malloy-analysis",
+         ]);
+      });
+
+      it("is said for a name the bundled catalog holds that the set does not serve, which the catalog never decides", () => {
+         writeSkill(MAIN, "ours");
+         const result = read(
+            undefined,
+            { default: { path: MAIN, overrides: ["malloy-analysis"] } },
+            ["malloy-analysis"],
+         );
+         expect(findingOf(result)).toHaveLength(1);
+      });
+
+      it("is not said when every name is a served skill", () => {
+         writeSkill(MAIN, "malloy-analysis");
+         const result = read(
+            undefined,
+            { default: { path: MAIN, overrides: ["malloy-analysis"] } },
+            ["malloy-analysis"],
+         );
+         expect(findingOf(result)).toEqual([]);
+      });
+
+      it("is one finding, not one per name, at the most names a set may list", () => {
+         writeSkill(MAIN, "ours");
+         const names = Array.from({ length: 64 }, (_, i) => `typo-${i}`);
+         const result = read(undefined, {
+            default: { path: MAIN, overrides: names },
+         });
+         expect(findingOf(result)).toHaveLength(1);
+         expect(result.sets.get(DEFAULT)!.overrides).toHaveLength(64);
       });
    });
 
@@ -2965,6 +3072,55 @@ describe("readPackageWorkflows", () => {
             expect(warned(bytes, "big4.txt", "per-set cap")).toBe(true);
          });
 
+         /** Files of at most 1,000,000 bytes (each under the 1 MiB file cap) summing to `total`. */
+         const writeTotal = (assets: string, total: number) => {
+            for (let i = 0, left = total; left > 0; i++) {
+               const size = Math.min(left, 1_000_000);
+               write(`${assets}/f${i}.txt`, Buffer.alloc(size, "a"));
+               left -= size;
+            }
+         };
+         const FOUR_MIB = 4 * 1024 * 1024;
+
+         it("serves every file when a set's listed files total exactly 4 MiB, and skips the file that crosses it one byte over", () => {
+            writeTotal(ASSETS, FOUR_MIB);
+            const exact = read({ analyst: analyst() });
+            expect(listed(exact)).toHaveLength(5);
+            expect(texts(exact.warnings)).toEqual([]);
+
+            fs.rmSync(path.join(pkg, ASSETS), { recursive: true });
+            writeTotal(ASSETS, FOUR_MIB + 1);
+            const over = read({ analyst: analyst() });
+            expect(listed(over)).toHaveLength(4);
+            expect(over.sets.has(HOUSE)).toBe(true);
+            expect(over.workflows.has("analyst")).toBe(true);
+            expectWarning(
+               over.sets.get(HOUSE)!.findings,
+               SKILL_FILE_SKIPPED,
+               HOUSE,
+               "f4.txt",
+            );
+            expect(texts(over.sets.get(HOUSE)!.findings)).toHaveLength(1);
+         });
+
+         it("names 20 skipped assets of a set and turns the 21st into a count line", () => {
+            const skippedOf = (result: PackageWorkflows) =>
+               result.sets
+                  .get(HOUSE)!
+                  .findings.filter((f) => f.code === SKILL_FILE_SKIPPED);
+            for (let i = 0; i < 20; i++) write(`${ASSETS}/bad ${i}.txt`, "x");
+            const twenty = skippedOf(read({ analyst: analyst() }));
+            expect(twenty).toHaveLength(20);
+            expect(twenty.every((f) => f.message.includes("bad "))).toBe(true);
+
+            write(`${ASSETS}/bad 20.txt`, "x");
+            const twentyOne = skippedOf(read({ analyst: analyst() }));
+            expect(twentyOne).toHaveLength(21);
+            expect(twentyOne.at(-1)!.message).toContain(
+               "1 further assets are not served",
+            );
+         });
+
          it("holds the 4 MiB to the skill set, not to each skill in it", () => {
             const entry = analyst();
             writeSkill(MAIN, "second");
@@ -3287,6 +3443,76 @@ describe("readPackageWorkflows", () => {
             expect([...result.workflows.keys()]).toEqual(["three"]);
          });
 
+         it("serves every set when the package's listed files total exactly 8 MiB, and refuses the set that crosses it one byte over, whole", () => {
+            const FOUR_MIB = 4 * 1024 * 1024;
+            const fill = (setPath: string, total: number) => {
+               // A skill per set, named for it, so no two sets shadow one another.
+               const skill = `s-${setPath.slice(-1)}`;
+               writeSkill(setPath, skill);
+               for (let i = 0, left = total; left > 0; i++) {
+                  const size = Math.min(left, 1_000_000);
+                  write(
+                     `${setPath}/${skill}/assets/f${i}.txt`,
+                     Buffer.alloc(size, "a"),
+                  );
+                  left -= size;
+               }
+            };
+            fill("sets/a", FOUR_MIB);
+            fill("sets/b", FOUR_MIB);
+            const sets = {
+               alpha: { path: "sets/a" },
+               beta: { path: "sets/b" },
+            };
+            const exact = read({ w: listing("alpha", "beta") }, sets);
+            expect([...exact.sets.keys()]).toEqual(["alpha", "beta"]);
+            expect(exact.workflows.has("w")).toBe(true);
+            expect(texts(exact.warnings)).toEqual([]);
+
+            fill("sets/c", 1);
+            const over = read(
+               { w: listing("alpha", "beta"), x: listing("alpha", "gamma") },
+               { ...sets, gamma: { path: "sets/c" } },
+            );
+            expect([...over.sets.keys()]).toEqual(["alpha", "beta"]);
+            expectWarning(
+               over.warnings,
+               SKILL_SET_NOT_SERVED,
+               "gamma",
+               "8 MiB per-package cap",
+            );
+            expect([...over.workflows.keys()]).toEqual(["w"]);
+         });
+
+         it("charges default first, so a set sorting before it cannot push it out, while the listing and the warnings stay in name order", () => {
+            writeAssets("sets/a", 4);
+            writeAssets("sets/b", 4);
+            writeAssets("sets/c", 4);
+            writeAssets("sets/d", 4);
+            const result = read(
+               { w: listing("analyst") },
+               {
+                  analyst: { path: "sets/a" },
+                  beta: { path: "sets/b" },
+                  default: { path: "sets/c" },
+                  zeta: { path: "sets/d" },
+               },
+            );
+            expect(files(result, "default")).toHaveLength(4);
+            expect(files(result, "analyst")).toHaveLength(4);
+            expect([...result.sets.keys()]).toEqual(["analyst", "default"]);
+            const refusedInOrder = result.warnings
+               .filter((w) => w.code === SKILL_SET_NOT_SERVED)
+               .map((w) => w.subject);
+            expect(refusedInOrder).toEqual(["beta", "zeta"]);
+            expectWarning(
+               result.warnings,
+               SKILL_SET_NOT_SERVED,
+               "beta",
+               "'default' first and then in name order",
+            );
+         });
+
          it("moves no set's digest when workflows are reordered at the cap, and renaming the sets moves which folder is cut", () => {
             writeThree();
             const digests = (result: PackageWorkflows) =>
@@ -3380,6 +3606,49 @@ describe("readPackageWorkflows", () => {
          expect(texts(result.warnings)).toEqual([
             `Skill set '${SET}' skill finding: the skill set holds more than ${SKILLS_PER_SET_MAX} skill directories, so the first ${SKILLS_PER_SET_MAX} by name are served and the rest are not read. Fix: move some to another skill set.`,
          ]);
+      });
+
+      it("serves the same files and digest whatever order opendir returns the entries of a reference/ over 1,000 Markdown files", () => {
+         writeSkill(AT, "ours");
+         for (let i = 0; i < ASSET_MAX_ENTRIES + 200; i++) {
+            write(
+               `${AT}/ours/references/r${String(i).padStart(4, "0")}.md`,
+               "x",
+            );
+         }
+         const served = (reverse: boolean) => {
+            const open = fs.opendirSync;
+            const spy = spyOn(fs, "opendirSync").mockImplementation(((
+               ...args: Parameters<typeof fs.opendirSync>
+            ) => {
+               const opened = open(...args);
+               const all: fs.Dirent[] = [];
+               for (
+                  let e = opened.readSync();
+                  e !== null;
+                  e = opened.readSync()
+               ) {
+                  all.push(e);
+               }
+               if (reverse) all.reverse();
+               opened.readSync = () => all.shift() ?? null;
+               return opened;
+            }) as typeof fs.opendirSync);
+            try {
+               const set = crowd().sets.get(SET)!;
+               return {
+                  digest: set.digest,
+                  files: set.skills.flatMap((s) =>
+                     Object.keys(s.catalog.files),
+                  ),
+               };
+            } finally {
+               spy.mockRestore();
+            }
+         };
+         const forward = served(false);
+         expect(forward.files).toHaveLength(ASSET_MAX_ENTRIES);
+         expect(served(true)).toEqual(forward);
       });
 
       it("serves a set of exactly the cap whole, with no finding", () => {

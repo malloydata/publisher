@@ -815,7 +815,7 @@ describe("package workflows", () => {
             {
                code: "package-skills-dir-not-read",
                message:
-                  'skills/ is no longer read, so none of its skills is served. Fix: add "skillSets": { "default": { "path": "skills" } } to publisher.json, listing in its "overrides" each skill that replaces a bundled one, and put anything a skill must not serve in a .skillignore; the "Migrating from agents and a root skills/" section of the packages guide has the details',
+                  'skills/ is no longer read, so none of its skills is served. Fix: add "skillSets": { "default": { "path": "skills" } } to publisher.json, listing in its "overrides" each skill that replaces a bundled one, keeping anything private out of a skill folder, and using a .skillignore to tidy what is served; the "Migrating from agents and a root skills/" section of the packages guide has the details',
                severity: "warn",
             },
          ]);

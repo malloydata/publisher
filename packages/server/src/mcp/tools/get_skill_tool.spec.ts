@@ -9,6 +9,7 @@ import {
    type SkillFileRead,
 } from "../../service/skills/package_skills";
 import { FCJ_MAX_CHARS } from "../../constants";
+import { fitsReply } from "../../service/skills/package_workflows";
 import { measuredWhile } from "../../test_helpers/skill_tool_harness";
 import { registerGetSkillTool } from "./get_skill_tool";
 import { fakeOf } from "../../test_helpers/store_fakes";
@@ -83,10 +84,14 @@ const bundled: BundledSkill[] = [
    bundledSkill("malloy-review", "bundled", { "SKILL.md": "BUNDLED REVIEW" }),
 ];
 
-const storeWith = (skills: ServedSkill[], overrides: string[]): PackageLookup =>
+const storeWith = (
+   skills: ServedSkill[],
+   overrides: string[],
+   environment: string,
+): PackageLookup =>
    fakeOf<PackageLookup>({
       getEnvironment: async (name: string) => {
-         if (name !== "env") throw new Error("unknown environment");
+         if (name !== environment) throw new Error("unknown environment");
          return {
             getPackage: async () => ({
                defaultSkills: () => ({ skills, overrides }),
@@ -96,7 +101,11 @@ const storeWith = (skills: ServedSkill[], overrides: string[]): PackageLookup =>
    });
 
 /** `skills` as the package's `default` set holds them; `overrides` names the bundled skills they may replace. */
-function register(skills: ServedSkill[], overrides: string[] = []) {
+function register(
+   skills: ServedSkill[],
+   overrides: string[] = [],
+   environment = "env",
+) {
    let handler: Handler | undefined;
    let shape: z.ZodRawShape | undefined;
    registerGetSkillTool(
@@ -110,7 +119,7 @@ function register(skills: ServedSkill[], overrides: string[] = []) {
             handler = h;
          },
       } as never,
-      storeWith(skills, overrides),
+      storeWith(skills, overrides, environment),
       bundled,
    );
    return { handler: handler!, shape: shape! };
@@ -689,5 +698,68 @@ describe("get_skill tool: an oversize file that is not SKILL.md", () => {
       );
       expect(out.message).not.toContain("`files`");
       expect(out.message).toContain("a smaller file");
+   });
+});
+
+describe("get_skill tool: what the load check accepts, a reply returns whole", () => {
+   const environment = "e".repeat(255);
+   const pkg = "p".repeat(255);
+   const skillName = "s".repeat(64);
+   const reference = `references/${"d".repeat(200 - "references/.md".length)}.md`;
+   const worstScopes = [{ environment, package: pkg }];
+
+   /** The most characters of plain text `fitsReply` accepts. */
+   const largestAccepted = () => {
+      let lo = 0;
+      let hi = FCJ_MAX_CHARS;
+      while (lo < hi) {
+         const mid = Math.ceil((lo + hi) / 2);
+         if (fitsReply("a".repeat(mid))) lo = mid;
+         else hi = mid - 1;
+      }
+      return lo;
+   };
+
+   it("returns a SKILL.md whole, in the reply that drops its frontmatter and lists no files, at the longest names", async () => {
+      const text = "a".repeat(largestAccepted());
+      const files = Object.fromEntries(
+         Array.from({ length: 1500 }, (_, i) => [
+            `references/file-${String(i).padStart(4, "0")}.md`,
+            "x",
+         ]),
+      );
+      const skill = packageSkill(skillName, "d".repeat(5000), {
+         "SKILL.md": text,
+         ...files,
+      });
+      const { handler } = register([skill], [], environment);
+      const result = await handler({
+         scopes: worstScopes,
+         skill_name: skillName,
+      });
+      const out = body(result);
+      expect(out.skill.content?.length).toBe(text.length);
+      expect(out.skill.frontmatter).toBeUndefined();
+      expect(out.skill.files).toEqual([]);
+      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(fitsReply(text + "a")).toBe(false);
+   });
+
+   it("returns a reference file whole at a 200-character path and the longest names", async () => {
+      const text = "a".repeat(largestAccepted());
+      expect(reference).toHaveLength(200);
+      const skill = packageSkill(skillName, "d", {
+         "SKILL.md": "S",
+         [reference]: text,
+      });
+      const { handler } = register([skill], [], environment);
+      const result = await handler({
+         scopes: worstScopes,
+         skill_name: skillName,
+         path: reference,
+      });
+      expect(body(result).skill.content?.length).toBe(text.length);
+      expect(wire(result)).toBeLessThanOrEqual(FCJ_MAX_CHARS);
+      expect(fitsReply(text + "a")).toBe(false);
    });
 });

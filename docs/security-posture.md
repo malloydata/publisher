@@ -134,9 +134,8 @@ Concretely:
   is served like any other, so an asset is as readable as the skill's Markdown; a link, a `..`
   name or a case collision under `assets/` sets the whole skill aside instead. `.skillignore`
   curates what is served and hides nothing from someone with the package, so keep a secret out of
-  a skill directory. The per-set caps bound it (256 KiB and 1,000 files of inline Markdown, and 4 MiB and 200
-  listed files per set, under 1 MiB each, with 8 MiB across the package), as do the realpath rule
-  at load (nothing that resolves outside the package is listed) and a re-check of each listed file
+  a skill directory. The caps in the [Budgets](agent-skills/authoring-skills.md#budgets) table bound it, as do
+  the realpath rule at load (nothing that resolves outside the package is listed) and a re-check of each listed file
   on every read. A read opens the file once without following a link, refuses anything that is not
   a regular file within the cap, reads at most its size plus one byte through that descriptor, and
   serves it only if it still hashes to its recorded sha256. That hash is also the guard against a

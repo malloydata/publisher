@@ -111,8 +111,10 @@ export const DEFAULT_POSTGRES_POOL_MAX = 5;
  * Override at startup via `PUBLISHER_CALLER_HEADER`.
  */
 export const DEFAULT_CALLER_HEADER = "x-publisher-caller";
-/** The most characters a tool result carries: a search page's card budget, and what `get_skill` answers within. */
+/** The most characters a tool result carries, which every reader holds to: `get_skill`, `get_skill_set`, `get_workflow`, `get_context` (its field lists and descriptions), a search page's cards, and the load check on skill files. */
 export const FCJ_MAX_CHARS = 35_000;
+/** What `get_skill`'s last reply that still carries a file's text adds to it, at the worst the names allow: 628 characters of wrapper, id and notes, two 255-character names in the URI, and a 64-character skill name (a reference file's 200-character path costs less than the notes of a SKILL.md reply). Held by `get_skill_tool.spec.ts`. */
+export const GET_SKILL_ENVELOPE_RESERVE_CHARS = 628 + 2 * 255 + 64;
 export const TEMP_DIR_PATH = os.tmpdir();
 export const PUBLISHER_DATA_DIR = "publisher_data";
 

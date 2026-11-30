@@ -542,6 +542,40 @@ export default function Package({
                      </Alert>
                   </Box>
                )}
+               {/* The Skill sets and Workflows sections hide when empty, so a
+                   failed read would look like a package that declares none. */}
+               {(skillSetsQuery.isError || workflowsQuery.isError) && (
+                  <Box sx={{ mb: 4 }}>
+                     <Alert
+                        severity="warning"
+                        action={
+                           <Button
+                              color="inherit"
+                              size="small"
+                              onClick={() => {
+                                 if (skillSetsQuery.isError) {
+                                    void skillSetsQuery.refetch();
+                                 }
+                                 if (workflowsQuery.isError) {
+                                    void workflowsQuery.refetch();
+                                 }
+                              }}
+                           >
+                              Retry
+                           </Button>
+                        }
+                     >
+                        Could not read this package&apos;s{" "}
+                        {[
+                           skillSetsQuery.isError && "skill sets",
+                           workflowsQuery.isError && "workflows",
+                        ]
+                           .filter(Boolean)
+                           .join(" and ")}
+                        , so any it has are missing from this page.
+                     </Alert>
+                  </Box>
+               )}
                {(artifacts.length > 0 || canCreate) && (
                   <PackageSection
                      title="Reports"

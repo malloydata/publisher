@@ -30,6 +30,7 @@ import {
 import { compareText } from "../../compare_text";
 import {
    FCJ_MAX_CHARS,
+   GET_SKILL_ENVELOPE_RESERVE_CHARS,
    MODEL_FILE_SUFFIX,
    NOTEBOOK_FILE_SUFFIX,
 } from "../../constants";
@@ -48,7 +49,7 @@ import {
 import { pathToFileURL } from "url";
 import { callerVisibleText } from "../../package_relative_text";
 
-/** The root directory an earlier release read as the package's skills; nothing reads it now. */
+/** A package's root `skills/` folder, which is read only when a declared skill set is at or under it. */
 const PACKAGE_SKILLS_DIR = "skills";
 
 /** Largest single skill file served. A markdown guide never needs more. */
@@ -259,7 +260,7 @@ export const SKILL_SET_INLINE_MAX_FILES = 1000;
 export const PACKAGE_ASSET_FILE_MAX_BYTES = 1024 * 1024;
 const SKILL_SET_ASSETS_MAX_BYTES = 4 * 1024 * 1024;
 export const SKILL_SET_ASSETS_MAX_FILES = 200;
-/** Counted once per package path, however many sets share the skill; charged to a set whole, in set-name order. */
+/** Counted once per package path, however many sets share the skill; charged to a set whole, `default` first and then in set-name order. */
 const PACKAGE_ASSETS_MAX_BYTES = 8 * 1024 * 1024;
 /** Individually named skip warnings per skill set; the rest are counted in one line. */
 const ASSET_WARNINGS_MAX = 20;
@@ -309,7 +310,7 @@ export interface ListedFile {
 /** What one set's assets charge against the package-wide budget, by package-relative path. */
 type AssetCharges = Map<string, { bytes: number; sha256: string }>;
 
-/** What every set read in one load shares: the package-wide asset budget, charged once per distinct path a set at a time in set-name order, and the reads of listed files. */
+/** What every set read in one load shares: the package-wide asset budget, charged once per distinct path a set at a time, `default` first and then in set-name order, and the reads of listed files. */
 interface PackageAssetBudget {
    bytes: number;
    paths: Set<string>;
@@ -329,19 +330,20 @@ type AssetRead =
    | { unread: true }
    | { problem: string; link?: true };
 
-/** Whether `get_skill` can answer with this text: it travels JSON-escaped inside a payload that is escaped again in the reply. An estimate made at load, which leaves out the reply's own envelope. */
-function fitsReply(text: string): boolean {
+/** Whether `get_skill` may return this text whole: JSON escapes it twice on the way out, and its reply's own envelope is reserved at the worst the names allow. */
+export function fitsReply(text: string): boolean {
+   const budget = FCJ_MAX_CHARS - GET_SKILL_ENVELOPE_RESERVE_CHARS;
+   if (text.length > budget) return false;
    // Escaping never shortens a text and grows a character at most sevenfold, so a long one is over and a short one under with no measuring.
-   if (text.length > FCJ_MAX_CHARS) return false;
    return (
-      text.length <= Math.floor(FCJ_MAX_CHARS / 7) - 1 ||
-      JSON.stringify(JSON.stringify(text)).length <= FCJ_MAX_CHARS
+      text.length <= Math.floor(budget / 7) - 1 ||
+      JSON.stringify(JSON.stringify(text)).length <= budget
    );
 }
 
 const unreturnableWarning = (shown: string) =>
    skipped(
-      `Package skill file '${shown}' is over the ${FCJ_MAX_CHARS}-character reply budget of get_skill, so get_skill cannot return it whole`,
+      `Package skill file '${shown}' may not come back whole from get_skill: with its reply's envelope and JSON escaping it can pass the ${FCJ_MAX_CHARS}-character reply budget`,
    );
 
 /**
@@ -1304,9 +1306,7 @@ function skillManifest(
       } catch {
          return undefined;
       }
-      for (const entry of listed.entries.sort((a, b) =>
-         compareText(a.name, b.name),
-      )) {
+      for (const entry of listed.entries) {
          if (entries.left-- <= 0) {
             result.unchecked = charged > 0 ? "over" : "spent";
             return undefined;
@@ -1748,6 +1748,18 @@ function readSkillSet(
             ),
          );
       }
+   }
+
+   // Checked against what the set finally serves, so a misspelling and a skill set aside at load are both caught; never against the bundled catalog, which changes with the release.
+   const unmatched = decl.overrides.filter(
+      (name) => !skills.some((skill) => skill.dirName === name),
+   );
+   if (unmatched.length > 0) {
+      ctx.warnings.push(
+         finding(
+            `'overrides' lists ${unmatched.length === 1 ? "a name" : "names"} that match no skill this set serves: ${unmatched.join(", ")}. Fix: correct the spelling, or remove ${unmatched.length === 1 ? "it" : "them"}`,
+         ),
+      );
    }
 
    const shas = new Map<string, string>();
@@ -2217,10 +2229,11 @@ function unavailableWorkflows(
  * that throws, is `unavailable` instead, which no reader may take for a package
  * without skill sets.
  *
- * Every declared set is read once, in name order, each against its own caps,
- * and its listed files are charged to the package's 8 MiB cap in that order: a
- * set that would cross it is refused whole, so what a set serves depends only
- * on its own files and declaration. Adding a set can refuse a later-named one.
+ * Every declared set is read once, each against its own caps, and its listed
+ * files are charged to the package's 8 MiB cap with `default` first and then in
+ * name order: a set that would cross it is refused whole, so what a set serves
+ * depends only on its own files and declaration. Adding a set can refuse a
+ * later-charged one. Served sets and refusals are still listed in name order.
  */
 export function readPackageWorkflows(
    packagePath: string,
@@ -2348,7 +2361,14 @@ function walkPackageWorkflows(
    const capNotes: PackageWarning[] = [];
    const findings: PackageWarning[] = [];
    if (unavailable === undefined) {
-      for (const name of [...declaredSets.keys()].sort(compareText)) {
+      const names = [...declaredSets.keys()].sort(compareText);
+      // The cap charges `default` first, so a set that sorts before it cannot push out the set every consumer selects; the sort is stable, so the rest stay in name order.
+      const chargeOrder = [...names].sort(
+         (a, b) =>
+            Number(b === DEFAULT_SKILL_SET) - Number(a === DEFAULT_SKILL_SET),
+      );
+      const charged = new Map<string, ReturnType<typeof readSkillSet>>();
+      for (const name of chargeOrder) {
          const decl = declaredSets.get(name)!;
          let one: ReturnType<typeof readSkillSet>;
          try {
@@ -2357,10 +2377,23 @@ function walkPackageWorkflows(
             unavailable = `skill set directory '${decl.path}' cannot be read (${cannotRead(error, packagePath)})`;
             break;
          }
-         if (!chargePackage(budget, one.walk)) {
-            const why = `its listed files would take the package's assets over the ${capText(PACKAGE_ASSETS_MAX_BYTES)} per-package cap, which sets are charged against in name order, so one that sorts earlier is charged first`;
-            refusedSets.set(name, why);
-            capNotes.push(refusal(SKILL_SET_NOT_SERVED, name, why));
+         if (chargePackage(budget, one.walk)) {
+            charged.set(name, one);
+         } else {
+            refusedSets.set(
+               name,
+               `its listed files would take the package's assets over the ${capText(PACKAGE_ASSETS_MAX_BYTES)} per-package cap, which sets are charged against with '${DEFAULT_SKILL_SET}' first and then in name order, so one charged earlier keeps its room`,
+            );
+         }
+      }
+      // Served and refused sets are listed and warned of in name order, whatever order they were charged in.
+      for (const name of names) {
+         const one = charged.get(name);
+         if (one === undefined) {
+            const why = refusedSets.get(name);
+            if (why !== undefined) {
+               capNotes.push(refusal(SKILL_SET_NOT_SERVED, name, why));
+            }
             continue;
          }
          result.sets.set(name, one.set);

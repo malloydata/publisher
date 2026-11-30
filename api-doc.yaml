@@ -6650,7 +6650,7 @@ components:
             workflow's sets both hold; once per skill set, each finding of the
             set (`subject` the set's name): `skill-file-skipped` for a served
             skill that has a file of its directory left out (a skipped
-            reference or asset, a file over the reply budget of `get_skill`),
+            reference or asset, a file `get_skill` may not return whole),
             and `skill-finding` for any other: a skill that is not served
             (unreadable or linked-out `SKILL.md`, a frontmatter `name` that is
             not its directory name, a directory name that breaks the name rule

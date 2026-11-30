@@ -98,7 +98,7 @@ The set named `default` holds the package's own skills. Its skills, beside the b
 
 A `default` skill named like a bundled skill replaces it, for `get_skill`, `get_context` and the skills routes, **only if `default`'s `overrides` lists the name**; otherwise the bundled skill is served and the set carries a finding that names the fix. Set reads and workflow reads serve every skill of a set whatever `overrides` says. Credible's agent keeps its own copy of a bundled skill and skips a package skill of that name, so a skill that must behave the same everywhere gets a name no bundled skill has.
 
-A package's `agents` key is **no longer read**, and neither is a root `skills/` directory unless a declared skill set is at or under it. The one-line fix moves no file: `"skillSets": { "default": { "path": "skills" } }`, if the folder holds `<skill>/SKILL.md`. Two things change with it: a skill named like a bundled one is served only if `default`'s `overrides` lists it, and every file of a skill is now served, so put what it must not serve in a `.skillignore`. A package with either left undeclared loads with a warning (`package-agents-not-read`, `package-skills-dir-not-read`) that names the fix.
+A package's `agents` key is **no longer read**, and neither is a root `skills/` directory unless a declared skill set is at or under it. The one-line fix moves no file: `"skillSets": { "default": { "path": "skills" } }`, if the folder holds `<skill>/SKILL.md`. Two things change with it: a skill named like a bundled one is served only if `default`'s `overrides` lists it, and every file of a skill is now served, so keep anything private out of a skill folder, and use a `.skillignore` to tidy what is served. A package with either left undeclared loads with a warning (`package-agents-not-read`, `package-skills-dir-not-read`) that names the fix.
 
 ## Instructions or skills
 
@@ -117,7 +117,7 @@ Each skill set is measured on its own:
 - Listed files (everything else): each under 1 MiB, at most 4 MiB and 200 files per set, path segments of letters, digits, `.`, `_` and `-`, none starting with `.` or `-`. A binary file is listed with its size and never served as text; prefer SVG for images.
 - 8 MiB of listed files across the whole package.
 - A file that breaks a limit, a `.malloy` file, or one named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `publisher.json` or (below the skill's root) `SKILL.md`, in any letter case, is skipped with a warning.
-- A single skill file over the 35,000-character reply budget of `get_skill` cannot be returned whole; keep each under it.
+- A single skill file of about 33,800 characters or more (fewer when it holds quotes or backslashes, which JSON escapes) may not come back whole from `get_skill`, whose reply budget is 35,000 characters; keep each well under it.
 
 Every set has a `digest` (`sha256:<hex>` over what it serves: each file's path and as-written SHA-256, each skill's applied `.skillignore`, and its sorted `overrides`), and every workflow a `definitionSha` (`sha256:<hex>` too) over its name, description, instructions and its sets' names and digests. Editing another set or another workflow moves neither, so a caller can prove which bytes ran. One exception: sets are charged to the 8 MiB package cap in name order, so a package that crosses it refuses the later set whole.
 

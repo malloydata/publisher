@@ -20,8 +20,9 @@ import {
 let workflows: WorkflowSummary[] | undefined;
 let skillSets: SkillSetSummary[] | undefined;
 let warnings: PackageWarning[] | undefined;
-/** What both listings answer instead of their data, as the server answers when it could not read the package's skill sets. */
-let listingFailure: Error | undefined;
+/** What each listing answers instead of its data, as the server answers when it could not read the package's skill sets. */
+let skillSetsFailure: Error | undefined;
+let workflowsFailure: Error | undefined;
 
 const conflict = (message: string) =>
    Object.assign(new Error(message), {
@@ -40,14 +41,14 @@ mockServerProvider(
       // The sections read the package's workflows and skill sets from their own routes.
       workflows: {
          listWorkflows: () =>
-            listingFailure
-               ? Promise.reject(listingFailure)
+            workflowsFailure
+               ? Promise.reject(workflowsFailure)
                : Promise.resolve({ data: workflows ?? [] }),
       },
       skillSets: {
          listSkillSets: () =>
-            listingFailure
-               ? Promise.reject(listingFailure)
+            skillSetsFailure
+               ? Promise.reject(skillSetsFailure)
                : Promise.resolve({ data: skillSets ?? [] }),
       },
       reports: { listReports: () => Promise.resolve({ data: [] }) },
@@ -71,7 +72,8 @@ beforeEach(() => {
    workflows = undefined;
    skillSets = undefined;
    warnings = undefined;
-   listingFailure = undefined;
+   skillSetsFailure = undefined;
+   workflowsFailure = undefined;
 });
 
 it("lists each workflow with its description and the skill sets it lists, by name", async () => {
@@ -150,7 +152,7 @@ it("shows no section for a package that declares neither", async () => {
 it("shows neither section when the server could not read the package's skill sets, and says so in one note", async () => {
    skillSets = [{ name: "default", digest: "b" }];
    workflows = [{ name: "brief", skill_set_names: [] }];
-   listingFailure = conflict(
+   skillSetsFailure = workflowsFailure = conflict(
       "skill set directory 'skill_sets/a' cannot be read",
    );
    warnings = [
@@ -200,4 +202,45 @@ it("names a refused set and a refused workflow in the package's notes, beside th
    fireEvent.click(await screen.findByRole("button", { name: "Show 2 notes" }));
    expect(screen.getByText(/Skill set 'broken' is not served/)).toBeDefined();
    expect(screen.getByText(/Workflow 'nightly' is not served/)).toBeDefined();
+});
+
+it("says a skill sets listing that failed is not an empty one, and offers a retry", async () => {
+   skillSets = [{ name: "default", digest: "b" }];
+   skillSetsFailure = new Error("Network Error");
+
+   mount();
+
+   expect(
+      await screen.findByText(/Could not read this package's skill sets, so/),
+   ).toBeDefined();
+   expect(screen.queryByRole("region", { name: "Skill sets" })).toBeNull();
+
+   skillSetsFailure = undefined;
+   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+   await screen.findByRole("region", { name: "Skill sets" });
+   expect(screen.queryByText(/Could not read this package's/)).toBeNull();
+});
+
+it("names only the listing that failed, or both", async () => {
+   workflows = [{ name: "brief", skill_set_names: [] }];
+   skillSetsFailure = new Error("Network Error");
+
+   const first = mount();
+
+   await screen.findByText(/Could not read this package's skill sets, so/);
+   expect(
+      await screen.findByRole("region", { name: "Workflows" }),
+   ).toBeDefined();
+   first.unmount();
+   clearCache();
+
+   workflowsFailure = new Error("Network Error");
+   mount();
+
+   expect(
+      await screen.findByText(
+         /Could not read this package's skill sets and workflows, so/,
+      ),
+   ).toBeDefined();
 });

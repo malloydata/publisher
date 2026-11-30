@@ -242,7 +242,7 @@ file, which Publisher lists by path, size and sha256 and reads on request.
 | Skill findings named per set | 20 per set, then one line counting the rest. Skipped assets are capped the same way | The remaining findings are counted, not named, so a reply that carries the set stays small |
 | One listed file | Under 1 MiB (1,048,576 bytes is out) | The file is skipped |
 | Listed files per skill set | 4 MiB and 200 files | Later files are skipped |
-| Listed files per package, across sets | 8 MiB, each path counted once, sets charged whole in name order | The set that would cross it is refused, and so is every workflow that lists it |
+| Listed files per package, across sets | 8 MiB, each path counted once, sets charged whole, `default` first and then in name order | The set that would cross it is refused, and so is every workflow that lists it |
 | A listed path | Segments of `[A-Za-z0-9_][A-Za-z0-9._-]*`, at most 200 characters with the skill's directory name, at most 7 directories deep below the skill's root (a path under `assets/` counts its depth from `assets/`, so it may go 7 below `assets/`, 8 counting `assets/` itself), no control character, no `.malloy` or `.malloynb`, a regular file | The file is skipped. Inline Markdown keeps lenient names, but not a path over 200 characters from the skill's root (next row) |
 | A path in the walk | At most 200 characters from the skill's root, inline Markdown included. A directory over it is not descended | The entry is skipped, with one warning naming the first |
 | Entries walked | Per skill set, 1,000 under `assets/` and 1,000 elsewhere, shared by its skills. Entries `.skillignore` matches count | The walk stops there, and the rest are not included |
@@ -254,7 +254,7 @@ file, which Publisher lists by path, size and sha256 and reads on request.
 | `get_skill` result | 35,000 characters, Cursor's limit | Keeps the body and trims `files` with a count, then drops the parsed frontmatter, then the body |
 | `get_skill_set` and `get_workflow` result | 35,000 characters | Steps down from the full set to a summary of its files, then to the set's `name`, `digest` and `source` (a workflow keeps its `instructions` and each set's `name` and `digest` one step longer), with a message saying where to read the rest. REST has no such limit |
 
-A Markdown file of a bundled skill must come back whole from `get_skill` at that limit, so keep each one under it and split a long reference file in two; a bundle test holds every file to it.
+A Markdown file of a bundled skill must come back whole from `get_skill` at that limit, so keep each one under it and split a long reference file in two; a bundle test holds every file to it. A package skill file may not come back whole once its text passes about 33,800 characters (fewer when it holds quotes or backslashes, which JSON escapes), because the reply's own envelope takes up to 1,202 characters of the 35,000: it is flagged at load with `skill-file-skipped`, and still served.
 
 Two budgets belong to the host that lists skills, not to Publisher: an agent computer lists every
 skill's name and description in each model call against one shared budget (16 skills and 4,000

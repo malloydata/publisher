@@ -421,18 +421,21 @@ function applySkillignore(
 }
 
 /**
- * The entries of a directory a link can make huge, in opendir order: at most
- * `REFERENCE_MAX_EXAMINED` of them (`cut` says the bound stopped it), and none
- * after the first that `last` accepts. It reads a skill's `reference/`, real or
- * linked, for the served set and the publisher.json refusal alike, so both read
- * it in the same order to the same bound; and a linked `assets/` for the
- * refusal.
+ * The entries of a directory a link can make huge, in name order: at most
+ * `REFERENCE_MAX_EXAMINED` of them (`cut` says there were more), and none after
+ * the first that `last` accepts, which is asked once per entry in that order.
+ * It reads a skill's `reference/`, real or linked, for the served set and the
+ * publisher.json refusal alike, so both read it the same way to the same
+ * bound; and a linked `assets/` for the refusal. Only past the bound does the
+ * order `opendir` returns decide which entries are read, and the set then
+ * reports `cut`.
  */
 export function listBounded(
    absolute: string,
    last: (entry: fs.Dirent) => boolean,
 ): { entries: fs.Dirent[]; cut: boolean } {
-   const entries: fs.Dirent[] = [];
+   const read: fs.Dirent[] = [];
+   let cut = false;
    const opened = fs.opendirSync(absolute);
    try {
       for (
@@ -440,17 +443,19 @@ export function listBounded(
          entry !== null;
          entry = opened.readSync()
       ) {
-         // opendir does not sort, so which entries survive a directory over the bound is unspecified.
-         if (entries.length >= REFERENCE_MAX_EXAMINED) {
-            return { entries, cut: true };
+         if (read.length >= REFERENCE_MAX_EXAMINED) {
+            cut = true;
+            break;
          }
-         entries.push(entry);
-         if (last(entry)) break;
+         read.push(entry);
       }
    } finally {
       opened.closeSync();
    }
-   return { entries, cut: false };
+   read.sort((a, b) => compareText(a.name, b.name));
+   // `last` counts as it goes, so it sees each entry once, in order.
+   const stop = read.findIndex((entry) => last(entry));
+   return { entries: stop < 0 ? read : read.slice(0, stop + 1), cut };
 }
 
 /** Where a directory sits, which decides what an entry in it is charged to. */

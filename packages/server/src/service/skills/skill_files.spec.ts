@@ -907,8 +907,8 @@ describe("skillFiles", () => {
             expect(warnings[0]).toContain(
                `reference/ holds more than ${ASSET_MAX_ENTRIES} Markdown files`,
             );
-            expect(reads).toBeGreaterThanOrEqual(ASSET_MAX_ENTRIES);
-            expect(reads).toBeLessThanOrEqual(ASSET_MAX_ENTRIES + 1);
+            // Every entry, then the read that finds the end.
+            expect(reads).toBe(ASSET_MAX_ENTRIES + 100 + 1);
          });
 
          it("counts an ignored file of a linked reference/ the same way", () => {
@@ -926,10 +926,11 @@ describe("skillFiles", () => {
             expect(warnings.some((w) => w.includes("Markdown files"))).toBe(
                true,
             );
-            expect(reads).toBeLessThanOrEqual(ASSET_MAX_ENTRIES + 1);
+            // Every entry, then the read that finds the end.
+            expect(reads).toBe(ASSET_MAX_ENTRIES + 100 + 1);
          });
 
-         it("lists a link to a directory of five thousand Markdown files for no more than 1,001 entries", () => {
+         it("reads a link to a directory of five thousand Markdown files whole, and lists 1,000 of them", () => {
             fillReference("shared", 5000);
             link();
             let files: string[] = [];
@@ -939,9 +940,8 @@ describe("skillFiles", () => {
                }));
             });
             expect(inReference(files)).toHaveLength(ASSET_MAX_ENTRIES);
-            // The spy must see the listing, or the bound below is vacuous.
-            expect(reads).toBeGreaterThanOrEqual(ASSET_MAX_ENTRIES);
-            expect(reads).toBeLessThanOrEqual(ASSET_MAX_ENTRIES + 1);
+            // Read whole and sorted, so which 1,000 are listed does not depend on opendir's order.
+            expect(reads).toBe(5000 + 1);
          });
 
          describe("past REFERENCE_MAX_EXAMINED entries of any kind", () => {

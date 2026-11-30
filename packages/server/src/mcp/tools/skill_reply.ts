@@ -50,8 +50,8 @@ export interface ListShape {
 /**
  * `payload` with as many of `available` as fit the tool-result limit beside it,
  * and a note counting the rest. `fits` is false when not even an empty list
- * leaves room, and `sentChars` is then the size of that answer, which was
- * measured to learn it: the one measure a note about a refused reply uses.
+ * leaves room; `sentChars` is that empty answer's size, which a note about a
+ * refused reply quotes.
  */
 export function withAvailable<T>(
    uri: string,
