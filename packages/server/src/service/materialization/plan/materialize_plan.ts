@@ -2141,27 +2141,23 @@ function chainExtensionTables(
       declarationOf(map.node(sourceID)?.def as SourceDefLike);
    const refused: MaterializeRefusal[] = [];
    for (const plan of plans) {
-      let node = map.node(plan.sourceID);
+      const chain = map.refinementChain(plan.sourceID);
       let parent: StoredParent | undefined;
       let persistParent: PersistRerootParent | undefined;
       let unbuiltParent: { name: string; why: string } | undefined;
       // The sources from the extension up to just below the parent.
       const below: string[] = [];
-      for (let hops = 0; node && hops < 64 && !parent; hops++) {
-         const base = node.base;
-         if (!base || base.hop === "query" || base.sourceID === undefined) {
-            break;
-         }
-         below.push(node.sourceID);
-         unbuiltParent = unbuilt.get(base.sourceID);
+      for (let i = 1; i < chain.length && !parent; i++) {
+         const baseID = chain[i];
+         below.push(chain[i - 1]);
+         unbuiltParent = unbuilt.get(baseID);
          if (unbuiltParent !== undefined) break;
-         const planned = byID.get(base.sourceID);
+         const planned = byID.get(baseID);
          const persisted = planned
             ? undefined
-            : persistParentOf(map.node(base.sourceID)?.def, contents);
+            : persistParentOf(map.node(baseID)?.def, contents);
          parent = planned ? storedParentOf(planned) : persisted?.stored;
          persistParent = persisted?.reroot;
-         node = map.node(base.sourceID);
       }
       if (unbuiltParent !== undefined) {
          refused.push(
@@ -2657,29 +2653,25 @@ export function crossFileEntries(
       if (plan.buildsOver) continue;
       const own = declarationOfID(plan.sourceID);
       if (!own) continue;
-      let node = map.node(plan.sourceID);
+      const chain = map.refinementChain(plan.sourceID);
       const below: string[] = [];
-      for (let hops = 0; node && hops < 64; hops++) {
-         const base = node.base;
-         if (!base || base.hop === "query" || base.sourceID === undefined) {
-            break;
-         }
-         below.push(node.sourceID);
-         const url = splitSourceID(base.sourceID)?.url;
+      for (let i = 1; i < chain.length; i++) {
+         const baseID = chain[i];
+         below.push(chain[i - 1]);
+         const url = splitSourceID(baseID)?.url;
          if (url === undefined) break;
          if (url !== own.url) {
             const path = below.reverse().map(declarationOfID);
             if (path.every((d) => d !== undefined && d.url === own.url)) {
                out.push({
                   plan,
-                  entry: { sourceID: base.sourceID, url },
+                  entry: { sourceID: baseID, url },
                   path: path as TermUse[],
                });
             }
             break;
          }
-         if (declares(base.sourceID)) break;
-         node = map.node(base.sourceID);
+         if (declares(baseID)) break;
       }
    }
    return out;
@@ -2704,8 +2696,8 @@ export function chainReachesPersisted(
    model: ModelContext = {},
 ): boolean {
    const map = SourceMap.of({ ...model, contents });
-   let sourceID: string | undefined = fromSourceID;
-   for (let hops = 0; sourceID !== undefined && hops < 64; hops++) {
+   const chain = map.refinementChain(fromSourceID);
+   for (const sourceID of chain) {
       const def = map.node(sourceID)?.def as PlannedDef | undefined;
       if (!def) return false;
       if (
@@ -2714,12 +2706,11 @@ export function chainReachesPersisted(
       ) {
          return true;
       }
-      const base: { hop: string; sourceID: string | undefined } | undefined =
-         map.node(sourceID)?.base;
-      if (!base || base.hop === "query") return false;
-      sourceID = base.sourceID;
    }
-   return true;
+   // Fails closed: a refinement the walk could not follow (an unnamed base,
+   // or the hop limit) may reach one.
+   const end = map.node(chain[chain.length - 1])?.base;
+   return end !== undefined && end.hop !== "query";
 }
 
 /**
@@ -2761,16 +2752,11 @@ export function chainWithinFile(
    const out: ReturnType<typeof chainWithinFile> = [];
    const url = splitSourceID(entrySourceID)?.url;
    const below: TermUse[] = [];
-   let sourceID: string | undefined = entrySourceID;
-   for (let hops = 0; sourceID !== undefined && hops < 64; hops++) {
+   for (const sourceID of map.refinementChain(entrySourceID)) {
       const declaration = declarationOfID(sourceID);
       if (!declaration || declaration.url !== url) break;
       out.push({ sourceID, declaration, path: [...below].reverse() });
       below.push(declaration);
-      const base: { hop: string; sourceID: string | undefined } | undefined =
-         map.node(sourceID)?.base;
-      if (!base || base.hop === "query") break;
-      sourceID = base.sourceID;
    }
    return out;
 }

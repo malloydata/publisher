@@ -203,14 +203,10 @@ export function unkeyableInChain(
    map: SourceMap,
    sourceID: string,
 ): string | undefined {
-   let node = map.node(sourceID);
-   for (let hops = 0; node && hops < 64; hops++) {
-      if (readsBoundArgument(node.def)) return node.sourceID;
-      const base = node.base;
-      if (!base || base.hop === "query" || base.sourceID === undefined) {
-         return undefined;
-      }
-      node = map.node(base.sourceID);
+   for (const id of map.refinementChain(sourceID)) {
+      const node = map.node(id);
+      if (!node) return undefined;
+      if (readsBoundArgument(node.def)) return id;
    }
    return undefined;
 }
