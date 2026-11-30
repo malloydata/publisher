@@ -200,6 +200,8 @@ export interface Answer {
    servedBy: string;
    /** `served_copy` when the served copy on `virtual` answered. */
    via?: string;
+   /** The table that answered, as the path report's `servedBy` names it. */
+   tableId?: string;
    /** The view leg's skip, when it considered the query and declined it. */
    viewSkip?: { reason?: string; detail?: string };
    /** The served copy's skip, when it considered the query and declined it. */
@@ -595,6 +597,9 @@ export async function loadFixture(
                servedBy: result.path?.servedBy?.kind ?? "live",
                ...(result.path?.servedBy?.via
                   ? { via: result.path.servedBy.via }
+                  : {}),
+               ...(result.path?.servedBy?.tableId
+                  ? { tableId: result.path.servedBy.tableId }
                   : {}),
                ...skipOf("view", result.path?.considered),
                ...skipOf("materialized", result.path?.considered),
