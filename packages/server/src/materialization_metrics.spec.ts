@@ -81,6 +81,11 @@ import {
 } from "./materialization_metrics";
 import { INCOMPATIBLE_CODES } from "./service/materialization/domain/column_contract";
 import {
+   INCREMENTAL_NO_MERGE_KEY_CODE,
+   INCREMENTAL_SHARED_ADDRESS_CODE,
+} from "./service/materialization/plan/incremental_policy";
+import { GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE } from "./service/materialization/plan/gate_join_freshness";
+import {
    SOURCE_DECLINE_REASONS,
    servedCopyOutcomes,
    servesInPart,
@@ -681,37 +686,84 @@ describe("labels filled from runtime values", () => {
       expect(closedLabel(list, "")).toBe("other");
    });
 
-   it("lists exactly the annotation finding codes their producers write", () => {
-      // Every finding code the annotation readers and the planners write, as
-      // a string literal (comments aside), but the one a load does not count.
-      const NOT_COUNTED = new Set([
-         // Package.annotationFindingWarnings leaves it out: it is about the
-         // source's SQL, not its annotation.
-         "persist-incremental-shared-address",
-      ]);
-      const code =
-         /"((?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated)-[a-z-]*[a-z])"/g;
-      const planDir = path.join(__dirname, "service/materialization/plan");
-      const producers = [
-         path.join(__dirname, "service/annotation_reader.ts"),
-         path.join(__dirname, "service/annotation_near_miss.ts"),
-         ...readdirSync(planDir)
-            .filter((f) => f.endsWith(".ts") && !f.endsWith(".spec.ts"))
-            .map((f) => path.join(planDir, f)),
-      ];
-      const produced = new Set<string>();
-      for (const file of producers) {
-         const text = readFileSync(file, "utf8").replace(
-            /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
-            "",
-         );
-         for (const m of text.matchAll(code)) {
-            if (!NOT_COUNTED.has(m[1])) produced.add(m[1]);
+   it("lists exactly the annotation finding codes their producers write, wherever they are written", () => {
+      // Every code-shaped literal in the server's source, in any directory,
+      // is either a code the metric lists or one of the other warnings',
+      // each named below with why the metric never sees it. A code written
+      // in a file no glob anticipated cannot reach the metric unlisted.
+      const { literals } = codeSites();
+      const counted = new Set<string>(ANNOTATION_FINDING_CODES);
+      const unclassified = [...literals.keys()].filter(
+         (c) => !counted.has(c) && !(c in OTHER_WARNING_CODES),
+      );
+      expect(unclassified).toEqual([]);
+      // A code is counted or set aside, never both.
+      expect(
+         ANNOTATION_FINDING_CODES.filter((c) => c in OTHER_WARNING_CODES),
+      ).toEqual([]);
+      // Each listed code is written somewhere, as a literal or by a pinned
+      // template, and so is each code set aside: neither list goes stale.
+      const produced = new Set([...literals.keys(), ...templatedCodes()]);
+      expect(ANNOTATION_FINDING_CODES.filter((c) => !produced.has(c))).toEqual(
+         [],
+      );
+      expect(
+         Object.keys(OTHER_WARNING_CODES).filter((c) => !produced.has(c)),
+      ).toEqual([]);
+   });
+
+   it("builds a code from a template or a concatenation only where pinned, each to a listed code", () => {
+      const { templates } = codeSites();
+      expect(templates.sort()).toEqual(Object.keys(TEMPLATED).sort());
+      // The pinned templates sit in readRouteTag, and expand to the codes
+      // above only while every caller reads the `#@` route.
+      const callers = [...sourceFiles()].flatMap(([file, text]) =>
+         [
+            ...text.matchAll(
+               /(?<!function )\breadRouteTag\(\s*[^,]+,\s*([^,)]+)/g,
+            ),
+         ].map((m) => `${file}: ${m[1].trim()}`),
+      );
+      expect(callers.length).toBeGreaterThan(0);
+      for (const caller of callers) expect(caller).toEndWith(': "@"');
+      for (const code of templatedCodes()) {
+         expect(ANNOTATION_FINDING_CODES as readonly string[]).toContain(code);
+      }
+   });
+
+   it("sets aside exactly the shared-address advisory, which a load does not count", () => {
+      // Package.annotationFindingWarnings keeps only the no-merge_key
+      // advisory of the incremental ones (annotation_findings_codes.spec.ts
+      // proves it): the shared-address one is about the source's SQL, not
+      // its annotation. It is the one code a producer of counted findings
+      // writes that the metric does not list; a second would need its own
+      // reason here.
+      const setAside = Object.entries(OTHER_WARNING_CODES)
+         .filter(([, why]) => why === SET_ASIDE)
+         .map(([c]) => c);
+      expect(setAside).toEqual([INCREMENTAL_SHARED_ADDRESS_CODE]);
+      expect(ANNOTATION_FINDING_CODES as readonly string[]).not.toContain(
+         INCREMENTAL_SHARED_ADDRESS_CODE,
+      );
+      expect(ANNOTATION_FINDING_CODES as readonly string[]).toContain(
+         INCREMENTAL_NO_MERGE_KEY_CODE,
+      );
+      // One other code a counted producer writes is not a finding at all:
+      // the planner's gate-join freshness warning, which the package lists
+      // beside its findings, never through annotationFindingWarnings. Every
+      // other code set aside is written outside the counted producers (the
+      // annotation readers and the planners).
+      const planWarnings = Object.entries(OTHER_WARNING_CODES)
+         .filter(([, why]) => why === PLAN_WARNING)
+         .map(([c]) => c);
+      expect(planWarnings).toEqual([GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE]);
+      const { literals } = codeSites();
+      for (const [code, why] of Object.entries(OTHER_WARNING_CODES)) {
+         if (why === SET_ASIDE || why === PLAN_WARNING) continue;
+         for (const file of literals.get(code) ?? []) {
+            expect([code, COUNTED_PRODUCER.test(file)]).toEqual([code, false]);
          }
       }
-      expect([...ANNOTATION_FINDING_CODES].sort() as string[]).toEqual(
-         [...produced].sort(),
-      );
    });
 
    it("lists each value once, and never other itself", () => {
@@ -964,3 +1016,163 @@ describe("one served-copy outcome per source per compile", () => {
       ]);
    });
 });
+
+// The annotation finding codes against the source that writes them: a code
+// is `<family>-<words>`, written as a string literal or, where pinned, built
+// by a template.
+const CODE_FAMILY =
+   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated)";
+
+/** The producers of the findings the metric counts: the readers and the planners. */
+const COUNTED_PRODUCER =
+   /^service\/(?:annotation_reader|annotation_near_miss)\.ts$|^service\/materialization\/plan\//;
+
+const SET_ASIDE =
+   "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
+const DEPRECATION = "a deprecation lint on the package's warnings";
+const SERVE_VERDICT =
+   "a serve verdict's warning, about a table, not an annotation";
+const RUN_CHECK = "an incremental build's check, found by a run";
+const BOUND = "a warning on what is bound, found by a build or a bind";
+const PLAN_WARNING =
+   "a planner's package warning, listed beside the findings, not one of them";
+
+/**
+ * The codes a producer writes that the annotation-findings metric never
+ * sees, each with why. Every other code-shaped literal is listed in
+ * ANNOTATION_FINDING_CODES.
+ */
+const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
+   "persist-incremental-shared-address": SET_ASIDE,
+   "deprecated-filter-annotation": DEPRECATION,
+   "deprecated-malloynb-notebook": DEPRECATION,
+   "materialization-unreachable": SERVE_VERDICT,
+   "materialization-destination-missing": SERVE_VERDICT,
+   "materialization-connection-cannot-hold-table": SERVE_VERDICT,
+   "materialization-contract-missing": SERVE_VERDICT,
+   "materialization-table-incompatible": SERVE_VERDICT,
+   "materialization-summary": "the summary line `check` prints, not a warning",
+   "persist-incremental-late-rows": RUN_CHECK,
+   "persist-incremental-merge-key-not-unique": RUN_CHECK,
+   "persist-incremental-check-failed": RUN_CHECK,
+   "materialize-extension-generation-unproven": RUN_CHECK,
+   "persist-reads-current-time": BOUND,
+   "rollup-join-one-key-repeated": BOUND,
+   "gate-field-through-join-no-freshness": PLAN_WARNING,
+};
+
+/**
+ * The codes built by a template, by `<file>: <template>`, and what each
+ * writes. Both sit in readRouteTag, whose every caller reads the `#@` route
+ * (checked where they are), so each writes its `persist-` code alone.
+ */
+const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
+   'service/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
+      ["persist-retired-key"],
+   "service/annotation_reader.ts: `${codeRouteOf(route)}-unknown-key`": [
+      "persist-unknown-key",
+   ],
+};
+
+/** The words after a listed code's family, for a template outside the producers. */
+function knownSuffixes(): string {
+   return [
+      ...new Set(
+         ANNOTATION_FINDING_CODES.map((c) =>
+            c.replace(new RegExp(`^${CODE_FAMILY}-`), ""),
+         ),
+      ),
+   ].join("|");
+}
+
+function templatedCodes(): string[] {
+   return Object.values(TEMPLATED).flat();
+}
+
+/**
+ * The server's source, by its path under src/, comment lines and trailing
+ * comments dropped: every non-spec file but the generated API types, the
+ * test helpers and the metrics module, whose list is what is checked.
+ */
+function sourceFiles(): Map<string, string> {
+   const out = new Map<string, string>();
+   const files = readdirSync(__dirname, { recursive: true }) as string[];
+   for (const file of files.map((f) => f.split(path.sep).join("/")).sort()) {
+      if (
+         !file.endsWith(".ts") ||
+         file.endsWith(".spec.ts") ||
+         file.endsWith(".d.ts") ||
+         file.startsWith("test_helpers/") ||
+         file === "api.ts" ||
+         file === "materialization_metrics.ts"
+      ) {
+         continue;
+      }
+      const text = readFileSync(path.join(__dirname, file), "utf8")
+         .split("\n")
+         .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+         .map((line) => line.replace(/\s\/\/\s.*$/, ""))
+         .join("\n");
+      out.set(file, text);
+   }
+   return out;
+}
+
+/**
+ * Every code-shaped literal and the files that write it, and every site
+ * that builds one by a template or a concatenation (`<file>: <text>`).
+ */
+function codeSites(): {
+   literals: Map<string, string[]>;
+   templates: string[];
+} {
+   const literal = new RegExp(`"(${CODE_FAMILY}-[a-z-]*[a-z])"`, "g");
+   // In a counted producer, any `code: "<words>-<words>"`, whatever its
+   // first word: a finding with a new prefix is still a finding.
+   const codeField = /\bcode:\s*"([a-z][a-z0-9]*(?:-[a-z0-9]+)+)"/g;
+   // And any `<NAME>_CODE = "<words>-<words>"` constant there.
+   const codeConstant = /_CODE\s*=\s*"([a-z][a-z0-9-]+)"/g;
+   // A template or a concatenation that fills in part of a code: a word
+   // joined by a hyphen to a filled-in part, whatever the words are.
+   const builtTail = /\$\{\}(?:-[a-z0-9]+)+`$/;
+   const builtHead = /^`[a-z][a-z0-9]*(?:-[a-z0-9]+)*-\$\{\}/;
+   const builtHeadFamily = new RegExp(`^\`${CODE_FAMILY}-`);
+   const concatenated = /"[a-z][a-z0-9]*-"\s*\+|\+\s*"(?:-[a-z0-9]+)+"/g;
+   const familyConcatenated = new RegExp(
+      `"${CODE_FAMILY}-"\\s*\\+|\\+\\s*"-(?:${knownSuffixes()})"`,
+      "g",
+   );
+   const literals = new Map<string, string[]>();
+   const templates = new Set<string>();
+   const add = (code: string, file: string) => {
+      const files = literals.get(code) ?? [];
+      if (!files.includes(file)) literals.set(code, [...files, file]);
+   };
+   for (const [file, text] of sourceFiles()) {
+      const counted = COUNTED_PRODUCER.test(file);
+      for (const m of text.matchAll(literal)) add(m[1], file);
+      if (counted) {
+         for (const m of text.matchAll(codeField)) add(m[1], file);
+         for (const m of text.matchAll(codeConstant)) add(m[1], file);
+      }
+      for (const [template] of text.matchAll(/`(?:[^`\\]|\\.)*`/g)) {
+         if (!template.includes("${")) continue;
+         const shape = template.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "${}");
+         // A code is lowercase words and hyphens, whatever fills it in.
+         if (!/^`[a-z0-9${}-]+`$/.test(shape)) continue;
+         // Every code-shaped template in a counted producer; elsewhere one
+         // in a code family's spelling.
+         const built = counted
+            ? builtHead.test(shape) || builtTail.test(shape)
+            : builtHeadFamily.test(shape) ||
+              new RegExp(`-(?:${knownSuffixes()})\`$`).test(shape);
+         if (built) templates.add(`${file}: ${template}`);
+      }
+      for (const [joined] of text.matchAll(
+         counted ? concatenated : familyConcatenated,
+      )) {
+         templates.add(`${file}: ${joined}`);
+      }
+   }
+   return { literals, templates: [...templates] };
+}

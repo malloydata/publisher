@@ -22,6 +22,12 @@
  */
 
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
+import {
+   joiningKeySide,
+   recordedKeyType,
+   type KeySide,
+   type KeyType,
+} from "./key_type";
 
 /**
  * The declared source a struct was created from, via `ModelDef.sourceRegistry`
@@ -733,12 +739,25 @@ export interface SourceJoin {
    /** The joined source's primary key, when it has one. */
    primaryKey: string | undefined;
    /**
+    * The arguments the join invokes its source with, by parameter name, as
+    * the compiler records them (`join_one: j is s(p is 6)` gives `p`): every
+    * parameter of a parameterized source, its default included when the
+    * join writes none. Empty for a source with no parameters.
+    */
+   arguments: Readonly<Record<string, unknown>>;
+   /**
     * The joined side's column the join is keyed on, when its condition is one
     * equality between a field of the joined source and an expression of the
     * joining one (`with` and the plain `on j.k = fk` both compile to it);
     * undefined for any other condition.
     */
    keyColumn: string | undefined;
+   /**
+    * The types {@link keyColumn}'s equality compares: the joined column's,
+    * and the other side's ({@link joiningKeySide}); undefined when
+    * `keyColumn` is.
+    */
+   keySides: { joined: KeyType | undefined; joining: KeySide } | undefined;
    /**
     * The joining source's own field the join is keyed on, when its condition
     * is one equality between a field of the joined source and one plain field
@@ -777,6 +796,7 @@ interface IrField {
    connection?: unknown;
    sourceID?: unknown;
    primaryKey?: unknown;
+   arguments?: unknown;
    onExpression?: unknown;
    fields?: unknown;
    refSummary?: { fieldUsage?: { path?: unknown }[] };
@@ -919,7 +939,7 @@ function joinReader(def: unknown) {
       return result;
    };
 
-   return { fields, visit, conditionOf, readsOf };
+   return { fields, byName, visit, conditionOf, readsOf };
 }
 
 /** The joins `def` declares or inherits, in field order. */
@@ -930,6 +950,7 @@ export function sourceJoins(def: unknown): SourceJoin[] {
       if (!isJoin(f)) continue;
       const name = fieldName(f);
       if (!name) continue;
+      const keyColumn = joinKeyColumn(name, f.onExpression);
       out.push({
          name,
          relationship: f.join as SourceJoin["relationship"],
@@ -938,7 +959,15 @@ export function sourceJoins(def: unknown): SourceJoin[] {
          sourceID: typeof f.sourceID === "string" ? f.sourceID : undefined,
          primaryKey:
             typeof f.primaryKey === "string" ? f.primaryKey : undefined,
-         keyColumn: joinKeyColumn(name, f.onExpression),
+         arguments:
+            f.arguments && typeof f.arguments === "object"
+               ? (f.arguments as Record<string, unknown>)
+               : {},
+         keyColumn,
+         keySides:
+            keyColumn === undefined
+               ? undefined
+               : joinKeySides(name, keyColumn, f, reader.byName),
          baseKey: joinBaseKey(name, f.onExpression),
          condition: reader.conditionOf(name),
          fields: Array.isArray(f.fields) ? f.fields : [],
@@ -987,6 +1016,26 @@ function joinKeyColumn(join: string, on: unknown): string | undefined {
    const other = sides.find((s) => s !== joined[0]);
    if (expressionPaths(other).some((p) => p[0] === join)) return undefined;
    return (joined[0]?.path as string[])[1];
+}
+
+/** See {@link SourceJoin.keySides}. */
+function joinKeySides(
+   join: string,
+   keyColumn: string,
+   f: IrField,
+   byName: ReadonlyMap<string, IrField>,
+): NonNullable<SourceJoin["keySides"]> {
+   const joinedField = (Array.isArray(f.fields) ? f.fields : []).find(
+      (g) => fieldName(g as IrField) === keyColumn,
+   );
+   const expr = f.onExpression as IrExpr;
+   const other = [expr.kids?.left, expr.kids?.right].find(
+      (side) => !(Array.isArray(side?.path) && side?.path[0] === join),
+   );
+   return {
+      joined: recordedKeyType(joinedField),
+      joining: joiningKeySide(other, (n) => byName.get(n)),
+   };
 }
 
 /** See {@link SourceJoin.baseKey}. */

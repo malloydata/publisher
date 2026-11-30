@@ -205,7 +205,7 @@ describe.skipIf(!POSTGRES_URL)(
          for (;;) {
             afterBind = await planRefusalsOnceRead(await pkg());
             const message = afterBind.m__by_cat__view?.message ?? "";
-            if (message.includes("its upstream's table records")) break;
+            if (message.includes("the table of its upstream")) break;
             if (Date.now() > deadline) break;
             await new Promise((resolve) => setTimeout(resolve, 50));
          }
@@ -255,7 +255,7 @@ describe.skipIf(!POSTGRES_URL)(
             "upstream_table_unusable",
          );
          expect(afterBind.m__by_cat__view?.message).toContain(
-            "which its upstream's table records as compared by equality only",
+            "which the table of its upstream 'm' records as compared by equality only",
          );
          expect(second?.status).toBe("MANIFEST_FILE_READY");
          expect(entries(second).m__by_cc__view?.error).toBeUndefined();

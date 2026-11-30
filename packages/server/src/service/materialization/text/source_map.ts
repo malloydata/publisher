@@ -610,6 +610,8 @@ interface ReachedSources {
    rawLeaves: string[];
    /** The non-persisted sources that reach them (`daily_regional`). */
    rawVia: string[];
+   /** Each path to the warehouse as a pair: its table, and the source that reached it. */
+   rawReaches: { leaf: string; via: string }[];
    /**
     * Every named source the walk passed through or stopped at, root excluded:
     * exactly the sources a build over the stored parents needs declared.
@@ -726,6 +728,7 @@ export function reachPersisted(
    };
    const rawLeaves = new Set<string>();
    const rawVia = new Set<string>();
+   const rawReaches = new Map<string, { leaf: string; via: string }>();
    const visited = new Set<string>();
    const seen = new Set<unknown>();
    const defName = (def: MappedSourceDef): string | undefined => {
@@ -735,6 +738,7 @@ export function reachPersisted(
    const reachRaw = (leaf: string, via: string): void => {
       rawLeaves.add(leaf);
       rawVia.add(via);
+      rawReaches.set(JSON.stringify([leaf, via]), { leaf, via });
    };
    // A `sourceID` is `name@<model URL>`; only the name may appear in a reason,
    // since the URL is the server's file path.
@@ -888,6 +892,7 @@ export function reachPersisted(
       raw: rawLeaves.size > 0,
       rawLeaves: [...rawLeaves],
       rawVia: [...rawVia],
+      rawReaches: [...rawReaches.values()],
       visited: [...visited],
    };
 }
