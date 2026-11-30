@@ -59,16 +59,18 @@ describe("servedCopyOutcomeOf", () => {
       expect((await outcome(id("base"), new Set())).serves).toBe(true);
    });
 
-   it("lists it `inherited_gate` when its re-rooted base's gate cannot be grafted", async () => {
+   it("lists a re-rooted base `inherited_gate` when its gate cannot be grafted, and judges a refinement by its own entry", async () => {
       const declined = new Set([id("base")]);
-      expect(await outcome(id("refined"), declined)).toEqual({
-         serves: false,
-         notServedIn: [{ model: "m.malloy", reasons: ["inherited_gate"] }],
-      });
-      // The base itself is answered live too: not `serves`.
+      // The base is answered live: not `serves`.
       expect(await outcome(id("base"), declined)).toEqual({
          serves: false,
          notServedIn: [{ model: "m.malloy", reasons: ["inherited_gate"] }],
+      });
+      // A refinement is declined only when the copy names it, as a query on
+      // it is (each through-base entry is checked by its own name).
+      expect(await outcome(id("refined"), declined)).toEqual({
+         serves: false,
+         notServedIn: [{ model: "m.malloy", reasons: ["through_base"] }],
       });
    });
 

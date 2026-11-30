@@ -1042,9 +1042,8 @@ interface CompiledServedCopy {
  * declares or imports it, or a warning names it) and does not read it is
  * listed, with every `served-copy-not-served` reason it gives for the source
  * (its own, and its whole copy's), most actionable first; with none,
- * `inherited_gate` (re-rooted, or read through a re-rooted base, but a
- * row-level gate on a source the re-root replaces cannot be grafted, so its
- * queries are answered live), `through_base` (a refinement left as written
+ * `inherited_gate` (re-rooted, or read through a re-rooted base, but the
+ * copy cannot graft its row-level gate, so its queries are answered live), `through_base` (a refinement left as written
  * by design, read through a re-rooted base that does not share its table)
  * or `not_rerooted` (no reason at all: a Publisher defect). When no model
  * holds it and none reads it, the declaring model is listed, `not_rerooted`.
@@ -1105,19 +1104,14 @@ export function servedCopyOutcomeOf(
 }
 
 /**
- * Whether `copy` declines `sourceID` for a row-level gate it cannot graft:
- * the source's own, or, read through a re-rooted base, that base's.
+ * Whether `copy` declines `sourceID` for a row-level gate it cannot graft,
+ * as a query on it is declined: by the copy's own set, which names each
+ * re-rooted source and each one read through a re-rooted base by its own
+ * name's check (`gateDeclinedSourceIDs`), as the dry run's serve path reads
+ * it.
  */
 function gateDeclinedIn(copy: CompiledServedCopy, sourceID: string): boolean {
-   const declined = copy.gateDeclined;
-   if (!declined || declined.size === 0) return false;
-   if (declined.has(sourceID)) return true;
-   if (!copy.throughBase.has(sourceID)) return false;
-   const map = SourceMap.of(copy.modelDef);
-   const node = map.node(sourceID);
-   return (node ? map.chainOf(node.def) : []).some(
-      (id) => declined.has(id) && copy.rerooted.has(id),
-   );
+   return copy.gateDeclined?.has(sourceID) ?? false;
 }
 
 /** A plan source's wire columns with both a name and a type. */
