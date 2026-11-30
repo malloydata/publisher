@@ -44,12 +44,14 @@ let mcpClient: Client | undefined;
 
 const SECRET = `source: secret is duckdb.sql("SELECT 7 AS answer")\n`;
 const BASE = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
+/** The version a package here declares, so a publish serves it from `<env>/<pkg>/1.0.0`. */
+const VERSION = "1.0.0";
 
 /** A package folder under the suite's temp root, with `files`. */
 function writePackage(
    folder: string,
    files: Record<string, string>,
-   manifest: Record<string, unknown> = { name: folder, version: "1.0.0" },
+   manifest: Record<string, unknown> = { name: folder, version: VERSION },
 ): string {
    const dir = path.join(root, folder);
    fs.rmSync(dir, { recursive: true, force: true });
@@ -802,10 +804,11 @@ describe("the data probe of a package's files", () => {
 });
 
 describe("a path that goes out of the package and comes back", () => {
-   // `../orx/../<pkg>/…` passes through a sibling package that exists (orx)
-   // or does not (ory), and returns into the package itself; the absolute
-   // form spells the environment's own path. Either way the walk refuses at
-   // the sibling, before looking at it, so the two answers match.
+   // `../../orx/../<pkg>/1.0.0/…` passes through a sibling package that
+   // exists (orx) or does not (ory), and returns into the package's own
+   // version root, `<env>/<pkg>/1.0.0`; the absolute form spells the
+   // environment's own path. Either way the walk refuses at the sibling,
+   // before looking at it, so the two answers match.
    let envPath = "";
    beforeAll(async () => {
       expect(
@@ -818,11 +821,15 @@ describe("a path that goes out of the package and comes back", () => {
       ).getEnvironmentPath();
    });
 
-   /** The link text through `via` back to `<pkg>/<rest>`, in `form`. */
+   /**
+    * The link text through `via` back to `<pkg>/<VERSION>/<rest>`, in `form`.
+    * The link sits in the version root, so the relative form climbs two
+    * levels to the environment.
+    */
    const text = (form: string, via: string, pkg: string, rest: string) =>
       form === "rel"
-         ? `../${via}/../${pkg}/${rest}`
-         : `${envPath}/${via}/../${pkg}/${rest}`;
+         ? `../../${via}/../${pkg}/${VERSION}/${rest}`
+         : `${envPath}/${via}/../${pkg}/${VERSION}/${rest}`;
 
    /** Publish one package per sibling, masked so the answers can be compared. */
    async function pair(
@@ -835,7 +842,7 @@ describe("a path that goes out of the package and comes back", () => {
          const dir = writePackage(folder, {
             "ok.malloy": BASE,
             "lib/real.malloy": BASE,
-            "conf.json": JSON.stringify({ name: folder }),
+            "conf.json": JSON.stringify({ name: folder, version: VERSION }),
             "real.csv": "owncolumn\n1\n",
          });
          make(dir, folder, via);
@@ -899,8 +906,13 @@ describe("a path that goes out of the package and comes back", () => {
             );
          });
          expect(manifest[0]).toBe(manifest[1]);
-         if (refused) expect(manifest[0]).not.toStartWith("200");
-         else expect(manifest[0]).toStartWith("200");
+         // The manifest is read from the staged copy, for the version that
+         // names the version root, so a link back into that root leads to
+         // nothing yet and reads as no manifest, whether its text was kept
+         // or resolved when the link was made.
+         expect(manifest[0]).toContain(
+            "The package has no publisher.json, so it declares no version.",
+         );
 
          const probe = await pair(`d${form}`, (dir, folder, via) => {
             fs.symlinkSync(
@@ -1082,7 +1094,7 @@ describe("a public/ that is itself a link", () => {
          });
          const through = path.join(pubout, which);
          fs.symlinkSync(
-            `${through}/${path.relative(through, path.join(envPath, folder, "web"))}`,
+            `${through}/${path.relative(through, path.join(envPath, folder, VERSION, "web"))}`,
             path.join(dir, "public"),
          );
          expect(await publish(folder, dir)).toBe(200);

@@ -89,8 +89,10 @@ connection reference (BigQuery, Snowflake, Postgres, DuckDB, and more), see
 ## Environment variables & CLI flags
 
 Every setting below is one entry in the settings registry (`packages/server/src/settings/registry`),
-and this table is generated from it. The names are today's; the configuration design
-([#1474](https://github.com/malloydata/publisher/pull/1474)) gives each one a derived name in a later step.
+and this table is generated from it. Each setting's variable, flag and file key are derived from its
+key, as the configuration design ([#1474](https://github.com/malloydata/publisher/pull/1474)) set out;
+a name that shipped before that is listed under "Deprecated names", still read, with a startup
+warning.
 
 <!-- settings-reference:start (generated from src/settings/registry; run `bun run generate-settings-reference`) -->
 
@@ -139,6 +141,7 @@ and this table is generated from it. The names are today's; the configuration de
 | `query.maxConcurrent` | `PUBLISHER_QUERY_MAX_CONCURRENT` | `--query-max-concurrent <n>` | `PUBLISHER_MAX_CONCURRENT_QUERIES` | `32` | Per-pod cap on simultaneous in-flight work (HTTP + MCP share the same slot pool). Covers queries and the two authoring surfaces that also reach the database: `compile`, which resolves source schemas against the connection, and `sqlSource`, which runs a live introspection. When the cap is reached, new requests fail fast with HTTP 503 (or the MCP-error equivalent). Size it for authoring traffic as well as query traffic; set to `0` to disable. |
 | `query.metadataEnabled` | `PUBLISHER_QUERY_METADATA_ENABLED` | `--query-metadata-enabled`, `--no-query-metadata-enabled` | `PUBLISHER_QUERY_METADATA` | `false` | `on` attaches per-query metadata to every statement, as a leading SQL comment where the connection has no native tag; `off` attaches none. Only `on` and `off` are read. See [query-metadata.md](query-metadata.md). |
 | `postgres.poolMax` | `PUBLISHER_POSTGRES_POOL_MAX` | `--postgres-pool-max <n>` |  | `5` | Per-process cap on open database sessions for each Postgres connection, including one reached through an SSH proxy. Each query uses its own session and closes it; when all are busy a query waits up to 30 s for one, then fails with HTTP 502. Across a fleet the ceiling is roughly this value times the pods serving the environment, so size it against the role's `CONNECTION LIMIT`. Must be a positive integer. |
+| `snowflake.applicationName` | `PUBLISHER_SNOWFLAKE_APPLICATION_NAME` |  |  | _unset_ | The name every Snowflake session Publisher opens reports to Snowflake as its client application (`CLIENT_ENVIRONMENT:APPLICATION` in `SNOWFLAKE.ACCOUNT_USAGE.SESSIONS`). A Snowflake technology partner sets it to the connection string identifier it registered with the Snowflake Partner Network, so Snowflake can attribute the sessions to it. Unset, Publisher sets none and each driver reports its own default. Applied on both Snowflake paths: the snowflake-sdk connection behind live queries and connection tests (`application`), and, in the Docker image, the ADBC driver behind DuckDB-attached Snowflake and `storage=` build passthrough (`adbc.snowflake.sql.client_option.app_name`, set by the driver shim in `packages/server/adbc-shim/`). The ADBC driver puts its own `[ADBC][Go-<version>]` prefix in front of the name, so those sessions report `[ADBC][Go-<driver version>]<name>`. Must start with a letter, followed by 1 to 50 letters, digits, `.`, `-` or `_`, which is snowflake-sdk's rule; anything else fails startup, and the value is not trimmed, so a trailing newline from a secret file fails it too (the shim reads the variable as it is). An environment variable only, with no flag or config-file key: the ADBC driver sees only the process environment, so any other source would tag one path and not the other. |
 | `memory.maxBytes` | `PUBLISHER_MEMORY_MAX_BYTES` | `--memory-max-bytes <n>` | `PUBLISHER_MAX_MEMORY_BYTES` | `0` (the governor is off) | Enables the RSS-based memory governor. When set, the governor samples process RSS every `PUBLISHER_MEMORY_CHECK_INTERVAL_MS` ms and rejects new package loads and queries with HTTP 503 once RSS crosses `PUBLISHER_MEMORY_HIGH_WATER_FRACTION × PUBLISHER_MAX_MEMORY_BYTES`, until it drops below `PUBLISHER_MEMORY_LOW_WATER_FRACTION ×`. Unset or `0` disables. |
 | `memory.highWaterFraction` | `PUBLISHER_MEMORY_HIGH_WATER_FRACTION` | `--memory-high-water-fraction <n>` |  | `0.8` | High-water mark (fraction of `PUBLISHER_MAX_MEMORY_BYTES`). Must be in `(0, 1)` and strictly above the low-water mark. |
 | `memory.lowWaterFraction` | `PUBLISHER_MEMORY_LOW_WATER_FRACTION` | `--memory-low-water-fraction <n>` |  | `0.7` | Low-water mark (fraction of `PUBLISHER_MAX_MEMORY_BYTES`). Hysteresis: back-pressure clears when RSS dips below this value. |
@@ -980,7 +983,7 @@ config, beside `environments`:
 | `versionPromotion`  | `on-publish` | What publishing a [package version](package-versions.md) does to the package's `latest`: `on-publish` or `explicit`. `PUBLISHER_VERSION_PROMOTION` wins over it. Reported on `GET /status`.                                   |
 | `theme`             | _none_       | The server's default theme ([theming.md](theming.md)).                                                                                                                                                                        |
 | `mcp`               | _none_       | MCP settings ([below](#mcp-settings-mcp)).                                                                                                                                                                                    |
-| `retrieval`         | _none_       | Retrieval settings for `get_context` ([above](#semantic-retrieval-for-get_context)).                                                                                                                                          |
+| `retrieval`         | _none_       | Retrieval settings for `get_context` ([above](#providers-and-the-retrieval-settings)).                                                                                                                                          |
 | `environments`      | `[]`         | The environments to serve.                                                                                                                                                                                                    |
 
 `servingApiEnabled` and `adminApiEnabled` can also be given as `PUBLISHER_SERVING_API_ENABLED` and
@@ -993,7 +996,10 @@ startup, and so does both `false`. A server that serves other people's environme
 
 ## MCP settings (`mcp`)
 
-The `mcp` block of `publisher.config.json` holds settings for the MCP server. It has one key:
+The `mcp` block of `publisher.config.json` holds settings for the MCP server: `port`, `host`,
+`corsOrigins`, `configFileEnabled`, `includeHiddenFilesAndSources`, `appOrigin` and `trace`, each
+the `mcp.*` setting of that name in [the table above](#environment-variables--cli-flags), where a
+variable or a flag can also set it. The one with more to say is `includeHiddenFilesAndSources`:
 
 ```json
 { "mcp": { "includeHiddenFilesAndSources": true } }
