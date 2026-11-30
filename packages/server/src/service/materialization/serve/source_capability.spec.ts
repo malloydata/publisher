@@ -79,6 +79,31 @@ describe("the SQL a compiled query holds", () => {
       expect(irProjects(node)).toEqual(new Set(["my-proj", "other-project"]));
    });
 
+   it("names the projects a dry run answered for its author SQL in place of those its text names", () => {
+      const answered = new Map([
+         ["SELECT * FROM my-proj.ds.t", { projects: ["base-proj"] }],
+      ]);
+      expect(irProjects(node, answered)).toEqual(
+         new Set(["base-proj", "other-project"]),
+      );
+      // Its segments are its SQL in parts: covered by the same answer.
+      expect(
+         irProjects(
+            {
+               ...node,
+               selectSegments: [{ sql: "SELECT * FROM my-proj.ds.t" }],
+            },
+            answered,
+         ),
+      ).toEqual(new Set(["base-proj", "other-project"]));
+      expect(
+         irProjects(
+            node,
+            new Map([["SELECT * FROM my-proj.ds.t", { collated: true }]]),
+         ),
+      ).toBe("collated");
+   });
+
    it("reads raw SQL piece by piece, outside its literals", () => {
       expect(
          irProjects({

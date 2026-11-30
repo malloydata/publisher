@@ -24,8 +24,10 @@
  *   most `MAX_DATASET_READS` datasets, each dataset's own
  *   `INFORMATION_SCHEMA` instead, which a dataset's READER may read, as a
  *   `storage=` build reads it. Author SQL, which may read any dataset, and a
- *   view are proved only project-wide, in each project its SQL text may
- *   name outside its literals and comments (`irProjects`).
+ *   view are proved only project-wide. Author SQL is dry-run once per bind,
+ *   and the projects of the tables it references are read in place of every
+ *   project its text names; when the dry run cannot say, the text's projects
+ *   are read (`irProjects`).
  *
  * A field past the join bound, one Malloy cannot select alone (a measure),
  * and anything a read failed on is absent, which a lookup reads as unknown:
@@ -57,6 +59,7 @@ import { collationReaderOf } from "./collation";
 import type { BigQueryBuildUnread, CapabilityRound } from "../domain/collation";
 import {
    BigQueryCatalog,
+   type DryRunReads,
    MAX_DATASET_READS,
    type PlacedTable,
    placeTable,
@@ -118,6 +121,12 @@ export interface RecordedBigQuery {
         >
       | undefined
    >;
+   /**
+    * What a dry run said each source's author SQL reads, by its text
+    * (`irProjects`); SQL absent was not dry-run or could not be answered
+    * for, and is read by its text.
+    */
+   readonly sqlReads?: ReadonlyMap<string, DryRunReads>;
 }
 
 /** How one connection compares strings, apart from any one column. */
@@ -607,27 +616,50 @@ export function irSql(node: unknown, out: string[] = [], depth = 0): string[] {
 
 /**
  * The projects the SQL in `node`, a compiled source or query, may read a
- * table of: its author SQL (`selectStr` and its segments' `sql`), table paths
- * and raw SQL expressions, each read by {@link sqlProjects}, piece by piece,
- * outside its literals and comments. A string or regex literal Malloy
- * compiled names no table, so it names no project (`irSql` still scans it
- * for a `COLLATE`). Field names, paths and annotations are not SQL, so a
- * field path such as `params.tags` names no project.
+ * table of, or `collated` when a dry run says the result of its author SQL
+ * holds a string under a collation. Author SQL (`selectStr`) a dry run
+ * answered for (`answered`, by its text) reads the projects of the tables it
+ * references, in place of every project its text names; the rest of its
+ * SQL, author SQL with no answer, table paths and raw SQL expressions, is
+ * read by {@link sqlProjects}, piece by piece, outside its literals and
+ * comments. A string or regex literal Malloy compiled names no table, so it
+ * names no project (`irSql` still scans it for a `COLLATE`). Field names,
+ * paths and annotations are not SQL, so a field path such as `params.tags`
+ * names no project.
  */
-export function irProjects(node: unknown): ReadonlySet<string> {
+export function irProjects(
+   node: unknown,
+   answered?: ReadonlyMap<string, DryRunReads>,
+): ReadonlySet<string> | "collated" {
    const out = new Set<string>();
+   let collated = false;
    const scan = (text: string) => {
       for (const p of sqlProjects(text)) out.add(p);
    };
    const walk = (n: unknown, depth: number): void => {
-      if (depth > 200) return;
+      if (depth > 200 || collated) return;
       if (Array.isArray(n)) {
          for (const x of n) walk(x, depth + 1);
          return;
       }
       if (n === null || typeof n !== "object") return;
       const record = n as Record<string, unknown>;
-      if (typeof record.selectStr === "string") scan(record.selectStr);
+      // Its author SQL as a whole, which a dry run answered for: what its
+      // segments hold is in it.
+      let whole = false;
+      if (typeof record.selectStr === "string") {
+         const reads = answered?.get(record.selectStr);
+         if (reads !== undefined && "collated" in reads) {
+            collated = true;
+            return;
+         }
+         if (reads !== undefined) {
+            for (const p of reads.projects) out.add(p);
+            whole = true;
+         } else {
+            scan(record.selectStr);
+         }
+      }
       if (typeof record.tablePath === "string") scan(record.tablePath);
       if (
          typeof record.sql === "string" &&
@@ -638,11 +670,38 @@ export function irProjects(node: unknown): ReadonlySet<string> {
       if (record.node === "genericSQLExpr" && Array.isArray(record.src)) {
          for (const t of record.src) if (typeof t === "string") scan(t);
       }
-      for (const v of Object.values(record)) walk(v, depth + 1);
+      for (const [k, v] of Object.entries(record)) {
+         if (whole && (k === "selectStr" || k === "selectSegments")) continue;
+         walk(v, depth + 1);
+      }
    };
    walk(node, 0);
+   return collated ? "collated" : out;
+}
+
+/**
+ * The author SQL (`selectStr`) in `node` a dry run answers for: each one not
+ * inside another's segments, whose own answer covers it.
+ */
+function irSelects(node: unknown, out = new Set<string>(), depth = 0) {
+   if (depth > 200) return out;
+   if (Array.isArray(node)) {
+      for (const n of node) irSelects(n, out, depth + 1);
+   } else if (node !== null && typeof node === "object") {
+      const record = node as Record<string, unknown>;
+      if (typeof record.selectStr === "string") out.add(record.selectStr);
+      for (const [k, v] of Object.entries(record)) {
+         if (typeof record.selectStr === "string" && k === "selectSegments") {
+            continue;
+         }
+         irSelects(v, out, depth + 1);
+      }
+   }
    return out;
 }
+
+/** Most distinct author SQL texts one bind dry-runs per connection. */
+const MAX_DRY_RUNS = 100;
 
 /**
  * What `catalog` reads for every table `structs` read, through every join:
@@ -664,12 +723,29 @@ async function recordBigQuery(
    // The projects an unplaced read (author SQL) may read.
    const unplaced = new Set<string>();
    const placed: PlacedTable[] = [];
+   // Each source's author SQL, dry-run once: the projects it references
+   // replace those its text names (`irProjects`).
+   const unplacedStructs = structs.filter(
+      (struct) => queryTableReads(struct, [{}]) === undefined,
+   );
+   const selects = [
+      ...new Set(unplacedStructs.flatMap((s) => [...irSelects(s)])),
+   ].slice(0, MAX_DRY_RUNS);
+   const sqlReads = new Map<string, DryRunReads>();
+   await Promise.all(
+      selects.map(async (sql) => {
+         const reads = await catalog.sqlReads(sql);
+         if (reads !== undefined) sqlReads.set(sql, reads);
+      }),
+   );
    for (const struct of structs) {
       // One stage with no join usage recorded reads every join it reaches.
       const tables = queryTableReads(struct, [{}]);
       if (tables === undefined) {
          for (const p of job.projects) unplaced.add(p);
-         for (const p of irProjects(struct)) unplaced.add(p);
+         // Collated author SQL is unknown at every lookup: no project to read.
+         const named = irProjects(struct, sqlReads);
+         if (named !== "collated") for (const p of named) unplaced.add(p);
          continue;
       }
       for (const t of tables) {
@@ -758,6 +834,7 @@ async function recordBigQuery(
          collated,
          types: "per_dataset",
          datasets,
+         sqlReads,
       };
    }
    tellUnread(collated.keys());
@@ -772,7 +849,7 @@ async function recordBigQuery(
       if (types !== "no_region" && !inCollated) continue;
       await readDataset(t);
    }
-   return { projects: job.projects, collated, types, datasets };
+   return { projects: job.projects, collated, types, datasets, sqlReads };
 }
 
 /** One source's string fields on Postgres, each judged and identified. */

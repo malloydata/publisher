@@ -17,8 +17,9 @@ import { quoteIdentifier } from "../../../quoting";
 import {
    type BigQueryBuildUnread,
    bigqueryCollatedSql,
+   bigqueryNamesNoCollation,
 } from "../../domain/collation";
-import type { CatalogIO } from "./catalog_io";
+import type { CatalogIO, DryRunStatistics } from "./catalog_io";
 
 /**
  * `run`'s answer, read once per `parts` in `byKey` (the reads of one runtime
@@ -331,7 +332,8 @@ export function sqlWithoutLiterals(sql: string): string | undefined {
  * its literals and comments ({@link sqlWithoutLiterals}; the whole text when
  * they cannot be told apart). Over-reads on purpose (a struct path whose
  * alias looks like a project): each one is then checked too, and one that
- * cannot be read answers live.
+ * cannot be read answers live. A dry run's referenced tables
+ * ({@link dryRunReads}) answer in its place where they can.
  */
 export function sqlProjects(sql: string): string[] {
    const unquoted = (sqlWithoutLiterals(sql) ?? sql).split("`").join("");
@@ -343,6 +345,78 @@ export function sqlProjects(sql: string): string[] {
       }
    }
    return [...out];
+}
+
+/**
+ * What a BigQuery dry run of a query says it reads: the projects of every
+ * table it references (a view resolved to the tables it reads), or that its
+ * result holds a string under a collation, which no catalog read is needed
+ * to settle.
+ */
+export type DryRunReads =
+   | { readonly projects: readonly string[] }
+   | { readonly collated: true };
+
+/**
+ * Fewest referenced tables a dry run lists that may not be all of them:
+ * BigQuery documents the list of a query that references more than 50 as
+ * incomplete.
+ */
+export const MAX_REFERENCED_TABLES = 50;
+
+/**
+ * What a dry run's query statistics say its query reads
+ * ({@link DryRunReads}), or undefined when they cannot say all of it, and the
+ * caller reads the SQL's text instead: no query statistics; a statement
+ * other than a `SELECT` (a script, which setup SQL makes of every
+ * statement, lists no table); no referenced table; at least
+ * {@link MAX_REFERENCED_TABLES} of them; a referenced routine, whose body may
+ * read a table the list does not name; or a table that names no project. A
+ * result field under a collation answers `collated`, whatever the list holds.
+ */
+export function dryRunReads(
+   query: DryRunStatistics | undefined,
+): DryRunReads | undefined {
+   if (query === null || typeof query !== "object") return undefined;
+   if (query.statementType !== undefined && query.statementType !== "SELECT") {
+      return undefined;
+   }
+   if (schemaCollated(query.schema)) return { collated: true };
+   const tables = query.referencedTables;
+   if (
+      !Array.isArray(tables) ||
+      tables.length === 0 ||
+      tables.length >= MAX_REFERENCED_TABLES
+   ) {
+      return undefined;
+   }
+   const routines = query.referencedRoutines;
+   if (
+      routines !== undefined &&
+      (!Array.isArray(routines) || routines.length > 0)
+   ) {
+      return undefined;
+   }
+   const projects = new Set<string>();
+   for (const t of tables) {
+      const project = t?.project;
+      if (typeof project !== "string" || project === "") return undefined;
+      projects.add(project);
+   }
+   return { projects: [...projects] };
+}
+
+/** Whether a dry run's result schema holds a field under a collation, at any depth. */
+function schemaCollated(schema: unknown, depth = 0): boolean {
+   const fields = (schema as { fields?: unknown } | null)?.fields;
+   if (!Array.isArray(fields) || depth > 100) return false;
+   return (fields as unknown[]).some((f) => {
+      if (f === null || typeof f !== "object") return false;
+      return (
+         !bigqueryNamesNoCollation((f as { collation?: unknown }).collation) ||
+         schemaCollated(f, depth + 1)
+      );
+   });
 }
 
 /** A BigQuery table path placed: the projects it may be in, its dataset, its name. */
@@ -549,6 +623,34 @@ export class BigQueryCatalog {
          }
       }
       return out;
+   }
+
+   /**
+    * What a dry run of `sql` on the connection says it reads
+    * ({@link dryRunReads}), run once per `sql` in the reads the caller keeps;
+    * undefined when the I/O runs no dry run, the connection prepends setup
+    * SQL, the dry run fails (a wildcard it cannot resolve, a table not
+    * found, no `bigquery.jobs.create`), or it cannot say all of what the
+    * query reads. A dry run reads no rows and bills no bytes.
+    */
+   async sqlReads(sql: string): Promise<DryRunReads | undefined> {
+      const io = this.io;
+      if (io.dryRun === undefined || io.hasSetupSQL === undefined) {
+         return undefined;
+      }
+      const dryRun = io.dryRun.bind(io);
+      try {
+         if (io.hasSetupSQL()) return undefined;
+         return dryRunReads(
+            await bigqueryProbeOnce(
+               this.reads,
+               [this.connectionName, "dry_run", sql],
+               () => dryRun(sql),
+            ),
+         );
+      } catch {
+         return undefined;
+      }
    }
 
    /** Dataset `dataset`'s tables, read once per loaded model. */

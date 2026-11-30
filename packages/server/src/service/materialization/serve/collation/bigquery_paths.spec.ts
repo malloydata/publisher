@@ -4,16 +4,19 @@
 /**
  * A BigQuery table path, placed: its projects, its dataset and its name, as
  * Malloy writes it, a domain-scoped project ID (`example.com:proj`) included;
- * and the projects SQL text names.
+ * the projects SQL text names; and what a dry run says a query reads.
  */
 
 import { describe, expect, it } from "bun:test";
 import {
    bqPathSegments,
+   dryRunReads,
+   MAX_REFERENCED_TABLES,
    placeTable,
    sqlProjects,
    sqlWithoutLiterals,
 } from "./bigquery";
+import type { DryRunStatistics } from "./catalog_io";
 
 describe("a BigQuery table path, placed", () => {
    it("places a domain-scoped project ID as one project", () => {
@@ -130,5 +133,91 @@ describe("the projects SQL text names", () => {
       expect(sqlProjects("SELECT device.web_info.browser FROM t")).toEqual([
          "device",
       ]);
+   });
+});
+
+/** A dry run's query statistics, as `CatalogIO.dryRun` hands them on. */
+function stats(
+   over: Partial<DryRunStatistics> = {},
+): DryRunStatistics | undefined {
+   return {
+      statementType: "SELECT",
+      referencedTables: [{ project: "p-one" }, { project: "p-two" }],
+      schema: { fields: [{ name: "s", type: "STRING" }] },
+      ...over,
+   };
+}
+
+describe("what a dry run says a query reads", () => {
+   it("names the projects of the tables it references", () => {
+      expect(dryRunReads(stats())).toEqual({ projects: ["p-one", "p-two"] });
+      expect(dryRunReads(stats({ referencedRoutines: [] }))).toEqual({
+         projects: ["p-one", "p-two"],
+      });
+      expect(
+         dryRunReads(
+            stats({
+               referencedTables: Array.from(
+                  { length: MAX_REFERENCED_TABLES - 1 },
+                  () => ({ project: "p-one" }),
+               ),
+            }),
+         ),
+      ).toEqual({ projects: ["p-one"] });
+   });
+
+   it("says nothing when it cannot name every table the query reads", () => {
+      for (const s of [
+         undefined,
+         stats({ statementType: "SCRIPT" }),
+         stats({ referencedTables: undefined }),
+         stats({ referencedTables: [] }),
+         stats({
+            referencedTables: Array.from(
+               { length: MAX_REFERENCED_TABLES },
+               () => ({ project: "p-one" }),
+            ),
+         }),
+         stats({ referencedRoutines: [{ routineId: "f" }] }),
+         stats({ referencedRoutines: "f" }),
+         stats({ referencedTables: [{ project: "p-one" }, { project: "" }] }),
+         stats({ referencedTables: [{ project: undefined }] }),
+      ]) {
+         expect(dryRunReads(s)).toBeUndefined();
+      }
+   });
+
+   it("says collated for a result field under a collation, a nested one too, whatever else it lists", () => {
+      for (const fields of [
+         [{ name: "s", type: "STRING", collation: "und:ci" }],
+         [
+            {
+               name: "r",
+               type: "RECORD",
+               fields: [{ name: "s", type: "STRING", collation: "und:ci" }],
+            },
+         ],
+      ]) {
+         expect(dryRunReads(stats({ schema: { fields } }))).toEqual({
+            collated: true,
+         });
+         expect(
+            dryRunReads(
+               stats({ schema: { fields }, referencedRoutines: [{}] }),
+            ),
+         ).toEqual({ collated: true });
+      }
+      // No collation, an empty one, and BigQuery's 'NULL' each name none.
+      for (const collation of [undefined, "", "NULL"]) {
+         expect(
+            dryRunReads(
+               stats({
+                  schema: {
+                     fields: [{ name: "s", type: "STRING", collation }],
+                  },
+               }),
+            ),
+         ).toEqual({ projects: ["p-one", "p-two"] });
+      }
    });
 });

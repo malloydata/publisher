@@ -135,9 +135,9 @@ function connectionOf(entry: Entry): ConnectionCapability | undefined {
  * connection's bind recorded, by `admission_lookup.ts`'s `bigquerySource`
  * rules: unknown for a `COLLATE` in its text, a table the record did not
  * read, a view or author SQL over a project holding a collated column (or
- * one not read). A table is judged by its own dataset's read when the bind
- * read every dataset that way (`per_dataset`), else by the project-wide
- * reads first.
+ * one not read), or author SQL whose result a dry run said is collated. A
+ * table is judged by its own dataset's read when the bind read every
+ * dataset that way (`per_dataset`), else by the project-wide reads first.
  */
 function bigqueryLookup(entry: Entry):
    | { known: false }
@@ -162,10 +162,14 @@ function bigqueryLookup(entry: Entry):
       return true;
    };
    if (tables === undefined) {
-      const projects = new Set([
-         ...catalog.projects,
-         ...irProjects([entry.struct, entry.prepared.pipeline]),
-      ]);
+      // The query's author SQL, as the bind's dry run answered for it, and
+      // the rest of its SQL text, the caller's own included.
+      const named = irProjects(
+         [entry.struct, entry.prepared.pipeline],
+         catalog.sqlReads,
+      );
+      if (named === "collated") return unknown;
+      const projects = new Set([...catalog.projects, ...named]);
       return clean(projects)
          ? { known: true, collated: new Map(), catalog }
          : unknown;
