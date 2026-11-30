@@ -377,15 +377,15 @@ export class BindingLifecycle implements BoundTables {
     * none (a hand-made bind), whose tables are read as their build wrote them.
     */
    private observedColumns: ReadonlyMap<string, ObservedColumns> | undefined;
-   /** What the last snapshot found of the observation: tables left out, and why. */
-   /** The pending re-read of the tables the last read left unread. */
    /** Set by {@link dispose}: the package is released. */
    private disposed = false;
    /** The capability reads still running, stopped by {@link dispose}. */
    private readonly capabilityRounds = new Set<CapabilityReadRound>();
+   /** The pending re-read of the tables the last read left unread. */
    private unreadRetry:
       | { timer: ReturnType<typeof setTimeout>; attempt: number }
       | undefined;
+   /** What the last snapshot found of the observation: tables left out, and why. */
    private observedOutcome: {
       unread: UnreadTable[];
       /** Bound tables whose entry carries no column contract (both tiers). */
@@ -637,17 +637,6 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * The drift handler, for a stored read that found its tables not as their
-    * bind found them (a column or the table gone), or a build that found an
-    * upstream not as its plan recorded it: fail them closed at once,
-    * so every leg declines them and their queries answer live, then read
-    * and bind every bound table again, where the one comparator judges each
-    * against its contract (an incompatible one stays out, `incompatible`),
-    * and derive the build plan again from what that bind holds.
-    * One rebind at a time; reports during it start one more after it.
-    * Per replica: each finds drift at its own next bind or failed read.
-    */
-   /**
     * The stored columns bound for the upstream `sourceID` in `destination`
     * (its contract's native types, else its schema), or undefined: what a
     * plan stands in for its table (plan/storage_over_stored.ts).
@@ -722,6 +711,17 @@ export class BindingLifecycle implements BoundTables {
       this.onIncompatible(handles);
    }
 
+   /**
+    * The drift handler, for a stored read that found its tables not as their
+    * bind found them (a column or the table gone), or a build that found an
+    * upstream not as its plan recorded it: fail them closed at once,
+    * so every leg declines them and their queries answer live, then read
+    * and bind every bound table again, where the one comparator judges each
+    * against its contract (an incompatible one stays out, `incompatible`),
+    * and derive the build plan again from what that bind holds.
+    * One rebind at a time; reports during it start one more after it.
+    * Per replica: each finds drift at its own next bind or failed read.
+    */
    onIncompatible(handles: readonly string[]): void {
       if (this.disposed) return;
       // The plan was derived from the tables as they were: derived again
@@ -1010,22 +1010,6 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * Bind a manifest, either half or both, and swap the snapshot every model
-    * reads by one reference: a query already routing keeps the one it
-    * pinned.
-    *
-    * - `database`: the database entries, filtered POSITIVELY against the
-    *   database eligibility (a miss is dropped, not fatal) and quoted for
-    *   their dialects; an empty map reverts that tier to live. With
-    *   `databaseAsGiven`, recorded as given: a reload that recompiled every
-    *   model against them, which relies on the per-query `#(authorize)`
-    *   graft, not on this filter.
-    * - `storage`: the `storage=` entries a host vouches for, minus any this
-    *   package's eligibility gate refuses and any built from another
-    *   definition of their source. The host knows WHICH table backs a source,
-    *   not WHETHER a frozen table may serve it: only a compile knows that.
-    */
-   /**
     * {@link bind}, as a bind's commit: every model's served copy is compiled
     * over the new tables before they are swapped in, and the models read
     * the tables from before the bind until then. Every server bind commits
@@ -1167,6 +1151,22 @@ export class BindingLifecycle implements BoundTables {
       }
    }
 
+   /**
+    * Bind a manifest, either half or both, and swap the snapshot every model
+    * reads by one reference: a query already routing keeps the one it
+    * pinned.
+    *
+    * - `database`: the database entries, filtered POSITIVELY against the
+    *   database eligibility (a miss is dropped, not fatal) and quoted for
+    *   their dialects; an empty map reverts that tier to live. With
+    *   `databaseAsGiven`, recorded as given: a reload that recompiled every
+    *   model against them, which relies on the per-query `#(authorize)`
+    *   graft, not on this filter.
+    * - `storage`: the `storage=` entries a host vouches for, minus any this
+    *   package's eligibility gate refuses and any built from another
+    *   definition of their source. The host knows WHICH table backs a source,
+    *   not WHETHER a frozen table may serve it: only a compile knows that.
+    */
    bind(update: BindUpdate): void {
       this.applyBind(update);
       this.publish(update.models);
@@ -1982,13 +1982,6 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
-    * A declaration's compiled definition, from the package model that holds it
-    * as a node of its own (the model that declares or imports it). A model
-    * that reaches a source only through a join holds the join, not the
-    * declaration, so its served copy finds the declaration here. One function
-    * for the package's life: the served-copy context is compared by identity.
-    */
-   /**
     * A rollup's base, by its name in the model the plan entry came from, as
     * the rollup leg reads the base's zone.
     */
@@ -2006,6 +1999,13 @@ export class BindingLifecycle implements BoundTables {
       return id === undefined ? undefined : map.node(id)?.def;
    }
 
+   /**
+    * A declaration's compiled definition, from the package model that holds it
+    * as a node of its own (the model that declares or imports it). A model
+    * that reaches a source only through a join holds the join, not the
+    * declaration, so its served copy finds the declaration here. One function
+    * for the package's life: the served-copy context is compared by identity.
+    */
    readonly declarationLookup = (sourceID: string): unknown => {
       for (const model of this.owner.models().values()) {
          const def = SourceMap.of(model.getModelDef()).node(sourceID)?.def;
