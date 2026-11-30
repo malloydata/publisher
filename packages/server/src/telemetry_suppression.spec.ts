@@ -68,6 +68,9 @@ describe("withoutMetrics", () => {
          withMetrics(async () => 1);
          // @ts-expect-error nor one returning a promise it made
          withMetrics(() => Promise.resolve(1));
+         const maybe = (): number | Promise<number> => 1;
+         // @ts-expect-error nor one that may return a promise
+         withMetrics(maybe);
       }
       expect(
          await harness.collectCounter("publisher_test_suppression_total"),

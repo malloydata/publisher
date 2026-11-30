@@ -79,11 +79,14 @@ export function withoutMetrics<T>(fn: () => Promise<T>): Promise<T> {
  * scope would leave every later job it serves unmetered.
  *
  * For synchronous construction only: an async body would run, with
- * everything it awaits, unsuppressed, so a promise-returning `fn` is a type
- * error.
+ * everything it awaits, unsuppressed, so a `fn` that may return a promise
+ * (a union with one included) is a type error.
  */
 export function withMetrics<T>(
-   fn: () => T & (T extends PromiseLike<unknown> ? never : unknown),
+   // Non-distributive, and over any member: a union holding a promise
+   // (`number | Promise<number>`) is refused too.
+   fn: () => T &
+      ([Extract<T, PromiseLike<unknown>>] extends [never] ? unknown : never),
 ): T {
    return metricsSuppressed.exit(fn);
 }
