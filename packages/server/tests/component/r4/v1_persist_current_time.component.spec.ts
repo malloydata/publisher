@@ -243,10 +243,14 @@ describe("v1 #@ persist over now, through a real package", () => {
          where: "id = 3",
          columns: ["id", "ts"],
       });
-      // Tables that keep every row and filter at read hold it, and are
-      // rewritten with the file; one that filtered it out at its build
-      // holds nothing to rewrite.
-      expect(holding.length).toBeGreaterThan(0);
+      // The tables that filter at read hold the row and are rewritten with
+      // the file. A table that filtered it out at its build holds no row to
+      // rewrite; one that computed a dimension over now at its build
+      // (base_dim_now, star_now) holds the row with that value frozen, which
+      // the rewrite does not change.
+      const rewritten = holding.map((t) => t.split(".").pop());
+      expect(rewritten).toContain('"own_now"');
+      expect(rewritten).toContain('"sown_now"');
       const after: Record<string, ReturnType<typeof ids>> = {};
       for (const s of sources) {
          after[s] = ids(await fixture.run("now.malloy", query(s)));

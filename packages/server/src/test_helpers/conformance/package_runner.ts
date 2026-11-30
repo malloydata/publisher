@@ -758,12 +758,13 @@ export async function anInstantPassedSince(at: number): Promise<string> {
 
 /**
  * Run `UPDATE <table> SET <set> WHERE <where>` on every table the fixture's
- * lake and origin warehouse hold that has each of `columns`: the stored
- * copies of a row, rewritten in place. With the row's data file rewritten
+ * lake and origin warehouse hold that has each of `columns` and a row
+ * `where` matches: the stored copies of a row, rewritten in place. With the row's data file rewritten
  * the same way, it stands in for time passing over a row whose timestamp
  * moves from after `now` to before it: every table that holds the row reads
  * it as the clock would leave it, live reads the file as it is now, and a
- * table that left the row out at its build still leaves it out.
+ * table that left the row out at its build still leaves it out. Returns
+ * the tables it changed rows in.
  */
 export async function updateStoredRows(
    loader: Pick<
@@ -800,6 +801,12 @@ export async function updateStoredRows(
       }
       for (const [table, has] of byTable) {
          if (!change.columns.every((c) => has.has(c.toLowerCase()))) continue;
+         const matched = (
+            await connection.runSQL(
+               `SELECT count(*) AS n FROM ${table} WHERE ${change.where}`,
+            )
+         ).rows as { n: unknown }[];
+         if (Number(matched[0]?.n ?? 0) === 0) continue;
          await connection.runSQL(
             `UPDATE ${table} SET ${change.set} WHERE ${change.where}`,
          );

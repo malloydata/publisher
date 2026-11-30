@@ -433,11 +433,16 @@ for (const storage of [false, true]) {
                .readFileSync(csv, "utf8")
                .replace(`20,1,${AHEAD}`, `20,1,${passed}`),
          );
-         await updateStoredRows(loader, {
-            set: `expires_at = TIMESTAMP '${passed}'`,
-            where: "doc_id = 20",
-            columns: ["doc_id", "expires_at"],
-         });
+         // No stored table holds the expiry: each relation over the grants
+         // is refused or filters them at its build. One that held it would
+         // need its copy rewritten too.
+         expect(
+            await updateStoredRows(loader, {
+               set: `expires_at = TIMESTAMP '${passed}'`,
+               where: "doc_id = 20",
+               columns: ["doc_id", "expires_at"],
+            }),
+         ).toEqual([]);
          const wrong: string[] = [];
          for (const [s, { query, what }] of Object.entries(CASES)) {
             const after = ids(await fixture.run("m.malloy", query, GIVENS));
