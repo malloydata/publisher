@@ -472,8 +472,8 @@ type Zone = "root" | "reference" | "linked reference" | "assets" | "other";
  * bound adds a warning and keeps what was found so far. A path over
  * `ASSET_PATH_MAX_CHARS` is not matched, listed or descended. The Markdown files
  * directly in `reference/` are bounded by a count of their own, linked or not
- * and ignored or not, and `reference/` is listed no further than that, nor past
- * `REFERENCE_MAX_EXAMINED` entries of any kind.
+ * and ignored or not, and no more of `reference/` is returned than that, nor is it
+ * read past `REFERENCE_MAX_EXAMINED` entries of any kind.
  */
 export function skillFiles(
    dir: string,
@@ -529,7 +529,7 @@ export function skillFiles(
       entry.name.endsWith(".md") &&
       !entry.isDirectory() &&
       !builtInExcluded(entry.name, false);
-   // Stops one Markdown file past the cap, so a link to a directory of Markdown is not listed in full.
+   // Returns no more than one Markdown file past the cap, so a link to a directory of Markdown is not listed in full.
    const listMarkdownCapped = (absolute: string, rel: string) => {
       let markdown = 0;
       const { entries, cut } = listBounded(

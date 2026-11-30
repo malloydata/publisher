@@ -219,10 +219,7 @@ export async function readSkillFile(
 }
 
 /** One file a skill holds, named as `SkillSetAsset` names its own. */
-export interface SkillFileEntry {
-   relative_filepath: string;
-   bytes: number;
-}
+export type SkillFileEntry = components["schemas"]["SkillFileEntry"];
 
 /** Every file of a skill, SKILL.md first, then by path. */
 export function skillFileList(skill: ServedSkill): SkillFileEntry[] {
