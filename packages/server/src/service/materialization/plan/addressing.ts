@@ -82,7 +82,7 @@ function upstreamsOf(source: PersistSource, target: BuildTarget): string[] {
 }
 
 /** The sourceIDs `source`'s definition reaches, or undefined when unreadable. */
-function reachedBy(source: PersistSource): Set<string> | undefined {
+export function reachedBy(source: PersistSource): Set<string> | undefined {
    try {
       const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
       if (def === undefined || def === null) return undefined;

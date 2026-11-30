@@ -246,6 +246,7 @@ import {
    sourceBuildsOf,
    withDownstreamEdges,
    withMaterializeReadEdges,
+   reachedBy,
    upstreamSchemasOfSource,
    upstreamTablesOf,
    type PlanAddresses,
@@ -3236,11 +3237,13 @@ const twinCompilerKeys = new WeakMap<object, Map<string, string | undefined>>();
 
 /**
  * Whether a same-SQL twin of the upstream at `upstreamID` (one compiler key,
- * another place) is placed where `table` builds while that upstream is not.
- * The render cannot tell twins apart, since they share the key, but a run
- * hands a build the twin in its own place under it (a warehouse build is
- * never handed a `storage=` table: run/source_build.ts), so the build reads
- * the twin's table, never the upstream's.
+ * another place), which `table`'s definition also reaches, is placed where
+ * `table` builds while that upstream is not. The render cannot tell twins
+ * apart, since they share the key, but a run fills the key only with a source
+ * the build reaches, and never hands a warehouse build a `storage=` table
+ * (`manifestForCompiler`, run/source_build.ts), so the build reads the twin's
+ * table, never the upstream's. A twin the build does not reach never fills
+ * the key: a warehouse source over a `storage=` source alone is refused.
  */
 function twinPlacedWhereBuilt(
    tables: Readonly<
@@ -3275,13 +3278,16 @@ function twinPlacedWhereBuilt(
       };
       const key = keyOf(upstreamID);
       if (key === undefined) return false;
-      return Object.entries(tables).some(
+      const twins = Object.entries(tables).filter(
          ([id, twin]) =>
             id !== upstreamID &&
             twin !== undefined &&
             placementOf(twin.source) === here &&
             keyOf(id) === key,
       );
+      if (twins.length === 0) return false;
+      const reached = reachedBy(table.source);
+      return reached !== undefined && twins.some(([id]) => reached.has(id));
    } catch {
       return false;
    }
