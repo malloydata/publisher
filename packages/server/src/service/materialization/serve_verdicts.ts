@@ -963,6 +963,8 @@ function servedCopyState(models: ReadonlyMap<string, Model>): {
          rerooted: reread,
          throughBase,
          gateDeclined,
+         gateDeclinesSource: (name) =>
+            model.servedCopyGateDeclinesSource?.(name) ?? false,
          problems,
       });
       parts.push(
@@ -1037,6 +1039,12 @@ interface CompiledServedCopy {
     * row-level gate it cannot graft: their queries are answered live.
     */
    gateDeclined?: ReadonlySet<string>;
+   /**
+    * Whether it would decline a query on the source of this name for a
+    * row-level gate it cannot graft, for a source it holds no binding for.
+    * Absent: never.
+    */
+   gateDeclinesSource?(name: string): boolean;
    /** What its `served-copy-not-served` warnings are read from. */
    problems: readonly ServedCopyProblem[];
 }
@@ -1127,6 +1135,17 @@ export function readThroughBaseIn(
    for (const copy of compiled) {
       const map = SourceMap.of(copy.modelDef);
       let node = map.node(sourceID);
+      // A query on it that the copy declines for its own gate is answered
+      // live, whatever base it reads: judged as a query on it is, by name
+      // (it holds no binding, so it is never in `throughBase`).
+      if (
+         !node ||
+         gateDeclinedIn(copy, sourceID) ||
+         (node.name !== undefined &&
+            copy.gateDeclinesSource?.(node.name) === true)
+      ) {
+         continue;
+      }
       for (let hops = 0; node && hops < 64; hops++) {
          const base = node.base;
          if (!base || base.hop === "query" || base.sourceID === undefined) {

@@ -98,6 +98,7 @@ source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
       model: string,
       sourceID: string,
       gateDeclined: ReadonlySet<string>,
+      gateDeclinesSource?: (name: string) => boolean,
    ) {
       const modelDef = await mz.compile(model, { root: ROOT });
       return readThroughBaseIn(
@@ -109,6 +110,7 @@ source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
                rerooted: new Set([id("base")]),
                throughBase: new Set(),
                gateDeclined,
+               ...(gateDeclinesSource ? { gateDeclinesSource } : {}),
                problems: [],
             },
          ],
@@ -128,6 +130,31 @@ source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
       expect(
          await readThrough(MODEL, id("refined"), new Set([id("base")])),
       ).toBeUndefined();
+   });
+
+   it("names none when the copy declines the refinement itself for a gate", async () => {
+      expect(
+         await readThrough(MODEL, id("refined"), new Set([id("refined")])),
+      ).toBeUndefined();
+   });
+
+   it("names none when the copy would decline a query on the refinement for its gate", async () => {
+      expect(
+         await readThrough(
+            MODEL,
+            id("refined"),
+            new Set(),
+            (name) => name === "refined",
+         ),
+      ).toBeUndefined();
+      expect(
+         await readThrough(
+            MODEL,
+            id("refined"),
+            new Set(),
+            (name) => name === "other",
+         ),
+      ).toMatchObject({ sourceName: "base" });
    });
 
    it("names none across a query hop", async () => {
