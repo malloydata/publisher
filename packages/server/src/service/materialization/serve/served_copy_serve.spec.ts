@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -31,6 +32,19 @@ const classified = (c: Partial<FieldClassification>): FieldClassification =>
 const field = (...notes: string[]) => ({
    annotations: { notes: notes.map((text) => ({ text })) },
 });
+
+/**
+ * A DuckDB of its own: an in-memory instance is shared by name and options
+ * across a test run, so a fixed one would meet another spec's tables.
+ */
+function ownDuckDB(name: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name,
+      databasePath: ":memory:",
+      workingDirectory: ".",
+      tempDirectory: path.join(os.tmpdir(), `metering-duckdb-${randomUUID()}`),
+   });
+}
 
 describe("storedColumnNotes", () => {
    it("keeps a field's own notes, a declared class among them", () => {
@@ -169,8 +183,8 @@ describe("a served copy's runtime keeps the connections metering binds", () => {
    it("resolves through servedCopyMeteredSource for each way the serve path loads it", async () => {
       const alias = servedCopyAlias("credible");
       const expected = { connection: "credible", catalog: "legacy" };
-      const destination = new DuckDBConnection("credible", ":memory:");
-      const packageDuckDB = new DuckDBConnection("duckdb", ":memory:");
+      const destination = ownDuckDB("credible");
+      const packageDuckDB = ownDuckDB("duckdb");
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "served-metering-"));
       try {
          await destination.runSQL(

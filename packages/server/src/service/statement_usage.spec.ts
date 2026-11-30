@@ -1,6 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { randomUUID } from "node:crypto";
+import * as path from "node:path";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Runtime } from "@malloydata/malloy";
 import {
@@ -12,7 +14,7 @@ import {
    it,
    spyOn,
 } from "bun:test";
-import { hostname } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { logger } from "../logger";
 import { installSettings } from "../test_helpers/settings_env";
 import { prepareAndRun } from "./query_execution";
@@ -34,6 +36,19 @@ import {
    usageCatalog,
    withStatementUsage,
 } from "./statement_usage";
+
+/**
+ * A DuckDB of its own: an in-memory instance is shared by name and options
+ * across a test run, so a fixed one would meet another spec's tables.
+ */
+function ownDuckDB(name: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name,
+      databasePath: ":memory:",
+      workingDirectory: ".",
+      tempDirectory: path.join(tmpdir(), `metering-duckdb-${randomUUID()}`),
+   });
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -617,8 +632,8 @@ describe("a read served from storage is metered with the destination generation 
    let packageDuckDB: DuckDBConnection;
 
    beforeAll(async () => {
-      destination = new DuckDBConnection("credible", ":memory:");
-      packageDuckDB = new DuckDBConnection("duckdb", ":memory:");
+      destination = ownDuckDB("credible");
+      packageDuckDB = ownDuckDB("duckdb");
       await destination.runSQL(
          "CREATE TABLE stored AS SELECT * FROM (VALUES (1), (2)) AS v(x)",
       );
