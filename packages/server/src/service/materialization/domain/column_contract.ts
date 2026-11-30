@@ -879,13 +879,17 @@ export function weakestStringVerdict(
    return { compare, from: "unread", unreadUpstreams: [...unread].sort() };
 }
 
-/** Why a stored table no longer matches its contract. */
-export type IncompatibleCode =
-   | "column_gone"
-   | "column_retyped"
-   | "collation_changed"
-   /** A `.sql()` or substituted table's source now declares another type. */
-   | "declared_moved";
+/**
+ * Why a stored table no longer matches its contract: `declared_moved` is a
+ * `.sql()` or substituted table whose source now declares another type.
+ */
+export const INCOMPATIBLE_CODES = [
+   "column_gone",
+   "column_retyped",
+   "collation_changed",
+   "declared_moved",
+] as const;
+export type IncompatibleCode = (typeof INCOMPATIBLE_CODES)[number];
 
 /** A table as a bind reads it now (`ObservedColumns`, with its collations). */
 interface ObservedTable {

@@ -217,6 +217,8 @@ import { queryShapeOf } from "./query_path";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { reportQueryWalk } from "./query_walks";
 
+import { reportedVariantCompile } from "./compile_timing";
+
 type VirtualMap = Map<string, Map<string, string>>;
 
 /** The query was not on a source with rollups: the leg does not apply. */
@@ -2001,7 +2003,9 @@ export class RollupVariantServe {
             // materializer.
             const cacheScope = `rollup\u0000${scope}\u0000${key}`;
             const unreadDetail = this.unreadDetailOf(plan, table);
-            return this.compile(plan, use, table).then((v) => ({
+            return reportedVariantCompile("rollup", () =>
+               this.compile(plan, use, table),
+            ).then((v) => ({
                ...v,
                cacheScope,
                ...(unreadDetail ? { unreadDetail } : {}),

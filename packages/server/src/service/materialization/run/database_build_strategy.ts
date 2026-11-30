@@ -357,7 +357,11 @@ export async function capturedDatabaseSchema(args: {
             {
                sourceName: args.sourceName,
                physicalTableName: key,
-               error: read.errors[key],
+               // The driver's message stays off the log.
+               code:
+                  read.errors[key] !== undefined
+                     ? "schema_read_failed"
+                     : "no_columns",
             },
          );
          return undefined;

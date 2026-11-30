@@ -33,11 +33,14 @@ import type {
    RefusedRollup,
    SourceEligibility,
 } from "./domain/package_plan";
+import { computeLoadPlan } from "./plan/build_plan_compile";
 import {
-   computeLoadPlan,
    recordEligibilityRefusals,
-   reportDigestSkipped,
-} from "./plan/build_plan_compile";
+   recordOmissions,
+   reportPlanDiagnostics,
+} from "./run/run_telemetry";
+import { observeUnreturnedPlanFindings } from "../../package_load/unreturned_plan_findings";
+import type { PlanDiagnostic } from "./domain/plan_diagnostic";
 import {
    incrementalPolicySourcesOf,
    loadGateText,
@@ -48,6 +51,13 @@ import type { IncrementalDeclaration } from "./domain/incremental";
 import type { BuildPlan } from "./domain/types";
 import type { TargetContainer } from "./domain/target_containers";
 import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
+
+// A worker load that failed or timed out never returns its plan; the
+// findings it sent as it collected them are logged here, as a returned
+// plan's are.
+observeUnreturnedPlanFindings((diagnostics, packageName) =>
+   reportPlanDiagnostics(diagnostics, packageName),
+);
 
 type ApiPackage = components["schemas"]["Package"];
 
@@ -441,22 +451,32 @@ export class PlanLifecycle {
       workerPlan: LoadPackageOutcome["buildPlan"],
    ): Promise<PlanRecord | undefined> {
       const start = performance.now();
+      // What this thread's derivation finds, kept here so a derivation that
+      // throws still reports what it found before.
+      const found: PlanDiagnostic[] = [];
+      let reported = false;
       try {
-         // A derivation's refusals and skipped digests are reported once,
-         // here, whichever thread derived it, a failed one's included.
+         // A derivation's refusals and findings are reported once, here,
+         // whichever thread derived it, a failed one's included.
          const derived = workerPlan
             ? workerPlan
             : {
                  ok: true as const,
-                 ...(await computeLoadPlan(this.owner.buildPlanPackage)),
+                 ...(await computeLoadPlan(
+                    this.owner.buildPlanPackage,
+                    undefined,
+                    found,
+                 )),
               };
          recordEligibilityRefusals(
             derived.ok
                ? derived.packagePlan.eligibilityRefused
                : derived.eligibilityRefused,
          );
-         reportDigestSkipped(derived.digestSkipped);
+         reported = true;
+         reportPlanDiagnostics(derived.diagnostics, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
+         recordOmissions(derived.packagePlan.plan);
          const record = this.recordOf(derived.packagePlan);
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,
@@ -464,14 +484,14 @@ export class PlanLifecycle {
          );
          return record;
       } catch (err) {
+         if (!reported) {
+            reportPlanDiagnostics(found, this.owner.packageName());
+         }
          recordBuildPlanComputeFailed();
-         logger.warn(
-            `Failed to compute build plan for package ${this.owner.packageName()}`,
-            {
-               packageName: this.owner.packageName(),
-               code: errorCodeOf(err),
-            },
-         );
+         logger.warn("Failed to compute build plan", {
+            packageName: this.owner.packageName(),
+            code: errorCodeOf(err),
+         });
          return undefined;
       }
    }
@@ -724,7 +744,7 @@ function failedPlan(error: string): LoadPackageOutcome["buildPlan"] {
       ok: false,
       error,
       durationMs: 0,
-      digestSkipped: [],
+      diagnostics: [],
       eligibilityRefused: {},
    };
 }

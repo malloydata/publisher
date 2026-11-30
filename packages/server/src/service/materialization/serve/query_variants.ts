@@ -55,6 +55,7 @@ import type {
 } from "../domain/table_plans";
 import type { BuildManifest } from "../domain/types";
 import { viewNoteTexts } from "../text/read_text";
+import { reportedVariantCompile } from "./compile_timing";
 import {
    alteredColumnsRefusal,
    callerTextDecline,
@@ -332,7 +333,9 @@ export class PersistedQueryServe {
       return this.compiled.get(
          key,
          (scope) =>
-            this.compile(plan, table).then((v) => ({
+            reportedVariantCompile("query", () =>
+               this.compile(plan, table),
+            ).then((v) => ({
                ...v,
                cacheScope: `${scope}\u0000${plan.buildSourceID}`,
             })),

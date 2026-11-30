@@ -18,7 +18,7 @@ import { errorCodeOf } from "../../../error_code";
 import { redactStorageUrls } from "../../../pg_helpers";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { logger } from "../../../logger";
-import { recordAutoLoadOutcome } from "../../../materialization_metrics";
+import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
 import { ResourceRepository } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName } from "../../identity";
@@ -552,7 +552,9 @@ export class ManifestCommitter {
             (reader) => this.boundEntries(environmentId, packageName, reader),
             { onlyIfMoved: true },
          );
+         recordRebind("store", "success");
       } catch (err) {
+         recordRebind("store", "failure");
          logger.warn("Failed to rebind a run's own version", {
             packageName,
             versionId,
@@ -599,6 +601,7 @@ export class ManifestCommitter {
                  ? [] // A versioned package with nothing loaded: nothing to rebind.
                  : [undefined];
       } catch (err) {
+         recordRebind("store", "failure");
          logger.warn("Failed to rebind serve bindings", {
             packageName,
             code: errorCodeOf(err),
@@ -647,6 +650,7 @@ export class ManifestCommitter {
             );
          }
       }
+      recordRebind("store", rebound ? "success" : "failure");
       return rebound;
    }
 }

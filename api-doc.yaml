@@ -5729,7 +5729,7 @@ components:
             Every reason the served copy gives for not reading the source's
             table in this model: the `reason` of each `served-copy-not-served`
             package warning on that model that names the source or the model's
-            whole copy, the codes `publisher_served_copy_bind_total` counts,
+            whole copy, the codes `publisher_served_copy_outcome_total` counts,
             most actionable first (for example `cross_connection_join` before
             `fields_not_carried`): `cross_connection_join`,
             `cross_connection_unbuilt`, `sql_embed_cross_connection` (a

@@ -44,7 +44,7 @@ import { rollupLabel } from "../domain/rollup_measures";
 import { errorCodeOf } from "../../../error_code";
 import * as path from "path";
 import { pathToFileURL } from "url";
-import { logger } from "../../../logger";
+import { reportPlanDiagnostic } from "./plan_diagnostics";
 import { queryGivenUsageIds } from "../../governance/ir/prepared_query";
 import {
    companionFailure,
@@ -719,7 +719,9 @@ async function compileOverStoredBases(args: {
             new Map([...materializedFiles, [copy.url, copy.text]]),
          );
       } catch (error) {
-         logger.warn(
+         reportPlanDiagnostic(
+            "warn",
+            "rollup_base_copy_failed",
             "A rollup builds from the warehouse: its #(materialize) base's copy over the stored table did not compile",
             {
                modelPath: args.modelPath,
@@ -739,7 +741,9 @@ async function compileOverStoredBases(args: {
       }
       // Together the copies still failed: the `#@ persist` rollups compile
       // without any `#(materialize)` copy, as they would with none declared.
-      logger.warn(
+      reportPlanDiagnostic(
+         "warn",
+         "rollup_bases_copy_failed",
          "The rollups over #(materialize) bases build from the warehouse: their companion over the bases' stored tables did not compile",
          {
             modelPath: args.modelPath,
@@ -836,7 +840,9 @@ async function compileOverStoredBases(args: {
 
 /** Log that a model's rollups build from the warehouse, and why. */
 function warnWarehouse(modelPath: string, error: unknown): void {
-   logger.warn(
+   reportPlanDiagnostic(
+      "warn",
+      "rollups_from_warehouse",
       "The rollups of a model build from the warehouse: their companion over the bases' stored tables did not compile",
       {
          modelPath,
@@ -907,10 +913,12 @@ export async function compileParentKeyChecks(
       let sql = compiled.get(sourceID);
       if (sql === undefined) {
          sql = compile(parentKeyCheckQuery(name, keyColumn)).catch((error) => {
-            logger.warn(
+            reportPlanDiagnostic(
+               "warn",
+               "parent_key_check_uncompiled",
                "A source's primary key check did not compile; queries it answers through a #(rollup) rollup read through a join are answered live",
                {
-                  source: name,
+                  sourceName: name,
                   keyColumn,
                   code: errorCodeOf(error),
                },
@@ -1010,7 +1018,9 @@ export async function compileGrainJoinKeyChecks(
       const checks: GrainJoinKeyCheck[] = [];
       for (const { join, uncovered } of plan.joinOneGrain ?? []) {
          if (uncovered) {
-            logger.info(
+            reportPlanDiagnostic(
+               "info",
+               "grain_join_unchecked",
                "A #(rollup) rollup's grain join key is not checked; queries that read nothing through the join are answered live",
                {
                   rollup: plan.rollupSourceName,
@@ -1033,7 +1043,9 @@ export async function compileGrainJoinKeyChecks(
                    ? "the joined source reads a table the run stores"
                    : undefined;
          if (why !== undefined || !j?.sourceID || !j.keyColumn || !source) {
-            logger.info(
+            reportPlanDiagnostic(
+               "info",
+               "grain_join_unchecked",
                "A #(rollup) rollup's grain join key is not checked; queries that read nothing through the join are answered live",
                { rollup: plan.rollupSourceName, join, reason: why },
             );
@@ -1046,12 +1058,14 @@ export async function compileGrainJoinKeyChecks(
             sql = source
                .compile(grainJoinKeyCheckQuery(source.name, keyColumn))
                .catch((error) => {
-                  logger.warn(
+                  reportPlanDiagnostic(
+                     "warn",
+                     "grain_join_check_uncompiled",
                      "A #(rollup) rollup's grain join key check did not compile; queries that read nothing through the join are answered live",
                      {
                         rollup: plan.rollupSourceName,
                         join,
-                        source: source.name,
+                        sourceName: source.name,
                         keyColumn,
                         code: errorCodeOf(error),
                      },
@@ -1094,11 +1108,16 @@ async function compileRollupKeyChecks(
          const sql = await materializer.loadQuery(text).getSQL();
          plan.keyCheck = { keyColumn, sql };
       } catch (error) {
-         logger.warn("A #(rollup) rollup's key check did not compile", {
-            modelPath,
-            rollup: plan.rollupSourceName,
-            code: errorCodeOf(error),
-         });
+         reportPlanDiagnostic(
+            "warn",
+            "rollup_key_check_uncompiled",
+            "A #(rollup) rollup's key check did not compile",
+            {
+               modelPath,
+               rollup: plan.rollupSourceName,
+               code: errorCodeOf(error),
+            },
+         );
       }
    }
 }
