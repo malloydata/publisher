@@ -70,10 +70,6 @@ const ALLOWED: Record<string, Record<string, string>> = {
       "...(aliasesBySourceName[entry.sourceName] ?? []).filter(":
          "aliases grouped per address for rebinding by name in Malloy text",
    },
-   "serve/bind.ts": {
-      "if (!entry.sourceName || names.has(entry.sourceName)) return [entry];":
-         "temporary: a manifest entry carries only its source's name, and the rule binds an entry whose name left the plan under the source at its address; deleted with the rule",
-   },
    "serve/serve_verdict.ts": {
       "const storageBound = facts.boundStorageNames.has(source.name);":
          "phase 3: storage bindings are emitted by name; migrate verdict facts to sourceID with the catalog",

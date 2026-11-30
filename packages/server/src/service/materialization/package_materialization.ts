@@ -64,7 +64,6 @@ import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import { logger } from "../../logger";
 import { callerVisibleText } from "../../package_relative_text";
 import {
-   recordBindRenamedEntries,
    recordIncompatibleDetected,
    recordReadRetry,
    recordRebind,
@@ -2193,7 +2192,6 @@ export class PackageMaterialization {
          admitted.bindings.map((b) => b.virtualHandle),
       ))
          recordSourceBound();
-      recordBindRenamedEntries(admitted.renamed);
       // A source the plan refused has no address to match: its entry was
       // built under a plan that planned it (a run's own, a host's), not
       // from another definition. A manifest entry names its source only by
