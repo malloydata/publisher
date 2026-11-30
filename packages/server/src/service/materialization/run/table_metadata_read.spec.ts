@@ -112,6 +112,83 @@ describe("DuckDB", () => {
          readColumnCollations({ connection: duckdb, tablePath: `${S}.nope` }),
       ).rejects.toBeInstanceOf(TableNotFoundError);
    });
+
+   it("declined a count, answers DuckDB's row-group estimate with a band from 0", async () => {
+      const answer = await readTableStats({
+         connection: duckdb,
+         tablePath: `${S}.orders`,
+         countRows: false,
+         now: NOW,
+      });
+      expect(answer).toEqual({
+         status: "answered",
+         resource: `${S}.orders`,
+         method: "catalog",
+         asOf: "2026-11-28T12:00:00.000Z",
+         rowCount: 3,
+         rowCountBand: { low: 0, high: 3 },
+         bytes: null,
+         lastModified: null,
+      });
+      expect(JSON.stringify(answer)).not.toContain(ROW_VALUE);
+   });
+
+   it("keeps the estimate at or above the live rows after a delete, where the count is exact", async () => {
+      await duckdb.runSQL(
+         `CREATE TABLE ${S}.shrinking AS SELECT i AS id FROM range(1000) t(i)`,
+      );
+      await duckdb.runSQL(`DELETE FROM ${S}.shrinking WHERE id % 2 = 0`);
+      const estimated = await readTableStats({
+         connection: duckdb,
+         tablePath: `${S}.shrinking`,
+         countRows: false,
+      });
+      const counted = await readTableStats({
+         connection: duckdb,
+         tablePath: `${S}.shrinking`,
+      });
+      expect(counted).toMatchObject({ method: "counted", rowCount: 500 });
+      expect(estimated).toMatchObject({
+         method: "catalog",
+         rowCount: 1000,
+         rowCountBand: { low: 0, high: 1000 },
+      });
+   });
+
+   it("declined a count, answers a view unsupported, as the count does", async () => {
+      await duckdb.runSQL(
+         `CREATE VIEW ${S}.orders_v AS SELECT id FROM ${S}.orders`,
+      );
+      const answer = await readTableStats({
+         connection: duckdb,
+         tablePath: `${S}.orders_v`,
+         countRows: false,
+      });
+      expect(answer).toMatchObject({
+         status: "unsupported",
+         reason: "Stats are not read for a view",
+      });
+   });
+
+   it("declined a count, answers unsupported for a table DuckDB does not store itself", async () => {
+      // An attached catalog of another type stands in as a row the estimate
+      // read does not admit: the stub answers no row, as DuckDB does for it.
+      const { connection, sent } = stubConnection("duckdb", [
+         [/duckdb_views\(\)/, [{ tables: 1, views: 0 }]],
+         [/estimated_size/, []],
+      ]);
+      const answer = await readTableStats({
+         connection,
+         tablePath: "lite.main.t",
+         countRows: false,
+      });
+      expect(answer).toMatchObject({ status: "unsupported" });
+      expect(answer.reason).toContain("DuckDB's own storage");
+      expect(sent.some((s) => /count\(\*\) AS n FROM/.test(s))).toBe(false);
+      expect(sent.find((s) => s.includes("estimated_size"))).toContain(
+         "type IN ('duckdb', 'motherduck')",
+      );
+   });
 });
 
 describe("a dialect whose metadata is not read", () => {

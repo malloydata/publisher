@@ -12,11 +12,15 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
+import { readFileSync } from "fs";
 import os from "os";
 import path from "path";
+import snowflake from "snowflake-sdk";
 import type { components } from "../api";
+import { getSnowflakeApplicationName } from "../config";
 import { bigIntReplacer } from "../json_utils";
 import { driverValue, fakeSnowflake } from "../test_helpers/fake_snowflake";
+import { installSettings } from "../test_helpers/settings_env";
 import {
    createEnvironmentConnections,
    buildEnvironmentMalloyConfig,
@@ -42,6 +46,28 @@ const BASE = {
 const EPOCH = "1768500000.000";
 const TZ_MINUS_8 = `${EPOCH} 960`;
 const BIG = "4530000000000225187";
+
+/**
+ * adbc-shim/application_names.txt: each name and whether it is accepted, the
+ * list adbc-shim/selftest.c checks the shim against.
+ */
+function applicationNameFixture(): { name: string; accepted: boolean }[] {
+   const text = readFileSync(
+      path.join(__dirname, "../../adbc-shim/application_names.txt"),
+      "utf8",
+   );
+   return text
+      .split("\n")
+      .filter((line) => line.length > 0 && !line.startsWith("#"))
+      .map((line) => ({
+         accepted: line[0] === "+",
+         name: line
+            .slice(1)
+            .replace(/\\(n|t|\\)/g, (_, c: string) =>
+               c === "n" ? "\n" : c === "t" ? "\t" : "\\",
+            ),
+      }));
+}
 
 describe("buildSnowflakeConnOptions", () => {
    it("reads integers as the connector's default does, on the password path", () => {
@@ -116,6 +142,154 @@ describe("buildSnowflakeConnOptions", () => {
       expect(() =>
          buildSnowflakeConnOptions("sf", { ...BASE, warehouse: "" }),
       ).toThrow(/warehouse is required/);
+   });
+});
+
+describe("the client application a Snowflake session reports", () => {
+   let restoreSettings: (() => void) | undefined;
+   const installEnv = (env: Record<string, string>): void => {
+      restoreSettings?.();
+      restoreSettings = installSettings({ env }).restore;
+   };
+   afterEach(() => {
+      restoreSettings?.();
+      restoreSettings = undefined;
+   });
+
+   it("is left to the driver when unset", () => {
+      installEnv({});
+      const options = buildSnowflakeConnOptions("sf", {
+         ...BASE,
+         password: "pw",
+      });
+      expect("application" in options).toBe(false);
+   });
+
+   it("is PUBLISHER_SNOWFLAKE_APPLICATION_NAME on the password and key-pair paths", () => {
+      installEnv({ PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible" });
+      for (const auth of [{ password: "pw" }, { privateKey: KEY }]) {
+         const options = buildSnowflakeConnOptions("sf", { ...BASE, ...auth });
+         expect(options.application).toBe("Credible_Credible");
+      }
+   });
+
+   it("reaches every Snowflake connection an environment builds", async () => {
+      installEnv({ PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible" });
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "sf-app-spec-"));
+      const configs: ApiConnection[] = [
+         {
+            name: "sf_password",
+            type: "snowflake",
+            snowflakeConnection: { ...BASE, password: "pw" },
+         },
+         {
+            name: "sf_key_pair",
+            type: "snowflake",
+            snowflakeConnection: { ...BASE, privateKey: KEY },
+         },
+      ];
+      const { malloyConnections, releaseConnections } =
+         await createEnvironmentConnections(configs, root);
+      try {
+         for (const config of configs) {
+            const { connOptions } = malloyConnections.get(
+               config.name!,
+            ) as unknown as { connOptions: Record<string, unknown> };
+            expect(connOptions.application).toBe("Credible_Credible");
+         }
+      } finally {
+         await releaseConnections();
+         await fs.rm(root, { recursive: true, force: true });
+      }
+   });
+
+   it("leaves each statement's QUERY_TAG as it was", async () => {
+      // Query metadata reaches Snowflake as a per-statement QUERY_TAG
+      // parameter, and snowflake-sdk overwrites that parameter when the
+      // connection sets `queryTag` (statement.js). `application` is a login
+      // field the statement path never reads, so the tag a deployment's
+      // query metadata asks for must arrive unchanged beside it. The real
+      // executor runs; only its pool is replaced, recording each execute.
+      installEnv({
+         PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible",
+      });
+      const connection = buildSnowflakeConnection("sf", {
+         ...BASE,
+         password: "pw",
+      });
+      const executed: { sqlText: string; parameters?: unknown }[] = [];
+      const fakeConn = {
+         execute: (statement: {
+            sqlText: string;
+            parameters?: unknown;
+            complete: (err: unknown, stmt: unknown, rows: unknown[]) => void;
+         }) => {
+            executed.push({
+               sqlText: statement.sqlText,
+               parameters: statement.parameters,
+            });
+            statement.complete(undefined, {}, [{ X: 1 }]);
+            return { cancel: () => {} };
+         },
+      };
+      const internals = connection as unknown as {
+         connOptions: Record<string, unknown>;
+         executor: { pool_: unknown };
+      };
+      expect(internals.connOptions.application).toBe("Credible_Credible");
+      expect(internals.connOptions.queryTag).toBeUndefined();
+      const realPool = internals.executor.pool_;
+      internals.executor.pool_ = {
+         use: async (fn: (conn: unknown) => Promise<unknown>) => fn(fakeConn),
+         drain: async () => {},
+         clear: () => {},
+      };
+      try {
+         const metadata = { credible_app: "credible", org: "o1" };
+         await connection.runSQL("SELECT 1", { queryMetadata: metadata });
+         const select = executed.find(({ sqlText }) => sqlText === "SELECT 1");
+         expect(select?.parameters).toEqual({
+            QUERY_TAG: JSON.stringify(metadata),
+         });
+      } finally {
+         internals.executor.pool_ = realPool;
+         await connection.close();
+      }
+   });
+
+   it("accepts exactly the names snowflake-sdk accepts", () => {
+      // snowflake-sdk validates the name when a connection is created, with
+      // no network, so a value it refuses would fail every Snowflake
+      // connection. The setting must refuse the same values, no more, and so
+      // must the ADBC shim: adbc-shim/selftest.c reads the same list.
+      snowflake.configure({ logLevel: "OFF" });
+      const names = applicationNameFixture();
+      expect(names.some(({ accepted }) => accepted)).toBe(true);
+      expect(names.some(({ accepted }) => !accepted)).toBe(true);
+      for (const { name, accepted } of names) {
+         let sdkAccepts = true;
+         try {
+            snowflake.createConnection({
+               ...BASE,
+               password: "pw",
+               application: name,
+            });
+         } catch {
+            sdkAccepts = false;
+         }
+         let publisherAccepts = true;
+         try {
+            installEnv({ PUBLISHER_SNOWFLAKE_APPLICATION_NAME: name });
+            expect(getSnowflakeApplicationName()).toBe(name);
+         } catch {
+            publisherAccepts = false;
+         }
+         expect({ name, sdkAccepts, publisherAccepts }).toEqual({
+            name,
+            sdkAccepts: accepted,
+            publisherAccepts: accepted,
+         });
+      }
    });
 });
 

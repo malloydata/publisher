@@ -113,6 +113,7 @@ export function runPlanGateText(
 export { buildSQLOf, upstreamSchemasOfSource } from "../plan/addressing";
 export {
    addressSQL,
+   buildReadsTable,
    collectIncrementalDeclarations,
    compiledSourceIDOf,
    compilerBuildId,

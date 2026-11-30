@@ -2566,10 +2566,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * reason. Listing already fails safe (they hide); this says why, so load
     * can warn and publish can reject.
     */
-   public getInvalidExplores(
-      exploresOverride?: string[],
-   ): { entry: string; reason: string }[] {
-      const declared = exploresOverride ?? this.packageMetadata.explores;
+   public getInvalidExplores(): { entry: string; reason: string }[] {
+      const declared = this.packageMetadata.explores;
       if (!declared || declared.length === 0) return [];
       const malloyModels = new Set(
          Array.from(this.models.keys()).filter((p) =>
@@ -2601,16 +2599,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /** One actionable message per invalid entry (empty when all resolve). */
-   public exploreWarnings(exploresOverride?: string[]): string[] {
-      return this.getInvalidExplores(exploresOverride).map(
+   public exploreWarnings(): string[] {
+      return this.getInvalidExplores().map(
          (p) =>
             `Invalid explores entry '${p.entry}' in ${PACKAGE_MANIFEST_NAME}: ${p.reason}`,
       );
    }
 
    /** The {@link exploreWarnings}, one per line, or "" if none. */
-   public formatInvalidExplores(exploresOverride?: string[]): string {
-      return this.exploreWarnings(exploresOverride).join("\n");
+   public formatInvalidExplores(): string {
+      return this.exploreWarnings().join("\n");
    }
 
    /** See {@link PackageMaterialization.persistencePolicyWarnings}. */

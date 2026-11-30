@@ -607,7 +607,7 @@ class Loader {
 
    /**
     * A key the file holds that no setting reads: a typo (`adminApiEnable`), or
-    * a launch setting, which the file cannot give. Checked at the top level and
+    * a launch or `fileForbidden` setting, which the file cannot give. Checked at the top level and
     * in each section that holds settings; a structured setting's own keys are
     * its parser's to check.
     */
@@ -621,6 +621,17 @@ class Loader {
             .flatMap((entry) => this.filePaths(entry).map(({ path }) => path)),
       );
       const file = this.configPath ?? PUBLISHER_CONFIG_NAME;
+      // Settings with no file key, so `read` holds none of them. A section
+      // holding one is still visited, so the key is reported as one the file
+      // cannot give rather than its whole section as unknown.
+      const unfiled = this.registry
+         .filter((entry) => entry.kind === "launch" || entry.fileForbidden)
+         .map((entry) => entry.key);
+      // The names that do set it: its variable, and its flag where it has one.
+      const otherNames = (entry: RegisteredSetting): string =>
+         entry.noFlag
+            ? `a variable only (${derivedEnvName(entry.key)})`
+            : `a variable or a flag only (${derivedEnvName(entry.key)}, ${derivedFlagName(entry.key)})`;
       const visit = (node: Record<string, unknown>, prefix: string) => {
          for (const [name, value] of Object.entries(node)) {
             const key = prefix ? `${prefix}.${name}` : name;
@@ -629,6 +640,7 @@ class Loader {
             // A section holding settings, or one a retired setting lived in.
             if (
                read.some((path) => path.startsWith(`${key}.`)) ||
+               unfiled.some((path) => path.startsWith(`${key}.`)) ||
                RETIRED_SETTINGS.some((r) => r.file.startsWith(`${key}.`))
             ) {
                if (
@@ -643,13 +655,13 @@ class Loader {
             const launch = this.byKey.get(key);
             if (launch?.kind === "launch") {
                this.warnings.push({
-                  message: `"${key}" in ${file} is ignored: it decides which file is read, or must not come from one, so it is a variable or a flag only (${derivedEnvName(key)}, ${derivedFlagName(key)}).`,
+                  message: `"${key}" in ${file} is ignored: it decides which file is read, or must not come from one, so it is ${otherNames(launch)}.`,
                });
                continue;
             }
             if (launch?.fileForbidden) {
                this.warnings.push({
-                  message: `"${key}" in ${file} is ignored: a config file can travel between servers, so it is a variable or a flag only (${derivedEnvName(key)}, ${derivedFlagName(key)}).`,
+                  message: `"${key}" in ${file} is ignored: it is never read from a config file, so it is ${otherNames(launch)}.`,
                });
                continue;
             }
