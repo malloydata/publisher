@@ -52,6 +52,9 @@ import {
    recordSourceBound,
    recordServedCopyOutcome,
    recordSourceDeclined,
+   ANNOTATION_FINDING_CODES,
+   closedLabel,
+   MISMATCH_DECLARED_TYPES,
    ROUTE_LEGS,
    ROUTE_OUTCOMES,
    ROUTE_REASONS,
@@ -59,6 +62,7 @@ import {
    BIND_OUTCOMES,
    resetMaterializationTelemetryForTesting,
 } from "./materialization_metrics";
+import { INCOMPATIBLE_CODES } from "./service/materialization/domain/column_contract";
 import {
    SOURCE_DECLINE_REASONS,
    servedCopyOutcomes,
@@ -608,6 +612,83 @@ describe("the routing and bind label vocabularies", () => {
          "sql_embed_cross_connection",
          "sql_embed_bare",
       ]);
+   });
+});
+
+// The three labels filled from a value the code does not type closed: each
+// a const list, anything else counted `other`, so the series stay bounded.
+describe("labels filled from runtime values", () => {
+   let harness: MetricsHarness;
+
+   beforeEach(async () => {
+      harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+   });
+
+   afterEach(async () => {
+      resetMaterializationTelemetryForTesting();
+      await harness.shutdown();
+   });
+
+   it("keeps a listed value and counts any other as other", () => {
+      const list = ["a", "b"] as const;
+      expect(closedLabel(list, "a")).toBe("a");
+      expect(closedLabel(list, "c")).toBe("other");
+      expect(closedLabel(list, "")).toBe("other");
+   });
+
+   it("lists each value once, and never other itself", () => {
+      for (const list of [
+         ANNOTATION_FINDING_CODES,
+         INCOMPATIBLE_CODES,
+         MISMATCH_DECLARED_TYPES,
+      ] as readonly (readonly string[])[]) {
+         expect(new Set(list).size).toBe(list.length);
+         expect(list).not.toContain("other");
+      }
+   });
+
+   it("counts an annotation finding's unlisted code as other", async () => {
+      recordAnnotationFindings([
+         { code: "persist-unknown-key", severity: "error" },
+         { code: "a-code-from-a-future-release", severity: "warn" },
+      ]);
+      expect(
+         await harness.collectAttributes("publisher_annotation_findings_total"),
+      ).toEqual(
+         expect.arrayContaining([
+            { code: "persist-unknown-key", outcome: "invalid" },
+            { code: "other", outcome: "not_built" },
+         ]),
+      );
+   });
+
+   it("counts an incompatibility's unlisted code as other", async () => {
+      for (const code of INCOMPATIBLE_CODES) {
+         recordIncompatibleDetected("bind", code);
+      }
+      recordIncompatibleDetected("run", "not_a_code");
+      const codes = (
+         await harness.collectAttributes(
+            "publisher_materialization_incompatible_detected_total",
+         )
+      ).map((p) => p.code);
+      expect(codes.sort()).toEqual([...INCOMPATIBLE_CODES, "other"].sort());
+   });
+
+   it("counts a mismatch's unlisted declared type as other", async () => {
+      recordStoredColumnTypeMismatch("serve", "timestamptz");
+      recordStoredColumnTypeMismatch("build", "cast_failed");
+      recordStoredColumnTypeMismatch("serve", "json");
+      expect(
+         (
+            await harness.collectAttributes(
+               "publisher_storage_column_type_mismatch_total",
+            )
+         )
+            .map((p) => p.declared)
+            .sort(),
+      ).toEqual(["cast_failed", "other", "timestamptz"]);
    });
 });
 

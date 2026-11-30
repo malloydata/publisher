@@ -30,6 +30,7 @@ import type {
    BindDeclineReason,
    ServedCopyProblemReason,
 } from "./service/materialization/domain/source_decline";
+import { INCOMPATIBLE_CODES } from "./service/materialization/domain/column_contract";
 
 /**
  * Every label below is a closed union whose values are listed in a const array
@@ -39,6 +40,87 @@ import type {
  * connection or query label, and none is filled from a runtime string.
  */
 export const MATERIALIZATION_MODES = ["auto", "orchestrated"] as const;
+
+/**
+ * A label filled from a value the code does not type closed: the value when
+ * `list` names it, else `other`, so a new value is counted, under `other`,
+ * until it is added to the list (a reviewed change).
+ */
+export function closedLabel<T extends string>(
+   list: readonly T[],
+   value: string,
+): T | "other" {
+   return (list as readonly string[]).includes(value) ? (value as T) : "other";
+}
+
+/**
+ * `publisher_annotation_findings_total{code}`: the coded findings on authored
+ * annotations a package load counts, every other code counted `other`.
+ */
+export const ANNOTATION_FINDING_CODES = [
+   // An invalid annotation, which fails the load.
+   "persist-invalid",
+   "persist-unparseable",
+   "persist-unknown-key",
+   "persist-retired-key",
+   "persist-not-materializable",
+   "persist-view-invalid",
+   "persist-view-unparseable",
+   "persist-query-invalid",
+   "persist-query-unparseable",
+   "materialize-invalid",
+   "materialize-unparseable",
+   "materialize-unknown-key",
+   "materialize-retired-key",
+   "rollup-invalid",
+   "rollup-unparseable",
+   "rollup-unknown-key",
+   "rollup-unknown-grain",
+   "rollup-not-mergeable",
+   "rollup-not-a-measure",
+   "preaggregate-invalid",
+   "preaggregate-unparseable",
+   "preaggregate-unknown-key",
+   "preaggregate-unknown-grain",
+   "preaggregate-not-mergeable",
+   "preaggregate-not-a-measure",
+   "materialization-near-miss",
+   // A valid annotation not built here.
+   "persist-not-built",
+   "persist-view-not-built",
+   "persist-query-not-built",
+   "materialize-not-built",
+   "rollup-not-built",
+   "preaggregate-not-built",
+   "preaggregate-over-stored-base",
+   "preaggregate-join-one-key-repeated",
+   "materialization-table-collision",
+   // Advisories, which build.
+   "materialize-pair-full-refresh",
+   "materialize-extension-full-refresh",
+   "persist-incremental-no-merge-key",
+   "deprecated-preaggregate-annotation",
+   "deprecated-rollup-namespace",
+   "deprecated-persist-opt-out",
+   "annotation-near-miss",
+   "annotation-malformed-route",
+   "annotation-gate-near-miss",
+] as const;
+
+/**
+ * `publisher_storage_column_type_mismatch_total{declared}`: the Malloy types a
+ * stored column is checked against, and `cast_failed` (a build's cast of a
+ * column to its declared type failed); any other counted `other`.
+ */
+export const MISMATCH_DECLARED_TYPES = [
+   "string",
+   "number",
+   "boolean",
+   "date",
+   "timestamp",
+   "timestamptz",
+   "cast_failed",
+] as const;
 export type MaterializationMode = (typeof MATERIALIZATION_MODES)[number];
 
 /**
@@ -309,7 +391,7 @@ const buildReadBytes = lazyHistogram(
 );
 const annotationFindingsCounter = lazyCounter(
    "publisher_annotation_findings_total",
-   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'), outcome ('invalid' for an error-severity finding, which fails the load, 'not_built' for a warning: a valid annotation not built here, and also the warn-level 'annotation-near-miss' and 'persist-incremental-no-merge-key' advisories, which build).",
+   "Coded findings on authored annotations (the #@ route, and the near-miss and malformed-route scan over every route), counted once each time a package is loaded and accepted for serving (boot, add, publish, reload; a refused publish and a gate re-run count nothing). Labels: code (ANNOTATION_FINDING_CODES, e.g. 'persist-unknown-key', 'persist-unparseable', 'persist-not-built'; any other code 'other'), outcome ('invalid' for an error-severity finding, which fails the load, 'not_built' for a warning: a valid annotation not built here, and also the warn-level 'annotation-near-miss' and 'persist-incremental-no-merge-key' advisories, which build).",
 );
 const incrementalStepCounter = lazyCounter(
    "publisher_materialization_incremental_step_total",
@@ -460,7 +542,7 @@ const incompatibleDetectedCounter = lazyCounter(
       "their build recorded, so they answer live until rebuilt (a run " +
       "rebuilds them rather than carry them). " +
       "Labels: trigger ('bind'|'run'), code ('column_gone'|'column_retyped'|" +
-      "'collation_changed'|'declared_moved'|...). A failed stored read is " +
+      "'collation_changed'|'declared_moved'|'other'). A failed stored read is " +
       "never counted: it leaves the table unread until that read.",
 );
 /**
@@ -528,7 +610,9 @@ const storedColumnTypeMismatchCounter = lazyCounter(
       "declares for them. Labels: stage ('build' = " +
       "found after a storage build; 'serve' = found when a model's bindings " +
       "are set, then cast on read or left out of the served copy so queries " +
-      "reading it are answered live), declared (the Malloy type).",
+      "reading it are answered live), declared (the Malloy type: 'string'|" +
+      "'number'|'boolean'|'date'|'timestamp'|'timestamptz', 'cast_failed' " +
+      "when a build's cast failed, else 'other').",
 );
 const chainedStorageBuildCounter = lazyCounter(
    "publisher_storage_chained_build_total",
@@ -648,7 +732,7 @@ export function recordAnnotationFindings(
    for (const { code, severity } of warnings) {
       if (!code) continue;
       annotationFindingsCounter().add(1, {
-         code,
+         code: closedLabel(ANNOTATION_FINDING_CODES, code),
          outcome: severity === "error" ? "invalid" : "not_built",
       });
    }
@@ -824,7 +908,10 @@ export function recordIncompatibleDetected(
    trigger: "bind" | "run",
    code: string,
 ): void {
-   incompatibleDetectedCounter().add(1, { trigger, code });
+   incompatibleDetectedCounter().add(1, {
+      trigger,
+      code: closedLabel(INCOMPATIBLE_CODES, code),
+   });
 }
 
 /** Record one query-path walk for a recorded fact. */
@@ -910,7 +997,10 @@ export function recordStoredColumnTypeMismatch(
    stage: "build" | "serve",
    declared: string,
 ): void {
-   storedColumnTypeMismatchCounter().add(1, { stage, declared });
+   storedColumnTypeMismatchCounter().add(1, {
+      stage,
+      declared: closedLabel(MISMATCH_DECLARED_TYPES, declared),
+   });
 }
 
 /**
