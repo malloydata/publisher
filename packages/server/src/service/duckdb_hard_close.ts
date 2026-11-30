@@ -101,7 +101,7 @@ const inFlight = new WeakMap<object, number>();
 const onDrained = new WeakMap<object, () => void>();
 /** The handle a wrapper held when it last detached (closed or idled). */
 const detachedHandle = new WeakMap<object, NativeConnection>();
-/** The handle a wrapper detached last, kept after its hard close: a closed wrapper never reconnects, so a stream's failure still names it. */
+/** The handle a wrapper detached with while calls were in flight, kept past its hard close until they settle, so a failing stream still names it. */
 const lastDetachedHandle = new WeakMap<object, NativeConnection>();
 /** The DuckDB connections each owner (a MalloyConfig) created. */
 const ownedBy = new WeakMap<object, Set<DuckDBConnection>>();
@@ -251,6 +251,8 @@ function exit(connection: object): void {
    const count = (inFlight.get(connection) ?? 1) - 1;
    inFlight.set(connection, count);
    if (count > 0) return;
+   // Held only for an in-flight call's catch: a closed wrapper a model keeps must not keep its handle, and so its instance, alive.
+   lastDetachedHandle.delete(connection);
    const drained = onDrained.get(connection);
    if (drained) {
       onDrained.delete(connection);
@@ -852,7 +854,8 @@ export function installDuckDBHardClose(): void {
       const handle = this.connection;
       if (handle) {
          detachedHandle.set(this, handle);
-         lastDetachedHandle.set(this, handle);
+         if ((inFlight.get(this) ?? 0) > 0)
+            lastDetachedHandle.set(this, handle);
          // Idle and with no transaction, it is safe to collect even if the instance dies later.
          if (
             (inFlight.get(this) ?? 0) === 0 &&
