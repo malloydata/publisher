@@ -3,6 +3,7 @@
 
 import { DuckDBInstance } from "@duckdb/node-api";
 import { describe, expect, it, spyOn } from "bun:test";
+import path from "path";
 import { BadRequestError } from "../errors";
 import { livenessFault, resetLivenessForTests } from "../liveness";
 import { logger } from "../logger";
@@ -193,7 +194,6 @@ describe("the SQL parser's cached instance", () => {
       await classifySelect("SELECT 1");
       const create = spyOn(DuckDBInstance, "create");
       const connect = spyOn(DuckDBInstance.prototype, "connect");
-      const close = spyOn(DuckDBInstance.prototype, "closeSync");
       const warn = spyOn(logger, "warn");
       try {
          connect.mockResolvedValueOnce(
@@ -201,9 +201,6 @@ describe("the SQL parser's cached instance", () => {
          );
          await expect(classifySelect("SELECT 1")).rejects.toThrow("INTERNAL");
          expect(create).not.toHaveBeenCalled();
-         // The dead parser is closed, not left to the GC; each one holds a thread.
-         await new Promise((resolve) => setImmediate(resolve));
-         expect(close).toHaveBeenCalledTimes(1);
 
          expect(await classifySelect("SELECT 1")).toEqual({ selects: 1 });
          expect(create).toHaveBeenCalledTimes(1);
@@ -217,7 +214,6 @@ describe("the SQL parser's cached instance", () => {
       } finally {
          create.mockRestore();
          connect.mockRestore();
-         close.mockRestore();
          warn.mockRestore();
       }
    });
@@ -238,6 +234,51 @@ describe("the SQL parser's cached instance", () => {
          create.mockRestore();
          connect.mockRestore();
       }
+   });
+
+   it("a fatal parse among concurrent parses leaves the others working, and the process alive", async () => {
+      // A close under a parse still inside connect() frees the database under a threadpool worker, so this runs in a child that a crash cannot take the runner down with.
+      const script = `
+         import { DuckDBPreparedStatement } from "@duckdb/node-api";
+         const { classifySelect } = await import(${JSON.stringify(path.join(import.meta.dir, "single_select.ts"))});
+         const bound = new WeakMap();
+         const bind = DuckDBPreparedStatement.prototype.bindVarchar;
+         DuckDBPreparedStatement.prototype.bindVarchar = function (i, v) { bound.set(this, v); return bind.call(this, i, v); };
+         const run = DuckDBPreparedStatement.prototype.run;
+         DuckDBPreparedStatement.prototype.run = async function (...a) {
+            if (bound.get(this) === "BOOM") throw new Error("INTERNAL Error: simulated parser crash");
+            return run.apply(this, a);
+         };
+         const tally = {};
+         for (let round = 0; round < 200; round++) {
+            const calls = Array.from({ length: 33 }, (_, i) => classifySelect(i === 8 ? "BOOM" : "SELECT " + i));
+            for (const s of await Promise.allSettled(calls)) {
+               const key = s.status === "fulfilled" ? "ok" : String(s.reason.message);
+               tally[key] = (tally[key] ?? 0) + 1;
+            }
+         }
+         console.log("RESULT " + JSON.stringify(tally));
+      `;
+      const child = Bun.spawn([process.execPath, "-e", script], {
+         cwd: path.join(import.meta.dir, "../.."),
+         stdout: "pipe",
+         stderr: "pipe",
+         timeout: 90_000,
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+         new Response(child.stdout).text(),
+         new Response(child.stderr).text(),
+         child.exited,
+      ]);
+      expect({ exitCode, stderr: exitCode === 0 ? "" : stderr }).toEqual({
+         exitCode: 0,
+         stderr: "",
+      });
+      const line = stdout.split("\n").find((l) => l.startsWith("RESULT "));
+      expect(JSON.parse(line!.slice("RESULT ".length))).toEqual({
+         "INTERNAL Error: simulated parser crash": 200,
+         ok: 200 * 32,
+      });
    });
 
    it("countStatements swallows a fatal error too, and still resets the parser", async () => {

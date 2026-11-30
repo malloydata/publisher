@@ -70,14 +70,7 @@ function resetParserOnFatal(
    // Concurrent parses on the same dead instance reset and log it once.
    if (parser !== instance) return;
    parser = undefined;
-   // Closed now, not left to the GC: each dead instance holds a thread. A parse still running on it keeps it alive until it ends.
-   void instance.then((dead) => {
-      try {
-         dead.closeSync();
-      } catch {
-         // Best effort: the instance is already dead.
-      }
-   });
+   // Never closed here: closeSync under a parse still inside connect() frees the database under a threadpool worker (exit 139), and the instance holds no thread.
    logger.warn("The SQL parser's DuckDB instance was invalidated; resetting", {
       code: "duckdb_parser_invalidated",
       fatalType: fatalErrorType(error),
