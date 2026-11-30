@@ -305,7 +305,7 @@ async function persistedViewRefusalReason(
    }
    // Each names every gate kind on the routes it was refused for.
    const gatedBy = (routes: readonly (string | undefined)[]) =>
-      `its source carries a row-level gate (${gateKindsName(routes)})`;
+      `its source carries an ${gateKindsName(routes)} gate`;
    const gatedWhy = gatedBy(gates.map((g) => g.route));
    if (stages.length !== 1 || last.type !== "reduce") {
       return {
@@ -464,7 +464,7 @@ function inheritedGateNoteRoutes(
  *   source's own given-reading `where:` and an inherited one alike);
  * - its result nests (regrouping a stored nest does not keep its rows yet:
  *   a `select:` nest's duplicates, an empty nest);
- * - it reaches a row-level gate: its source's own, one it inherits, or one on
+ * - it reaches a gate (a row filter or a lock): its source's own, one it inherits, or one on
  *   a source it joins. A persisted query is never read past a gate, so the
  *   gate policy needs no row for it.
  */
@@ -619,7 +619,7 @@ function queryRefusalOf(
 
 /** Why a persisted query over a gated source is not built, naming its gates' kinds. */
 function gatedQueryReason(routes: readonly (string | undefined)[]): string {
-   return `it reaches a row-level gate (${gateKindsName(routes)}), and a persisted query is never built over a gated source; it is answered live under the gate`;
+   return `it reaches an ${gateKindsName(routes)} gate, and a persisted query is never built over a gated source; it is answered live under the gate`;
 }
 
 /**

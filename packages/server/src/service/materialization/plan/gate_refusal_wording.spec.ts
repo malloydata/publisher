@@ -149,11 +149,11 @@ describe("a gate refusal's words name the gate kind its reason carries", () => {
          reason: "access_filter",
       });
       expect(warnings.get("by_category")?.message).toContain(
-         "it reaches a row-level gate (#(access_filter))",
+         "it reaches an #(access_filter) gate",
       );
       expect(warnings.get("by_lock")).toMatchObject({ reason: "authorize" });
       expect(warnings.get("by_lock")?.message).toContain(
-         "it reaches a row-level gate (#(authorize))",
+         "it reaches an #(authorize) gate",
       );
    });
 
