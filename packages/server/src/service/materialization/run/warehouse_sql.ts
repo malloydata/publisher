@@ -22,6 +22,8 @@
  * `dialect_statements.golden.json`.
  */
 
+import { DUCKDB } from "../../dialects/duckdb";
+import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect } from "../subselect";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
@@ -2030,8 +2032,9 @@ export function tableStatsRead(
  * its databases, not yet observed here). A table of a catalog an extension
  * attaches (SQLite, Postgres, MySQL) reports that engine's guess instead,
  * which may fall below its rows; DuckLake is read from its own catalog
- * (`ducklake_table_stats.ts`). The types are DuckDB catalog values written
- * into the SQL, not a branch on a connection type. It is the rows the
+ * (`ducklake_table_stats.ts`). Those database types share the connection
+ * types' spelling, so the SQL reads them from the registry entries, as
+ * DuckLake's own catalog read does. It is the rows the
  * table's row groups hold: every committed insert raises it at once, and a
  * delete never lowers it (a checkpoint that drops whole deleted row groups
  * brings it back only so far), so it is never below the live rows, and may
@@ -2049,7 +2052,7 @@ export function duckdbStorageEstimateRead(parts: readonly string[]): {
       sql:
          "SELECT estimated_size AS n FROM duckdb_tables() " +
          `WHERE NOT internal AND ${duckdbNameMatch([...parts], "table_name")} ` +
-         "AND database_name IN (SELECT database_name FROM duckdb_databases() WHERE type IN ('duckdb', 'motherduck'))",
+         `AND database_name IN (SELECT database_name FROM duckdb_databases() WHERE type IN ('${DUCKDB.type}', '${MOTHERDUCK.type}'))`,
       method: "catalog",
       read: (rows) => {
          if (rows.length !== 1) return "not_found";
