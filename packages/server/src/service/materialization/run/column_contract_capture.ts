@@ -37,7 +37,7 @@ import {
 import type { ManifestEntry } from "../domain/types";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import type { Tier } from "../domain/vocabulary";
-import { recordContractCapture } from "../../../materialization_metrics";
+import { recordContractCapture } from "./run_telemetry";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";

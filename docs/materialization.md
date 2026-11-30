@@ -1331,7 +1331,7 @@ read its table. Each entry is one model file whose served copy holds the source 
 imports it) but does not read its table, with `reasons`:
 
 - every `served-copy-not-served` reason that model's warnings give for the source, on the source or
-  on the model's whole copy, most actionable first, the codes `publisher_served_copy_bind_total`
+  on the model's whole copy, most actionable first, the codes `publisher_served_copy_outcome_total`
   counts: for example `cross_connection_join` (a join the copy left out across connections, and the
   source with it) before `fields_not_carried`, or `cross_connection_unbuilt` (a join across
   connections that cannot be left out, so the model's whole copy is off until both sides are built
@@ -2112,7 +2112,7 @@ report. `servedFrom` stays the routed answer's, so it names the tier that would 
 | The path report | `path.servedBy.mode: "simulated"`, `measuredOn: "live"`, and, in the full response only, `tableSql`, the SQL that would have read the table |
 | The materialization summary, `/status` digest and status entry | `mode: "simulated"`; each item's `table` and `builtAt` facts are `predicted` |
 | The access record | `mode: "simulated"` and `path.servedBy.mode`/`measuredOn` (never the SQL) |
-| Query metrics | `malloy.materialization.mode: simulated` and `malloy.model.query.measured_on: live`, with no `served_from`, so a dashboard of stored hits never counts one. No route metric (`publisher_query_route_total`, `publisher_query_route_duration_ms`) counts a simulated query, and the simulated build and its bind record no metric at all (no eligibility refusal, key check, bind or served-copy outcome), since none of its tables exists |
+| Query metrics | `malloy.materialization.mode: simulated`, with no `served_from`, so a dashboard of stored hits never counts one (the query's span also says `malloy.model.query.measured_on: live`). No route metric (`publisher_query_route_total`, `publisher_query_route_duration_ms`) counts a simulated query, and the simulated build and its bind record no metric at all (no eligibility refusal, key check, bind or served-copy outcome), since none of its tables exists; once they finish, `publisher_materialization_simulation_reads_total` counts the warehouse reads the simulation made |
 
 `path.servedBy.tableSql` and `measuredOn` are given in every mode, `tableSql` only in the full
 response, beside the result's own `sql` (a `compactJson` response stays SQL-free): on a server that builds, a stored

@@ -4,7 +4,10 @@
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { isUnderStorageLocation } from "../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
-import { recordAnnotationFindings } from "../materialization_metrics";
+import {
+   recordAnnotationFindings,
+   recordSimulationReads,
+} from "../materialization_metrics";
 import { isUnderPublicDir, reportWritePathProblem } from "./report";
 import {
    lazyCounter,
@@ -2557,12 +2560,26 @@ export class Environment {
     * {@link withoutMetrics}, so a dashboard of builds, refusals, binds and
     * served-copy outcomes never counts a table that does not exist.
     */
-   private bindSimulation(pkg: Package): Promise<void> {
-      return withoutMetrics(() => this.simulateAndBind(pkg));
+   private async bindSimulation(pkg: Package): Promise<void> {
+      const finished: { report?: SimulationReport } = {};
+      try {
+         await withoutMetrics(() => this.simulateAndBind(pkg, finished));
+      } finally {
+         // The simulation's own report, the one count that measures the
+         // simulation itself: recorded once its unmetered scope has ended.
+         if (finished.report) reportSimulationFinished(finished.report);
+      }
    }
 
-   /** {@link bindSimulation}'s work; it records no metric only under that wrapper. */
-   private async simulateAndBind(pkg: Package): Promise<void> {
+   /**
+    * {@link bindSimulation}'s work; it records no metric only under that
+    * wrapper. What its build read goes to `finished`, for the wrapper to
+    * report outside it.
+    */
+   private async simulateAndBind(
+      pkg: Package,
+      finished: { report?: SimulationReport },
+   ): Promise<void> {
       const packageName = pkg.getPackageName();
       const mz = pkg.materialization();
       let cache = this.simulationCaches.get(packageName);
@@ -2572,6 +2589,7 @@ export class Environment {
       }
       try {
          const missing = new Map<string, Promise<boolean>>();
+         const simulatedAt = Date.now();
          const build = await simulateBuild({
             pkg,
             environmentName: this.environmentName,
@@ -2593,6 +2611,13 @@ export class Environment {
                return known;
             },
          });
+         finished.report = {
+            environmentName: this.environmentName,
+            packageName,
+            tables: build.tables.size,
+            reads: build.reads,
+            durationMs: Date.now() - simulatedAt,
+         };
          for (const n of build.notes) {
             logger.info(simulationNoteMessage(n), {
                environmentName: this.environmentName,
@@ -6315,6 +6340,44 @@ export function extractPreambleFromSource(content: string): string {
    }
 
    return preambleLines.join("\n").trimEnd();
+}
+
+/**
+ * A simulated build's reads, counted
+ * (`publisher_materialization_simulation_reads_total`), and the build
+ * logged as `materialization.simulation.finished`: how many tables it
+ * predicted, how many reads answered, timed out or never answered (a read
+ * that failed, or never started once the budget was spent), and how long
+ * it took.
+ */
+interface SimulationReport {
+   environmentName: string;
+   packageName: string;
+   tables: number;
+   reads: {
+      read: number;
+      failed: number;
+      timedOut: number;
+      budgetSpent: number;
+   };
+   durationMs: number;
+}
+
+function reportSimulationFinished(args: SimulationReport): void {
+   const { read, failed, timedOut, budgetSpent } = args.reads;
+   recordSimulationReads("read", read);
+   recordSimulationReads("failed", failed);
+   recordSimulationReads("timed_out", timedOut);
+   recordSimulationReads("budget_spent", budgetSpent);
+   logger.info("materialization.simulation.finished", {
+      environmentName: args.environmentName,
+      packageName: args.packageName,
+      tables: args.tables,
+      read,
+      unread: failed + budgetSpent,
+      timedOut,
+      durationMs: args.durationMs,
+   });
 }
 
 /**

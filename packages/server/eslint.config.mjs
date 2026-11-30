@@ -299,6 +299,15 @@ const IMPORT_DIRECTION_RULES = [
          "telemetry is emitted from run/, the facade and the query pipeline only: return a value and let the shell log or count it",
    },
    {
+      id: "H7",
+      from: (f) =>
+         MZ_RUN.test(f) && f !== "service/materialization/run/run_telemetry.ts",
+      to: (m) => m === "materialization_metrics",
+      allowTypeImports: true,
+      message:
+         "run/ counts through run/run_telemetry.ts alone: import the recorder from there",
+   },
+   {
       id: "H6",
       from: (f) =>
          MZ_PLAN.test(f) ||

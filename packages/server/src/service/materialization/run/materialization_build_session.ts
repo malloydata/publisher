@@ -81,7 +81,7 @@ import {
    storageBuildCasts,
    type DeclaredColumn,
 } from "../stored_column_types";
-import { recordStoredColumnTypeMismatch } from "../../../materialization_metrics";
+import { recordStoredColumnTypeMismatch } from "./run_telemetry";
 import {
    buildSQLOf,
    plannedSources,
