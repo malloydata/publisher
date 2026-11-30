@@ -5,7 +5,11 @@ import { unrecordedAudit } from "./access_record";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { internalErrorToHttpError, PackageVersionError } from "../errors";
+import {
+   internalErrorToHttpError,
+   PackageVersionError,
+   VersionFilesMissingError,
+} from "../errors";
 import { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import { withSettings } from "../test_helpers/settings_env";
@@ -726,6 +730,35 @@ describe("Environment loading: races, listings and bookkeeping", () => {
       expect(
          (await repo.getVersion(ENV_ID, PKG, "1.0.0"))!.restoreStatus ?? null,
       ).toBeNull();
+   });
+
+   it("a mismatch whose status write fails is still not fetched again on every read", async () => {
+      const location = source("1.0.0", 1);
+      await publish(await newEnvironment(), location);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      writePackage(location, { version: "1.0.0" }, 99);
+      const restarted = await newEnvironment();
+      const write = spyOn(repo, "setVersionRestoreStatus").mockImplementation(
+         async () => {
+            throw new Error("store write failed");
+         },
+      );
+      restoreDownloads = 0;
+      try {
+         for (let i = 0; i < 3; i++) {
+            const error = await restarted
+               .getPackage(parsePackageName(PKG))
+               .then(
+                  () => undefined,
+                  (err: unknown) => err,
+               );
+            expect(error).toBeInstanceOf(VersionFilesMissingError);
+         }
+      } finally {
+         write.mockRestore();
+      }
+      // The in-memory backoff covers it while the status cannot be written.
+      expect(restoreDownloads).toBe(1);
    });
 
    it("closing the environment releases every loaded version's connections", async () => {

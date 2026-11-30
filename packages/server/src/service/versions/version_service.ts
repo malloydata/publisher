@@ -1556,12 +1556,22 @@ export class VersionService<P = unknown> {
                  host.downloaderFor(packageName, row.sourceLocation),
               );
       if (restored === "mismatch") {
-         await this.registry.setVersionRestoreStatus(
-            this.environmentId,
-            packageName,
-            versionId,
-            "hash_mismatch",
-         );
+         // Backed off in memory too: a status write that fails must not turn
+         // every read into a download, or the mismatch into the store's error.
+         this.restoreFailedAt.set(failureKey, Date.now());
+         await this.registry
+            .setVersionRestoreStatus(
+               this.environmentId,
+               packageName,
+               versionId,
+               "hash_mismatch",
+            )
+            .catch((error) =>
+               logger.warn(
+                  "Could not record that a missing version's location no longer holds it; it is not fetched again for a minute",
+                  { packageName, versionId, error },
+               ),
+            );
          throw mismatch;
       }
       if (restored !== "placed") {
