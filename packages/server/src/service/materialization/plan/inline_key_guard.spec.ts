@@ -81,6 +81,20 @@ describe("inline= over a joined source invoked with arguments", () => {
    );
 
    it(
+      "refuses the default written another way (`p is 5.0` against `5`): only the declaration's own text is the default",
+      async () => {
+         const { plans, refused } = await planOf(
+            inlining("j", "  join_one: j is adsp(p is 5.0) on j.id = id"),
+         );
+         expect(plans).toEqual([]);
+         expect(refused[0].reason).toMatch(
+            /^inline= names `j`, which joins `adsp` with arguments \(`p`\)/,
+         );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
       "refuses a join_many (a pair table) whose arguments differ from the defaults, whose key check reads them too",
       async () => {
          const { plans, refused } = await planOf(
