@@ -117,3 +117,78 @@ source: ma is pa extend {
       );
    });
 });
+
+/** `pc`, a persisted source the inlined ones are built over. */
+const pc = (placement = "") => `#@ persist name="pc"${placement}
+source: pc is raw2 -> { group_by: id, e } extend { primary_key: id }
+`;
+
+/** `ma` over `pa` with `body`, inlining `inline`. */
+const ma = (
+   inline: string[],
+   body: string,
+) => `#(materialize) name="ma" inline=${JSON.stringify(inline)}
+source: ma is pa extend {
+${body}
+}
+`;
+
+describe("a #(materialize) source inlining persisted sources built over another", () => {
+   // Each joined source is probed with the others found beside it, as a
+   // real build's manifest holds them: `pb`'s table is read, not `pc`'s
+   // beneath it.
+   const SHAPES: { name: string; model: string; reads: string[] }[] = [
+      {
+         name: "a chain: pb is pc extend {…} -> {…}",
+         model: `${RAW}${pc()}#@ persist name="pb"
+source: pb is pc extend { dimension: e9 is e } -> { group_by: id, e9 } extend { primary_key: id }
+${ma(["pb"], "  join_one: pb on pb.id = id\n  dimension: x is pb.e9")}`,
+         reads: ["pa", "pb"],
+      },
+      {
+         name: "a diamond: pb and pb2 both over pc",
+         model: `${RAW}${pc()}#@ persist name="pb"
+source: pb is pc -> { group_by: id, e } extend { primary_key: id }
+#@ persist name="pb2"
+source: pb2 is pc -> { group_by: id, f is e } extend { primary_key: id }
+${ma(["pb", "pb2"], "  join_one: pb on pb.id = id\n  join_one: pb2 on pb2.id = id\n  dimension: x is pb.e, y is pb2.f")}`,
+         reads: ["pa", "pb", "pb2"],
+      },
+      {
+         // `pb2` has no table of its own: it reads `pc`'s, so `pc` stays.
+         name: "an extension of pc that only inherits its persist, beside pb over pc",
+         model: `${RAW}${pc()}#@ persist name="pb"
+source: pb is pc -> { group_by: id, e } extend { primary_key: id }
+source: pb2 is pc extend { where: id > 0 }
+${ma(["pb", "pb2"], "  join_one: pb on pb.id = id\n  join_one: pb2 on pb2.id = id\n  dimension: x is pb.e, y is pb2.e")}`,
+         reads: ["pa", "pb", "pc"],
+      },
+      {
+         name: "an extension of pb over pc that only inherits its persist",
+         model: `${RAW}${pc()}#@ persist name="pb"
+source: pb is pc -> { group_by: id, e } extend { primary_key: id }
+source: pb3 is pb extend { where: id > 0 }
+${ma(["pb3"], "  join_one: pb3 on pb3.id = id\n  dimension: x is pb3.e")}`,
+         reads: ["pa", "pb"],
+      },
+   ];
+   for (const shape of SHAPES) {
+      it(`names only the tables it reads: ${shape.name}`, async () => {
+         const { reads } = await edgesOf(shape.model, "ma");
+         expect(reads).toEqual(shape.reads);
+      });
+   }
+
+   it("refuses a warehouse source inlining a storage= chain, naming the table it reads", async () => {
+      const { c } = await packages.plan({
+         "m.malloy": `${RAW}${pc(' storage="lake"')}#@ persist name="pb" storage="lake"
+source: pb is pc extend { dimension: e9 is e } -> { group_by: id, e9 } extend { primary_key: id }
+${ma(["pb"], "  join_one: pb on pb.id = id\n  dimension: x is pb.e9")}`,
+      });
+      const refused = Object.values(
+         derivePackagePlan(c, null).plan!.refusedSources ?? {},
+      ).filter((r) => r.name === "ma");
+      expect(refused).toHaveLength(1);
+      expect(refused[0].message).toContain("its upstream 'pb'");
+   });
+});

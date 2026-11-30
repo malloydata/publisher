@@ -409,6 +409,12 @@ export function withDownstreamEdges(
  * `#(materialize)` source, whose warehouse SQL the build inlines, are reached
  * but not read, so they add no edge. A definition that cannot be read adds
  * none.
+ *
+ * Each candidate is probed with the table's existing edges' tables in the
+ * manifest too, then each one found is probed again with the others found
+ * beside them, as a real build's manifest holds them all: a persisted source
+ * built over another (`pb` over `pc`) is read in its place, so the render
+ * falls through to `pc`'s table only while `pb`'s is missing.
  */
 export function withMaterializeReadEdges<
    T extends { kind: string; source: PersistSource; materialize?: unknown },
@@ -431,16 +437,25 @@ export function withMaterializeReadEdges<
       let found = edges.get(sourceID);
       if (found !== undefined) return found;
       const table = tables[sourceID];
-      found =
+      const first =
          table?.materialize === undefined
             ? []
-            : [...(reachedBy(table.source) ?? [])]
-                 .filter(
-                    (id) =>
-                       id !== sourceID &&
-                       upstreamIDs.has(id) &&
-                       !reads.includes(id) &&
-                       readsTable(table, id, reads),
+            : [...(reachedBy(table.source) ?? [])].filter(
+                 (id) =>
+                    id !== sourceID &&
+                    upstreamIDs.has(id) &&
+                    !reads.includes(id) &&
+                    readsTable(table, id, reads),
+              );
+      found =
+         table === undefined || first.length < 2
+            ? first.sort()
+            : first
+                 .filter((id) =>
+                    readsTable(table, id, [
+                       ...reads,
+                       ...first.filter((other) => other !== id),
+                    ]),
                  )
                  .sort();
       edges.set(sourceID, found);

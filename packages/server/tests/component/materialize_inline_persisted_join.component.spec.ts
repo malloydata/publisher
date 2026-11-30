@@ -14,7 +14,9 @@
  *    table first, rather than missing it strictly;
  *  - after the joined source's raw rows change, a run that rebuilds the
  *    `#(materialize)` source past its window rebuilds the joined source
- *    before it, so its stored rows are live's, not the old table's.
+ *    before it, so its stored rows are live's, not the old table's;
+ *  - a joined source built over another persisted source is the upstream,
+ *    not the one beneath it.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -90,7 +92,17 @@ async function until(isoInstant: string, ms: number): Promise<void> {
    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
 }
 
-describe("a #(materialize) source inlining a join to a persisted source", () => {
+/** The tables both models read, created before the package loads. */
+const RAW_TABLES = [
+   "CREATE TABLE main.ij_raw AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS t(id, c)",
+   "CREATE TABLE main.ij_raw2 AS SELECT * FROM (VALUES (1, 'B1'), (2, 'B2')) AS t(id, e)",
+];
+
+/**
+ * A package of `model` on a fresh DuckDB environment, set up before the
+ * enclosing describe's tests and torn down after them.
+ */
+function packageOf(model: string, storageDestinations: object[] = []) {
    let restore: () => void;
    let root: string;
    let env: Environment;
@@ -98,6 +110,57 @@ describe("a #(materialize) source inlining a join to a persisted source", () => 
    let repo: ResourceRepository;
    let service: MaterializationService;
    let pkg: Package;
+
+   beforeAll(async () => {
+      restore = installSettings({
+         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+      }).restore;
+      await freshLoadPool();
+      root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ij-")));
+      const envPath = path.join(root, "env");
+      fs.mkdirSync(envPath);
+      writePackageFiles(
+         path.join(envPath, PKG),
+         { "m.malloy": model },
+         { manifest: { name: PKG, description: "fixture" } },
+      );
+      db = new DuckDBConnection(":memory:");
+      await db.initialize();
+      await initializeSchema(db);
+      await db.run(
+         "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES (?, ?, ?, now(), now())",
+         ["env-1", ENV, envPath],
+      );
+      repo = createDuckDBRepository(db);
+      env = await Environment.create(
+         ENV,
+         envPath,
+         [
+            {
+               name: "warehouse",
+               type: "duckdb",
+               duckdbConnection: { setupSQL: "SELECT 1" },
+            } as never,
+         ],
+         storageDestinations as never[],
+      );
+      const warehouse = await env.getMalloyConnection("warehouse");
+      for (const statement of RAW_TABLES) await warehouse.runSQL(statement);
+      await env.addPackage(PKG);
+      pkg = await env.getPackage(parsePackageName(PKG), false);
+      service = serviceOverEnvironment(
+         () => repo,
+         () => env,
+      );
+   }, 300_000);
+
+   afterAll(async () => {
+      await env?.closeAllConnections().catch(() => undefined);
+      await db?.close();
+      fs.rmSync(root, { recursive: true, force: true });
+      restore();
+      await freshLoadPool();
+   });
 
    const build = async (opts: object): Promise<Materialization> => {
       const created = await service.createMaterialization(ENV, PKG, opts);
@@ -139,75 +202,25 @@ describe("a #(materialize) source inlining a join to a persisted source", () => 
          await sql(`SELECT id, c, e2 FROM ${ma.physicalTableName} ORDER BY id`)
       ).map((r) => ({ id: Number(r["id"]), c: r["c"], e2: r["e2"] }));
    };
-
-   beforeAll(async () => {
-      restore = installSettings({
-         env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
-      }).restore;
-      await freshLoadPool();
-      root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ij-")));
-      const envPath = path.join(root, "env");
-      fs.mkdirSync(envPath);
-      writePackageFiles(
-         path.join(envPath, PKG),
-         { "m.malloy": MODEL },
-         { manifest: { name: PKG, description: "fixture" } },
-      );
-      db = new DuckDBConnection(":memory:");
-      await db.initialize();
-      await initializeSchema(db);
-      await db.run(
-         "INSERT INTO environments (id, name, path, created_at, updated_at) VALUES (?, ?, ?, now(), now())",
-         ["env-1", ENV, envPath],
-      );
-      repo = createDuckDBRepository(db);
-      env = await Environment.create(
-         ENV,
-         envPath,
-         [
-            {
-               name: "warehouse",
-               type: "duckdb",
-               duckdbConnection: { setupSQL: "SELECT 1" },
-            } as never,
-         ],
-         [],
-      );
-      const warehouse = await env.getMalloyConnection("warehouse");
-      await warehouse.runSQL(
-         "CREATE TABLE main.ij_raw AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS t(id, c)",
-      );
-      await warehouse.runSQL(
-         "CREATE TABLE main.ij_raw2 AS SELECT * FROM (VALUES (1, 'B1'), (2, 'B2')) AS t(id, e)",
-      );
-      await env.addPackage(PKG);
-      pkg = await env.getPackage(parsePackageName(PKG), false);
-      service = serviceOverEnvironment(
-         () => repo,
-         () => env,
-      );
-   }, 300_000);
-
-   afterAll(async () => {
-      await env?.closeAllConnections().catch(() => undefined);
-      await db?.close();
-      fs.rmSync(root, { recursive: true, force: true });
-      restore();
-      await freshLoadPool();
-   });
-
-   it("names the joined persisted source as an upstream in the plan", () => {
+   /** `name`'s upstreams in the wire plan, by name. */
+   const upstreamsOf = (name: string): string[] => {
       const plan = pkg.getBuildPlan()!;
       const byName = Object.fromEntries(
          Object.values(plan.sources).map((s) => [s.sourceID, s.name]),
       );
-      const ma = plan.graphs
+      const node = plan.graphs
          .flatMap((g) => g.nodes.flat())
-         .find((n) => byName[n.sourceID] === "ma")!;
-      expect((ma.dependsOn ?? []).map((id) => byName[id]).sort()).toEqual([
-         "pa",
-         "pb",
-      ]);
+         .find((n) => byName[n.sourceID] === name)!;
+      return (node.dependsOn ?? []).map((id) => byName[id]).sort();
+   };
+   return { build, sql, live, stored, upstreamsOf };
+}
+
+describe("a #(materialize) source inlining a join to a persisted source", () => {
+   const { build, sql, live, stored, upstreamsOf } = packageOf(MODEL);
+
+   it("names the joined persisted source as an upstream in the plan", () => {
+      expect(upstreamsOf("ma")).toEqual(["pa", "pb"]);
    });
 
    let scoped: Materialization;
@@ -262,5 +275,48 @@ describe("a #(materialize) source inlining a join to a persisted source", () => 
          { id: 2, c: "b", e2: "Z2" },
       ]);
       expect(await stored(second)).toEqual(expected);
+   });
+});
+
+describe("a #(materialize) source inlining an extension of a persisted source built over another", () => {
+   const { build, upstreamsOf } = packageOf(`##! experimental { persistence }
+source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
+source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
+
+#@ persist name="ij_pa"
+source: pa is raw -> { group_by: id, c }
+
+#@ persist name="ij_pc"
+source: pc is raw2 -> { group_by: id, e } extend { primary_key: id }
+
+#@ persist name="ij_pb"
+source: pb is pc -> { group_by: id, e } extend { primary_key: id }
+
+source: pb3 is pb extend { where: id > 0 }
+
+#(materialize) name="ij_ma" inline=["pb3"]
+source: ma is pa extend {
+  join_one: pb3 on pb3.id = id
+  dimension: e2 is pb3.e
+}
+`);
+
+   it("names pb, whose table it reads, and not pc beneath it", () => {
+      expect(upstreamsOf("ma")).toEqual(["pa", "pb"]);
+   });
+
+   it("builds alone over pb's table", async () => {
+      const scoped = await build({ sourceNames: ["ma"] });
+      expect([scoped.status, scoped.error]).toEqual([
+         "MANIFEST_FILE_READY",
+         null,
+      ]);
+      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 4 });
+      const [pbAddress, pb] = entryNamed(scoped, "pb");
+      expect(entryNamed(scoped, "ma")[1].builtFrom).toContainEqual({
+         sourceEntityId: pbAddress,
+         physicalTableName: pb.physicalTableName,
+         builtAt: pb.builtAt,
+      });
    });
 });
