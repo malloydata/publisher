@@ -279,8 +279,11 @@ describe("one table per stored projection", () => {
             try {
                assertNoTableCollisions(
                   compiled.builds,
-                  compiled.tables,
-                  compiled.connectionDigests,
+                  {
+                     tables: compiled.tables,
+                     connectionDigests: compiled.connectionDigests,
+                     tableFolds,
+                  },
                   indexInstructions(
                      addresses.map((sourceEntityId, i) => ({
                         sourceEntityId,
@@ -290,7 +293,6 @@ describe("one table per stored projection", () => {
                         destination: "lake",
                      })),
                   ),
-                  tableFolds,
                );
             } catch (err) {
                hostRun = (err as Error).message;

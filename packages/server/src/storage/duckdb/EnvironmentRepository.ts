@@ -103,6 +103,35 @@ export class EnvironmentRepository {
    async deleteEnvironment(id: string): Promise<void> {
       await this.db.run("DELETE FROM environments WHERE id = ?", [id]);
    }
+
+   /**
+    * Delete an environment with everything keyed by it: its ledger, runs,
+    * connections, storage destinations, versions and packages go in one
+    * transaction, then its own row. A version of one of its packages
+    * publishes without any lock an environment delete takes, so its commit
+    * lands wholly before that transaction (and goes with the environment) or
+    * wholly after it (and is refused: its package has no row), never between
+    * its versions and its packages. The environment's row is deleted after
+    * the transaction commits, because DuckDB refuses to delete a row in the
+    * transaction that deleted the rows referencing it (its foreign-key
+    * limitation); a crash between the two leaves an empty environment, which
+    * deleting it again removes.
+    */
+   async deleteEnvironmentCascade(id: string): Promise<void> {
+      await this.db.transaction(async (tx) => {
+         for (const table of [
+            "incremental_ledger",
+            "materializations",
+            "connections",
+            "storage_destinations",
+            "versions",
+            "packages",
+         ]) {
+            await tx.run(`DELETE FROM ${table} WHERE environment_id = ?`, [id]);
+         }
+      });
+      await this.deleteEnvironment(id);
+   }
 }
 
 function mapToEnvironment(row: Row): EnvironmentRecord {

@@ -194,7 +194,7 @@ describe.skipIf(!POSTGRES_URL)(
          // cache is emptied), so the recompile reads the dropped table.
          (warehouse as unknown as { schemaCache: object }).schemaCache = {};
          await pkg.reloadAllModels(
-            pkg.materialization().boundDatabaseEntries() ?? {},
+            pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          pkg = await env.getPackage(parsePackageName(PKG), false);
          after.gone = await ask(Q("gone"));

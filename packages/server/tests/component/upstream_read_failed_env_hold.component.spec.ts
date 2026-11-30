@@ -125,7 +125,7 @@ for (const failure of ["reload", "publish"] as const) {
 
       const rebind = (ifChanged: boolean) =>
          pkg.reloadAllModels(
-            pkg.materialization().boundDatabaseEntries() ?? {},
+            pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
             { ifChanged },
          );
 

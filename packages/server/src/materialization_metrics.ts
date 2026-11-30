@@ -470,17 +470,6 @@ const manifestBindDegradedCounter = lazyCounter(
       "(build-side seed). A misconfiguration that breaks the source on a " +
       "case-folding engine (Snowflake); alertable.",
 );
-const bindRenamedEntriesCounter = lazyCounter(
-   "publisher_materialization_bind_renamed_entries_total",
-   "Manifest entries the bind read under another source's name: an entry " +
-      "named after a source that has left the plan, bound under each " +
-      "`#@ persist` source the plan holds at the entry's address (an " +
-      "extension that once only inherited `#@ persist` was planned at its " +
-      "base's address). Counted per entry per bind, so a rebind of an " +
-      "unchanged manifest counts again. Temporary: once it stays at zero " +
-      "across a deployment, no manifest still needs the rename, and this " +
-      "counter is removed with the rule.",
-);
 const sharedAddressInstructionCounter = lazyCounter(
    "publisher_materialization_shared_address_instructions_total",
    "Content addresses that arrived with more than one instruction naming a " +
@@ -898,14 +887,6 @@ export function recordServedCopyOutcome(
  */
 export function recordManifestBindDegraded(): void {
    manifestBindDegradedCounter().add(1);
-}
-
-/**
- * Record manifest entries the bind read under another source's name, because
- * the source each names has left the plan. Nothing recorded for zero.
- */
-export function recordBindRenamedEntries(count: number): void {
-   if (count > 0) bindRenamedEntriesCounter().add(count);
 }
 
 /** Record a best-effort physical-table drop, and why it was dropped. */
