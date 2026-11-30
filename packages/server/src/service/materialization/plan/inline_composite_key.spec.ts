@@ -197,3 +197,58 @@ describe("the scope rule: a whole-on: single equality keeps the single key's rul
       );
    }, 30000);
 });
+
+/**
+ * D5: a timestamptz key column on Snowflake is refused, single or one of
+ * several, until the nightly (#1872, W2) proves GROUP BY groups it as `=`
+ * compares it. The model compiles on DuckDB (whose TIMESTAMPTZ is Malloy's
+ * `timestamptz`); the source's dialect is then read as Snowflake's.
+ */
+describe("D5: a timestamptz key on Snowflake", () => {
+   const TZ = `source: tzspend is duckdb.sql("""
+  select * from (values (timestamptz '2026-01-01 10:00+00', 'c1', 1.5)) as t(ts_at, campaign, cost)
+""")
+source: tzsessions is duckdb.sql("""
+  select * from (values (1, timestamptz '2026-01-01 10:00+00', 'c1')) as t(id, ts_at, campaign)
+""")
+#(materialize) storage="lake" inline=["j"]
+source: orders is tzsessions extend {
+  primary_key: id
+  join_one: j is tzspend on `;
+
+   async function asDialect(on: string, dialect: string | undefined) {
+      const pkg = await packages.create(`${TZ}${on}\n}\n`);
+      const contents = await contentsOf(pkg);
+      if (dialect) {
+         (contents["orders"] as { dialect?: string }).dialect = dialect;
+      }
+      return planModelMaterialize(contents);
+   }
+
+   const text =
+      "inline= names `j`, whose key `j.ts_at` is a timestamp with time zone on " +
+      "Snowflake, which its uniqueness check may not group as the join " +
+      "compares it; the join answers live. Key it on a UTC timestamp to inline it";
+
+   it("refuses a single key and a key of several columns", async () => {
+      for (const on of [
+         "j.ts_at = ts_at",
+         "ts_at = j.ts_at and campaign = j.campaign",
+      ]) {
+         const { plans, refused } = await asDialect(on, "snowflake");
+         expect(plans).toEqual([]);
+         expect(refused.map((r) => r.reason)).toEqual([text]);
+      }
+   }, 60000);
+
+   it("builds the same keys on another dialect", async () => {
+      for (const on of [
+         "j.ts_at = ts_at",
+         "ts_at = j.ts_at and campaign = j.campaign",
+      ]) {
+         const { plans, refused } = await asDialect(on, undefined);
+         expect(refused).toEqual([]);
+         expect(plans).toHaveLength(1);
+      }
+   }, 60000);
+});

@@ -681,6 +681,7 @@ function inlinedPathOf(
    joins: readonly SourceJoin[],
    map: SourceMap,
    connection: unknown,
+   dialect: unknown,
 ): { path: SourceJoin[] } | { reason: string; invalid?: true } {
    const names = entry.split(".");
    const quoted = quotedName(entry);
@@ -691,7 +692,7 @@ function inlinedPathOf(
          invalid: true,
       };
    }
-   const first = inlineRefusal(names[0], joins, map, connection);
+   const first = inlineRefusal(names[0], joins, map, connection, dialect);
    if (first) return { reason: first };
    const path = [joins.find((j) => j.name === names[0]) as SourceJoin];
    if (names.length === 1) return { path };
@@ -792,6 +793,7 @@ function inlineRefusal(
    joins: readonly SourceJoin[],
    map: SourceMap,
    connection: unknown,
+   dialect: unknown,
 ): string | undefined {
    const join = joins.find((j) => j.name === name);
    if (!join) {
@@ -845,12 +847,49 @@ function inlineRefusal(
    );
    if (bound) return bound;
    if (join.relationship !== "one") return undefined;
-   if (join.keyColumn !== undefined) {
-      return join.keySides
-         ? keyTypeRefusal(name, join.keyColumn, join.keySides)
-         : undefined;
+   const typed =
+      join.keyColumn !== undefined
+         ? join.keySides
+            ? keyTypeRefusal(name, join.keyColumn, join.keySides)
+            : undefined
+         : compositeKeyRefusal(name, join);
+   if (typed) return typed;
+   return unprovenGroupingRefusal(name, join, dialect);
+}
+
+/**
+ * Why an inlined join_one's key may be grouped by its check otherwise than
+ * the join compares it, on this dialect, or undefined when no component's
+ * type is unproven. The one guard is the dialect's `unprovenKeyGrouping`
+ * (`domain/dialect.ts`: Snowflake's `TIMESTAMP_TZ`, until the
+ * real-warehouse nightly proves GROUP BY groups one instant written at two
+ * offsets as `=` matches it); if it does not, the check is finer than the
+ * join and passes a fan-out. Applies to a single key and to each column of
+ * a key of several.
+ */
+function unprovenGroupingRefusal(
+   name: string,
+   join: SourceJoin,
+   dialect: unknown,
+): string | undefined {
+   const unproven = capabilitiesOf(dialect).unprovenKeyGrouping;
+   if (!unproven || !("components" in join.keyComponents)) return undefined;
+   for (const c of join.keyComponents.components) {
+      const t = c.joined;
+      if (
+         t &&
+         (unproven.malloy.includes(t.type) ||
+            (t.rawType !== undefined && unproven.native.test(t.rawType)))
+      ) {
+         return (
+            `inline= names ${quotedName(name)}, whose key ` +
+            `${quotedName(`${name}.${c.column}`)} is ${unproven.what}, which ` +
+            "its uniqueness check may not group as the join compares it; the " +
+            "join answers live. Key it on a UTC timestamp to inline it"
+         );
+      }
    }
-   return compositeKeyRefusal(name, join);
+   return undefined;
 }
 
 /**
@@ -1880,7 +1919,7 @@ function inlinedJoinsOf(
    // Each entry's joins from the source down: a join, or a path of
    // join_manys (`items.options`).
    const resolved = inline.map((entry) =>
-      inlinedPathOf(entry, joins, map, def.connection),
+      inlinedPathOf(entry, joins, map, def.connection, def.dialect),
    );
    const inlineProblem = resolved.find(
       (r): r is { reason: string; invalid?: true } => "reason" in r,

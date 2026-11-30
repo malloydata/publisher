@@ -2324,6 +2324,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 | `tableOwnership`                | **yes**              | **yes**            | yes?          | yes?        | yes?         | **yes** | yes?     | **yes** | yes?        |
 | `transactionalSwap`             | **yes**              | **yes**            | no            | no          | no           | no      | no       | no      | no          |
 | `ungroupableTypes`              | none                 | **11 types**       | 4 types?      | none        | none         | none    | none     | none    | none        |
+| `unprovenKeyGrouping`           | none                 | none               | none          | 1 type?     | none         | none    | none     | none    | none        |
 | `utcSessions`                   | **yes**              | no                 | no            | no          | no           | no      | no       | no      | no          |
 
 <!-- dialect-evidence:end -->
