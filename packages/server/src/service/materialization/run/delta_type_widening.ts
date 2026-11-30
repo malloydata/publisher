@@ -93,12 +93,12 @@ function numericType(type: string): NumericType | undefined {
    return undefined;
 }
 
-/** Whether every value of `delta` is a value of `stored`, unchanged. */
 /** The digits an integer type may need ({@link integerDigits}). */
 function digitsOf(t: { bits: number; signed: boolean }): number {
    return integerDigits(t.bits, t.signed);
 }
 
+/** Whether every value of `delta` is a value of `stored`, unchanged. */
 function holds(stored: NumericType, delta: NumericType): boolean {
    switch (stored.kind) {
       case "int":
