@@ -42,3 +42,23 @@ SELECT
 FROM __stage0
 GROUP BY 1
 ORDER BY 2 desc NULLS LAST
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                        
+source: nested is orders_raw -> {
+  group_by: region
+  aggregate: total is amount.sum()
+  nest: by_status is {
+    group_by: status
+    aggregate: n is count()
+  }
+}
+
+#@ persist name="nested"
+source: nested__persist is nested

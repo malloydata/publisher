@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -12,14 +11,13 @@
           "regions@<hammer>/fmj/fmj.malloy": []
         },
         "order": [
-          "regions@<hammer>/fmj/fmj.malloy",
-          "north_orders@<hammer>/fmj/fmj.malloy",
+          "big_orders@<hammer>/fmj/fmj.malloy",
           "broken_orders@<hammer>/fmj/fmj.malloy",
-          "big_orders@<hammer>/fmj/fmj.malloy"
+          "north_orders@<hammer>/fmj/fmj.malloy",
+          "regions@<hammer>/fmj/fmj.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "big_orders@<hammer>/fmj/fmj.malloy": "persist",
       "broken_orders@<hammer>/fmj/fmj.malloy": "persist",
@@ -62,11 +60,7 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "regions@<hammer>/fmj/fmj.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "north_orders@<hammer>/fmj/fmj.malloy"
+              "sourceID": "big_orders@<hammer>/fmj/fmj.malloy"
             },
             {
               "dependsOn": [],
@@ -74,7 +68,11 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "big_orders@<hammer>/fmj/fmj.malloy"
+              "sourceID": "north_orders@<hammer>/fmj/fmj.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "regions@<hammer>/fmj/fmj.malloy"
             }
           ]
         ]

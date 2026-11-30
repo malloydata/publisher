@@ -42,7 +42,7 @@ export function withQueryMetadataOn(): void {
    let restore: (() => void) | undefined;
    beforeEach(() => {
       restore = installSettings({
-         env: { PUBLISHER_QUERY_METADATA: "on" },
+         env: { PUBLISHER_QUERY_METADATA_ENABLED: "on" },
       }).restore;
    });
    afterEach(() => {
@@ -202,7 +202,7 @@ export const UNVERSIONED_ENVIRONMENT = {
    registerVersionBuild: () => () => undefined,
    // Nothing configured is refused, and nothing is stale.
    publishRefusedConfiguredPackage: async () => undefined,
-   getStaleCompileErrors: () => new Map<string, unknown>(),
+   getRefusedReloads: () => new Map<string, unknown>(),
    // Every package a spec names is loaded.
    hasLoadedPackage: () => true,
 };

@@ -219,7 +219,9 @@ for (const inline of ["on", "off"]) {
                { name: "beta", packages: ["c"] },
             ],
             {
-               PUBLISHER_PACKAGE_VERSIONING: "off",
+               // Watched, so the configured packages load in place, with no
+               // versions.
+               PUBLISHER_WATCH: "alpha,beta",
                PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
             },
          );
@@ -246,7 +248,7 @@ for (const inline of ["on", "off"]) {
 
          // An install bound to a build manifest.
          const manifest = manifestFile();
-         await alpha.installPackage("d", copyFrom(source("d")), undefined, {
+         await alpha.installPackage("d", copyFrom(source("d")), {
             update: { manifestLocation: manifest },
          });
          await expectSnapshotEqualsFresh("install with a manifest bind");
@@ -302,7 +304,6 @@ for (const inline of ["on", "off"]) {
 
       it("equals the listing computation through version publishes, promotions, archives and deletes", async () => {
          await boot([{ name: "org", packages: ["anchor"] }], {
-            PUBLISHER_PACKAGE_VERSIONING: "on",
             PUBLISHER_VERSION_PROMOTION: "explicit",
             PUBLISHER_PACKAGE_INLINE_FIELDS: inline,
          });
@@ -369,9 +370,7 @@ for (const inline of ["on", "off"]) {
 
 describe("/status snapshot reads", () => {
    it("never loads a registered package that is not resident, and reads no version row", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      await boot([{ name: "org", packages: ["anchor"] }], {});
       const org = await environmentOf("org");
       org.registerConfiguredPackage("later");
       const getPackage = sinon.spy(org, "getPackage");
@@ -409,9 +408,7 @@ async function eventually(check: () => Promise<boolean>): Promise<void> {
 
 describe("/status snapshot version rows", () => {
    it("re-reads, in the background, a package whose refresh failed", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      await boot([{ name: "org", packages: ["anchor"] }], {});
       const org = await environmentOf("org");
       const versions = org.getVersionService() as VersionService<Package>;
       const read = versions.versionRecords.bind(versions);
@@ -450,9 +447,7 @@ describe("/status snapshot version rows", () => {
    });
 
    it("keeps re-reading past the attempts it used to give up after", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      await boot([{ name: "org", packages: ["anchor"] }], {});
       const org = await environmentOf("org");
       const versions = org.getVersionService() as VersionService<Package>;
       const read = versions.versionRecords.bind(versions);
@@ -494,9 +489,7 @@ describe("/status snapshot version rows", () => {
    });
 
    it("lists every loaded version, latestVersion null, while the boot read of the rows fails", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      await boot([{ name: "org", packages: ["anchor"] }], {});
       const dir = source("sales", "1.0.0");
       const versions = (await environmentOf("org")).getVersionService()!;
       await versions.publish("sales", copyFrom(dir), {
@@ -524,9 +517,7 @@ describe("/status snapshot version rows", () => {
    });
 
    it("stops re-reading once its environment is closed", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      await boot([{ name: "org", packages: ["anchor"] }], {});
       const org = await environmentOf("org");
       const retry = org as unknown as {
          statusVersionsRetry: ReturnType<typeof setTimeout> | undefined;
@@ -545,9 +536,7 @@ describe("/status snapshot version rows", () => {
    });
 
    it("primes a new environment's version rows without reading any", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      await boot([{ name: "org", packages: ["anchor"] }], {});
       const repository = (
          store as unknown as {
             storageManager: {
@@ -573,9 +562,7 @@ describe("/status snapshot version rows", () => {
    });
 
    it("re-reads a dirty package on the next write to any package", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      await boot([{ name: "org", packages: ["anchor"] }], {});
       const org = await environmentOf("org");
       const versions = org.getVersionService() as VersionService<Package>;
       const read = versions.versionRecords.bind(versions);
@@ -604,9 +591,7 @@ describe("/status snapshot version rows", () => {
    });
 
    it("shares one read among callers priming at once, and lands a later read over an earlier slow one", async () => {
-      await boot([{ name: "org", packages: ["anchor"] }], {
-         PUBLISHER_PACKAGE_VERSIONING: "on",
-      });
+      await boot([{ name: "org", packages: ["anchor"] }], {});
       const org = await environmentOf("org");
       const versions = org.getVersionService() as VersionService<Package>;
       const listAll = sinon.spy(versions, "listAllVersions");

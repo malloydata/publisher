@@ -31,7 +31,7 @@ first run, delete the cache under `~/.npm/_npx` and run it again.
 
 ### A file appears in the directory you run from
 
-On startup the server writes a `.mcp.json` into its **working** directory (not `--server_root`) so an AI
+On startup the server writes a `.mcp.json` into its **working** directory (not `--root`) so an AI
 agent started there connects with no manual setup. It only ever creates, never edits, and it skips
 several cases including git working trees and the home directory; see
 [configuration.md](configuration.md#the-mcpjson-the-server-writes) for the rules.
@@ -56,10 +56,10 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
   and especially noticeable on the first run when sample packages need to be cloned from GitHub. Wait
   for `serving`.
 - **`draining`** — graceful shutdown in progress: the server is waiting for in-flight requests to
-  finish before closing. Controlled by `SHUTDOWN_DRAIN_DURATION_SECONDS` and
-  `SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS` (see [configuration.md](configuration.md)).
+  finish before closing. Controlled by `PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS` and
+  `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS` (see [configuration.md](configuration.md)).
 - **`throttled`** — the memory governor has hit its back-pressure limit and is rejecting new package
-  loads and queries to stay under `PUBLISHER_MAX_MEMORY_BYTES`. Already-loaded packages remain
+  loads and queries to stay under `PUBLISHER_MEMORY_MAX_BYTES`. Already-loaded packages remain
   serviceable; the control plane should treat the worker as unhealthy for new load until memory
   drops. Only reported when the memory governor is enabled (see
   [configuration.md](configuration.md#operational-tuning-oom-guards)).
@@ -96,6 +96,50 @@ missing `publisher.json`, a compile error) while its sibling packages keep servi
 no `package` means the environment itself failed to initialize, and its packages are absent with
 it. Either way the fix is usually the `location` in `publisher.config.json`, or a missing
 `publisher.json` in the package directory.
+
+A probe can ask the same question: `GET /health/readiness?strict=true` answers `503`, naming each
+entry's environment and package (the causes stay on `/status`), while anything is in `loadErrors`,
+where plain `/health/readiness` stays `200` once the server is ready
+([readiness probes](configuration.md#readiness-probes)).
+
+## Checking packages in CI
+
+To fail a pull request that breaks a model, run the server in [check mode](configuration.md#check-mode-for-ci):
+it loads and compiles every package the config names, prints each error with its file, line and
+column, and exits `1` if anything failed to load (`2` if it could not check at all), without binding
+a port or writing to the server root. This workflow checks a repository that holds its
+`publisher.config.json` and packages at the root, with DuckDB-backed (or credential-free)
+connections:
+
+```yaml
+# .github/workflows/malloy-check.yml
+name: Malloy check
+on: [pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Load and compile every package
+        run: npx --yes @malloy-publisher/server@latest --check --config ./publisher.config.json
+```
+
+- Run it from the repository root, as above: on GitHub Actions each problem is also printed as an
+  `::error` workflow command naming its file relative to the working directory, which is how the
+  annotation lands on the file in the pull request.
+- Each run reads the config and the package files as they are in the checkout; nothing carries over
+  between runs.
+- A connection that needs credentials reads them the way the server does, from the variables the
+  config's `${VAR}` references name, so pass them as `env:` from the repository's secrets.
+- Add `--check-fail-on-warnings` to fail on package warnings as well, such as a render tag the
+  renderer cannot apply.
+- Pin a version (`@malloy-publisher/server@0.x.y`) instead of `@latest` for a check that does not move
+  under you.
+- To check a running deployment instead, as a post-deploy smoke test, poll
+  `GET /health/readiness?strict=true` until it answers `200`, and fail on `503`.
 
 ## Docker
 
@@ -142,8 +186,8 @@ docker run -d \
 
 If you don't have a config yet, copy
 [`packages/server/publisher.config.example.duckdb.json`](../packages/server/publisher.config.example.duckdb.json)
-as a starting point — it loads the same three DuckDB example packages the server ships with
-(no credentials needed).
+as a starting point — it loads the three DuckDB example packages the server ships with, plus
+`clinical-records`, from GitHub (no credentials needed).
 
 ### Pre-built image
 

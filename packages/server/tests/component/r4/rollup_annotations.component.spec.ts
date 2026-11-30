@@ -19,7 +19,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { unrecordedAudit } from "../../../src/service/access_record";
 import { QueryPrivileges } from "../../../src/service/model_query_request";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    DESTINATION,
@@ -120,7 +119,6 @@ describe.each([
    "R4: a #(rollup) rollup %s answers with live's annotations",
    (_label, placement) => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": model(placement) },

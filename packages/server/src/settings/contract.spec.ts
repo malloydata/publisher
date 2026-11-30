@@ -349,39 +349,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("x-publisher-caller"),
       },
    ],
-   packageVersioning: [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PUBLISHER_PACKAGE_VERSIONING on",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "on" },
-         expect: value(true),
-      },
-      {
-         name: "off",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "off" },
-         expect: value(false),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_PACKAGE_VERSIONING: " On " },
-         expect: value(true),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "" },
-         expect: value(true),
-      },
-      {
-         name: "a boolean spelling is not one of its two values, and fails",
-         env: { PUBLISHER_PACKAGE_VERSIONING: "true" },
-         expect: fails("PUBLISHER_PACKAGE_VERSIONING"),
-      },
-      {
-         name: "the file, under its key, under the default of on",
-         file: { packageVersioning: "off" },
-         expect: value(false),
-      },
-   ],
    versionPromotion: [
       { name: "unset", expect: value("on-publish") },
       {
@@ -701,6 +668,45 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "--watch-env with no value is ignored, with a warning",
          argv: ["--watch-env"],
          expect: warned([], "--watch-env has no value after it"),
+      },
+   ],
+
+   check: [
+      { name: "unset", expect: value(false) },
+      { name: "--check", argv: ["--check"], expect: value(true) },
+      {
+         name: "PUBLISHER_CHECK",
+         env: { PUBLISHER_CHECK: "true" },
+         expect: value(true),
+      },
+      {
+         name: "--no-check wins over the variable",
+         env: { PUBLISHER_CHECK: "true" },
+         argv: ["--no-check"],
+         expect: value(false),
+      },
+      {
+         name: "not a boolean fails",
+         env: { PUBLISHER_CHECK: "maybe" },
+         expect: fails("PUBLISHER_CHECK"),
+      },
+      {
+         name: "not read from the file",
+         file: { check: true },
+         expect: warned(false, "it decides which file is read"),
+      },
+   ],
+   checkFailOnWarnings: [
+      { name: "unset", expect: value(false) },
+      {
+         name: "--check-fail-on-warnings",
+         argv: ["--check-fail-on-warnings"],
+         expect: value(true),
+      },
+      {
+         name: "PUBLISHER_CHECK_FAIL_ON_WARNINGS",
+         env: { PUBLISHER_CHECK_FAIL_ON_WARNINGS: "true" },
+         expect: value(true),
       },
    ],
 
@@ -1310,6 +1316,52 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_POSTGRES_POOL_MAX"),
       },
    ],
+   "snowflake.applicationName": [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible" },
+         expect: value("Credible_Credible"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "" },
+         expect: value(undefined),
+      },
+      {
+         name: "a space is refused, as snowflake-sdk refuses it",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible Data" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "a trailing newline is refused, as the shim refuses it",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible\n" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "whitespace only is unset, as in the shim",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: " \t " },
+         expect: value(undefined),
+      },
+      {
+         name: "a leading digit is refused",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "1Credible" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "52 characters is refused",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "A" + "b".repeat(51) },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "the file is ignored: the ADBC driver reads only the environment",
+         file: { snowflake: { applicationName: "Credible_Credible" } },
+         expect: warned(
+            undefined,
+            "is ignored: it is never read from a config file, so it is a variable only (PUBLISHER_SNOWFLAKE_APPLICATION_NAME).",
+         ),
+      },
+   ],
    "memory.maxBytes": [
       { name: "unset turns the governor off", expect: value(null) },
       {
@@ -1628,29 +1680,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
       },
    ],
-   "persist.storageMode": [
-      { name: "unset", expect: value("off") },
-      {
-         name: "PERSIST_STORAGE_MODE",
-         env: { PERSIST_STORAGE_MODE: "on" },
-         expect: value("on"),
-      },
-      {
-         name: "any case",
-         env: { PERSIST_STORAGE_MODE: "Write-Only" },
-         expect: value("write-only"),
-      },
-      {
-         name: "blank",
-         env: { PERSIST_STORAGE_MODE: "" },
-         expect: value("off"),
-      },
-      {
-         name: "an unknown mode",
-         env: { PERSIST_STORAGE_MODE: "always" },
-         expect: fails("PERSIST_STORAGE_MODE"),
-      },
-   ],
    "persist.addressIncludesDestination": [
       { name: "unset", expect: value(false) },
       {
@@ -1664,48 +1693,33 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"),
       },
    ],
-   "materialize.enabled": [
-      { name: "unset", expect: value(true) },
-      {
-         name: "PUBLISHER_MATERIALIZE",
-         env: { PUBLISHER_MATERIALIZE: "false" },
-         expect: value(false),
-      },
-      {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE"),
-      },
-   ],
-   "materialize.gatedSources": [
+   "materialize.simulate": [
       { name: "unset", expect: value(false) },
       {
-         name: "PUBLISHER_MATERIALIZE_GATED_SOURCES",
-         env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" },
+         name: "PUBLISHER_MATERIALIZE_SIMULATE",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
          expect: value(true),
       },
       {
-         name: "not a boolean",
-         env: { PUBLISHER_MATERIALIZE_GATED_SOURCES: "sometimes" },
-         expect: fails("PUBLISHER_MATERIALIZE_GATED_SOURCES"),
+         name: "--materialize-simulate",
+         argv: ["--materialize-simulate"],
+         expect: value(true),
       },
-   ],
-   "persist.collisionEnforcementEnabled": [
-      { name: "unset", expect: value(true) },
       {
-         name: "PERSIST_COLLISION_ENFORCE",
-         env: { PERSIST_COLLISION_ENFORCE: "0" },
+         name: "--no-materialize-simulate over the variable",
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "true" },
+         argv: ["--no-materialize-simulate"],
          expect: value(false),
       },
       {
-         name: "blank",
-         env: { PERSIST_COLLISION_ENFORCE: "" },
-         expect: value(true),
+         name: "in the file: ignored",
+         file: { materialize: { simulate: true } },
+         expect: warned(false, "it is a variable or a flag only"),
       },
       {
          name: "not a boolean",
-         env: { PERSIST_COLLISION_ENFORCE: "strict" },
-         expect: fails("PERSIST_COLLISION_ENFORCE"),
+         env: { PUBLISHER_MATERIALIZE_SIMULATE: "sometimes" },
+         expect: fails("PUBLISHER_MATERIALIZE_SIMULATE"),
       },
    ],
    "materialization.schedulerEnabled": [
@@ -1751,35 +1765,6 @@ export const CONTRACT: Record<string, Case[]> = {
             PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS: "500",
          },
          expect: fails("PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS"),
-      },
-   ],
-   "materialization.schedulerMaxFiresPerTick": [
-      { name: "unset", env: SCHEDULER, expect: value(10) },
-      {
-         name: "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "3",
-         },
-         expect: value(3),
-      },
-      {
-         name: "blank",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "",
-         },
-         expect: value(10),
-      },
-      {
-         name: "0 is refused",
-         env: {
-            ...SCHEDULER,
-            PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK: "0",
-         },
-         expect: fails(
-            "PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK",
-         ),
       },
    ],
 
@@ -1942,70 +1927,6 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value(true),
       },
    ],
-   "workloadLog.store": [
-      { name: "unset", expect: value("off") },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_STORE on",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "on" },
-         expect: value("on"),
-      },
-      {
-         name: "any case, with surrounding space",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: " On " },
-         expect: value("on"),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "" },
-         expect: value("off"),
-      },
-      {
-         name: "another value fails",
-         env: { PUBLISHER_WORKLOAD_LOG_STORE: "yes" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_STORE"),
-      },
-   ],
-   "workloadLog.retentionDays": [
-      { name: "unset", expect: value(30) },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "7" },
-         expect: value(7),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "" },
-         expect: value(30),
-      },
-      {
-         name: "zero fails",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "0" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS"),
-      },
-      {
-         name: "not a number fails",
-         env: { PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS: "a week" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS"),
-      },
-   ],
-   "workloadLog.maxRows": [
-      { name: "unset", expect: value(1000000) },
-      {
-         name: "PUBLISHER_WORKLOAD_LOG_MAX_ROWS",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "5000" },
-         expect: value(5000),
-      },
-      {
-         name: "blank",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "" },
-         expect: value(1000000),
-      },
-      {
-         name: "not a number fails",
-         env: { PUBLISHER_WORKLOAD_LOG_MAX_ROWS: "lots" },
-         expect: fails("PUBLISHER_WORKLOAD_LOG_MAX_ROWS"),
-      },
-   ],
    "shutdown.drainDurationSeconds": [
       { name: "unset", expect: value(0) },
       {
@@ -2145,7 +2066,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "not a URL",
          env: { ...KEY, EMBEDDING_API_BASE: "not a url" },
-         expect: fails("EMBEDDING_API_BASE"),
+         expect: fails("PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL"),
       },
       {
          name: "a rejected retrieval block's base URL is not used",
@@ -2515,25 +2436,6 @@ export const CONTRACT: Record<string, Case[]> = {
          env: { PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX: "d: " },
          file: EMBEDDING({ documentPrefix: "search_document: " }),
          expect: value("d: "),
-      },
-   ],
-   // Retired: a set preset is accepted and ignored, never in force.
-   "retrieval.egress.preset": [
-      { name: "unset", expect: value(false) },
-      {
-         name: "the file",
-         file: { retrieval: { egress: { preset: "full" } } },
-         expect: value(true),
-      },
-      {
-         name: "PUBLISHER_RETRIEVAL_EGRESS_PRESET",
-         env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "full" },
-         expect: value(true),
-      },
-      {
-         name: "not a preset",
-         env: { PUBLISHER_RETRIEVAL_EGRESS_PRESET: "all" },
-         expect: fails("PUBLISHER_RETRIEVAL_EGRESS_PRESET"),
       },
    ],
    "retrieval.dimensionValues.enabled": [

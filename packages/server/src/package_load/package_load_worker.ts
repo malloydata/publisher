@@ -58,6 +58,7 @@ import { deserializeError, serializeError } from "./error_wire";
 import {
    compileOrder,
    dataStylesForModel,
+   fileTextDigests,
    jobFiles,
    ModelCacheView,
    modelFileTexts,
@@ -111,8 +112,11 @@ import { renderTagTargets } from "../service/render_tag_targets";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
+import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import {
    collectModelBuildPlan,
+   modelPlanArgs,
+   collectPlanDiagnostics,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
@@ -138,12 +142,15 @@ import type {
    SchemaForSqlResponse,
    UpstreamSchemasRequest,
    UpstreamSchemasResponse,
+   TargetContainersRequest,
+   TargetContainersResponse,
    SchemaForTablesRequest,
    SchemaForTablesResponse,
    SerializedModel,
    SerializedNotebookCell,
    WorkerBuildPlan,
    WorkerLogMessage,
+   WorkerPlanFindingsMessage,
    WorkerUnhandledRejectionMessage,
 } from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
@@ -203,6 +210,7 @@ function dispatchMainResponse(message: MainToWorkerMessage): void {
       message.type === "schema-for-tables-response" ||
       message.type === "schema-for-sql-response" ||
       message.type === "upstream-schemas-response" ||
+      message.type === "target-containers-response" ||
       message.type === "read-url-response" ||
       message.type === "connection-metadata-response"
    ) {
@@ -692,12 +700,17 @@ function buildWorkerMalloyConfig(
                         refresh,
                      ),
                      response.metadata.connectionType,
-                     response.metadata.managedSchemas
-                        ? {
-                             managed: true,
-                             schemas: new Set(response.metadata.managedSchemas),
-                          }
-                        : {},
+                     {
+                        ...(response.metadata.managedSchemas
+                           ? {
+                                managed: true,
+                                schemas: new Set(
+                                   response.metadata.managedSchemas,
+                                ),
+                             }
+                           : {}),
+                        remoteType: response.metadata.remoteConnectionType,
+                     },
                   );
                   proxies.set(effectiveName, proxy);
                   inflight.delete(effectiveName);
@@ -1069,6 +1082,13 @@ interface LoadContext {
    /** Each `.malloy` model's plan parts, when the request asked for a plan. */
    planParts?: Map<string, BuildPlanParts>;
    /**
+    * What the models' plan collection found, returned with the plan; dropped
+    * when the plan is left to the main thread, which derives it again.
+    */
+   planDiagnostics?: PlanDiagnostic[];
+   /** How many of {@link planDiagnostics} were sent as collected. */
+   planDiagnosticsSent?: number;
+   /**
     * The companions of cross-file parents' files, compiled once for the
     * package's plan and shared by every model it collects.
     */
@@ -1347,18 +1367,34 @@ async function prepareForMainThread(
       load.planStart ??= performance.now();
       try {
          const parts = emptyBuildPlanParts();
-         await collectModelBuildPlan(parts, {
-            modelPath,
-            packagePath: job.packagePath,
-            materializer,
-            malloyModel: model.model,
-            runtime: model.runtime,
-            getRuntime: companionRuntime,
-            crossFileCompanions: (load.crossFileCompanions ??=
-               newCrossFileCompanions()),
-            chainBuildText: planChainBuildText(job.packagePath, malloyConfig),
-            stringReads: { read: chainBuildStringReads },
-         });
+         await collectPlanDiagnostics((load.planDiagnostics ??= []), () =>
+            collectModelBuildPlan(
+               parts,
+               modelPlanArgs(
+                  {
+                     modelPath,
+                     packagePath: job.packagePath,
+                     materializer,
+                     malloyModel: model.model,
+                     runtime: model.runtime,
+                     getRuntime: companionRuntime,
+                  },
+                  // A load has no bind, so it has no bound inputs: what an
+                  // absent one means is the plan's (`BuildPlanPackage`).
+                  {
+                     planChainBuildText: planChainBuildText(
+                        job.packagePath,
+                        malloyConfig,
+                     ),
+                     planChainStringReads: chainBuildStringReads,
+                  },
+                  {
+                     crossFileCompanions: (load.crossFileCompanions ??=
+                        newCrossFileCompanions()),
+                  },
+               ),
+            ),
+         );
          load.planParts?.set(modelPath, parts);
       } catch (error) {
          if (!load.planError || order < load.planError.order) {
@@ -1367,6 +1403,8 @@ async function prepareForMainThread(
                message: `${modelPath}: ${errMessage(error)}`,
             };
          }
+      } finally {
+         sendPlanFindings(job.requestId, load);
       }
    }
 
@@ -1599,6 +1637,7 @@ async function loadPackage(
       models,
       replacementMatchedExisting,
       ...(refresh ? { refreshedSchemaKeys: [...refresh.refetched] } : {}),
+      fileDigests: fileTextDigests(files),
       loadDurationMs: loadEnd - loadStart,
       timings: {
          // Clamped: rounding can nudge it slightly negative.
@@ -1614,6 +1653,24 @@ async function loadPackage(
       },
       buildPlan,
    };
+}
+
+/**
+ * Send the plan findings collected since the last send
+ * ({@link WorkerPlanFindingsMessage}), so a job that times out after a
+ * model's plan was collected keeps what that model's plan found.
+ */
+function sendPlanFindings(jobId: string, load: LoadContext): void {
+   const found = load.planDiagnostics ?? [];
+   const sent = load.planDiagnosticsSent ?? 0;
+   if (found.length <= sent) return;
+   const msg: WorkerPlanFindingsMessage = {
+      type: "plan-findings",
+      jobId,
+      diagnostics: found.slice(sent),
+   };
+   port.postMessage(msg);
+   load.planDiagnosticsSent = found.length;
 }
 
 /**
@@ -1635,7 +1692,8 @@ async function finishWorkerBuildPlan(
    }
    const start = performance.now();
    const eligibilityRefused: EligibilityRefusals = {};
-   let digestSkipped: string[] = [];
+   // The models' findings, then the tail's.
+   const diagnostics = load.planDiagnostics ?? [];
    try {
       if (load.planError) throw new Error(load.planError.message);
       const parts = emptyBuildPlanParts();
@@ -1645,42 +1703,58 @@ async function finishWorkerBuildPlan(
          if (!own) throw new Error(`Model ${modelPath} did not compile`);
          mergeBuildPlanParts(parts, own);
       }
-      const finished = await finishPackagePlan(parts, {
-         getMalloyConnection: (name: string) =>
-            malloyConfig.connections.lookupConnection(name),
-         versionScoped,
-         // Read on the main thread, which holds the connections; refetched
-         // there under a refreshing load.
-         readUpstreamSchemas: async (tables) =>
-            (
-               await callMain<UpstreamSchemasResponse>((requestId) => {
-                  const req: UpstreamSchemasRequest = {
-                     type: "upstream-schemas",
-                     requestId,
-                     jobId,
-                     tables,
-                  };
-                  port.postMessage(req);
-               })
-            ).readings,
-      });
-      digestSkipped = finished.digestSkipped;
+      const finished = await collectPlanDiagnostics(diagnostics, () =>
+         finishPackagePlan(parts, {
+            getMalloyConnection: (name: string) =>
+               malloyConfig.connections.lookupConnection(name),
+            versionScoped,
+            // Read on the main thread, which holds the connections; refetched
+            // there under a refreshing load.
+            readUpstreamSchemas: async (tables) =>
+               (
+                  await callMain<UpstreamSchemasResponse>((requestId) => {
+                     const req: UpstreamSchemasRequest = {
+                        type: "upstream-schemas",
+                        requestId,
+                        jobId,
+                        tables,
+                     };
+                     port.postMessage(req);
+                  })
+               ).readings,
+            // Read on the main thread too, each container once.
+            readTargetContainers: async (containers) =>
+               (
+                  await callMain<TargetContainersResponse>((requestId) => {
+                     const req: TargetContainersRequest = {
+                        type: "target-containers",
+                        requestId,
+                        jobId,
+                        containers,
+                     };
+                     port.postMessage(req);
+                  })
+               ).readings,
+         }),
+      );
       return {
          ok: true,
-         packagePlan: derivePackagePlan(
-            finished.compiled,
-            materializationConfig,
-            eligibilityRefused,
+         packagePlan: collectPlanDiagnostics(diagnostics, () =>
+            derivePackagePlan(
+               finished,
+               materializationConfig,
+               eligibilityRefused,
+            ),
          ),
          durationMs: performance.now() - (load.planStart ?? start),
-         digestSkipped,
+         diagnostics,
       };
    } catch (error) {
       return {
          ok: false,
          error: errMessage(error),
          durationMs: performance.now() - (load.planStart ?? start),
-         digestSkipped,
+         diagnostics,
          eligibilityRefused,
       };
    }
@@ -1759,8 +1833,19 @@ async function compileServedCopy(
       });
       // Not a `file://` template, which parses host=`D:` on Windows.
       const modelURL = pathToFileURL(path.join(job.packagePath, job.modelPath));
+      const virtualMap = job.virtualMap
+         ? new Map(
+              job.virtualMap.map(
+                 ([connection, handles]) =>
+                    [connection, new Map(handles)] as const,
+              ),
+           )
+         : undefined;
       const model = await runtime
-         .loadModel(modelURL, { importBaseURL: new URL(".", modelURL) })
+         .loadModel(modelURL, {
+            importBaseURL: new URL(".", modelURL),
+            ...(virtualMap ? { virtualMap } : {}),
+         })
          .getModel();
       return done({ modelDef: model._modelDef });
    } catch (error) {

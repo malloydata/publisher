@@ -24,7 +24,6 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { useMaterializationOn } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -75,7 +74,6 @@ source: s is duckdb.table('ex') extend { primary_key: id }
    "P2-26: a #(materialize) $tier source with a STRUCT(a BIGINT) column leaves it out per query",
    ({ model, database }) => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": model },
@@ -129,7 +127,6 @@ source: s is duckdb.table('ex') extend { primary_key: id }
 
 describe("P2-26 control: a #(materialize) storage= source with only a BIGINT[] column leaves the column out per query", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {
@@ -176,7 +173,6 @@ source: s is duckdb.table('ex') extend { primary_key: id }
 
 describe("P2-31: an inline= join whose joined source has a column with no stored declaration answers live as a whole", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

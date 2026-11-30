@@ -29,8 +29,6 @@ package: p
 const WELL_FORMED = `${FRONT}
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Query rollup
 
 \`\`\`malloy
@@ -259,21 +257,39 @@ status: 404
 
    it("does not mistake a publisher env bullet for a body key", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Publisher\n\n- PERSIST_COLLISION_ENFORCE: true\n`,
+         `${FRONT}\n## Publisher\n\n- PUBLISHER_VERSION_PROMOTION: explicit\n`,
          "t",
       );
       expect(parsed.steps).toHaveLength(1);
+      expect(parsed.steps[0]).toMatchObject({
+         kind: "publisher",
+         extraEnv: { PUBLISHER_VERSION_PROMOTION: "explicit" },
+      });
    });
 
-   it("resolves a bare mode flag on ## Publisher", () => {
-      // `## Publisher (off)` was accepted-but-unread before the strict parse
-      // surfaced it; a scenario relying on the header form alone would have booted
-      // in the wrong mode and asserted against it.
-      const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Publisher (off)\n`,
-         "t",
-      );
-      expect(parsed.steps[0]).toMatchObject({ kind: "publisher", mode: "off" });
+   it("refuses a removed setting on ## Publisher, by either of its names", () => {
+      // The server ignores these, so a scenario naming one would read as
+      // configuring something it does not.
+      for (const name of [
+         "PERSIST_STORAGE_MODE",
+         "PUBLISHER_PERSIST_STORAGE_MODE",
+         "PERSIST_COLLISION_ENFORCE",
+         "PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED",
+         "PUBLISHER_MATERIALIZE_GATED_SOURCES",
+      ]) {
+         expect(() =>
+            parseMarkdownForTest(
+               `${FRONT}\n## Publisher\n\n- ${name}: on\n`,
+               "t",
+            ),
+         ).toThrow(`${name} names a removed setting`);
+      }
+   });
+
+   it("refuses a storage mode on the ## Publisher header", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Publisher (off)\n`, "t"),
+      ).toThrow();
    });
 });
 
@@ -299,6 +315,7 @@ describe("scenario grammar: every step must verify something", () => {
          "delete",
          "forget",
          "destination",
+         "binding",
       ]) {
          expect(stepMustAssert(kind)).toBe(true);
       }
@@ -612,6 +629,45 @@ run: daily -> { select: total }
             "t",
          ),
       ).toThrow(/requires a "source" column/);
+   });
+});
+
+describe("scenario grammar: manifest binding", () => {
+   it("reads (bad) and (lost) as bind variants, and ## Binding's status", () => {
+      const parsed = parseMarkdownForTest(
+         `${FRONT}\n## Bind (bad)\n\n## Bind p (lost)\n\n## Binding\n\nstatus: bind_failed\n`,
+         "t",
+      );
+      expect(
+         parsed.steps.map((s) => {
+            const b = s as {
+               kind: string;
+               pkg: string;
+               variant?: string;
+               status?: string;
+            };
+            return [b.kind, b.pkg, b.variant ?? b.status];
+         }),
+      ).toEqual([
+         ["bind", "p", "bad"],
+         ["bind", "p", "lost"],
+         ["binding", "p", "bind_failed"],
+      ]);
+   });
+
+   it("refuses two bind variants at once, or a shaping attribute on bad/lost", () => {
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Bind (bad, lost)\n`, "t"),
+      ).toThrow(/alternatives/);
+      expect(() =>
+         parseMarkdownForTest(`${FRONT}\n## Bind (lost, fallback=live)\n`, "t"),
+      ).toThrow(/never writes/);
+   });
+
+   it("requires a status on ## Binding", () => {
+      expect(() => parseMarkdownForTest(`${FRONT}\n## Binding\n`, "t")).toThrow(
+         /needs `status:/,
+      );
    });
 });
 

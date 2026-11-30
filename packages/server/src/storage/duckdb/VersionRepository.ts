@@ -48,6 +48,12 @@ export const RUNNING_VERSION_RUN =
    "version IS NOT NULL AND status IN ('PENDING', 'MANIFEST_ROWS_READY')";
 
 /**
+ * The run records a publish of a version id clears (see commitPublish), as a
+ * WHERE clause over `environment_id`, `package_name` and `version`.
+ */
+const CLEARED_BY_PUBLISH = `environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`;
+
+/**
  * The `versions` registry: one row per published version, plus the package's
  * `latest` pointer on `packages.latest_version`.
  *
@@ -95,6 +101,19 @@ export class VersionRepository {
          [environmentId, packageName, versionId],
       );
       return row ? mapRow(row) : null;
+   }
+
+   /** Whether commitPublish of `versionId` would delete any run record. */
+   async hasRunRecordsClearedByPublish(
+      environmentId: string,
+      packageName: string,
+      versionId: string,
+   ): Promise<boolean> {
+      const row = await this.db.get<{ one: number }>(
+         `SELECT 1 AS one FROM materializations WHERE ${CLEARED_BY_PUBLISH} LIMIT 1`,
+         [environmentId, packageName, versionId],
+      );
+      return row !== null;
    }
 
    async commitPublish(
@@ -163,7 +182,7 @@ export class VersionRepository {
          // version runs against the new one. A run still going keeps its
          // record (RUNNING_VERSION_RUN).
          await tx.run(
-            `DELETE FROM materializations WHERE environment_id = ? AND package_name = ? AND version = ? AND ${VERSION_OWNED_RUN} AND NOT (${RUNNING_VERSION_RUN})`,
+            `DELETE FROM materializations WHERE ${CLEARED_BY_PUBLISH}`,
             [environmentId, packageName, versionId],
          );
          if (promoted) {

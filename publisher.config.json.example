@@ -7,7 +7,6 @@
   "rateLimit": 0,
   "frameAncestors": "'self'",
   "callerHeader": "x-publisher-caller",
-  "packageVersioning": "on",
   "versionPromotion": "on-publish",
   "packageInlineFields": "on",
   "modelPage": "explorer",
@@ -71,18 +70,11 @@
     "targetFileSizeBytes": null
   },
   "persist": {
-    "storageMode": "off",
-    "addressIncludesDestination": false,
-    "collisionEnforcementEnabled": true
-  },
-  "materialize": {
-    "enabled": true,
-    "gatedSources": false
+    "addressIncludesDestination": false
   },
   "materialization": {
     "schedulerEnabled": false,
-    "schedulerIntervalMs": 60000,
-    "schedulerMaxFiresPerTick": 10
+    "schedulerIntervalMs": 60000
   },
   "allow": {
     "proxyConnections": false,
@@ -100,11 +92,6 @@
   "shutdown": {
     "drainDurationSeconds": 0,
     "gracefulCloseTimeoutSeconds": 0
-  },
-  "workloadLog": {
-    "store": "off",
-    "retentionDays": 30,
-    "maxRows": 1000000
   },
   "retrieval": {
     "llm": {
@@ -131,9 +118,6 @@
       "dimensions": null,
       "minSimilarity": null,
       "connectionSchemaIndexingEnabled": null
-    },
-    "egress": {
-      "preset": null
     },
     "dimensionValues": {
       "enabled": null,

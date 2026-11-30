@@ -10,9 +10,13 @@
  *
  * The project is read first, in the connection's location: one with no
  * collated column answers for every table in it, an `.sql()` source's too.
- * Only a dataset it lists is read table by table. A COLLATE in the query's
- * SQL, a failed or denied read, and author SQL that may read a collated
- * project each answer live. Untested against a real BigQuery.
+ * Only a dataset it lists is read table by table. When the project read is
+ * refused (a dataset-scoped account) and the model's tables are all known
+ * (`.table()` sources) in a few datasets, each dataset's own catalog is read
+ * instead, as a dataset's READER may; a view and an `.sql()` source stay
+ * proved project-wide only. A COLLATE in the query's SQL, a failed or denied
+ * read, and author SQL that may read a collated project each answer live.
+ * Untested against a real BigQuery.
  */
 
 import { BigQueryConnection } from "@malloydata/db-bigquery";
@@ -22,12 +26,25 @@ import {
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
+import { BigQueryCatalog } from "./bigquery";
 import { bigqueryBuildCompareBinary } from "./bigquery_build";
-import type { GateReads } from "../gate_reads_types";
-import { resultReadsOfQuery } from "../result_reads";
+import { catalogIO } from "./catalog_io";
+import type { GateReads } from "../../reads/gate_reads_types";
+import { resultReadsOfQuery } from "../../reads/result_reads";
 import { lookupSourceRefusal, lookupStoredRefusal } from "../admission_lookup";
 import { makeSnapshot } from "../../domain/binding";
-import { parseContract } from "../../domain/column_contract";
+import { bigqueryUnreadMayRead } from "../../domain/collation";
+import {
+   deriveContract,
+   parseContract,
+   stringVerdictUnread,
+} from "../../domain/column_contract";
+import {
+   captureDatabaseContract,
+   liveCollationsOf,
+} from "../../run/column_contract_capture";
+import { admitRead, type ReadFacts } from "../../domain/admission";
+import type { TableRead } from "../../domain/gate_policy";
 import {
    readStringCapabilities,
    recordStringCapabilities,
@@ -41,8 +58,14 @@ interface Catalog {
     * "none" when it lists no dataset; absent, the client cannot be reached.
     */
    listed?: string;
-   /** Each project's datasets that hold a collated column, or a failure. */
-   projects?: Record<string, string[] | "fail">;
+   /**
+    * Each project's datasets that hold a collated column, or a failure:
+    * `fail`, refused for want of a permission (a 403 whose reason is
+    * `accessDenied`, as BigQuery answers a dataset-scoped account);
+    * `fail_bare`, an "Access Denied" naming no reason; `rate_limited`, a 403
+    * whose reason is `rateLimitExceeded`.
+    */
+   projects?: Record<string, string[] | "fail" | "fail_bare" | "rate_limited">;
    /** Tables (`dataset.table`) a project-wide read does not see. */
    unseen?: string[];
    /** Tables (`dataset.table`) a dataset's own read does not see. */
@@ -51,11 +74,17 @@ interface Catalog {
    types?: Record<string, string>;
    /** Each dataset's collated columns, by table, then path; or a failure. */
    datasets?: Record<string, Record<string, Record<string, string>> | "fail">;
+   /** Every table's schema; absent, `(id, region)`. */
+   fields?: { name: string; type: string }[];
 }
 
 /** Every table the model names, by project, then dataset. */
 const TABLES: Record<string, Record<string, string[]>> = {
-   proj: { ds: ["plain_t", "ci_t", "copy_t"], ds2: ["other_t"] },
+   proj: {
+      ds: ["plain_t", "ci_t", "copy_t"],
+      ds2: ["other_t"],
+      ecomm_e2e: ["users"],
+   },
    "other-project": { ds: ["t"] },
 };
 
@@ -88,7 +117,7 @@ function stubBigQuery(catalog: Catalog): {
          ];
       },
    };
-   const fields = [
+   const fields = catalog.fields ?? [
       { name: "id", type: "number" },
       { name: "region", type: "string" },
    ];
@@ -119,7 +148,19 @@ function stubBigQuery(catalog: Catalog): {
          regions.push(region[2]);
          const project = region[1];
          const collated = catalog.projects?.[project] ?? [];
-         if (collated === "fail") throw new Error("Access Denied");
+         if (collated === "fail") {
+            throw Object.assign(new Error("Access Denied"), {
+               code: 403,
+               errors: [{ reason: "accessDenied" }],
+            });
+         }
+         if (collated === "fail_bare") throw new Error("Access Denied");
+         if (collated === "rate_limited") {
+            throw Object.assign(new Error("Exceeded rate limits"), {
+               code: 403,
+               errors: [{ reason: "rateLimitExceeded" }],
+            });
+         }
          if (sql.includes(".TABLES")) {
             const wanted = [...sql.matchAll(/'([^']+)'/g)].map((m) => m[1]);
             const held = Object.entries(TABLES[project] ?? {}).flatMap(
@@ -190,6 +231,7 @@ source: joined is bq.table('proj.ds.plain_t') extend {
 }
 source: authored is bq.sql("SELECT 1 AS id, 'a' AS region FROM proj.ds.plain_t")
 source: elsewhere is bq.sql("SELECT id, region FROM \`other-project.ds.t\`")
+source: wild is bq.table('x.proj.ds.plain_t')
 source: plain_sql is plain extend {
   dimension: r is sql_string("UPPER(\${region})")
 }
@@ -224,6 +266,8 @@ async function refusal(
    catalog: Catalog,
    query: string,
    reads: GateReads | undefined = STRING_READS,
+   /** The bind's dataset bound; 0 reads every table project-wide first. */
+   datasetReadLimit?: number,
 ): Promise<{ why: string | undefined; sent: string[]; regions: string[] }> {
    // Looked up over what a bind records of the catalog.
    const { connection, sent, regions } = stubBigQuery(catalog);
@@ -235,6 +279,7 @@ async function refusal(
          modelDef: (await materializer.getModel())._modelDef,
          load: (q) => materializer.loadQuery(q),
          connection: async () => connection,
+         ...(datasetReadLimit !== undefined ? { datasetReadLimit } : {}),
       }),
    );
    const why = await lookupSourceRefusal({
@@ -245,7 +290,7 @@ async function refusal(
 }
 
 describe("a BigQuery source's string comparison, with a location", () => {
-   it("is binary when the project holds no collated column and the read sees the table", async () => {
+   it("is binary when the project holds no collated column and the read sees the table, reading no dataset's own catalog", async () => {
       const { why, sent } = await refusal(
          { location: "US" },
          "run: plain -> { group_by: region; order_by: region }",
@@ -257,6 +302,8 @@ describe("a BigQuery source's string comparison, with a location", () => {
       expect(sent.join("\n")).toContain(
          "`proj`.`region-us`.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS",
       );
+      // Nothing is collated, so no dataset is read table by table.
+      expect(sent.join("\n")).not.toContain("`ds`.INFORMATION_SCHEMA");
    });
 
    it("serves an .sql() source when its project holds no collated column", async () => {
@@ -326,10 +373,20 @@ describe("a BigQuery source's string comparison, with a location", () => {
       expect(why).toBeUndefined();
    });
 
-   it("answers live when the project read fails", async () => {
+   it("serves a .table() source when the project read is refused, from its dataset's own read", async () => {
       const { why } = await refusal(
          { location: "US", projects: { proj: "fail" } },
          "run: plain -> { group_by: region }",
+      );
+      expect(why).toBeUndefined();
+   });
+
+   it("past the dataset bound, answers live when the project read is refused", async () => {
+      const { why } = await refusal(
+         { location: "US", projects: { proj: "fail" } },
+         "run: plain -> { group_by: region }",
+         STRING_READS,
+         0,
       );
       expect(why).toBe(LIVE);
    });
@@ -358,6 +415,18 @@ describe("a BigQuery source's string comparison, with a location", () => {
 });
 
 describe("a BigQuery source's coverage, by table", () => {
+   it("answers live when the project read is refused and the dataset's own read does not see the table", async () => {
+      const { why } = await refusal(
+         {
+            location: "US",
+            projects: { proj: "fail" },
+            unseenInDataset: ["ds.plain_t"],
+         },
+         "run: plain -> { group_by: region }",
+      );
+      expect(why).toBe(LIVE);
+   });
+
    it("answers live when the project-wide read does not see the table", async () => {
       const { why } = await refusal(
          { location: "US", unseen: ["ds.plain_t"] },
@@ -609,6 +678,18 @@ describe("a BigQuery database table, looked up", () => {
       ).toBeUndefined();
    });
 
+   it("is kept, at a string grain, when its contract recorded bigquery:NULL (0.18.0 to 0.18.2) for an uncollated column", async () => {
+      // BigQuery's catalog reports an uncollated column's collation_name as
+      // the string 'NULL', which those builds recorded as a collation.
+      expect(
+         await stored(
+            { location: "US" },
+            "run: plain -> { group_by: region }",
+            "bigquery:NULL",
+         ),
+      ).toBeUndefined();
+   });
+
    it("answers live when its column recorded another collation", async () => {
       expect(
          await stored(
@@ -676,7 +757,11 @@ describe("a BigQuery storage= build's live string comparison, for its contract",
       expect(
          (
             await buildBinary(
-               { location: "US", projects: { proj: "fail" } },
+               {
+                  location: "US",
+                  projects: { proj: "fail" },
+                  datasets: { "proj.ds": "fail" },
+               },
                "plain",
             )
          ).binary,
@@ -689,5 +774,712 @@ describe("a BigQuery storage= build's live string comparison, for its contract",
             )
          ).binary,
       ).toBe(false);
+   });
+
+   it("reads the project-wide region views first, and no dataset's own catalog when they prove it", async () => {
+      const plain = await buildBinary({ location: "US" }, "plain");
+      expect(plain.binary).toBe(true);
+      expect(plain.sent.join("\n")).toContain("`proj`.`region-us`");
+      expect(plain.sent.join("\n")).not.toContain("`ds`.INFORMATION_SCHEMA");
+   });
+
+   it("reads the datasets a .table() build reads when the region views are refused, so a dataset's READER proves it", async () => {
+      // The project-wide views are denied, as to a dataset-scoped account.
+      const denied = { location: "US", projects: { proj: "fail" as const } };
+      const plain = await buildBinary(denied, "plain");
+      expect(plain.binary).toBe(true);
+      const datasetReads = (sent: string[]) =>
+         sent.filter((q) => !q.includes("region-"));
+      expect(datasetReads(plain.sent)).toHaveLength(1);
+      expect(datasetReads(plain.sent)[0]).toContain(
+         "`proj`.`ds`.INFORMATION_SCHEMA.TABLES",
+      );
+      // A dataset of the job's own project, read in that project.
+      const other = await buildBinary(denied, "other");
+      expect(other.binary).toBe(true);
+      expect(datasetReads(other.sent)).toHaveLength(1);
+      expect(datasetReads(other.sent)[0]).toContain(
+         "FROM `ds2`.INFORMATION_SCHEMA.TABLES",
+      );
+   });
+
+   it("records a region read that lists too many datasets against its own project only", async () => {
+      const { connection } = stubBigQuery({
+         location: "US",
+         projects: {
+            proj: Array.from({ length: 10_001 }, (_, i) => `d${i}`),
+            "other-project": [],
+         },
+      });
+      const catalog = new BigQueryCatalog(
+         new Map(),
+         catalogIO(connection),
+         "bq",
+      );
+      expect(await catalog.collatedDatasets("proj")).toBeUndefined();
+      expect(await catalog.collatedDatasets("other-project")).toEqual(
+         new Set(),
+      );
+      expect(catalog.projectReadOverflowed("proj")).toBe(true);
+      expect(catalog.projectReadOverflowed("other-project")).toBe(false);
+      expect(catalog.projectReadOverflowed(undefined)).toBe(false);
+   });
+
+   it("reads a .table() build's datasets when the region views read whole but prove nothing of its tables", async () => {
+      const datasetReads = (sent: string[]) =>
+         sent.filter((q) => !q.includes("region-"));
+      // The project-wide TABLES read does not list the table.
+      const unlisted = await buildBinary(
+         { location: "US", unseen: ["ds.plain_t"] },
+         "plain",
+      );
+      expect(unlisted.binary).toBe(true);
+      expect(datasetReads(unlisted.sent)).toHaveLength(1);
+      // The project holds more collated datasets than one read proves.
+      const many = {
+         location: "US",
+         projects: {
+            proj: Array.from({ length: 10_001 }, (_, i) => `d${i}`),
+         },
+         datasets: { "proj.ds": CI_DS },
+      };
+      const plain = await buildBinary(many, "plain");
+      expect(plain.binary).toBe(true);
+      expect(datasetReads(plain.sent)[0]).toContain(
+         "`proj`.`ds`.INFORMATION_SCHEMA.TABLES",
+      );
+      // The dataset's own read still finds a collated column.
+      expect((await buildBinary(many, "ci")).binary).toBe(false);
+      // A view is still proved only project-wide, which proved nothing.
+      expect(
+         (
+            await buildBinary(
+               { ...many, types: { "ds.plain_t": "VIEW" } },
+               "plain",
+            )
+         ).binary,
+      ).toBe(false);
+   });
+
+   it("answers not binary when the region views fail other than by a refusal: no dataset is read", async () => {
+      const { connection, sent } = stubBigQuery({ location: "US" });
+      const stub = connection as unknown as {
+         runSQL: (sql: string) => Promise<unknown>;
+      };
+      const run = stub.runSQL;
+      stub.runSQL = async (sql: string) => {
+         if (sql.includes("region-")) {
+            sent.push(sql);
+            throw new Error("Query timed out");
+         }
+         return run(sql);
+      };
+      const model = new SingleConnectionRuntime({ connection }).loadModel(
+         MODEL,
+      );
+      const { sql } = await model
+         .loadQuery("run: plain -> { select: * }")
+         .getPreparedResult();
+      const def = (
+         (await model.getModel()) as unknown as {
+            _modelDef: { contents: Record<string, unknown> };
+         }
+      )._modelDef.contents.plain;
+      const binary = await bigqueryBuildCompareBinary({
+         connection,
+         source: { connectionName: "bq", _sourceDef: def } as never,
+         sql,
+      });
+      expect(binary).toBe(false);
+      expect(sent.filter((q) => !q.includes("region-"))).toEqual([]);
+   });
+
+   it("reads an .sql() build's projects region-wide: its tables are not known up front", async () => {
+      const authored = await buildBinary({ location: "US" }, "authored");
+      expect(authored.binary).toBe(true);
+      expect(authored.sent.join("\n")).toContain(
+         "`proj`.`region-us`.INFORMATION_SCHEMA",
+      );
+      expect(
+         (
+            await buildBinary(
+               { location: "US", projects: { proj: "fail" } },
+               "authored",
+            )
+         ).binary,
+      ).toBe(false);
+   });
+});
+
+/**
+ * Each reason a build's catalog read answers not binary, told once with the
+ * project, location, dataset and table it read, and never a driver's text
+ * (the stub's failures say "Access Denied", which nothing told carries).
+ */
+describe("a BigQuery storage= build's unproved read, told why", () => {
+   async function unread(
+      catalog: Catalog,
+      name: string,
+      options: {
+         sql?: (sql: string) => string;
+         connectionName?: string;
+         noProject?: true;
+         datasetReadLimit?: number;
+      } = {},
+   ): Promise<{ binary: boolean; told: Record<string, unknown>[] }> {
+      const { connection } = stubBigQuery(catalog);
+      const model = new SingleConnectionRuntime({ connection }).loadModel(
+         MODEL,
+      );
+      const { sql } = await model
+         .loadQuery(`run: ${name} -> { select: * }`)
+         .getPreparedResult();
+      const def = (
+         (await model.getModel()) as unknown as {
+            _modelDef: { contents: Record<string, unknown> };
+         }
+      )._modelDef.contents[name];
+      if (options.noProject) {
+         Object.assign(connection as object, {
+            projectId: "",
+            billingProjectId: "",
+         });
+      }
+      const told: Record<string, unknown>[] = [];
+      const binary = await bigqueryBuildCompareBinary({
+         connection,
+         source: {
+            name,
+            connectionName: options.connectionName ?? "bq",
+            _sourceDef: def,
+         } as never,
+         sql: options.sql ? options.sql(sql) : sql,
+         onUnread: (unread) => told.push({ ...unread }),
+         ...(options.datasetReadLimit !== undefined
+            ? { datasetReadLimit: options.datasetReadLimit }
+            : {}),
+      });
+      for (const t of told) {
+         expect(JSON.stringify(t)).not.toContain("Access Denied");
+      }
+      return { binary, told };
+   }
+
+   const CASES: {
+      reason: string;
+      catalog: Catalog;
+      name: string;
+      options?: Parameters<typeof unread>[2];
+      expected: Record<string, unknown>;
+   }[] = [
+      {
+         reason: "collate_in_sql",
+         catalog: { location: "US" },
+         name: "plain",
+         options: { sql: (sql) => `${sql} -- COLLATE` },
+         expected: { project: "proj" },
+      },
+      {
+         reason: "no_job_project",
+         catalog: { location: "US" },
+         name: "plain",
+         options: { noProject: true },
+         expected: {},
+      },
+      {
+         reason: "table_on_other_connection",
+         catalog: { location: "US" },
+         name: "plain",
+         options: { connectionName: "other_bq" },
+         expected: { project: "proj" },
+      },
+      {
+         reason: "table_unplaceable",
+         catalog: { location: "US" },
+         name: "wild",
+         expected: { project: "proj" },
+      },
+      {
+         reason: "table_types_unread",
+         catalog: { location: "US", projects: { proj: "fail" } },
+         name: "plain",
+         options: { datasetReadLimit: 0 },
+         expected: { project: "proj", projectReadDenied: true },
+      },
+      {
+         reason: "table_not_listed",
+         catalog: { location: "US", unseen: ["ds.plain_t"] },
+         name: "plain",
+         options: { datasetReadLimit: 0 },
+         expected: { project: "proj", dataset: "ds", table: "plain_t" },
+      },
+      {
+         reason: "dataset_unread",
+         catalog: {
+            location: "US",
+            projects: { proj: "fail" },
+            datasets: { "proj.ds": "fail" },
+         },
+         name: "plain",
+         expected: {
+            project: "proj",
+            dataset: "ds",
+            table: "plain_t",
+            projectReadDenied: true,
+         },
+      },
+      {
+         reason: "project_unread",
+         catalog: { location: "US", projects: { proj: "fail" } },
+         name: "authored",
+         expected: { project: "proj", projectReadDenied: true },
+      },
+      {
+         reason: "project_collated",
+         catalog: { location: "US", projects: { proj: ["ds"] } },
+         name: "authored",
+         expected: { project: "proj" },
+      },
+      {
+         reason: "dataset_table_not_listed",
+         catalog: {
+            location: "US",
+            projects: { proj: ["ds"] },
+            datasets: { "proj.ds": CI_DS },
+            unseenInDataset: ["ds.ci_t"],
+         },
+         name: "ci",
+         expected: { project: "proj", dataset: "ds", table: "ci_t" },
+      },
+      {
+         reason: "read_failed",
+         catalog: {
+            location: "US",
+            projects: { proj: ["ds"] },
+            datasets: { "proj.ds": "fail" },
+         },
+         name: "ci",
+         options: { datasetReadLimit: 0 },
+         expected: { project: "proj", dataset: "ds", table: "ci_t" },
+      },
+      {
+         reason: "project_unread",
+         catalog: {
+            location: "US",
+            projects: { proj: "fail" },
+            types: { "ds.plain_t": "VIEW" },
+         },
+         name: "plain",
+         expected: {
+            project: "proj",
+            dataset: "ds",
+            table: "plain_t",
+            tableType: "VIEW",
+            projectReadDenied: true,
+         },
+      },
+   ];
+
+   for (const c of CASES) {
+      it(`answers not binary and tells ${c.reason}`, async () => {
+         const { binary, told } = await unread(c.catalog, c.name, c.options);
+         expect(binary).toBe(false);
+         expect(told).toEqual([
+            { reason: c.reason, location: "us", ...c.expected },
+         ]);
+      });
+   }
+
+   it("tells nothing when the read proves the strings, or proves them collated", async () => {
+      expect(await unread({ location: "US" }, "plain")).toEqual({
+         binary: true,
+         told: [],
+      });
+      const collated = await unread(
+         {
+            location: "US",
+            projects: { proj: ["ds"] },
+            datasets: { "proj.ds": CI_DS },
+         },
+         "ci",
+      );
+      expect(collated).toEqual({ binary: false, told: [] });
+   });
+});
+
+/**
+ * A BigQuery database build's contract capture, from the catalog as BigQuery
+ * answers it: an uncollated column's `collation_name` is the string `'NULL'`,
+ * which compares bytes, and is recorded `binary`, as the serve side's catalog
+ * read takes it.
+ */
+describe("a BigQuery build's contract capture", () => {
+   it("records binary for a column the catalog reports collated 'NULL', and a real collation as itself", async () => {
+      const sent: string[] = [];
+      const connection = {
+         dialectName: "standardsql",
+         runSQL: async (sql: string) => {
+            sent.push(sql);
+            const rows = sql.includes("collation_name")
+               ? [
+                    {
+                       table_name: "t",
+                       column_name: "id",
+                       collation_name: "NULL",
+                    },
+                    {
+                       table_name: "t",
+                       column_name: "region",
+                       collation_name: "NULL",
+                    },
+                    {
+                       table_name: "t",
+                       column_name: "ci",
+                       collation_name: "und:ci",
+                    },
+                 ]
+               : [
+                    { table_name: "t", column_name: "id", data_type: "INT64" },
+                    {
+                       table_name: "t",
+                       column_name: "region",
+                       data_type: "STRING",
+                    },
+                    { table_name: "t", column_name: "ci", data_type: "STRING" },
+                 ];
+            return { rows, totalRows: rows.length };
+         },
+      };
+      const contract = await captureDatabaseContract({
+         connection: connection as never,
+         tableName: "ds.t",
+         physicalTableName: "ds.t",
+      });
+      expect(sent.some((sql) => sql.includes("collation_name"))).toBe(true);
+      expect(
+         Object.fromEntries(contract.columns.map((c) => [c.name, c.collation])),
+      ).toEqual({ id: null, region: "binary", ci: "bigquery:und:ci" });
+   });
+});
+
+/**
+ * Credible's e2e S27-02 (0.18.6): a `.table()` source in one dataset, its
+ * account granted only that dataset (READER, jobUser: no project-level
+ * `bigquery.tables.list`, so every region-qualified `INFORMATION_SCHEMA`
+ * read is denied), and a `storage=` chain over it. Both stored tables built;
+ * a query over the chain was declined at read admission, the source side
+ * unread, and answered live. Judged here as the served copy's answer is: the
+ * real admission rule over the lookups, over what a bind records.
+ */
+describe("a dataset-scoped BigQuery account's storage= chain, served", () => {
+   const MODEL_S27 = `##! experimental { persistence }
+source: users is bq.table('ecomm_e2e.users')
+#@ persist storage="credible"
+source: users_s is users -> { select: id, state, gender, age }
+#@ persist storage="credible"
+source: by_state is users_s -> { group_by: state, gender; aggregate: n is count() } extend { measure: total is n.sum() }
+`;
+   const FIELDS = [
+      { name: "id", type: "number" },
+      { name: "state", type: "string" },
+      { name: "gender", type: "string" },
+      { name: "age", type: "number" },
+   ];
+   /** Every region-qualified read denied, as to a dataset's READER. */
+   const DATASET_SCOPED: Catalog = {
+      location: "US",
+      projects: { proj: "fail" },
+   };
+   const QUERY = "run: by_state -> { group_by: state; aggregate: total }";
+   /** The served copy's answer: one `storage=` table read. */
+   const STORED: TableRead[] = [{ tier: "storage" }];
+
+   async function admitted(catalog: Catalog, query = QUERY) {
+      const { connection, sent } = stubBigQuery({ fields: FIELDS, ...catalog });
+      const runtime = new SingleConnectionRuntime({ connection });
+      const materializer = runtime.loadModel(MODEL_S27);
+      const told: Record<string, unknown>[] = [];
+      recordStringCapabilities(
+         runtime,
+         await readStringCapabilities({
+            modelDef: (await materializer.getModel())._modelDef,
+            load: (q) => materializer.loadQuery(q),
+            connection: async () => connection,
+            onUnread: (unread) => told.push({ ...unread }),
+         }),
+      );
+      const authorRunnable = materializer.loadQuery(query);
+      const reads = await resultReadsOfQuery(authorRunnable, new Set(), {
+         fromStage: 0,
+      });
+      let facts: ReadFacts = {
+         pastEntryPointGate: false,
+         compositeRowFilter: false,
+         reads: { scoped: false, gated: false },
+         columnsListed: true,
+         resultOrder: { applies: true, reads: "read", tables: STORED },
+         probes: {},
+      };
+      // As read admission asks: each probe the rule needs, then again.
+      for (;;) {
+         const verdict = admitRead("served", STORED, facts);
+         if (verdict.admit !== "needs_probe") {
+            for (const t of told) {
+               expect(JSON.stringify(t)).not.toContain("Access Denied");
+            }
+            return { verdict, sent, told };
+         }
+         const { comparison, side } = verdict.probe;
+         const compared =
+            comparison === "result_ordered" ? reads?.ordered : reads?.grouped;
+         const refusal =
+            side === "source"
+               ? await lookupSourceRefusal({ authorRunnable, reads: compared })
+               : await lookupStoredRefusal({
+                    tables: [],
+                    authorRunnable,
+                    reads: compared,
+                 });
+         facts = {
+            ...facts,
+            probes: {
+               ...facts.probes,
+               [comparison]: {
+                  ...facts.probes?.[comparison],
+                  [side]: { refusal },
+               },
+            },
+         };
+      }
+   }
+
+   it("serves the chain from storage, from the dataset's own catalog once the region views are refused", async () => {
+      const { verdict, sent, told } = await admitted(DATASET_SCOPED);
+      expect(verdict).toEqual({ admit: true, pastEntryPointGate: false });
+      const datasetReads = sent.filter((q) => !q.includes("region-"));
+      expect(datasetReads).toHaveLength(1);
+      expect(datasetReads[0]).toContain(
+         "FROM `ecomm_e2e`.INFORMATION_SCHEMA.TABLES",
+      );
+      expect(told).toEqual([]);
+   });
+
+   it("serves the chain from the project-wide read when the account may read it, reading no dataset's own catalog", async () => {
+      const { verdict, sent, told } = await admitted({ location: "US" });
+      expect(verdict).toEqual({ admit: true, pastEntryPointGate: false });
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.every((q) => q.includes("region-"))).toBe(true);
+      expect(told).toEqual([]);
+   });
+
+   it("still answers live when the source's column is collated", async () => {
+      const { verdict, told } = await admitted({
+         ...DATASET_SCOPED,
+         datasets: { ecomm_e2e: { users: { state: "und:ci" } } },
+      });
+      expect(verdict).toEqual({
+         admit: false,
+         reason: "result_order_comparison",
+         detail: `the result groups or compares a string a stored table does not compare as its source does: ${LIVE}`,
+      });
+      // A collation read is no failure: nothing to tell.
+      expect(told).toEqual([]);
+   });
+
+   it("answers live when the dataset's own read is denied too, and tells why and where", async () => {
+      const { verdict, told } = await admitted({
+         ...DATASET_SCOPED,
+         datasets: { ecomm_e2e: "fail" },
+      });
+      expect(verdict).toEqual({
+         admit: false,
+         reason: "result_order_comparison",
+         detail: `the result groups or compares a string a stored table does not compare as its source does: ${LIVE}`,
+      });
+      expect(told).toEqual([
+         {
+            connectionName: "bq",
+            reason: "dataset_unread",
+            project: "proj",
+            location: "us",
+            dataset: "ecomm_e2e",
+         },
+      ]);
+   });
+
+   it("reads project-wide past the dataset bound, and tells the denied read", async () => {
+      const { connection } = stubBigQuery({
+         fields: FIELDS,
+         ...DATASET_SCOPED,
+      });
+      const runtime = new SingleConnectionRuntime({ connection });
+      const materializer = runtime.loadModel(MODEL_S27);
+      const past: Record<string, unknown>[] = [];
+      const capabilities = await readStringCapabilities({
+         modelDef: (await materializer.getModel())._modelDef,
+         load: (q) => materializer.loadQuery(q),
+         connection: async () => connection,
+         onUnread: (unread) => past.push({ ...unread }),
+         datasetReadLimit: 0,
+      });
+      recordStringCapabilities(runtime, capabilities);
+      expect(
+         await lookupSourceRefusal({
+            authorRunnable: materializer.loadQuery(
+               "run: users -> { group_by: state }",
+            ),
+            reads: STRING_READS_ON("state"),
+         }),
+      ).toBe(LIVE);
+      expect(past.map((t) => t.reason)).toContain("project_unread");
+   });
+});
+
+/** {@link STRING_READS} over one other string column. */
+function STRING_READS_ON(column: string): GateReads {
+   return {
+      ...STRING_READS,
+      names: new Set([column]),
+      columns: [[column]],
+      entryPaths: [[column]],
+   };
+}
+
+/**
+ * A `storage=` build's contract records a BigQuery `none` unread only when a
+ * rebuild may read it. A dataset-scoped account is refused the project-wide
+ * read on every build, so what that refusal causes is settled: an `.sql()`
+ * source and a view, proved only project-wide, and more datasets than are
+ * read one by one. A downstream over it is then refused at plan, not failed
+ * retryable on every attempt.
+ */
+describe("a BigQuery build's unproved read, as its column contract records it", () => {
+   async function recorded(
+      catalog: Catalog,
+      name: string,
+      datasetReadLimit?: number,
+   ) {
+      const { connection } = stubBigQuery(catalog);
+      const model = new SingleConnectionRuntime({ connection }).loadModel(
+         MODEL,
+      );
+      const { sql } = await model
+         .loadQuery(`run: ${name} -> { select: * }`)
+         .getPreparedResult();
+      const def = (
+         (await model.getModel()) as unknown as {
+            _modelDef: { contents: Record<string, unknown> };
+         }
+      )._modelDef.contents[name];
+      let reason = "";
+      // The build's read as source_build.ts makes it.
+      const live = await liveCollationsOf(
+         connection as never,
+         sql,
+         async () => {
+            let mayRead = false;
+            const binary = await bigqueryBuildCompareBinary({
+               connection,
+               source: { name, connectionName: "bq", _sourceDef: def } as never,
+               sql,
+               onUnread: (u) => {
+                  reason = u.reason;
+                  mayRead = bigqueryUnreadMayRead(u);
+               },
+               ...(datasetReadLimit !== undefined ? { datasetReadLimit } : {}),
+            });
+            return !binary && mayRead ? "unread" : binary;
+         },
+      )(["region"]);
+      const contract = deriveContract({
+         tier: "storage",
+         stored: {
+            dialect: "duckdb",
+            columns: [
+               { name: "region", nativeType: "VARCHAR", isString: true },
+            ],
+            collations: {
+               byColumn: new Map([["region", "binary"]]),
+               otherwise: "binary",
+            },
+         },
+         live,
+         producer: "0.18.7",
+      });
+      return {
+         reason,
+         compare: contract.columns[0].compare,
+         unread: stringVerdictUnread(contract, "region"),
+      };
+   }
+   const SCOPED: Catalog = { location: "US", projects: { proj: "fail" } };
+
+   it("settles an .sql() source under a dataset-scoped account", async () => {
+      expect(await recorded(SCOPED, "authored")).toEqual({
+         reason: "project_unread",
+         compare: "none",
+         unread: false,
+      });
+   });
+
+   it("settles a view under a dataset-scoped account", async () => {
+      expect(
+         await recorded(
+            { ...SCOPED, types: { "ds.plain_t": "VIEW" } },
+            "plain",
+         ),
+      ).toEqual({ reason: "project_unread", compare: "none", unread: false });
+   });
+
+   it("settles more datasets than are read one by one under a dataset-scoped account", async () => {
+      expect(await recorded(SCOPED, "plain", 0)).toEqual({
+         reason: "table_types_unread",
+         compare: "none",
+         unread: false,
+      });
+   });
+
+   it("reads a dataset-scoped .table() source in one dataset", async () => {
+      expect(await recorded(SCOPED, "plain")).toEqual({
+         reason: "",
+         compare: "exact",
+         unread: false,
+      });
+   });
+
+   it("leaves a 403 for a rate limit or a quota unread, and reads no dataset for it", async () => {
+      const limited = await recorded(
+         { location: "US", projects: { proj: "rate_limited" } },
+         "authored",
+      );
+      expect(limited).toEqual({
+         reason: "project_unread",
+         compare: "none",
+         unread: true,
+      });
+      expect(
+         await recorded(
+            { location: "US", projects: { proj: "rate_limited" } },
+            "plain",
+         ),
+      ).toEqual({
+         reason: "table_types_unread",
+         compare: "none",
+         unread: true,
+      });
+   });
+
+   it("reads each dataset after an Access Denied that names no reason, but leaves what it cannot prove unread", async () => {
+      const BARE: Catalog = { location: "US", projects: { proj: "fail_bare" } };
+      expect(await recorded(BARE, "plain")).toEqual({
+         reason: "",
+         compare: "exact",
+         unread: false,
+      });
+      expect(await recorded(BARE, "authored")).toEqual({
+         reason: "project_unread",
+         compare: "none",
+         unread: true,
+      });
    });
 });

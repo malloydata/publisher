@@ -22,11 +22,13 @@ import {
    attachDuckLakeReadWrite,
 } from "../../connection";
 import { escapeSQL } from "../../duckdb_session_setup";
+import { assertAttachableCatalogName } from "../../reserved_catalog_names";
 import {
    storageDestinationFile,
    storageDestinationRoot,
 } from "../../connection_config";
 import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
+import { refuseUnderSimulation } from "../../simulation";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    destinationSchemaOf,
@@ -77,6 +79,8 @@ export async function dropStorageTable(params: {
     */
    alsoDrop?: string[];
 }): Promise<void> {
+   // The seam the destination routes and the admin catalog API share.
+   refuseUnderSimulation("dropping a storage destination table");
    const {
       destinationName,
       destinationConnection,
@@ -165,6 +169,7 @@ export async function listStorageTables(params: {
          ) {
             return [];
          }
+         assertAttachableCatalogName(destinationName);
          await session.runSQL(
             `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(destinationName, STORAGE_DIALECT)} (READ_ONLY)`,
          );
@@ -213,6 +218,7 @@ export async function cleanupStorageFiles(params: {
    snapshotsOlderThan: Date;
    filesOlderThan: Date;
 }): Promise<StorageFileCleanupResult> {
+   refuseUnderSimulation("cleaning up a storage destination's files");
    const {
       destinationName,
       destinationConnection,

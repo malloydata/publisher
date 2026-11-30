@@ -71,6 +71,26 @@ describe("package lifecycle (characterization)", () => {
       expect(env.getPackageStatus("pkg")?.status).toBe(PackageStatus.SERVING);
    });
 
+   it("a loaded package's serving state carries its materialization summary", async () => {
+      const env = await Environment.create("e", envPath, []);
+      writePackageDir(
+         "pkg",
+         `##! experimental.persistence\n#@ persist name="ones_t"\nsource: ones is duckdb.sql("SELECT 1 as x") -> { select: * }\n`,
+      );
+      writePackageDir("plain", GOOD_MODEL);
+      seed(env, "pkg");
+      seed(env, "plain");
+      await env.listPackages();
+
+      const state = await env.describeServingState("pkg");
+      expect(state.materializationSummary?.items.map((i) => i.name)).toEqual([
+         "ones",
+      ]);
+      // A package that materializes nothing carries none.
+      const plain = await env.describeServingState("plain");
+      expect(plain.materializationSummary).toBeUndefined();
+   });
+
    it("a configured package that fails its lazy load is dropped and recorded as failed", async () => {
       const env = await Environment.create("e", envPath, []);
       seed(env, "missing");

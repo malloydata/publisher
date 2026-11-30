@@ -21,11 +21,11 @@ SPDX-License-Identifier: MIT
 
 ## `scope`
 
-`package` (default) or `version`. It is a package-level contract about whether a persisted table may be shared across published versions: under `package` an unchanged source's table is reused by every version that computes the same SQL; under `version` each published version owns its own tables. There is no per-source scope and no per-source schedule; both are declared once for the package.
+`package` (default) or `version`. It is a package-level contract about whether a materialized table may be shared across published versions: under `package` an unchanged source's table is reused by every version that computes the same SQL; under `version` each published version owns its own tables. There is no per-source scope and no per-source schedule; both are declared once for the package.
 
 Two things to know about it on a standalone server:
 
-- **It changes nothing there except gating `schedule`.** A standalone auto-run keys tables by content address regardless of scope; true per-version tables are produced when a hosted control plane assigns versioned build targets. Standalone is the place to exercise the *policy* rules, not per-version fan-out.
+- **`version` gives each published version its own tables there too.** A standalone auto-run of a `scope: "version"` package builds each version into tables named with the version (`<package>__<file>__<source>__v1_2_0__p<8 hex>`, or a `name=` prefix in its place), reuses only that version's earlier runs, and reclaims them when the version is archived (`docs/package-versions.md`). Under `package` an unchanged source's table is reused across versions. `version` is also what `schedule` requires; an unversioned package writes a `name=` as given whatever the scope.
 - **A root-level `scope` is the deprecated home** and still works, with a warning. Whenever the server rewrites the manifest (any package PATCH, including a description-only one) it writes **both** homes with the same value, so the root key reappears after an API edit. **The two homes holding different values is not a warning: the package fails to load**, disappears from the server, and says so only in `/status` `loadErrors`. Editing by hand, change `materialization.scope` and delete the root copy; never edit the root one.
 
 ## `queryMetadata`
@@ -49,4 +49,4 @@ The scope / schedule / freshness coherence rules - a single package-level scope,
 | package load | warned; the package still serves |
 | the scheduler | an offending package is skipped |
 
-Only those coherence rules are gates. `queryMetadata` findings, the deprecated homes, and an unrecognized `#@ persist` key are advisory. An invalid `refresh="incremental"` declaration is the other way round: it **fails the load** outright (`reference/refresh.md`). The `malloy-pub schedule` commands share the publish gate, so a rejection from them means the change was unsafe - and `schedule set` replaces the whole `materialization` block, dropping a freshness policy it finds there.
+Only those coherence rules are gates. `queryMetadata` findings, the deprecated homes, and a `materialize-*` warning are advisory (an unknown key on `#(materialize)` itself fails the load). An invalid `refresh="incremental"` declaration is the other way round: it **fails the load** outright (`reference/refresh.md`). The `malloy-pub schedule` commands share the publish gate, so a rejection from them means the change was unsafe - and `schedule set` replaces the whole `materialization` block, dropping a freshness policy it finds there.

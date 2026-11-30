@@ -47,7 +47,8 @@ import { QueryPrivileges } from "../../src/service/model_query_request";
 
 /** The guard logs its reason under one of these: the inherited-filter walk, or a grafted gate's proof. */
 const DENY_MESSAGES = [
-   "Inherited source filter binding check failed; denying",
+   "Inherited where: could not be verified; denying",
+   "Inherited access filter could not be verified; denying",
    "Row-level authorize attach failed; denying",
 ];
 /** The guard could not find where a filter was declared, so it refuses rather than guess. */
@@ -124,12 +125,13 @@ function invalid(e: unknown): Outcome {
 /** Run `act` with the guard's debug reasons captured. */
 async function withDenialSpy(act: () => Promise<Outcome>): Promise<Outcome> {
    const debug = spyOn(logger, "debug");
+   const info = spyOn(logger, "info");
    try {
       return await act();
    } catch (e) {
       if (e instanceof AccessDeniedError) {
          return classifyDenial(
-            debug.mock.calls
+            [...debug.mock.calls, ...info.mock.calls]
                .filter((c) => DENY_MESSAGES.includes(String(c[0])))
                .map((c) =>
                   String(
@@ -142,6 +144,7 @@ async function withDenialSpy(act: () => Promise<Outcome>): Promise<Outcome> {
       return invalid(e);
    } finally {
       debug.mockRestore();
+      info.mockRestore();
    }
 }
 
@@ -1415,7 +1418,7 @@ query: q is y -> { aggregate: n is count() }
 
 // ------------------------------- X: the declaring file sits outside the package
 
-// Even an untouched derivation is refused here: no compile of the outside file exists to prove the filter bound.
+// No compile of the outside file exists, but the package file that imports it holds its declaration: an untouched derivation is proven there and served, a rebinding denied with the comparator reason.
 describe("X: a source derived from a file outside the package", () => {
    const SHARED = `
 source: deals_incl is ${DEAL} extend { dimension: is_open is not is_deleted  measure: n is count() }
@@ -1442,7 +1445,7 @@ source: pipeline_now is deals_x -> { group_by: deal_id } extend { primary_key: d
       ],
    ];
    for (const [id, pipeline] of cases) {
-      it(`${id}: refused on both routes`, async () => {
+      it(`${id}: decided alike on both routes`, async () => {
          await serve(
             id,
             {
@@ -2687,9 +2690,9 @@ const EXPECTED: Record<string, Kind> = {
    "B2b-op-m1-full": "DENIED",
    "B2b-op-m1-inner": "DENIED",
    "B2b-op-m1-right": "DENIED",
-   "X1-misbound": "REFUSED",
-   "X3-query-source-honest": "REFUSED",
-   "X3-query-source-misbound": "REFUSED",
+   "X1-misbound": "DENIED",
+   "X3-query-source-honest": "SERVED",
+   "X3-query-source-misbound": "DENIED",
    "G1-misbound": "DENIED",
    "G1-honest": "SERVED",
    "CAL-C": "SERVED",

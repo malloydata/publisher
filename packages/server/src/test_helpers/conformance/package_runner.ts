@@ -69,8 +69,17 @@ import {
    upstreamTypesOf,
 } from "../../service/materialization/domain/upstream_schemas";
 import { writePackageFiles } from "../temp_package";
-import { sharedTables } from "../../service/materialization/plan/eligibility_collect";
+import {
+   sharedTables,
+   tierGateInputs,
+} from "../../service/materialization/plan/eligibility_collect";
+import {
+   assertNoUnboundParameter,
+   assertPlacementNamed,
+   assertTierEligible,
+} from "../../service/materialization/plan/materialization_eligibility";
 import { compilePackageBuildPlan } from "../../service/materialization/plan/build_plan_compile";
+import type { FinishedBuildPlan } from "../../service/materialization/plan/build_plan";
 import {
    type BuildCastOptions,
    castToDeclaredTypes,
@@ -85,6 +94,11 @@ import {
    liveCollationsOf,
 } from "../../service/materialization/run/column_contract_capture";
 import { recordConnectionsAsForConformanceHarness } from "../../service/connection_type";
+import {
+   declaredFreshnessIndex,
+   stampDeclaredFreshness,
+} from "../../service/materialization/run/freshness_stamp";
+import type { ManifestEntry } from "../../service/materialization/domain/types";
 import {
    declinesOf,
    recordStrictBind,
@@ -191,6 +205,8 @@ export interface Answer {
    servedBy: string;
    /** `served_copy` when the served copy on `virtual` answered. */
    via?: string;
+   /** The table that answered, as the path report's `servedBy` names it. */
+   tableId?: string;
    /** The view leg's skip, when it considered the query and declined it. */
    viewSkip?: { reason?: string; detail?: string };
    /** The served copy's skip, when it considered the query and declined it. */
@@ -203,19 +219,15 @@ export interface Answer {
 export type Outcome = { answer: Answer } | { error: string };
 
 /**
- * The switches a served run is taken under: `off` (`PUBLISHER_MATERIALIZE`
- * set `false`) and `on` or `cutover` (`PUBLISHER_MATERIALIZE` on, the shipped
- * default). Since the v1 cutover's retirement every one serves through the served
- * copy, the rollup and view legs, or live; `cutover` is kept as a name for
- * the column the fixture declares its expectations under.
+ * The columns a fixture declares its expectations under. Materialization v2
+ * has no off position, so every one is served the same way: through the
+ * served copy, the rollup and view legs, or live.
  */
 export type Switch = "off" | "on" | "cutover";
 
-function settingsFor(materialize: Switch, env: Record<string, string> = {}) {
+function settingsFor(env: Record<string, string> = {}) {
    return {
       env: {
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: materialize === "off" ? "false" : "true",
          ...env,
       },
    };
@@ -228,11 +240,11 @@ function settingsFor(materialize: Switch, env: Record<string, string> = {}) {
  * `cutover` is rebound first ({@link LoadedFixture.rebind}).
  */
 export function withSwitch(
-   materialize: Switch,
+   _materialize: Switch,
    /** Settings of the fixture's own, over the switch's. */
    env: Record<string, string> = {},
 ): () => void {
-   return installSettings(settingsFor(materialize, env)).restore;
+   return installSettings(settingsFor(env)).restore;
 }
 
 /**
@@ -279,6 +291,14 @@ export interface LoadedFixture {
    warnings: { code?: string; subject?: string; message?: string }[];
    /** Each planned source's serve verdict after the bind, `name:verdict[:reason]`. */
    verdicts: string[];
+   /**
+    * Each materialized source whose verdict after the bind neither serves
+    * nor names why: one the build made a table for and the bind never bound,
+    * a `live` verdict with no reason, or a model that leaves it for no named
+    * reason (`not_rerooted`, a Publisher defect). Conservation holds when it
+    * is empty.
+    */
+   unnamedVerdicts: string[];
    /** The plan's sources that were built, by name and tier. */
    built: { name: string; tier: "storage" | "database" }[];
    /** The table each built content address was written to, by sourceEntityId. */
@@ -479,6 +499,24 @@ export async function loadFixture(
       pkg.materialization().setServeDestinationConfig(() => lakeConfig);
    };
    wireLake();
+   // The plan a self-instructed run compiles, whose tier gate `buildAll`
+   // applies before it builds a table by hand, as a run does. Compiled once
+   // per wire plan, here at load, so a bind compiles nothing of its own (the
+   // goldens record what a bind and a serve generate), and again only when
+   // the package's plan has changed since.
+   let runPlanCache:
+      | { key: unknown; compiled: Promise<FinishedBuildPlan> }
+      | undefined;
+   const runPlan = (): Promise<FinishedBuildPlan> => {
+      const key = pkg.getBuildPlan();
+      if (runPlanCache?.key !== key) {
+         runPlanCache = { key, compiled: compilePackageBuildPlan(pkg) };
+      }
+      return runPlanCache.compiled;
+   };
+   // A plan that fails to compile here fails the bind that reads it, not the
+   // load.
+   await runPlan().catch(() => undefined);
    const reconfigureLake = async (setupSQL: string | undefined) => {
       if (format !== "duckdb") {
          throw new Error("only a duckdb fixture's destination is reopened");
@@ -565,6 +603,9 @@ export async function loadFixture(
                ...(result.path?.servedBy?.via
                   ? { via: result.path.servedBy.via }
                   : {}),
+               ...(result.path?.servedBy?.tableId
+                  ? { tableId: result.path.servedBy.tableId }
+                  : {}),
                ...skipOf("view", result.path?.considered),
                ...skipOf("materialized", result.path?.considered),
                ...(STRICT_RECORD
@@ -597,6 +638,7 @@ export async function loadFixture(
          const { built, buildErrors, database, stored } = await buildAll(
             pkg,
             lake,
+            runPlan,
             options,
          );
          bound = true;
@@ -624,6 +666,38 @@ export async function loadFixture(
                   (v) =>
                      `${v.sourceName}:${v.verdict}${v.reason ? `:${v.reason}` : ""}`,
                );
+         const unnamedVerdictsOf = () => {
+            const verdicts = pkg.materialization().serveVerdicts();
+            // A source the build made a table for and the bind never bound.
+            const unbound = built
+               .filter((b) =>
+                  verdicts.some(
+                     (v) =>
+                        v.sourceName === b.name &&
+                        v.tier === b.tier &&
+                        v.verdict === "awaiting_build",
+                  ),
+               )
+               .map((b) => `${b.name}: built on ${b.tier}, never bound`);
+            const unnamed = verdicts
+               .filter((v) => v.verdict !== "awaiting_build")
+               .flatMap((v) => [
+                  ...(v.verdict === "live" && !v.reason
+                     ? [`${v.sourceName}: live, for no reason`]
+                     : []),
+                  ...(v.notServedIn ?? [])
+                     .filter(
+                        (n) =>
+                           n.reasons.length === 0 ||
+                           n.reasons.includes("not_rerooted"),
+                     )
+                     .map(
+                        (n) =>
+                           `${v.sourceName}: left as written in ${n.model}, for no named reason`,
+                     ),
+               ]);
+            return [...unbound, ...unnamed];
+         };
          const warningsOf = () =>
             (pkg.getPackageMetadata().warnings ?? []).map((w) => ({
                code: (w as { code?: string }).code,
@@ -660,11 +734,86 @@ export async function loadFixture(
             },
             warnings: warningsOf(),
             verdicts: verdictsOf(),
+            unnamedVerdicts: unnamedVerdictsOf(),
             run,
             dispose,
          };
       },
    };
+}
+
+/**
+ * An instant after `at` that has already passed when this returns (it waits
+ * at most about 1.5 s), as a naive UTC timestamp to the second: the time a
+ * moving row is set to so the clock has passed it. Being after `at` (a
+ * build's end), it also sorts after any `now` a build froze, so a table
+ * that froze `now` at its build still leaves the row out.
+ */
+export async function anInstantPassedSince(at: number): Promise<string> {
+   const instant = Math.floor(at / 1000) * 1000 + 1000;
+   const wait = instant + 500 - Date.now();
+   if (wait > 0) await Bun.sleep(wait);
+   return new Date(instant).toISOString().replace("T", " ").slice(0, 19);
+}
+
+/**
+ * Run `UPDATE <table> SET <set> WHERE <where>` on every table the fixture's
+ * lake and origin warehouse hold that has each of `columns` and a row
+ * `where` matches: the stored copies of a row, rewritten in place. With the row's data file rewritten
+ * the same way, it stands in for time passing over a row whose timestamp
+ * moves from after `now` to before it: every table that holds the row reads
+ * it as the clock would leave it, live reads the file as it is now, and a
+ * table that left the row out at its build still leaves it out. Returns
+ * the tables it changed rows in.
+ */
+export async function updateStoredRows(
+   loader: Pick<
+      Awaited<ReturnType<typeof loadFixture>>,
+      "lake" | "origin" | "pkg"
+   >,
+   change: { set: string; where: string; columns: readonly string[] },
+): Promise<string[]> {
+   const updated: string[] = [];
+   const origin = (await loader.pkg.getMalloyConnection(
+      loader.origin,
+   )) as DuckDBConnection;
+   for (const connection of [loader.lake, origin]) {
+      const columns = (
+         await connection.runSQL(
+            "SELECT c.table_catalog, c.table_schema, c.table_name, c.column_name FROM information_schema.columns c JOIN information_schema.tables t USING (table_catalog, table_schema, table_name) WHERE t.table_type = 'BASE TABLE'",
+            { rowLimit: 100_000 },
+         )
+      ).rows as {
+         table_catalog: string;
+         table_schema: string;
+         table_name: string;
+         column_name: string;
+      }[];
+      const byTable = new Map<string, Set<string>>();
+      for (const c of columns) {
+         const key = [c.table_catalog, c.table_schema, c.table_name]
+            .map((p) => `"${p.replace(/"/g, '""')}"`)
+            .join(".");
+         byTable.set(
+            key,
+            (byTable.get(key) ?? new Set()).add(c.column_name.toLowerCase()),
+         );
+      }
+      for (const [table, has] of byTable) {
+         if (!change.columns.every((c) => has.has(c.toLowerCase()))) continue;
+         const matched = (
+            await connection.runSQL(
+               `SELECT count(*) AS n FROM ${table} WHERE ${change.where}`,
+            )
+         ).rows as { n: unknown }[];
+         if (Number(matched[0]?.n ?? 0) === 0) continue;
+         await connection.runSQL(
+            `UPDATE ${table} SET ${change.set} WHERE ${change.where}`,
+         );
+         updated.push(table);
+      }
+   }
+   return updated;
 }
 
 /** One query a package case runs: in a model of the package, with its givens. */
@@ -783,11 +932,15 @@ export async function runPackageCase<Q extends CaseQuery, S>(
  * `parquet` {@link PARQUET_ORIGIN}, already USEing its DuckLake), `storage=`
  * into the lake. A `storage=` table is computed on the origin and copied
  * through Parquet, since the origin reads the package's files by relative
- * path and the lake cannot.
+ * path and the lake cannot. Each entry is stamped with its table's declared
+ * freshness as a standalone run stamps it (freshness_stamp.ts), anchored at
+ * the build's start, so a table past its declared window lapses.
  */
 async function buildAll(
    pkg: Package,
    lake: DuckDBConnection,
+   /** The plan a self-instructed run compiles, for its tier gate. */
+   runPlan: () => Promise<FinishedBuildPlan>,
    options: BindOptions = {},
 ): Promise<{
    built: LoadedFixture["built"];
@@ -801,6 +954,7 @@ async function buildAll(
       (await pkg.getMalloyConnection(
          connectionName ?? "duckdb",
       )) as DuckDBConnection;
+   const startedAt = new Date();
    const database: Record<string, Record<string, unknown>> = {};
    const stored: Record<string, Record<string, unknown>> = {};
    const built: LoadedFixture["built"] = [];
@@ -862,6 +1016,9 @@ async function buildAll(
                  }),
               )
             : new Map<string, string>();
+      // The plan a run compiles, whose tier gate the run applies.
+      const compiled = await runPlan();
+      const gateInputs = tierGateInputs(compiled);
       for (const entry of entries) {
          if (seen.has(entry.sourceEntityId)) continue;
          seen.add(entry.sourceEntityId);
@@ -896,6 +1053,19 @@ async function buildAll(
          const quoted = `"${table.replace(/"/g, '""')}"`;
          const storage = entry.annotationFields?.storage;
          try {
+            // The tier gate a run applies before it builds a source
+            // (run_instructions.ts), so a fixture never builds by hand a
+            // table production would refuse; a refusal is recorded as the
+            // source's build error, and the source answers live.
+            const planned = compiled.tables[entry.sourceID]?.source;
+            if (!planned) {
+               throw new Error(
+                  `'${entry.name}' is in the wire plan but not the plan a run compiles`,
+               );
+            }
+            assertPlacementNamed(planned);
+            assertNoUnboundParameter(planned);
+            assertTierEligible(planned, !!storage, gateInputs);
             const warehouse = await warehouseFor(entry.connectionName);
             if (storage) {
                const file = path.join(
@@ -1021,6 +1191,21 @@ async function buildAll(
    } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
    }
+   // Every table was built by this run, so none is carried with an anchor of
+   // its own.
+   const declared = declaredFreshnessIndex(pkg.getBuildPlan());
+   const stamp = (entries: Record<string, Record<string, unknown>>) =>
+      Object.assign(
+         entries,
+         stampDeclaredFreshness(
+            entries as unknown as Record<string, ManifestEntry>,
+            declared,
+            new Set(),
+            startedAt,
+         ),
+      );
+   stamp(database);
+   stamp(stored);
    // As the server binds (environment.ts): with the column reads it binds
    // with, so a stored column the database holds as another type (F-13: a
    // HUGEINT DuckLake keeps as a DOUBLE) is guarded here as it is there, and

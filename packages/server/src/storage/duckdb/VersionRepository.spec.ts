@@ -730,6 +730,55 @@ describe("VersionRepository", () => {
       expect(refused).toBeInstanceOf(PackageNotFoundError);
    });
 
+   it("lets no publish commit between an environment delete's statements", async () => {
+      // The control plane unloads a whole environment from a worker while a
+      // version of one of its packages may be publishing. The commit is
+      // started the moment the delete has removed the environment's versions:
+      // queued behind that statement, it runs before the next one unless the
+      // delete is one transaction.
+      const { db, repo } = await freshRepo();
+      await repo.commitPublish(newVersion("1.0.0"), always);
+      const conn = db as unknown as {
+         runUnlocked(c: unknown, q: string, p?: unknown[]): Promise<void>;
+         allUnlocked(c: unknown, q: string, p?: unknown[]): Promise<unknown[]>;
+      };
+      let racing: Promise<unknown> | undefined;
+      const raceAfter = (q: string) => {
+         if (
+            !racing &&
+            /^DELETE FROM versions WHERE environment_id = \?$/.test(q.trim())
+         ) {
+            racing = repo
+               .commitPublish(newVersion("2.0.0"), always)
+               .catch((err: unknown) => err);
+         }
+      };
+      const runUnlocked = conn.runUnlocked.bind(db);
+      conn.runUnlocked = async (c, q, p) => {
+         await runUnlocked(c, q, p);
+         raceAfter(q);
+      };
+      const allUnlocked = conn.allUnlocked.bind(db);
+      conn.allUnlocked = async (c, q, p) => {
+         const rows = await allUnlocked(c, q, p);
+         raceAfter(q);
+         return rows;
+      };
+      const deleting = await repo.deleteEnvironment(ENV_ID).then(
+         () => undefined,
+         (err: unknown) => err,
+      );
+      expect(racing).toBeDefined();
+      const refused = await racing;
+      expect(deleting).toBeUndefined();
+      // Nothing of the environment is left, and the racing commit wrote
+      // nothing: its package went with the environment.
+      expect(await repo.listVersionsByEnvironment(ENV_ID)).toEqual([]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+      expect(await repo.getEnvironmentById(ENV_ID)).toBeNull();
+      expect(refused).toBeInstanceOf(PackageNotFoundError);
+   });
+
    it("says whether a package has any version", async () => {
       const { repo } = await freshRepo();
       expect(await repo.hasVersions(ENV_ID, PKG)).toBe(false);

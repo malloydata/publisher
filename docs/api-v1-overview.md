@@ -256,8 +256,9 @@ with render metadata, that the renderer consumes, or `["sql"]` for the SQL that 
 
 `metadata.path` is the path report: what answered the query and why. `servedBy` names the table that answered, its
 `tier` (`database` or `storage`) and its `dataAsOf`, or `kind: live`. `considered` lists every materialized table the router tried, in order, each `used`
-or `skipped` with a `reason` from a closed list (`NOT_BUILT`, `WARNED`, `MISSING_FIELD`, `CONTRACT`,
-`GRAIN_TOO_COARSE`, `TIME_ZONE`, `CROSS_CONNECTION`, `COUNT_SEMANTICS`, `STALE`, `RUN_FAILED`). `notConsidered` names nearby tables
+or `skipped` with a `reason` from a closed list (`NOT_BUILT`, `NOT_SERVED`, `OPTED_OUT`, `MISSING_FIELD`,
+`SHAPE_MISMATCH`, `ROW_LEVEL_GATE`, `GRAIN_TOO_COARSE`, `TIME_ZONE`, `CROSS_CONNECTION`, `COUNT_SEMANTICS`,
+`COMPARISON_SEMANTICS`, `STALE`, `READ_FAILED`), the same values v0's path report gives. `notConsidered` names nearby tables
 the router does not try for this query (a sibling's, or one on a source extending it), nearest first. `joins` says
 how each join resolved (`inline`, `table` or `live`), and `warnings` carries the publish warnings on the
 annotations the query touched. `query` is the query's shape as routing reads it. It replaces v0's `servedFrom`,
@@ -295,7 +296,7 @@ The spec's nouns are the vocabulary, and the Console and the docs follow them:
 | ---------------- | ------------------------------------------------------------------------------------------------------- |
 | environment      | a namespace for packages and connections                                                                |
 | connection       | a warehouse handle the models read                                                                      |
-| destination      | where `#@ persist storage=` builds write; set on the environment, never named by a model                 |
+| destination      | where `#(materialize) storage=` builds write; set on the environment, never named by a model                 |
 | package          | a record with pointers; its content is a version                                                        |
 | version          | an immutable snapshot of a package's content; `latest` is the package's pointer to one of them          |
 | stored version   | any version but `live`, the pseudo-version a live (watched) package serves                              |
@@ -331,6 +332,6 @@ repository until v1 ships and it is renamed `api-doc.v0.yaml`, which the server 
 
 ## Generated clients
 
-Once v1 ships, its spec drives the TypeScript client the SDK and CLI use and the generated Python client
-([`packages/python-client`](../packages/python-client)). Regenerate them from `api-doc.v1.yaml` after any spec change —
+Once v1 ships, its spec drives the TypeScript client the SDK and CLI use and a generated Python client
+(not in this repository yet). Regenerate them from `api-doc.v1.yaml` after any spec change —
 see [CONTRIBUTING.md](../CONTRIBUTING.md).

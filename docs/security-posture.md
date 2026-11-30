@@ -43,6 +43,18 @@ stands in front of Publisher and does all of the following:
    untrusted callers.
 4. Blocks the routes a gated package's callers must not use:
    - raw SQL against a connection;
+   - a connection's table stats route (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats`,
+     on every prefix, from the release that adds it). It returns no row value, but it describes
+     the size of any table the connection can read, the model's gates aside. On DuckDB and
+     MotherDuck the row count is counted from the table, so that answer writes an access record
+     with `decision: "ungated"`, as raw SQL's does. On DuckLake it is read from the catalog's
+     metadata and writes none. The table read's `include=collations` adds only the
+     columns' types and collations, and is allowed or blocked with the table read itself;
+   - the MCP `search_database_schema` tool given a `tableName`, which returns the same stats for
+     that table (BigQuery's exact row counts and bytes, DuckLake's from its catalog, exact unless a
+     `rowCountBand` marks an estimate, Postgres and Snowflake catalog figures, DuckDB's row-group
+     estimate for a DuckDB or MotherDuck table; never a counted one), the model's gates aside, as
+     the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
@@ -82,7 +94,7 @@ stands in front of Publisher and does all of the following:
    the [access record](access-record.md) names the caller.
 
 **Headers a gateway must strip.** `x-publisher-bypass-authorize` is the one request header that
-changes what Publisher enforces: carrying the value of `PUBLISHER_BYPASS_AUTHORIZE_SECRET`, it skips
+changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, it skips
 `#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
@@ -248,7 +260,7 @@ Concretely:
   real, and they are the right place to put data policy. They are not end-user authentication:
   a given is whatever the caller sends.
   One request-level exception, and it is load-bearing: `x-publisher-bypass-authorize` carrying
-  the value of `PUBLISHER_BYPASS_AUTHORIZE_SECRET` skips gate evaluation on BOTH routes outright —
+  the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` skips gate evaluation on BOTH routes outright —
   the `#(authorize)` lock as well as the `#(access_filter)` filter — for trusted data-management
   callers (indexers). With that variable unset the bypass is refused, so
   the default is closed; a deployment that configures the secret removes the header from every
@@ -314,7 +326,7 @@ a source that should not answer schema questions to outsiders wants a lock as we
   a `storage=` destination, with every row, and the gate is re-applied each time Publisher reads
   the table. Only reads through Publisher are gated. Anyone who reads the table directly reads
   every row: in the author's own warehouse for a database table, in the destination for a
-  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2-publisher_materialize)).
+  `storage=` one ([materialization.md](materialization.md#the-served-copy-materialization-v2)).
   Tables are named predictably, by package and source. So **never configure a storage
   destination's catalog, schema, data path or DuckDB file as an environment connection that models
   can name**: through it, any package could read another package's gated rows by table name.
@@ -322,6 +334,22 @@ a source that should not answer schema questions to outsiders wants a lock as we
   metadata schema as a destination, or a data path that overlaps the destination's. That check is
   not exhaustive (a DuckDB connection attaching the destination in its `setupSQL` is not caught),
   so treat it as a backstop, not the control. The destination's own credentials are the control.
+
+- **No stored table is built over a gate reached through a join.** A build goes past only the
+  gates it keeps on every read: the entry point's own proven row filter, or an `#(authorize)` lock
+  on its own `extend`/`->` chain (declared on it, or inherited from a source it extends or derives
+  from), and, for a `#(rollup)`, its base's own gates over grain dimensions and locks that read no
+  row field. No materialization mechanism (`#@ persist`, `#(materialize)`, a persisted view or named
+  query, a `#(rollup)`, on either tier) builds a table over any other `#(access_filter)` or
+  `#(authorize)` gate it can reach, and a gate reached only through a join is always one of those
+  others: the source is refused and answered live. This is deliberate, although a live query on the joining
+  source does not apply the joined source's gate (a gate follows the entry point's `extend` and
+  `->` chain, never a join). The table would hold the joined source's rows at rest, where readers
+  outside Publisher's governed path can reach them (a storage destination's files, another package,
+  a data app). It would keep the rows an old gate admitted until its next build, however the gate
+  changed in between. And `#(carries)` and classification would have to treat it as exposing the
+  joined source's fields. See
+  [materialization.md](materialization.md#a-gate-reached-through-a-join-is-never-frozen).
 
 - **Inlined rows are not files.** A DuckLake catalog that records a `data_inlining_row_limit` above 0
   keeps a small table as rows in its catalog database, where a read-only view or storage secret
@@ -424,7 +452,7 @@ them and lists each one's connections. That is deliberate (an agent with no prio
 to start somewhere) and it is correct on a deployment serving one tenant. It is a tenant
 directory on a deployment serving several. The transport defaults now make MCP harder to reach
 (loopback bind, no cross-origin by default), but neither narrows what a caller who does reach it
-can enumerate, and `MCP_HOST=0.0.0.0` is exactly the setting an operator reaches for to use MCP
+can enumerate, and `PUBLISHER_MCP_HOST=0.0.0.0` is exactly the setting an operator reaches for to use MCP
 remotely. Publisher has no tenant model to scope these tools against, so until it has one the
 control is a deployment constraint rather than code: a worker reachable by more than one tenant
 must not expose MCP. The REST surface has no equivalent: every route is addressed under a
@@ -443,7 +471,7 @@ of two policies, chosen by what the instance legitimately needs
 | An environment `duckdb` connection with `attachedDatabases`               | Its own setupSQL, attaches and secrets, then an allowlist (the environment directory and the URL scheme of each attached bucket), external access off, and the lock |
 | A `ducklake` connection, and a storage destination served from one        | Its catalog ATTACH and scoped secret, then an allowlist of exactly its data path, external access off, and the lock          |
 | A `motherduck` connection                                                 | Locked after open, like the networked readers                                                                                |
-| A build, load or copy session                                             | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
+| A build session, or an admin table load                                   | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
 
 Under every policy: no file outside the allowlist (`..` and symlinks included), no ambient `AWS_*`
 credentials (httpfs's env-seeded settings are blanked and its global S3 fallback is off), no
@@ -474,7 +502,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   connection) runs only as a single SELECT, CTEs included, decided by DuckDB's parser: at the
   connection SQL routes, and, for a model, when the package loads (a `.sql()` source must be one
   SELECT and a raw SQL expression one expression of one SELECT, or the package does not load). What still writes inside a connection's roots is the operator's `setupSQL`
-  and Publisher's own work (a `#@ persist` build, a temporary table it creates around a caller's
+  and Publisher's own work (a materialization build, a temporary table it creates around a caller's
   SELECT).
 - **A single SELECT can still change state.** The gate decides by statement shape, so a SELECT
   that calls a function with a side effect is not refused: `checkpoint()`, `nextval()`, or a
@@ -502,7 +530,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   not govern. Egress policy is the control.
 - **The host's credential chain.** An instance whose own setup resolves the host's identity
   (`provider: credential_chain`) can resolve it again; the allowlist still bounds what it can read
-  with it. `S3_CREDENTIAL_CHAIN_POLICY` restricts which connections may use the chain at all.
+  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` restricts which connections may use the chain at all.
 - **Relative reads in the sandbox** resolve against the process working directory for DuckDB's
   permission check, so the package's top-level names are allowed there too, unless the working
   directory already holds that name. A sandbox may therefore create, but never overwrite or read
@@ -525,7 +553,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   it does not decide which SQL a caller may run. An egress policy denying link-local addresses is
   the network-layer backstop.
 
-**7. With package versioning on, an older version keeps its own governance.** A published
+**7. An older version keeps its own governance.** A published
 version serves its own files, so its own `#(authorize)` gates, row filters and `index.malloy`
 curation. A gate or a hidden source added in a new version does not reach the older ones: a
 request that names an older version with `versionId` is answered under that version's rules

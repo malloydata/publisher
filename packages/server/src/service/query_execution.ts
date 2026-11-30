@@ -16,6 +16,7 @@ import {
    type Result,
 } from "@malloydata/malloy";
 import type { GovernedRunnable } from "./governance/governed_runnable";
+import { servedCopyMeteredSource } from "./served_copy_metering";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
 import {
@@ -40,7 +41,22 @@ import {
    type QueryRowLimitSource,
 } from "./model_limits";
 import { type QueryMetadata } from "./query_metadata";
-import { meterStatement, type PendingStatementUsage } from "./statement_usage";
+import {
+   meterStatement,
+   type MeteredSource,
+   type PendingStatementUsage,
+} from "./statement_usage";
+
+/**
+ * How a run meters its statement: where a statement on a connection name is
+ * metered (undefined when it is not), and the environment and package its
+ * record names.
+ */
+export interface StatementUsageHook {
+   source: (connectionName: string) => MeteredSource | undefined;
+   environment: string;
+   package?: string;
+}
 
 /**
  * The options prepare and run must agree on. Spread into both calls, so a key
@@ -79,18 +95,30 @@ export async function prepareAndRun(
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
       /** Emit a usage record when the executing connection is metered. */
-      usage?: {
-         metered: (connectionName: string) => boolean;
-         /** The DuckLake catalog of a metered connection, for its record. */
-         catalog?: (connectionName: string) => string | undefined;
-         environment: string;
-         package?: string;
-      };
+      usage?: StatementUsageHook;
    },
 ): Promise<PreparedRun> {
    return withSpan("publisher.query.execute", {}, () =>
       prepareAndRunUntraced(runnable, options, run),
    );
+}
+
+/**
+ * The SQL `runnable` would run under `options`, prepared and never run: what
+ * a routed answer would have read when nothing runs it (simulated
+ * materialization's placeholder tables). The manifest default is
+ * {@link prepareAndRun}'s, so a read through `options.buildManifest` is
+ * recorded the same way.
+ */
+export async function preparedSQL(
+   runnable: GovernedRunnable,
+   options: PrepareOptions,
+): Promise<string> {
+   const prepared = await runnable.getPreparedResult({
+      ...options,
+      buildManifest: options.buildManifest ?? EMPTY_BUILD_MANIFEST,
+   });
+   return prepared.sql;
 }
 
 async function prepareAndRunUntraced(
@@ -102,13 +130,7 @@ async function prepareAndRunUntraced(
       queryMetadata: (
          connectionName: string,
       ) => QueryMetadata | undefined | Promise<QueryMetadata | undefined>;
-      usage?: {
-         metered: (connectionName: string) => boolean;
-         /** The DuckLake catalog of a metered connection, for its record. */
-         catalog?: (connectionName: string) => string | undefined;
-         environment: string;
-         package?: string;
-      };
+      usage?: StatementUsageHook;
    },
 ): Promise<PreparedRun> {
    // Never undefined: Malloy reads an undefined `buildManifest` as "use the
@@ -128,6 +150,15 @@ async function prepareAndRunUntraced(
       maxRows: run.maxRows,
    });
    const queryMetadata = await run.queryMetadata(prepared.connectionName);
+   // Where the statement is metered, captured now, from the connections it
+   // is prepared over: a read served from storage runs on the destination
+   // generation its served copy was compiled against, which a cutover or a
+   // removal after this point does not change, so neither may its record.
+   const usage = run.usage;
+   const source = usage
+      ? (boundSource(runnable, prepared.connectionName) ??
+        safeSource(usage.source, prepared.connectionName))
+      : undefined;
    const execute = () =>
       runnable.run({
          rowLimit,
@@ -135,15 +166,14 @@ async function prepareAndRunUntraced(
          abortSignal: run.abortSignal,
          queryMetadata,
       });
-   const usage = run.usage;
-   if (usage && safeMetered(usage.metered, prepared.connectionName)) {
+   if (usage && source) {
       const metered = await meterStatement(
          {
             environment: usage.environment,
-            connection: prepared.connectionName,
+            connection: source.connection,
             surface: "serve",
             package: usage.package,
-            catalog: safeCatalog(usage.catalog, prepared.connectionName),
+            catalog: source.catalog,
          },
          execute,
          (r) => r.data.rowCount,
@@ -337,26 +367,41 @@ export function isGivenBindingFailure(err: unknown): boolean {
    );
 }
 
-/** Reading a record's catalog must never fail a query either. */
-function safeCatalog(
-   catalog: ((connectionName: string) => string | undefined) | undefined,
+/**
+ * Where a statement on `connectionName` is metered, as the connections
+ * `runnable` runs with bind it: for a served copy's alias, the destination and
+ * catalog of the generation it was compiled over (`servedCopyMeteredSource`).
+ * Undefined for any other statement, which the environment's reader decides.
+ *
+ * Malloy exposes a runnable's Runtime to subclasses only, so this reads it by
+ * name; were it renamed, this finds nothing and metering falls back to the
+ * environment's current list (statement_usage.spec.ts pins it on a real
+ * runnable).
+ */
+function boundSource(
+   runnable: QueryMaterializer,
    connectionName: string,
-): string | undefined {
+): MeteredSource | undefined {
    try {
-      return catalog?.(connectionName);
+      const connections = (
+         runnable as unknown as { runtime?: { connections?: unknown } }
+      ).runtime?.connections;
+      return connections && typeof connections === "object"
+         ? servedCopyMeteredSource(connections, connectionName)
+         : undefined;
    } catch {
       return undefined;
    }
 }
 
-/** A metering check must never fail a query. */
-function safeMetered(
-   metered: (connectionName: string) => boolean,
+/** A metering lookup must never fail a query: one that throws meters nothing. */
+function safeSource(
+   source: StatementUsageHook["source"],
    connectionName: string,
-): boolean {
+): MeteredSource | undefined {
    try {
-      return metered(connectionName);
+      return source(connectionName);
    } catch {
-      return false;
+      return undefined;
    }
 }

@@ -100,7 +100,7 @@ describe("a #(materialize) chain across files", () => {
 
    beforeEach(async () => {
       restore = installSettings({
-         env: { PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       await __setPackageLoadPoolForTests(null);
       ({ root, envPath, db, repo } = await openTempStorage("cross-file-", {
@@ -564,10 +564,7 @@ source: mid is parent extend {
 
    it("builds a child over a gated parent's table, and answers each caller as live", async () => {
       const gated = installSettings({
-         env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       await __setPackageLoadPoolForTests(null);
       try {

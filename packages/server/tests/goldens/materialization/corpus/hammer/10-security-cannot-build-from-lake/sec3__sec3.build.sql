@@ -13,3 +13,15 @@ SELECT
 FROM (SELECT 1 AS x) as base
 GROUP BY 1
 ORDER BY 1 asc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/sec3/sec3.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+                                       
+source: sneaky is lake.sql('SELECT 1 AS x') -> { group_by: x }
+
+#@ persist name="sec3_out" storage=lake
+source: sneaky__persist is sneaky

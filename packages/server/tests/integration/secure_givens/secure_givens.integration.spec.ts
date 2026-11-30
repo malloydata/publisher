@@ -11,28 +11,16 @@
  * cannot set it.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import type { Package } from "../../../src/service/package";
-import { installVariables } from "../../../src/test_helpers/settings_env";
 import { startRestE2E } from "../../harness/rest_e2e";
 import { bootMainServer } from "../../harness/main_server";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 
 const ENV_NAME = "secure-givens-env";
-const FLAG = "PUBLISHER_PACKAGE_VERSIONING";
-/** The variables this suite sets, installed over the process's own settings. */
-const variables: Record<string, string | undefined> = {};
-let restoreSettings: (() => void) | undefined;
-
-/** Give the in-process server `name` at `value`, or unset, as a restart with it would. */
-function setVariable(name: string, value: string | undefined): void {
-   variables[name] = value;
-   restoreSettings?.();
-   restoreSettings = installVariables(variables);
-}
 
 const ROWS = `duckdb.sql("select * from (values (1, 'a'), (2, 'b')) as t(id, role)")`;
 
@@ -159,15 +147,7 @@ describe("secureGivens on the package responses", () => {
       expect(created.status).toBeLessThan(300);
    }, 180_000);
 
-   afterEach(() => {
-      // Back to the process's own settings (versioning on).
-      restoreSettings?.();
-      restoreSettings = undefined;
-      delete variables[FLAG];
-   });
-
    afterAll(async () => {
-      restoreSettings?.();
       await fetch(`${baseUrl}/api/v0/environments/${ENV_NAME}`, {
          method: "DELETE",
       }).catch(() => undefined);
@@ -312,14 +292,22 @@ describe("secureGivens on the package responses", () => {
    }, 120_000);
 
    it("a PATCH body cannot set it", async () => {
-      // The package PATCH edits only a package installed in place, which a
-      // publish is only with versioning off.
-      setVariable(FLAG, "off");
+      // The package PATCH edits only a package installed in place, as an
+      // earlier release with versioning off left one; a publish today makes
+      // a version, so the environment installs it directly.
       const location = writePackage("patched", {
          "shared.malloy": SHARED,
          "orders.malloy": ORDERS,
       });
-      expect((await publish("patched", location)).status).toBe(200);
+      const { environmentStore } = await bootMainServer();
+      const environment = await environmentStore.getEnvironment(
+         parseEnvironmentName(ENV_NAME),
+      );
+      await environment.installPackage(
+         "patched",
+         (staging) => fs.promises.cp(location, staging, { recursive: true }),
+         { update: { location } },
+      );
       const res = await fetch(
          `${baseUrl}/api/v0/environments/${ENV_NAME}/packages/patched`,
          {

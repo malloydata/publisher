@@ -82,3 +82,43 @@ FROM (
          CAST("order" AS BIGINT) AS "order"
   FROM read_csv('data/orders.csv', header=true, all_varchar=true)
 ) as base
+
+-- generated files
+
+-- ==== <pkg>/m.malloy
+##! experimental.persistence
+##! experimental { persistence }
+import "raw.malloy"
+
+                                            
+source: line_totals is orders_raw extend {
+  join_many: l is lines_raw on l.order_id = id
+} -> {
+  group_by: region
+  aggregate: lines is l.count(), avg_qty is l.qty.avg(), n is count()
+}
+
+                                               
+source: segment_totals is orders_raw extend {
+  join_cross: c is customers_raw on c.id = customer_id
+} -> {
+  group_by: segment is c.segment
+  aggregate: t is amount.sum()
+}
+
+                                           
+source: with_lines is orders_raw -> {
+  select: id, region, amount
+} extend {
+  join_many: l is lines_raw on l.order_id = id
+  measure: total is amount.sum()
+}
+
+#@ persist name="line_totals" storage="lake"
+source: line_totals__persist is line_totals
+
+#@ persist name="segment_totals" storage="lake"
+source: segment_totals__persist is segment_totals
+
+#@ persist name="with_lines" storage="lake"
+source: with_lines__persist is with_lines

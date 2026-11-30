@@ -63,8 +63,8 @@ const RECORD = { event: "access", ...BASE } as const;
 
 /**
  * The workload shape an answered query carries (materialization v2, T1). The
- * key is pinned: the workload log groups stored records by it, so a change to
- * how it is derived splits every shape already stored.
+ * key is pinned: a workload analysis of the log groups records by it, so a
+ * change to how it is derived splits every shape already logged.
  */
 const shape = (
    key: string,

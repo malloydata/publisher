@@ -35,15 +35,7 @@ export function createDuckDBRepository(
          environments.createEnvironment(environment),
       updateEnvironment: (id, updates) =>
          environments.updateEnvironment(id, updates),
-      async deleteEnvironment(id) {
-         await ledger.deleteByEnvironmentId(id);
-         await materializations.deleteByEnvironmentId(id);
-         await connections.deleteConnectionsByEnvironmentId(id);
-         await destinations.deleteByEnvironmentId(id);
-         await versions.deleteByEnvironmentId(id);
-         await packages.deletePackagesByEnvironmentId(id);
-         await environments.deleteEnvironment(id);
-      },
+      deleteEnvironment: (id) => environments.deleteEnvironmentCascade(id),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),
@@ -54,6 +46,14 @@ export function createDuckDBRepository(
       deletePackage: (id) => versions.deletePackage(id),
       setPackageDescription: (environmentId, name, description) =>
          packages.setPackageDescription(environmentId, name, description),
+      async hasPackageRunState(environmentId, packageName) {
+         return (
+            (await materializations.hasAnyForPackage(
+               environmentId,
+               packageName,
+            )) || (await ledger.hasAnyForPackage(environmentId, packageName))
+         );
+      },
 
       listVersions: (environmentId, packageName) =>
          versions.list(environmentId, packageName),
@@ -65,6 +65,12 @@ export function createDuckDBRepository(
          versions.get(environmentId, packageName, versionId),
       commitPublish: (version, promote, options) =>
          versions.commitPublish(version, promote, options),
+      hasRunRecordsClearedByPublish: (environmentId, packageName, versionId) =>
+         versions.hasRunRecordsClearedByPublish(
+            environmentId,
+            packageName,
+            versionId,
+         ),
       setLatestVersion: (environmentId, packageName, versionId, onlyIf) =>
          versions.setLatest(environmentId, packageName, versionId, onlyIf),
       setVersionArchiveStatus: (

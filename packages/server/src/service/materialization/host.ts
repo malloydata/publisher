@@ -18,6 +18,7 @@ import type { ApiConnection } from "../model";
 import type { ServingReader } from "../versions/materialization_scope";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
+import type { ColumnContract } from "./domain/column_contract";
 import type { KeptTable, LateRows } from "./domain/types";
 import type {
    IncrementalCheckFinding,
@@ -30,6 +31,55 @@ import type {
    ManifestEntry,
    RunManifestLoad,
 } from "./domain/types";
+
+/**
+ * What a package version binds now, read live at each call: its database
+ * entries, what its bound entries record for an incremental build (late
+ * rows, the build each starts from, the parent builds each was reached
+ * over), and the columns and contract of the table bound for a source,
+ * which a plan judges a build over that table by. The binding lifecycle
+ * holds it; the facade hands it out (`boundTables`).
+ */
+export interface BoundTables {
+   /** The database entries bound now, by identity: a bind replaces them wholesale. */
+   boundDatabaseEntries(): FreshnessManifest | undefined;
+   /**
+    * The `lateRows` the bound entries report, by content address, which an
+    * incremental delta carries until a rebuild.
+    */
+   boundLateRows(): ReadonlyMap<string, LateRows>;
+   /**
+    * Which build of each parent's table each bound entry was reached over,
+    * by the entry's address (incremental_upstream.ts, `boundParentReads`).
+    */
+   boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]>;
+   /**
+    * Each bound entry's `builtAt` and `ledger`, by content address: the
+    * build an incremental source's step starts from.
+    */
+   boundIncrementalEntries(): ReadonlyMap<
+      string,
+      Pick<ManifestEntry, "builtAt" | "ledger">
+   >;
+   /** The stored columns bound for the upstream `sourceID` in `destination`. */
+   boundStorageColumns(
+      sourceID: string,
+      destination: string,
+   ): { name: string; type: string }[] | undefined;
+   /** The column contract bound for the upstream `sourceID` in `destination`. */
+   boundStorageContract(
+      sourceID: string,
+      destination: string,
+   ): ColumnContract | undefined;
+   /**
+    * The column contract bound for the table of `sourceID`: in `storage`
+    * when given, else its database table.
+    */
+   boundTableContract(
+      sourceID: string,
+      storage: string | undefined,
+   ): ColumnContract | undefined;
+}
 
 /** The package surface a run reads: its plan, its metadata, its connections. */
 interface MaterializationPackage extends BuildPlanPackage {
@@ -102,10 +152,10 @@ interface MaterializationPackage extends BuildPlanPackage {
     */
    setKeptTables?(tables: readonly KeptTable[]): void;
    /**
-    * The `lateRows` the package's bound manifest entries report, by content
-    * address, which an incremental delta carries until a rebuild.
+    * What the package binds now, read live: the late rows, the incremental
+    * entries and the parent reads a run's incremental builds start from.
     */
-   boundLateRows?(): ReadonlyMap<string, LateRows>;
+   boundTables?(): BoundTables;
    /**
     * What a run found of an incremental source's checks, by content address
     * (IncrementalRunContext.noteIncrementalCheck), which the package warns of.
@@ -115,26 +165,29 @@ interface MaterializationPackage extends BuildPlanPackage {
       finding: IncrementalCheckFinding,
    ): void;
    /**
-    * Which build of each parent's table each bound entry was reached over, by
-    * the entry's address (incremental_upstream.ts, `boundParentReads`): what
-    * a standalone run's incremental extension last read.
-    */
-   boundParentReads?(): ReadonlyMap<string, readonly LedgerParent[]>;
-   /**
-    * Each bound manifest entry's `builtAt` and `ledger`, by content address:
-    * the build an incremental source's step starts from, as the bound entry
-    * names it (incremental_build.ts, `boundEntries`).
-    */
-   boundIncrementalEntries?(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   >;
-   /**
     * The incremental extensions the newest run rebuilt because no record
     * said which build of their parent's table they last read, which the
     * package warns about.
     */
    setUnprovenGenerations?(list: readonly UnprovenGeneration[]): void;
+   /**
+    * A run's outcome, for the materialization summary: the addresses it
+    * built, and the failures it reports, by sourceEntityId.
+    */
+   noteRunOutcome?(
+      built: Iterable<string>,
+      failures: Readonly<Record<string, { reason: string }>>,
+   ): void;
+   /**
+    * Re-derive the package's plan when a run's own plan (`planned`, its
+    * sources by sourceID) plans a source the package's plan refused for what
+    * it read of the warehouse, before the run's manifest binds (see
+    * Package.replanWhereRunPlans). Nothing when they agree.
+    */
+   replanWhereRunPlans?(
+      planned: ReadonlySet<string>,
+      options?: { isStale?: () => boolean },
+   ): Promise<boolean>;
    /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of
@@ -192,7 +245,13 @@ export interface MaterializationEnvironment {
     * Whether the package serves a model older than its files, because its
     * last reload did not compile (a `stale: true` load error).
     */
-   getStaleCompileErrors(): ReadonlyMap<string, unknown>;
+   getRefusedReloads(): ReadonlyMap<string, unknown>;
+   /**
+    * Re-derive the package's plan when a container it refused sources for
+    * as `container_not_found` exists now (Environment.replanIfContainersAppeared).
+    * Never throws.
+    */
+   replanIfContainersAppeared?(pkg: MaterializationPackage): Promise<boolean>;
    withPackageLock<T>(packageName: string, fn: () => Promise<T>): Promise<T>;
    /**
     * Whether a compiled copy of the package is in memory; never loads it
@@ -257,13 +316,37 @@ export interface MaterializationEnvironment {
 }
 
 /**
+ * The part of the server's repository a run, a reclaim, the run lifecycle
+ * and the table claims read and write: materialization records, the
+ * incremental ledger, versions, and the environment lookup by name.
+ */
+export type RunStore = Pick<
+   ResourceRepository,
+   | "createMaterialization"
+   | "deleteIncrementalLedgerEntry"
+   | "deleteMaterialization"
+   | "getActiveMaterialization"
+   | "getEnvironmentByName"
+   | "getIncrementalLedgerEntry"
+   | "getLatestScheduledFireAt"
+   | "getMaterializationById"
+   | "getVersion"
+   | "listEnvironmentMaterializations"
+   | "listMaterializations"
+   | "listVersionsByEnvironment"
+   | "updateMaterialization"
+   | "updateMaterializationFrom"
+   | "upsertIncrementalLedgerEntry"
+>;
+
+/**
  * The server the materialization module runs in: the run store, and the
  * environments it builds for. `EnvironmentStore` is one; `main_server.ts`
  * passes it.
  */
 export interface MaterializationHost {
    /** The handle the run store (materializations, ledgers, versions) is read through. */
-   readonly storageManager: { getRepository(): ResourceRepository };
+   readonly storageManager: { getRepository(): RunStore };
    getEnvironment(
       environmentName: EnvironmentName,
       reload?: boolean,

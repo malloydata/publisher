@@ -435,8 +435,6 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
-               PERSIST_STORAGE_MODE: "off",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -546,7 +544,7 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
       it("binds every table a build wrote as its contract recorded it: none incompatible or missing its contract", async () => {
          // The bind every run's commit, a manifest bind and a restart take.
          await pkg.reloadAllModels(
-            pkg.materialization().boundDatabaseEntries() ?? {},
+            pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          const judged = pkg
             .materialization()
@@ -607,8 +605,6 @@ describe("a host's instructions listing a view before its upstream", () => {
    beforeAll(async () => {
       restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;

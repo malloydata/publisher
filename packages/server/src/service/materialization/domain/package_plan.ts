@@ -18,6 +18,7 @@ import type { components } from "../../../api";
 import type { IncrementalDeclaration } from "./incremental";
 import type { MaterializePlan, TablePlan } from "./table_plans";
 import type { BuildPlan } from "./types";
+import type { TargetContainer } from "./target_containers";
 import type { UpstreamSchemaReadings } from "./upstream_schemas";
 
 type RefusedReason = components["schemas"]["RefusedSource"]["reason"];
@@ -148,11 +149,10 @@ export interface PersistNameProblem {
 
 /**
  * The load-gate lines each model's own text and annotations make, outside
- * any planned table: invalid `#@ preaggregate` declarations, misspelled
- * materialization routes, and `#@ persist name=` values the raw text refuses.
+ * any planned table: misspelled materialization routes, and `#@ persist
+ * name=` values the raw text refuses.
  */
 export interface ModelGateLines {
-   preaggregate: string[];
    nearMiss: string[];
    nameProblems: PersistNameProblem[];
 }
@@ -207,7 +207,6 @@ export interface PackagePlan<Finding = unknown> {
     */
    compilerKeys: Record<string, string>;
    annotationFindings: Finding[];
-   droppedPersistSources: { name: string; modelPath: string }[];
    modelGateLines: ModelGateLines;
    /** Each persisted view's build source, by its sourceID. */
    persistedViews: Record<string, PersistedViewName>;
@@ -234,6 +233,8 @@ export interface PackagePlan<Finding = unknown> {
    accessReads?: readonly string[];
    /** See `CompiledBuildPlan.stringCapabilityReads`. */
    stringCapabilityReads?: Readonly<Record<string, string>>;
+   /** See `CompiledBuildPlan.missingContainers`. */
+   missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**
     * The declarations this derivation refused for eligibility, counted by
     * reason, for the caller to record: deriving a plan counts nothing.
@@ -262,5 +263,5 @@ export function countRefusal(
 
 /** No model gate lines. */
 export function noModelGateLines(): ModelGateLines {
-   return { preaggregate: [], nearMiss: [], nameProblems: [] };
+   return { nearMiss: [], nameProblems: [] };
 }

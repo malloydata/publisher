@@ -138,6 +138,18 @@ export class IncrementalLedgerRepository {
          [environmentId],
       );
    }
+
+   /** Whether any boundary is tagged with a package (see deleteByPackage). */
+   async hasAnyForPackage(
+      environmentId: string,
+      packageName: string,
+   ): Promise<boolean> {
+      const row = await this.db.get<{ one: number }>(
+         "SELECT 1 AS one FROM incremental_ledger WHERE environment_id = ? AND package_name = ? LIMIT 1",
+         [environmentId, packageName],
+      );
+      return row !== null;
+   }
 }
 
 function mapRow(row: Record<string, unknown>): IncrementalLedgerEntry {

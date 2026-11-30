@@ -224,7 +224,6 @@ for (const flag of [true, false])
             restore = installSettings({
                env: {
                   PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
-                  PUBLISHER_MATERIALIZE: "true",
                },
             }).restore;
             await __setPackageLoadPoolForTests(null);

@@ -42,8 +42,6 @@ only this scenario.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cbe_orders
 
 | order_id:int | order_date:date | amount:num |

@@ -1,0 +1,15 @@
+{
+  "rollups": [],
+  "refused": [],
+  "gate": [
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\": the grain names `nowhere`, which is not a dimension of the source. [rollup-unknown-grain]"
+  ],
+  "findings": [
+    {
+      "code": "rollup-unknown-grain",
+      "subject": "orders.total",
+      "tier": "malformed",
+      "message": "#(rollup) on measure \"total\" of source \"orders\": the grain names `nowhere`, which is not a dimension of the source"
+    }
+  ]
+}

@@ -25,15 +25,17 @@ const run = (
 
 describe("embeddingStartupNotices", () => {
    for (const provider of ["openai", "openai-compatible", "google"] as const) {
-      it(`warns when provider ${provider} is set and EMBEDDING_API_KEY is not`, () => {
+      it(`warns when provider ${provider} is set and PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is not`, () => {
          const notices = run({ provider, model: "m" });
          expect(notices).toHaveLength(1);
          expect(notices[0].level).toBe("warn");
          expect(notices[0].message).toContain(
-            `retrieval.embedding names provider "${provider}" but EMBEDDING_API_KEY is not set`,
+            `retrieval.embedding names provider "${provider}" but PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is not set`,
          );
          expect(notices[0].message).toContain("lexical");
-         expect(notices[0].message).toContain("Fix: set EMBEDDING_API_KEY");
+         expect(notices[0].message).toContain(
+            "Fix: set PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY",
+         );
       });
    }
 

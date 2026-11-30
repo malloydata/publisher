@@ -10,22 +10,31 @@
  * in its own extend block is applied at every read, so its table answers as
  * live, with no warning.
  *
- * One row's timestamp lies a little after the load. Every source is queried
- * before it passes and again after: a table as of its build still leaves it
- * out, while the live answer and a table read under its own `now` take it in.
+ * One row's timestamp lies far after `now`. Every source is queried, then
+ * the clock passes it: the row's timestamp is moved to an instant after the
+ * build that has just passed (`anInstantPassedSince`, a wait of at most
+ * about 1.5 s), in its data file and in every stored table that holds it
+ * (`updateStoredRows`), which is what time passing does to them. Being after
+ * the build, it also catches a `now` the build froze. Asked
+ * again, a table as of its build still leaves the row out, while the live
+ * answer and a table read under its own `now` take it in.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
+import * as fs from "fs";
+import * as path from "path";
 import {
+   anInstantPassedSince,
    freshLoadPool,
    loadFixture,
    type LoadedFixture,
    type Outcome,
+   updateStoredRows,
 } from "../../../src/test_helpers/conformance/package_runner";
 
-/** How far after the load the moving row's timestamp lies. */
-const LEAD_MS = 20_000;
+/** The moving row's timestamp before the clock passes it. */
+const AHEAD = "2100-06-01 00:00:00";
 
 const root = (x: string) =>
    `source: ev_${x} is duckdb.sql("SELECT id, ts, '${x}' AS tag FROM read_csv_auto('data/ev.csv')")`;
@@ -148,25 +157,22 @@ function ids(outcome: Outcome): { ids: number[]; servedBy: string } {
 
 describe("v1 #@ persist over now, through a real package", () => {
    let restore: () => void;
+   let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
-   let movingAt: number;
+   let builtAt: number;
    const live: Record<string, number[]> = {};
 
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on" },
+         env: {},
       }).restore;
       await freshLoadPool();
-      movingAt = Math.ceil((Date.now() + LEAD_MS) / 1000) * 1000;
-      const ts = new Date(movingAt)
-         .toISOString()
-         .replace("T", " ")
-         .slice(0, 19);
-      const loaded = await loadFixture(files(ts));
+      loader = await loadFixture(files(AHEAD));
       for (const s of [...AS_OF_BUILD, ...BUILT]) {
-         live[s] = ids(await loaded.run("now.malloy", query(s))).ids;
+         live[s] = ids(await loader.run("now.malloy", query(s))).ids;
       }
-      fixture = await loaded.bind();
+      fixture = await loader.bind();
+      builtAt = Date.now();
    }, 300_000);
 
    afterAll(async () => {
@@ -220,15 +226,31 @@ describe("v1 #@ persist over now, through a real package", () => {
    });
 
    it("answers every source as live, before and after the moving row's time", async () => {
-      // The fixture must reach this point before the row's time, or the
-      // "before" answers say nothing about a snapshot.
-      expect(Date.now()).toBeLessThan(movingAt);
       const sources = [...AS_OF_BUILD, ...BUILT];
       const before: Record<string, ReturnType<typeof ids>> = {};
       for (const s of sources) {
          before[s] = ids(await fixture.run("now.malloy", query(s)));
       }
-      await Bun.sleep(Math.max(0, movingAt - Date.now()) + 1_500);
+      // The clock passes the moving row.
+      const passed = await anInstantPassedSince(builtAt);
+      const csv = path.join(loader.pkg.getPackagePath(), "data", "ev.csv");
+      fs.writeFileSync(
+         csv,
+         fs.readFileSync(csv, "utf8").replace(`3,${AHEAD}`, `3,${passed}`),
+      );
+      const holding = await updateStoredRows(loader, {
+         set: `ts = TIMESTAMP '${passed}'`,
+         where: "id = 3",
+         columns: ["id", "ts"],
+      });
+      // The tables that filter at read hold the row and are rewritten with
+      // the file. A table that filtered it out at its build holds no row to
+      // rewrite; one that computed a dimension over now at its build
+      // (base_dim_now, star_now) holds the row with that value frozen, which
+      // the rewrite does not change.
+      const rewritten = holding.map((t) => t.split(".").pop());
+      expect(rewritten).toContain('"own_now"');
+      expect(rewritten).toContain('"sown_now"');
       const after: Record<string, ReturnType<typeof ids>> = {};
       for (const s of sources) {
          after[s] = ids(await fixture.run("now.malloy", query(s)));
@@ -250,5 +272,5 @@ describe("v1 #@ persist over now, through a real package", () => {
             servedBy: "materialized",
          });
       }
-   }, 120_000);
+   });
 });

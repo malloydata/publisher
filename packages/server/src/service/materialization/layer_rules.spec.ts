@@ -3,13 +3,14 @@
 
 /**
  * Materialization's mechanical checks beside the import-direction rows
- * (src/import_direction.spec.ts pins R5 to R10 and H5):
+ * (src/import_direction.spec.ts pins R5 to R11 and H5):
  *
  *  - H1 and H2, the documentation lint rules (eslint.config.mjs): they allow
  *    no exceptions.
  *  - H3: each layer's README lists exactly the modules in its directory.
- *  - H4: every export is imported outside its own file, or is a listed test
- *    seam.
+ *  - H4: every export has a production use: a production module imports it,
+ *    or production code in its own module uses it (a spec may then test it
+ *    through the export), or it is a listed test seam.
  *  - The five ratchets: annotation payload reads outside the declaration
  *    reader, reads of the compiler's IR outside governance/ir, clock reads in
  *    serve/ and domain/, a registered dialect spelled as a string literal
@@ -35,7 +36,7 @@ import { LEGS, TABLE_KINDS, TIERS } from "./domain/vocabulary";
 const SERVER_DIR = path.resolve(__dirname, "../../..");
 const SRC_DIR = path.join(SERVER_DIR, "src");
 const MZ_DIR = __dirname;
-const LAYERS = ["domain", "text", "plan", "run", "serve"] as const;
+const LAYERS = ["domain", "text", "reads", "plan", "run", "serve"] as const;
 
 /**
  * A step of the plan, as an entry's tag names it (`D2` to `D4`: the dialect
@@ -401,22 +402,85 @@ function importedNames(files: string[]): Map<string, Set<string>> {
    return used;
 }
 
-describe("H4: every export has an importer", () => {
-   it("names exactly the seeded exports no other file imports", () => {
-      const everything = [
-         ...walk(SRC_DIR),
-         ...walk(path.join(SERVER_DIR, "tests")),
-         ...walk(path.join(SERVER_DIR, "scripts")),
-      ];
-      const used = importedNames(everything);
+/**
+ * Whether code in `sf` outside the declaration of `name` refers to it. Not a
+ * reference: a declaration's own name, an export clause, a property name
+ * (`x.name`, `{ name: … }`), or a use inside the declaration itself (a
+ * recursive call, an overload). A local that shadows the name still counts:
+ * the check reads names, not symbols.
+ */
+function usedInOwnFile(sf: ts.SourceFile, name: string): boolean {
+   const declarations = sf.statements.filter(
+      (st) =>
+         hasExport(st) &&
+         (ts.isVariableStatement(st)
+            ? st.declarationList.declarations.some(
+                 (d) => ts.isIdentifier(d.name) && d.name.text === name,
+              )
+            : (ts.isFunctionDeclaration(st) ||
+                 ts.isClassDeclaration(st) ||
+                 ts.isInterfaceDeclaration(st) ||
+                 ts.isTypeAliasDeclaration(st) ||
+                 ts.isEnumDeclaration(st)) &&
+              st.name?.text === name),
+   );
+   const notAReference = (n: ts.Identifier): boolean => {
+      const p = n.parent;
+      return (
+         ts.isExportSpecifier(p) ||
+         (ts.isPropertyAccessExpression(p) && p.name === n) ||
+         (ts.isQualifiedName(p) && p.right === n) ||
+         ((ts.isPropertyAssignment(p) ||
+            ts.isPropertySignature(p) ||
+            ts.isPropertyDeclaration(p) ||
+            ts.isMethodDeclaration(p) ||
+            ts.isMethodSignature(p)) &&
+            p.name === n)
+      );
+   };
+   let found = false;
+   const visit = (n: ts.Node): void => {
+      if (found || declarations.includes(n as ts.Statement)) return;
+      if (ts.isIdentifier(n) && n.text === name && !notAReference(n)) {
+         found = true;
+         return;
+      }
+      ts.forEachChild(n, visit);
+   };
+   visit(sf);
+   return found;
+}
+
+// H4 counts PRODUCTION uses only: a spec, a test helper and a script are not
+// importers. An export only specs import passes when production code in its
+// own module uses it (a real function, unit-tested through its export) or
+// when it is a listed test seam (MATERIALIZATION_TEST_SEAMS: a hook that
+// exists only for specs). What fails is production code kept alive only by
+// its specs. When the rule moved to production importers, 246 exports had no
+// production importer (not the ~45 the architecture audit estimated): 223
+// were used in their own module and stayed, as unit seams, and 23 had no
+// production use at all; those were deleted, moved to test_helpers/ as spec
+// data, or listed as seams.
+describe("H4: every export has a production use", () => {
+   const production = () =>
+      walk(SRC_DIR).filter(
+         (f) => !isSpec(f) && !srcRel(f).startsWith("test_helpers/"),
+      );
+
+   it("names exactly the seeded exports with no production use", () => {
+      const used = importedNames(production());
+      const seams = lists.MATERIALIZATION_TEST_SEAMS as Record<string, string>;
       const actual: Record<string, true> = {};
       for (const file of mzFiles()) {
          // The module's door re-exports for callers outside it.
          if (srcRel(file) === "service/materialization/index.ts") continue;
          const names = used.get(file) ?? new Set<string>();
          if (names.has("*")) continue;
-         for (const name of exportedNames(parse(file))) {
-            if (!names.has(name)) actual[`${srcRel(file)}#${name}`] = true;
+         const sf = parse(file);
+         for (const name of exportedNames(sf)) {
+            const key = `${srcRel(file)}#${name}`;
+            if (names.has(name) || key in seams) continue;
+            if (!usedInOwnFile(sf, name)) actual[key] = true;
          }
       }
       const listed = lists.MATERIALIZATION_UNIMPORTED_EXPORTS as Record<
@@ -425,6 +489,35 @@ describe("H4: every export has an importer", () => {
       >;
       expectExact("H4", actual, listed);
       for (const step of Object.values(listed)) expect(step).toMatch(STEP);
+   });
+
+   it("lists as test seams only exports that test code imports and production does not", () => {
+      const prod = importedNames(production());
+      // Test code: specs, test helpers and the component suites.
+      const tests = importedNames([
+         ...walk(SRC_DIR).filter(
+            (f) => isSpec(f) || srcRel(f).startsWith("test_helpers/"),
+         ),
+         ...walk(path.join(SERVER_DIR, "tests")),
+      ]);
+      const stale: string[] = [];
+      for (const key of Object.keys(
+         lists.MATERIALIZATION_TEST_SEAMS as Record<string, string>,
+      )) {
+         const [rel, name] = key.split("#");
+         const file = path.join(SRC_DIR, rel);
+         const exported =
+            fs.existsSync(file) && exportedNames(parse(file)).includes(name);
+         if (
+            !exported ||
+            prod.get(file)?.has(name) ||
+            // A dynamic `import()` reads the whole module ("*").
+            !(tests.get(file)?.has(name) || tests.get(file)?.has("*"))
+         ) {
+            stale.push(key);
+         }
+      }
+      expect(stale).toEqual([]);
    });
 });
 
@@ -1077,6 +1170,14 @@ describe("the domain model's ratchets", () => {
          "RoutedExtra",
          "routedAnswer",
          "explainDecline",
+         "gateSwitches",
+         "planSwitches",
+         "PERSIST_LEG",
+         "GateSwitches",
+         "GATE_SWITCH_KEYS",
+         "DEPLOYED_GATE_SWITCHES",
+         "SERVING_GATE_CONTEXT",
+         "databaseReadsKeepGates",
       ];
       const files = walk(SRC_DIR).filter((f) => !isSpec(f));
       const code = files.map((f) => codeLines(f).join("\n"));

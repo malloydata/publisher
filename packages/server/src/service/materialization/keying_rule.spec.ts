@@ -55,6 +55,8 @@ const ALLOWED: Record<string, Record<string, string>> = {
    "run/run_instructions.ts": {
       "if (include && !include.has(persistSource.name)) continue;":
          "a scoped run's sourceNames filter is a caller request by name",
+      "!plannedNames.has(prior.sourceName) &&":
+         "a manifest entry carries only its source's name beside its address: whether the plan still holds that name decides whether a carry re-stamps the entry under the address's holder",
    },
    "domain/source_aliases.ts": {
       "const named = byName.get(source.name) ?? [];":

@@ -16,11 +16,6 @@ import { Server } from "http";
 import request from "supertest";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
-import {
-   setWorkloadLogSink,
-   workloadLogSink,
-   WorkloadLogStore,
-} from "./service/workload_log_store";
 
 type Health = typeof import("./health");
 
@@ -99,6 +94,112 @@ afterEach(() => {
 // this process would inherit a dead pool; reset it so they get a fresh one.
 afterAll(async () => {
    await __setPackageLoadPoolForTests(null);
+});
+
+describe("strict readiness", () => {
+   const failed = {
+      environment: "e",
+      package: "broken",
+      message: "Error(s) compiling model: FILE: a.malloy",
+   };
+   const stale = {
+      environment: "e",
+      package: "edited",
+      message: "line 1: unexpected end of input",
+      stale: true,
+      failedAt: "2026-11-18T00:00:00.000Z",
+   };
+
+   function strictApp(
+      health: Health,
+      problems: () => readonly Record<string, unknown>[],
+   ) {
+      const app = express();
+      health.registerHealthEndpoints(app, {
+         loadProblems: problems as never,
+      });
+      return app;
+   }
+
+   it("answers 503 naming a package that failed to load, while plain readiness stays 200", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const app = strictApp(health, () => [failed]);
+      const plain = await request(app).get("/health/readiness");
+      expect([plain.status, plain.body]).toEqual([200, { status: "UP" }]);
+      const res = await request(app).get("/health/readiness?strict=true");
+      expect(res.status).toBe(503);
+      // Names only: the cause, which can quote model source, stays on /status.
+      expect(res.body).toEqual({
+         status: "DOWN",
+         loadErrors: [{ environment: "e", package: "broken", stale: false }],
+         details:
+            "GET /api/v0/status names the cause of each under loadErrors.",
+      });
+      expect(JSON.stringify(res.body)).not.toContain("a.malloy");
+   });
+
+   it("answers 503 naming a package serving a stale model", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(strictApp(health, () => [stale])).get(
+         "/health/readiness?strict=true",
+      );
+      expect(res.status).toBe(503);
+      expect(res.body.loadErrors).toEqual([
+         { environment: "e", package: "edited", stale: true },
+      ]);
+   });
+
+   it("answers 200 when everything loaded", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(strictApp(health, () => [])).get(
+         "/health/readiness?strict=true",
+      );
+      expect([res.status, res.body]).toEqual([200, { status: "UP" }]);
+   });
+
+   it("answers 503 before ready, without reading the problems", async () => {
+      const health = await freshHealth();
+      let read = false;
+      const res = await request(
+         strictApp(health, () => {
+            read = true;
+            return [];
+         }),
+      ).get("/health/readiness?strict=true");
+      expect([res.status, res.body]).toEqual([503, { status: "DOWN" }]);
+      expect(read).toBe(false);
+   });
+
+   it("strict=false is plain readiness", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(strictApp(health, () => [failed])).get(
+         "/health/readiness?strict=false",
+      );
+      expect(res.status).toBe(200);
+   });
+
+   it("refuses a strict value that is not true or false", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(strictApp(health, () => [failed])).get(
+         "/health/readiness?strict=1",
+      );
+      expect(res.status).toBe(400);
+      expect(res.body.message).toContain('Invalid strict value "1"');
+   });
+
+   it("is plain readiness on a listener that loads no packages", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const res = await request(appFor(health)).get(
+         "/health/readiness?strict=true",
+      );
+      expect(res.status).toBe(200);
+   });
 });
 
 describe("operational state and probes", () => {
@@ -228,33 +329,6 @@ describe("performGracefulShutdownAfterDrain", () => {
       expect(waiting).toBeLessThan(close);
       expect(calls.filter((c) => c === "close")).toHaveLength(1);
       expect(calls.slice(close + 1)).toEqual(["exit:0"]);
-   });
-
-   it("writes the workload log's buffered records and removes its sink before exiting", async () => {
-      const health = await freshHealth();
-      const store = new WorkloadLogStore(
-         {
-            isInitialized: () => false,
-            getDuckDbConnection: () => undefined as never,
-         },
-         { retentionDays: 30, maxRows: 10 },
-      );
-      let stopped = false;
-      store.stop = async () => {
-         stopped = true;
-         calls.push("workload-log-stop");
-      };
-      setWorkloadLogSink(store);
-      try {
-         await health.performGracefulShutdownAfterDrain(idle(), idle(), 0);
-         expect(stopped).toBe(true);
-         expect(workloadLogSink()).toBeUndefined();
-         expect(calls.indexOf("workload-log-stop")).toBeLessThan(
-            calls.indexOf("close"),
-         );
-      } finally {
-         setWorkloadLogSink(undefined);
-      }
    });
 
    it("skips the wait when the graceful-close timeout is 0", async () => {

@@ -8,7 +8,7 @@
  * the engine Publisher embeds: each test runs what the capability promises,
  * through the statements Publisher sends where they exist, and asserts the
  * observation matches `CAPABILITIES.duckdb`. A test name here is a probe
- * reference in `domain/dialect_evidence.ts`; renaming one fails
+ * reference in `test_helpers/dialect_evidence.ts`; renaming one fails
  * `dialect_evidence.spec.ts`. In-process, so it runs everywhere.
  */
 
@@ -35,6 +35,8 @@ import {
    tableCommentSql,
    transactionalSwapSql,
 } from "../../src/service/materialization/run/warehouse_sql";
+
+import { readTargetContainer } from "../../src/service/materialization/run/target_container_read";
 
 const CAN = CAPABILITIES.duckdb;
 
@@ -78,7 +80,6 @@ describe("DuckDB conformance", () => {
       await duck.runSQL(`CREATE TABLE stage AS SELECT 2 AS v`);
       // Publisher's swap text, failing at its rename after the drop ran.
       const failing = transactionalSwapSql("duckdb", {
-         before: [],
          quotedPhysical: `"phys"`,
          quotedStaging: `"no_such_stage"`,
          renameTarget: `"phys"`,
@@ -87,7 +88,6 @@ describe("DuckDB conformance", () => {
       await duck.runSQL(failing.rollback!);
       const keptOnFailure = await exists("phys");
       const swap = transactionalSwapSql("duckdb", {
-         before: [],
          quotedPhysical: `"phys"`,
          quotedStaging: `"stage"`,
          renameTarget: `"phys"`,
@@ -291,6 +291,23 @@ describe("DuckDB conformance", () => {
          bare: { columns: ["v"], types: new Map([["v", "INTEGER"]]) },
       });
       expect(found).toBe(CAN.decodedTablePath);
+   });
+
+   it("containerCatalog: duckdb_schemas() finds a schema, case-blind, and an attached database, and not a missing one", async () => {
+      await duck.runSQL(`CREATE SCHEMA IF NOT EXISTS "Reports"`);
+      const read = (c: string) => readTargetContainer(duck, c);
+      expect({
+         schema: await read("reports"),
+         database: await read("conformance"),
+         qualified: await read("conformance.Reports"),
+         missing: await read("no_such_schema"),
+      }).toEqual({
+         schema: { found: true },
+         database: { found: true },
+         qualified: { found: true },
+         missing: { notFound: true },
+      });
+      expect(CAN.containerCatalog).toBe("duckdb_schemas");
    });
 
    it("utcSessions: the session's TimeZone is UTC", async () => {

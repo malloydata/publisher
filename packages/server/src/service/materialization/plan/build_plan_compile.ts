@@ -15,23 +15,22 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import type { KeyCheckCompiler } from "../domain/key_check";
-import type { EligibilityRefusals, PackagePlan } from "../domain/package_plan";
+import type { PackagePlan } from "../domain/package_plan";
+import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import { modelDefOf, primaryKeyOf } from "../../governance/ir/compiled_model";
 import { MODEL_FILE_SUFFIX } from "../../../constants";
-import { logger } from "../../../logger";
-import {
-   recordConnectionDigestSkipped,
-   recordEligibilityRefused,
-} from "../../../materialization_metrics";
 import type { PackageAnnotationFinding } from "../../annotation_reader";
 import {
    collectModelBuildPlan,
+   modelPlanArgs,
+   collectPlanDiagnostics,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
    type BuildPlanPackage,
    type BuildPlanParts,
    type FinishedBuildPlan,
+   type TargetContainerPlanReader,
    type UpstreamSchemaReader,
 } from "./build_plan";
 import { loadGateText } from "./load_gate_text";
@@ -47,10 +46,13 @@ import {
 } from "./rollup_plan";
 import type { RollupVariantPlan } from "../domain/table_plans";
 import {
+   compileGrainJoinKeyChecks,
    compileParentKeyChecks,
    parentKeyCheckCompiler,
+   type GrainJoinKeySource,
 } from "./rollup_compile";
-import { SourceMap } from "../text/source_map";
+import { reachableSourceIDs, SourceMap } from "../text/source_map";
+import type { SourceJoin } from "../../governance/ir/source_graph";
 import { createEventLoopYielder } from "../../event_loop_yield";
 import { packageFiles } from "../text/package_files";
 import type { ModelMaterializer } from "@malloydata/malloy";
@@ -74,6 +76,10 @@ interface KeyCheckInputs {
    }[];
    /** Every declared primary key, by sourceID. */
    primaryKeys: Map<string, string>;
+   /** Every declaration's joins, by sourceID, as the first model declaring it has them. */
+   joins: Map<string, SourceJoin[]>;
+   /** Every named source, with its first naming model's compiler: what a grain join key check reads. */
+   namedSources: Map<string, GrainJoinKeySource>;
    /** Each `#(materialize)` uniqueness check's compiler over a run's manifest. */
    keyCheckCompilers: Map<string, KeyCheckCompiler>;
 }
@@ -84,6 +90,8 @@ function emptyKeyCheckInputs(): KeyCheckInputs {
       parentKeyNeeds: [],
       joinedKeyNeeds: [],
       primaryKeys: new Map(),
+      joins: new Map(),
+      namedSources: new Map(),
       keyCheckCompilers: new Map(),
    };
 }
@@ -94,24 +102,39 @@ function addKeyCheckInputs(
    malloyModel: Parameters<typeof modelDefOf>[0],
    materializer: ModelMaterializer,
 ): void {
-   const map = SourceMap.of(modelDefOf(malloyModel));
+   const modelDef = modelDefOf(malloyModel);
+   const map = SourceMap.of(modelDef);
+   const compile = parentKeyCheckCompiler(materializer);
    for (const key of joinOneKeysOf(map)) into.joinOneKeys.add(key);
    for (const node of map.nodes()) {
       const key = primaryKeyOf(node.def);
       if (key !== undefined && !into.primaryKeys.has(node.sourceID)) {
          into.primaryKeys.set(node.sourceID, key);
       }
+      if (!into.joins.has(node.sourceID)) {
+         into.joins.set(node.sourceID, map.joinsOf(node.sourceID));
+      }
+      if (node.name !== undefined && !into.namedSources.has(node.sourceID)) {
+         const connection = (node.def as { connection?: unknown }).connection;
+         into.namedSources.set(node.sourceID, {
+            name: node.name,
+            connectionName:
+               typeof connection === "string" ? connection : undefined,
+            reads: () => reachableSourceIDs([node.def], modelDef),
+            compile,
+         });
+      }
    }
    for (const need of parentKeyNeedsOf(map)) {
       into.parentKeyNeeds.push({
          need,
-         compile: parentKeyCheckCompiler(materializer),
+         compile,
       });
    }
    for (const need of joinedKeyNeedsOf(map)) {
       into.joinedKeyNeeds.push({
          need,
-         compile: parentKeyCheckCompiler(materializer),
+         compile,
       });
    }
 }
@@ -120,8 +143,9 @@ function addKeyCheckInputs(
  * The key checks a run's builds run, set on the collected `parts`: a rollup
  * key check no join_one of the package reads is dropped (it would scan the
  * base for nothing), a query source read through a join_many keyed on its
- * primary key, and a rollup's base reached by a join on another column, are
- * checked by the rollup's build, and a `storage=` rollup read that way has
+ * primary key, a rollup's base reached by a join on another column, and the
+ * key of each join_one a rollup's grain reads, are checked by the rollup's
+ * build, and a `storage=` rollup read that way has
  * each stored source's key checked at its own build instead. Compiles
  * queries, so only a run's plan pays for it: no load reads any of it.
  */
@@ -146,6 +170,16 @@ async function compileRunKeyChecks(
       rollupPlans,
       inputs.parentKeyNeeds,
       inputs.joinedKeyNeeds,
+   );
+   await compileGrainJoinKeyChecks(
+      rollupPlans,
+      (sourceID) => inputs.joins.get(sourceID) ?? [],
+      (sourceID) => inputs.namedSources.get(sourceID),
+      new Set(
+         Object.keys(parts.tables).filter(
+            (sourceID) => !parts.tables[sourceID].rollup,
+         ),
+      ),
    );
    const storedKeyChecks = storedKeyChecksOf(
       rollupPlans,
@@ -194,40 +228,24 @@ async function collectPackageParts(
       const { runtime, materializer } = await authorFiles.loadModel();
       const malloyModel = await materializer.getModel();
       if (keyChecks) addKeyCheckInputs(keyChecks, malloyModel, materializer);
-      await collectModelBuildPlan(parts, {
-         modelPath,
-         packagePath: pkg.getPackagePath(),
-         materializer,
-         malloyModel,
-         runtime,
-         getRuntime: (overlay) => authorFiles.runtime(overlay),
-         ...(keyChecks
-            ? { keyCheckCompilers: keyChecks.keyCheckCompilers }
-            : {}),
-         crossFileCompanions,
-         ...(pkg.planChainBuildText
-            ? { chainBuildText: pkg.planChainBuildText }
-            : {}),
-         ...(pkg.boundStorageColumns
-            ? { boundStorageColumns: pkg.boundStorageColumns }
-            : {}),
-         ...(pkg.boundTableContract
-            ? { boundTableContract: pkg.boundTableContract }
-            : {}),
-         ...(pkg.planChainStringReads
-            ? {
-                 stringReads: {
-                    read: pkg.planChainStringReads,
-                    ...(pkg.boundStorageContract
-                       ? { boundContract: pkg.boundStorageContract }
-                       : {}),
-                    ...(pkg.upstreamStringCapability
-                       ? { capability: pkg.upstreamStringCapability }
-                       : {}),
-                 },
-              }
-            : {}),
-      });
+      await collectModelBuildPlan(
+         parts,
+         modelPlanArgs(
+            {
+               modelPath,
+               packagePath: pkg.getPackagePath(),
+               materializer,
+               malloyModel,
+               runtime,
+               getRuntime: (overlay) => authorFiles.runtime(overlay),
+            },
+            pkg,
+            {
+               crossFileCompanions,
+               keyCheckCompilers: keyChecks?.keyCheckCompilers,
+            },
+         ),
+      );
    }
    return parts;
 }
@@ -236,15 +254,22 @@ async function collectPackageParts(
 function upstreamReaderOf(
    pkg: BuildPlanPackage,
    use: "load" | "run",
-): { readUpstreamSchemas?: UpstreamSchemaReader } {
+): {
+   readUpstreamSchemas?: UpstreamSchemaReader;
+   readTargetContainers?: TargetContainerPlanReader;
+} {
    const read = pkg.readUpstreamSchemas?.bind(pkg);
-   return read ? { readUpstreamSchemas: (tables) => read(tables, use) } : {};
+   const containers = pkg.readTargetContainers?.bind(pkg);
+   return {
+      ...(read ? { readUpstreamSchemas: (tables) => read(tables, use) } : {}),
+      ...(containers ? { readTargetContainers: containers } : {}),
+   };
 }
 
 /**
  * A run's build plan, compiled on this thread against the package's live
- * connections, its key checks included. A connection that did not resolve
- * is reported here.
+ * connections, its key checks included. Its findings (`plan_diagnostics.ts`)
+ * go to the caller's collection.
  */
 export async function compilePackageBuildPlan(
    pkg: BuildPlanPackage,
@@ -267,40 +292,44 @@ export async function compilePackageBuildPlan(
    // The build path reads this plan directly: a `#(materialize)` source
    // refused for its table name, or a source whose incremental declaration
    // this deployment cannot honour, must not build here either.
-   const { compiled, digestSkipped } = await finishPackagePlan(parts, {
+   return finishPackagePlan(parts, {
       getMalloyConnection: (name) => pkg.getMalloyConnection(name),
       versionScoped: versionOwnsTables(pkg),
       keyCheckCompilers: keyChecks.keyCheckCompilers,
       keepIncrementalUnbuildable,
       ...upstreamReaderOf(pkg, "run"),
    });
-   reportDigestSkipped(digestSkipped);
-   return compiled;
 }
 
 /**
  * A load's package plan, derived on this thread when the load worker left it
- * at its soft deadline: the worker's plan, compiled from the files on disk.
- * Reports nothing: the caller reports `digestSkipped` and records the
- * plan's eligibility refusals, as it does the worker's.
+ * at its soft deadline: the worker's plan, compiled from the files on disk,
+ * with the findings its derivation reported. Logs and records nothing: the
+ * caller logs the findings and records the plan's eligibility refusals, as
+ * it does the worker's.
  */
 export async function computeLoadPlan(
    pkg: BuildPlanPackage,
    signal?: AbortSignal,
+   /**
+    * Where its findings are gathered, which the caller can pass to keep what
+    * a derivation that throws found before it threw.
+    */
+   diagnostics: PlanDiagnostic[] = [],
 ): Promise<{
    packagePlan: PackagePlan<PackageAnnotationFinding>;
-   digestSkipped: string[];
+   diagnostics: PlanDiagnostic[];
 }> {
-   const parts = await collectPackageParts(pkg, signal, undefined);
-   const { compiled, digestSkipped } = await finishPackagePlan(parts, {
-      getMalloyConnection: (name) => pkg.getMalloyConnection(name),
-      versionScoped: versionOwnsTables(pkg),
-      ...upstreamReaderOf(pkg, "load"),
+   const packagePlan = await collectPlanDiagnostics(diagnostics, async () => {
+      const parts = await collectPackageParts(pkg, signal, undefined);
+      const compiled = await finishPackagePlan(parts, {
+         getMalloyConnection: (name) => pkg.getMalloyConnection(name),
+         versionScoped: versionOwnsTables(pkg),
+         ...upstreamReaderOf(pkg, "load"),
+      });
+      return derivePackagePlan(compiled, pkg.getMaterializationConfig());
    });
-   return {
-      packagePlan: derivePackagePlan(compiled, pkg.getMaterializationConfig()),
-      digestSkipped,
-   };
+   return { packagePlan, diagnostics };
 }
 
 /** {@link computeLoadPlan}'s package plan alone. */
@@ -312,39 +341,15 @@ export async function computePackageBuildPlan(
 }
 
 /**
- * Report connections whose digest could not be read: the connection did not
- * resolve (already warned where it was resolved), so the sources on it are
- * left out of the plan. A discrete correctness signal, not a silent skip.
- */
-export function reportDigestSkipped(connectionNames: readonly string[]): void {
-   for (const connectionName of connectionNames) {
-      recordConnectionDigestSkipped();
-      logger.warn("Skipping connection digest; connection did not resolve", {
-         connectionName,
-      });
-   }
-}
-
-/** Record each eligibility refusal a derivation counted. */
-export function recordEligibilityRefusals(counts: EligibilityRefusals): void {
-   for (const [reason, count] of Object.entries(counts)) {
-      for (let i = 0; i < (count ?? 0); i++) {
-         recordEligibilityRefused(reason as keyof EligibilityRefusals);
-      }
-   }
-}
-
-/**
  * The load gate's text over a package plan a run derived
  * (plan/load_gate_text.ts), so the run refuses what the load refuses: empty
- * when the files carry no invalid materialization annotation. The plan's
- * eligibility refusals are recorded, as every adopted plan's are.
+ * when the files carry no invalid materialization annotation. The caller
+ * records the plan's eligibility refusals, as every adopted plan's are.
  */
 export function runLoadGateText(
    packagePlan: PackagePlan<PackageAnnotationFinding>,
-   judgement: { versionScoped: boolean; enforceCollisions: boolean },
+   judgement: { versionScoped: boolean },
 ): string {
-   recordEligibilityRefusals(packagePlan.eligibilityRefused);
    return loadGateText(packagePlan, judgement);
 }
 

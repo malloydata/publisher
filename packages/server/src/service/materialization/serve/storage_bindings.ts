@@ -16,7 +16,7 @@
 import { queryTimezoneOf } from "../../governance/ir/compiled_model";
 import { type ModelDef } from "@malloydata/malloy";
 import { compiledTextReader } from "../../../utils";
-import { v1StoredColumns } from "./served_copy_serve";
+import { persistStoredColumns } from "./served_copy_serve";
 import { type Binding, bindingServesModelSource } from "../domain/binding";
 import {
    authorModelLiftContext,
@@ -307,7 +307,7 @@ function typePlanFor(
 ): Omit<BindingTypeFinding, "binding"> {
    const def = contents?.[binding.sourceName];
    const plan = storedColumnReadPlan(
-      v1StoredColumns(binding.schema, def?.fields),
+      persistStoredColumns(binding.schema, def?.fields),
       declaredColumnsOf(def?.fields),
       // A storage destination is DuckLake.
       { queryTimezone: queryTimezoneOf(def), ducklake: true },

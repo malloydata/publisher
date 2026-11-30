@@ -7,7 +7,7 @@
  * leak needed the second caller after the first), with a DEFAULTED given so a
  * value baked into the build would show as a wrong answer rather than a failed
  * build; gates on the base; multi-block bases. Then an access-filtered
- * same-file base with gated sources on, with the base declaring a measure (G8
+ * same-file base, with the base declaring a measure (G8
  * keeps its block) against the same base without one (no kept block). Last,
  * through the package path (PUBLISHER_MATERIALIZE on, the v1 switch off): each
  * source's serve verdict and warnings against what actually answers, and every
@@ -161,128 +161,120 @@ async function eachCaller(
    return runs;
 }
 
-for (const gated of [false, true]) {
-   describe(`kept base blocks, two callers (gated sources ${gated ? "on" : "off"})`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               ...(gated
-                  ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
-                  : {}),
-            },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": model },
-            seedSql,
-            materialize: true,
-         });
+describe("kept base blocks, two callers", () => {
+   let restore: () => void;
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      fixture = await buildScenario({
+         files: { "m.malloy": model },
+         seedSql,
+         materialize: true,
       });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
+   });
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
+   });
+
+   it("reports what it built and the served copy's problems", async () => {
+      const built = fixture.bindings
+         .flatMap((b) => b.sourceIDs ?? [])
+         .map((id) => id.split("@")[0])
+         .sort();
+      expect(built.length).toBeGreaterThan(0);
+   });
+
+   const orgCases = [
+      "run: m_dim -> { group_by: org, mine, tag; aggregate: total, n }",
+      "run: m_dim -> { where: mine; aggregate: total }",
+      "run: m_meas -> { group_by: z; aggregate: mine_total }",
+      "run: m_meas -> v",
+   ];
+   for (const malloy of orgCases) {
+      it(`${malloy}: each caller gets live's rows`, async () => {
+         const runs = await eachCaller(fixture, malloy, ORG_CALLERS);
+         expect(runs[0].live).not.toEqual(runs[1].live);
       });
+   }
 
-      it("reports what it built and the served copy's problems", async () => {
-         const built = fixture.bindings
-            .flatMap((b) => b.sourceIDs ?? [])
-            .map((id) => id.split("@")[0])
-            .sort();
-         expect(built.length).toBeGreaterThan(0);
+   it("the access-filtered base: each caller gets live's rows only", async () => {
+      const malloy = "run: m_gate -> { group_by: org; aggregate: total, n }";
+      const runs = await eachCaller(fixture, malloy, [
+         { GROUPS: ["acme"] },
+         { GROUPS: ["globex", "initech"] },
+      ]);
+      expect(runs[0].served.map((r) => r.org)).toEqual(["acme"]);
+      expect(runs[1].served.map((r) => r.org).sort()).toEqual([
+         "globex",
+         "initech",
+      ]);
+   });
+
+   it("the authorized base: the admin gets live's rows, the viewer is denied", async () => {
+      const malloy = "run: m_auth -> by_org";
+      const run = await fixture.run({
+         name: "admin",
+         malloy,
+         givens: { ROLE: "admin" },
       });
-
-      const orgCases = [
-         "run: m_dim -> { group_by: org, mine, tag; aggregate: total, n }",
-         "run: m_dim -> { where: mine; aggregate: total }",
-         "run: m_meas -> { group_by: z; aggregate: mine_total }",
-         "run: m_meas -> v",
-      ];
-      for (const malloy of orgCases) {
-         it(`${malloy}: each caller gets live's rows`, async () => {
-            const runs = await eachCaller(fixture, malloy, ORG_CALLERS);
-            expect(runs[0].live).not.toEqual(runs[1].live);
-         });
-      }
-
-      it("the access-filtered base: each caller gets live's rows only", async () => {
-         const malloy = "run: m_gate -> { group_by: org; aggregate: total, n }";
-         const runs = await eachCaller(fixture, malloy, [
-            { GROUPS: ["acme"] },
-            { GROUPS: ["globex", "initech"] },
-         ]);
-         expect(runs[0].served.map((r) => r.org)).toEqual(["acme"]);
-         expect(runs[1].served.map((r) => r.org).sort()).toEqual([
-            "globex",
-            "initech",
-         ]);
-      });
-
-      it("the authorized base: the admin gets live's rows, the viewer is denied", async () => {
-         const malloy = "run: m_auth -> by_org";
-         const run = await fixture.run({
-            name: "admin",
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+      let refusal: unknown;
+      try {
+         await fixture.run({
+            name: "viewer",
             malloy,
-            givens: { ROLE: "admin" },
+            givens: { ROLE: "viewer" },
          });
+      } catch (e) {
+         refusal = e;
+      }
+      expect(refusal).toBeInstanceOf(AccessDeniedError);
+      // and with the default
+      let refusal2: unknown;
+      try {
+         await fixture.run({ name: "default", malloy });
+      } catch (e) {
+         refusal2 = e;
+      }
+      expect(refusal2).toBeInstanceOf(AccessDeniedError);
+   });
+
+   for (const malloy of [
+      "run: m_multi -> v",
+      "run: m_multi -> { group_by: zz, gold; aggregate: t }",
+      "run: m_join -> { group_by: l.letter; aggregate: total, n }",
+      "run: m_chain -> { group_by: big; aggregate: total, n }",
+      "run: m_where -> { group_by: org; aggregate: total, n }",
+      "run: m_ren -> { group_by: company; aggregate: total, n }",
+      "run: m_exc -> { group_by: org; aggregate: total, n }",
+   ]) {
+      it(`${malloy}: equal to live`, async () => {
+         const run = await fixture.run({ name: malloy, malloy });
          expect(rowDifference(run.live, run.served)).toBeUndefined();
+      });
+   }
+
+   it("the multi-block base's internal column stays hidden", async () => {
+      for (const malloy of [
+         "run: m_multi -> { group_by: tier; aggregate: t }",
+         "run: m_multi -> { where: tier = 'gold'; aggregate: t }",
+      ]) {
          let refusal: unknown;
          try {
-            await fixture.run({
-               name: "viewer",
-               malloy,
-               givens: { ROLE: "viewer" },
-            });
+            await fixture.run({ name: malloy, malloy });
          } catch (e) {
             refusal = e;
          }
-         expect(refusal).toBeInstanceOf(AccessDeniedError);
-         // and with the default
-         let refusal2: unknown;
-         try {
-            await fixture.run({ name: "default", malloy });
-         } catch (e) {
-            refusal2 = e;
-         }
-         expect(refusal2).toBeInstanceOf(AccessDeniedError);
-      });
-
-      for (const malloy of [
-         "run: m_multi -> v",
-         "run: m_multi -> { group_by: zz, gold; aggregate: t }",
-         "run: m_join -> { group_by: l.letter; aggregate: total, n }",
-         "run: m_chain -> { group_by: big; aggregate: total, n }",
-         "run: m_where -> { group_by: org; aggregate: total, n }",
-         "run: m_ren -> { group_by: company; aggregate: total, n }",
-         "run: m_exc -> { group_by: org; aggregate: total, n }",
-      ]) {
-         it(`${malloy}: equal to live`, async () => {
-            const run = await fixture.run({ name: malloy, malloy });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expect({ malloy, refused: refusal !== undefined }).toEqual({
+            malloy,
+            refused: true,
          });
       }
-
-      it("the multi-block base's internal column stays hidden", async () => {
-         for (const malloy of [
-            "run: m_multi -> { group_by: tier; aggregate: t }",
-            "run: m_multi -> { where: tier = 'gold'; aggregate: t }",
-         ]) {
-            let refusal: unknown;
-            try {
-               await fixture.run({ name: malloy, malloy });
-            } catch (e) {
-               refusal = e;
-            }
-            expect({ malloy, refused: refusal !== undefined }).toEqual({
-               malloy,
-               refused: true,
-            });
-         }
-      });
    });
-}
+});
 
 const gateSeedSql = [
    `CREATE TABLE ev AS SELECT * FROM (VALUES
@@ -309,18 +301,12 @@ source: b_plain is duckdb.table('ev') extend {
 source: m_plain is b_plain extend { measure: total is amt.sum() }
 `;
 
-describe("kept base blocks: an access-filtered same-file base, gated sources on", () => {
+describe("kept base blocks: an access-filtered same-file base", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            ...(process.env.R_GATED
-               ? { PUBLISHER_MATERIALIZE_GATED_SOURCES: "true" }
-               : {}),
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gateModel },

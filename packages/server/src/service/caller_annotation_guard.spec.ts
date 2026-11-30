@@ -285,30 +285,77 @@ describe("hasCallerAuthorizeAnnotation: everything outside a prose body is refus
          "#|(markdown)\n" +
          "#(authorize) x\n".repeat(lines) +
          "|#\nrun: orders -> { aggregate: c }";
-      // Three asks, as the query path makes; the lex is shared, the scan is linear.
-      let fresh = 0;
-      // A distinct text per measurement, so the kept lex never answers for it.
-      const time = (base: string) => {
-         const text = `${base}\n// ${fresh++}`;
+      // Malloy's own lex and parse dominate the wall clock and are its code,
+      // not ours, so each text is lexed once, outside the clock, and replayed:
+      // what is timed is the guard's own work over the tokens and the text.
+      const replayOf = (text: string) => {
+         const listener = { errors: 0, syntaxError: () => {} };
+         const { tokenStream, parser } = makeMalloyParser(text, {
+            lexerErrorListener: listener,
+            parserErrorListener: listener,
+         });
+         parser.malloyDocument();
+         return { tokenStream, parser: { malloyDocument: () => undefined } };
+      };
+      const N = 4000;
+      const K = 8;
+      const sizes = {
+         small: { text: prose(N), times: K },
+         large: { text: prose(K * N), times: 1 },
+      };
+      const replays = {
+         small: replayOf(sizes.small.text),
+         large: replayOf(sizes.large.text),
+      };
+      let lexes = 0;
+      // The same amount of text either way: the small text K times, the large
+      // one once. Each pass is the three asks the query path makes, and
+      // re-installing the loader forgets the kept lex, so each pass lexes
+      // (replays) once.
+      const time = (which: keyof typeof sizes) => {
+         const { text, times } = sizes[which];
+         Bun.gc(true);
          const started = performance.now();
-         for (let site = 0; site < 3; site++)
-            expect(hasCallerAuthorizeAnnotation(text)).toBe(false);
+         for (let pass = 0; pass < times; pass++) {
+            setMalloyParserLoaderForTest(() => () => {
+               lexes++;
+               return replays[which];
+            });
+            for (let site = 0; site < 3; site++)
+               expect(hasCallerAuthorizeAnnotation(text)).toBe(false);
+         }
          return performance.now() - started;
       };
-      time(prose(1000));
-      const fastest = (lines: number) =>
-         Math.min(time(prose(lines)), time(prose(lines)), time(prose(lines)));
-      const small = fastest(16250);
-      const large = fastest(65000);
-      console.log(
-         `caller-annotation guard, three asks: ${Math.round(small)}ms at ~245KB, ${Math.round(large)}ms at ~975KB`,
-      );
-      // Four times the text: linear takes about 4x, quadratic 16x. Shared
-      // runners have measured up to 8.9x on linear code, so the bound sits at
-      // 12x, still well short of quadratic, on the fastest of three runs.
-      expect(large).toBeLessThan(12 * small + 50);
+      // How the cost grows, not how long it takes. Linear work costs the same
+      // for K small texts as for one text K times as long; quadratic work costs
+      // K = 8 times as much for the long one. 3x leaves room for a shared
+      // runner's noise and is still well short of quadratic.
+      const BOUND = 3;
+      try {
+         time("small");
+         time("large");
+         lexes = 0;
+         let small = Infinity;
+         let large = Infinity;
+         let rounds = 0;
+         // Interleaved, so a stall lands on both sizes; the fastest of each is
+         // kept, and it stops at the first round within the bound.
+         while (rounds < 7 && !(large < BOUND * small)) {
+            small = Math.min(small, time("small"));
+            large = Math.min(large, time("large"));
+            rounds++;
+         }
+         // The three asks share one lex: an exact count, not a timing.
+         expect(lexes).toBe(rounds * (K + 1));
+         console.log(
+            `caller-annotation guard over replayed tokens: ${K} x ${N} hits ${small.toFixed(1)}ms, 1 x ${K * N} hits ${large.toFixed(1)}ms (${(large / small).toFixed(2)}x, ${rounds} round(s))`,
+         );
+         expect(large).toBeLessThan(BOUND * small);
+      } finally {
+         setMalloyParserLoaderForTest();
+      }
       expect(
-         hasCallerAuthorizeAnnotation(`${prose(65000)}\n#(authorize) y\n`),
+         hasCallerAuthorizeAnnotation(`${prose(K * N)}\n#(authorize) y\n`),
       ).toBe(true);
    }, 120_000);
 

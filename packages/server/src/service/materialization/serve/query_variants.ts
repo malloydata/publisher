@@ -30,8 +30,6 @@
  * Gates: a persisted query is never built over a gated source (the planner
  * refuses one, `persisted_view_compile.ts`), and its leg is never tried past
  * an entry-point gate (`leg.ts`), so the gate policy has no row for it.
- *
- * Behind `materialize.enabled`.
  */
 
 import { VariantCompileCache } from "./variant_compile_cache";
@@ -57,6 +55,7 @@ import type {
 } from "../domain/table_plans";
 import type { BuildManifest } from "../domain/types";
 import { viewNoteTexts } from "../text/read_text";
+import { reportedVariantCompile } from "./compile_timing";
 import {
    alteredColumnsRefusal,
    callerTextDecline,
@@ -288,7 +287,8 @@ export class PersistedQueryServe {
       }
       const table = this.views.tableOf(plan, args.pinned, args.buildManifest);
       if (!table.built) throw new LegDecline("query_not_built");
-      if (table.storageNotServed) throw new LegDecline("query_storage_mode");
+      if (table.storageNotServed)
+         throw new LegDecline("query_destination_missing");
       if (table.stale || (!table.virtualMap && !table.databaseTable)) {
          throw new LegDecline("query_stale");
       }
@@ -333,7 +333,9 @@ export class PersistedQueryServe {
       return this.compiled.get(
          key,
          (scope) =>
-            this.compile(plan, table).then((v) => ({
+            reportedVariantCompile("query", () =>
+               this.compile(plan, table),
+            ).then((v) => ({
                ...v,
                cacheScope: `${scope}\u0000${plan.buildSourceID}`,
             })),

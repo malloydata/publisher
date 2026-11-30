@@ -1315,7 +1315,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
       expect(mockDbDestinations.map((row) => row.name)).toEqual(["managed"]);
 
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          storageDestinations: [managedDestination("replacement")],
       });
@@ -1453,7 +1453,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
 
       // An ordinary environment write — a readme edit is enough to reach the sync.
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          readme: "touched",
       });
@@ -1493,7 +1493,7 @@ describe("EnvironmentStore Service", () => {
       await newEnvironmentStore.finishedInitialization;
       expect(mockDbDestinations.map((row) => row.name)).toEqual(["managed"]);
 
-      await newEnvironmentStore.updateEnvironment({
+      await newEnvironmentStore.updateEnvironment(projectName, {
          name: projectName,
          storageDestinations: [],
       });
@@ -2459,6 +2459,27 @@ describe("EnvironmentStore path-injection guards", () => {
          await expect(refused).rejects.toThrow("attachedDatabases[0].name");
       });
 
+      it("is a 400 for a catalog name DuckDB reserves when a request creates an environment", async () => {
+         const refused = environmentStore.addEnvironment(
+            {
+               name: "ok-env",
+               connections: [
+                  {
+                     name: "lake",
+                     type: "duckdb",
+                     duckdbConnection: {
+                        attachedDatabases: [{ name: "Temp", type: "postgres" }],
+                     },
+                  },
+               ],
+            } as never,
+            true,
+            { syncPath: "request" },
+         );
+         await expect(refused).rejects.toBeInstanceOf(BadRequestError);
+         await expect(refused).rejects.toThrow(/DuckDB reserves/);
+      });
+
       it("is a 400 for an S3 region off its shape when an environment is created", async () => {
          await expect(
             environmentStore.addEnvironment(
@@ -2507,7 +2528,7 @@ describe("EnvironmentStore path-injection guards", () => {
 
       it("is a 400 when an environment is updated", async () => {
          await expect(
-            environmentStore.updateEnvironment(environment as never),
+            environmentStore.updateEnvironment("ok-env", environment as never),
          ).rejects.toBeInstanceOf(BadRequestError);
       });
    });
@@ -2517,7 +2538,7 @@ describe("EnvironmentStore path-injection guards", () => {
          "rejects %s as environment.name (%p)",
          async (_label, name) => {
             await expect(
-               environmentStore.updateEnvironment({ name } as never),
+               environmentStore.updateEnvironment(name as never, {} as never),
             ).rejects.toBeInstanceOf(BadRequestError);
          },
       );
