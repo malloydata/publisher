@@ -21,10 +21,34 @@ describe("keyTypeProblem: whether a key's two sides compare in one type", () => 
          keyTypeProblem({ ...bigint, rawType: "BIGINT" }, bigint),
       ).toBeUndefined();
    });
+   it("accepts integers of one family, an exact widening", () => {
+      const integer = { type: "number", numberType: "integer" };
+      expect(keyTypeProblem(bigint, integer)).toBeUndefined();
+      expect(keyTypeProblem(integer, bigint)).toBeUndefined();
+      expect(
+         keyTypeProblem(
+            { ...bigint, rawType: "BIGINT" },
+            { ...integer, rawType: "SMALLINT" },
+         ),
+      ).toBeUndefined();
+   });
+   it("refuses a float, or a decimal by its native type, against an integer", () => {
+      expect(
+         keyTypeProblem(
+            { ...bigint, rawType: "BIGINT" },
+            { type: "number", numberType: "bigint", rawType: "DECIMAL(38,0)" },
+         ),
+      ).toEqual({ problem: "different", proven: true });
+      expect(
+         keyTypeProblem(
+            { type: "number", numberType: "integer", rawType: "NUMERIC(10,0)" },
+            { type: "number", numberType: "integer", rawType: "INTEGER" },
+         ),
+      ).toEqual({ problem: "different", proven: true });
+   });
    it("refuses another width, Malloy type or native type, as proven", () => {
       for (const joining of [
          { type: "number", numberType: "float" },
-         { type: "number", numberType: "integer" },
          { type: "string" },
       ]) {
          expect(keyTypeProblem(bigint, joining)).toEqual({

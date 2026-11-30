@@ -20,6 +20,23 @@ type: orders_by_cast__served is {
    customers__home_region::string,
    customers__signup_date::date
 }
+type: orders_by_int__served is {
+   id::number,
+   customer_id::number,
+   region::string,
+   status::string,
+   amount::number,
+   discount::number,
+   order_date::date,
+   created_at::timestamp,
+   order::number,
+   customer_int::number,
+   customers__id::number,
+   customers__name::string,
+   customers__segment::string,
+   customers__home_region::string,
+   customers__signup_date::date
+}
 
 import "raw.malloy"
 
@@ -38,6 +55,35 @@ source: customers_shipped is customers_raw extend {
 #(materialize) storage="lake" inline=["customers"]
 source: orders_by_amount is orders_raw extend {
   join_one: customers is customers_raw on customers.id = amount
+  measure: n is count()
+}
+
+// Built: an integer compared to a bigint key, an exact widening.
+#(materialize) storage="lake" inline=["customers"]
+source: orders_by_int is __served_copy_alias_of_lake.virtual('ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe')::orders_by_int__served extend {
+  internal rename:
+    customers__id__stored is customers__id
+    customers__name__stored is customers__name
+    customers__segment__stored is customers__segment
+    customers__home_region__stored is customers__home_region
+    customers__signup_date__stored is customers__signup_date
+  dimension:
+    customers is {
+      id is customers__id__stored::"HUGEINT",
+      name is customers__name__stored,
+      segment is customers__segment__stored,
+      home_region is customers__home_region__stored,
+      signup_date is customers__signup_date__stored
+    }
+  private rename:
+    id__stored is id
+    customer_id__stored is customer_id
+    order__stored is order
+  dimension:
+    id is id__stored::"HUGEINT"
+    customer_id is customer_id__stored::"HUGEINT"
+    order is order__stored::"HUGEINT"
+
   measure: n is count()
 }
 

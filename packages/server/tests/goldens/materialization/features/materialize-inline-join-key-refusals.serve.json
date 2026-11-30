@@ -5,10 +5,15 @@
       {
         "name": "orders_by_cast",
         "tier": "storage"
+      },
+      {
+        "name": "orders_by_int",
+        "tier": "storage"
       }
     ],
     "verdicts": [
       "orders_by_cast:serves",
+      "orders_by_int:serves",
       "customers_shipped:live:refused",
       "orders_by_amount:live:refused"
     ],
@@ -137,6 +142,14 @@
             "relationship": "sibling",
             "sourceName": "orders_by_cast",
             "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8"
+          },
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_by_int",
+            "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe"
           }
         ],
         "query": {
@@ -157,6 +170,91 @@
       "query": "a key compared across types, live",
       "servedBy": "live",
       "servedFrom": null,
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "customers.segment"
+          },
+          {
+            "classifications": [],
+            "path": "n"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "customers.segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "b0f6ecdd29600b1c",
+          "kind": "reduce",
+          "measures": [
+            "n"
+          ],
+          "source": "orders_by_int",
+          "stages": 1
+        },
+        "source": "orders_by_int"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_by_int -> { group_by: customers.segment; aggregate: n }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_by_cast",
+            "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "customers.segment"
+          ],
+          "measures": [
+            "n"
+          ],
+          "sourceName": "orders_by_int"
+        },
+        "servedBy": {
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe",
+          "tableSql": "sha256:7c6beebd38e45b06",
+          "tier": "storage",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "an integer key against a bigint, served",
+      "servedBy": "materialized",
+      "servedFrom": "storage",
       "switch": "on"
     },
     {
@@ -207,7 +305,16 @@
             "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8"
           }
         ],
-        "notConsidered": [],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_by_int",
+            "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe"
+          }
+        ],
         "query": {
           "filteredBy": [],
           "groupedBy": [
