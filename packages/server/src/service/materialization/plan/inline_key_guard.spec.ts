@@ -248,9 +248,9 @@ describe("inline= join_one key types", () => {
    }
 
    it(
-      "does not type-check a join_many's key, which no uniqueness check reads",
+      "refuses a join_many keyed across types, whose pair table takes each row of it to meet one parent key",
       async () => {
-         const { refused } = await planOf(`
+         const { plans, refused } = await planOf(`
 ${ARGS_AND_TYPES}
 #(materialize) storage="lake" inline=["j"]
 source: orders is base extend {
@@ -258,7 +258,38 @@ source: orders is base extend {
   join_many: j is big on j.k = kf
 }
 `);
-         expect(refused).toEqual([]);
+         expect(plans).toEqual([]);
+         expect(refused[0].reason).toBe(
+            "inline= names `j`, whose condition compares `j.k` (number, " +
+               "bigint) to `kf` (number, float or decimal), so the warehouse " +
+               "converts one to the other's type before comparing, and one " +
+               "row of `j` can match two rows its pair table keeps apart; the " +
+               "join answers live. Compare `j.k` to a field of exactly its " +
+               "type, such as a dimension of this source that casts to it, to " +
+               "inline it",
+         );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "refuses a path whose join past the first is keyed across types",
+      async () => {
+         const { plans, refused } = await planOf(`
+${ARGS_AND_TYPES}
+source: big_lines is big extend {
+  join_many: lines is base on lines.kf = k
+}
+#(materialize) storage="lake" inline=["j.lines"]
+source: orders is base extend {
+  primary_key: id
+  join_many: j is big_lines on j.k = kb
+}
+`);
+         expect(plans).toEqual([]);
+         expect(refused[0].reason).toMatch(
+            /^inline= names `j\.lines`, whose `lines` has a condition that compares `lines\.kf` \(number, float or decimal\) to `k` \(number, bigint\)/,
+         );
       },
       { timeout: 30000 },
    );

@@ -715,7 +715,7 @@ source: lines_picked is lines extend {
   join_many: picks on picks.line_id = line_id
 }
 source: lines_by_qty is lines extend {
-  dimension: qty_key is qty
+  dimension: qty_key is qty::"INTEGER"
   join_many: picks is picks_binned on picks.line_id = qty_key
 }
 #(materialize) storage="lake" inline=["lp.picks"]

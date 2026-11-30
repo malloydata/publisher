@@ -205,3 +205,63 @@ describe("R4: inline= keyed on a dimension cast to the key's type builds, and se
       ]);
    });
 });
+
+// A path of join_manys: the pair table takes each item to meet the orders
+// of one key, so an item keyed by a double matching two bigint orders is
+// stored under both and its price summed twice.
+describe("R4: inline= of a path keyed across types (double against bigint) is refused, and answers live", () => {
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      fixture = await buildScenario({
+         files: {
+            "m.malloy": `source: options is duckdb.table('options') extend { primary_key: option_id }
+source: items is duckdb.table('items') extend {
+  primary_key: item_id
+  join_many: options on options.item_id = item_id
+}
+
+#(materialize) storage="lake" inline=["items.options"]
+source: path_orders is duckdb.table('path_orders') extend {
+  primary_key: id
+  join_many: items on items.order_id = id
+}
+
+#(materialize) storage="lake"
+source: options_copy is options
+`,
+         },
+         seedSql: [
+            `CREATE TABLE path_orders AS SELECT * FROM (VALUES
+      (9007199254740992::BIGINT), (9007199254740993::BIGINT)
+    ) AS t(id)`,
+            `CREATE TABLE items AS SELECT * FROM (VALUES
+      (1, 9007199254740992::DOUBLE, 10.0)
+    ) AS t(item_id, order_id, price)`,
+            `CREATE TABLE options AS SELECT * FROM (VALUES
+      (1, 1, 'red')
+    ) AS t(option_id, item_id, color)`,
+         ],
+         materialize: true,
+         checkKeys: true,
+      });
+   });
+   afterAll(async () => {
+      await disposeScenarios();
+   });
+
+   it("is refused, naming both types", () => {
+      expect(
+         fixture.materializeRefusals.map((r) => [r.sourceName, r.reason]),
+      ).toEqual([["path_orders", "inline_unsupported"]]);
+      expect(fixture.materializeRefusals[0].message).toContain(
+         "compares `items.order_id` (number, float or decimal) to `id` (number, bigint)",
+      );
+   });
+
+   it("answers live, equal to live", async () => {
+      const malloy =
+         "run: path_orders -> { aggregate: price_sum is items.price.sum() }";
+      const run = await fixture.run({ name: malloy, malloy, expectLive: true });
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+   });
+});
