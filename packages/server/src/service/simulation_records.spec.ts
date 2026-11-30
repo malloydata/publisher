@@ -120,19 +120,6 @@ beforeEach(async () => {
    env = await Environment.create(ENV_NAME, envPath, []);
    env.bindVersions(repo, ENV_ID, {
       downloaderFor: (_packageName, location) => copyFrom(location),
-      ensurePackageRecord: async (packageName, description) => {
-         const existing = await repo.getPackageByName(ENV_ID, packageName);
-         if (!existing) {
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description: description ?? undefined,
-               manifestPath: "",
-            });
-            return true;
-         }
-         return false;
-      },
    });
    // The store installs this resolver (bindVersionRegistry), over the same
    // registry query.
