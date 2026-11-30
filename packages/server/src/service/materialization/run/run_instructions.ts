@@ -18,7 +18,7 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
-import { freshnessOf } from "../domain/freshness";
+import { pastDeclaredWindow } from "./freshness_stamp";
 import { instructionTier } from "../domain/placement";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";
@@ -1281,14 +1281,16 @@ function rebuildStaleUpstreams(
       for (const upstream of rule.upstreamsOf(address)) {
          const prior = carried[upstream];
          if (prior !== undefined) {
-            const stale =
-               prior.dataAsOf === undefined ||
-               freshnessOf(
-                  { dataAsOf: prior.dataAsOf, freshnessWindowSeconds: window },
-                  rule.at,
-               ) !== "fresh";
             // A fresh carried table's own anchor already covers what it read.
-            if (!stale) continue;
+            if (
+               !pastDeclaredWindow(
+                  prior,
+                  { freshnessWindowSeconds: window },
+                  rule.at,
+               )
+            ) {
+               continue;
+            }
             const instruction = carriedInstructions.get(upstream);
             if (instruction === undefined) continue;
             delete carried[upstream];

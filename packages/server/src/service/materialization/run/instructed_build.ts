@@ -121,7 +121,7 @@ import {
    type PendingRefusal,
    type ResolvedInstruction,
 } from "./materialization_instructed_run";
-import { freshnessOf } from "../domain/freshness";
+import { pastDeclaredWindow } from "./freshness_stamp";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    allSourcesRefusedError,
@@ -2318,15 +2318,14 @@ function baseFreshEnough(
    baseAddress: string,
    baseEntry: ManifestEntry,
 ): boolean {
-   const window = run.freshness?.windowSecondsAt(rollupAddress);
-   if (window === undefined) return true;
-   if (run.builtAddresses.has(baseAddress)) return true;
-   if (baseEntry.dataAsOf === undefined) return false;
-   return (
-      freshnessOf(
-         { dataAsOf: baseEntry.dataAsOf, freshnessWindowSeconds: window },
-         run.freshness!.at,
-      ) === "fresh"
+   const freshness = run.freshness;
+   if (freshness === undefined || run.builtAddresses.has(baseAddress)) {
+      return true;
+   }
+   return !pastDeclaredWindow(
+      baseEntry,
+      { freshnessWindowSeconds: freshness.windowSecondsAt(rollupAddress) },
+      freshness.at,
    );
 }
 
