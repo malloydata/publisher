@@ -56,13 +56,13 @@ These are **wrong-answer fixes**. An inlined join is stored in its source's tabl
 
 - Integers of one family convert to each other exactly, so an integer key against a bigint one (or a smallint) still builds.
 - A float or a decimal against an integer is refused.
-- Malloy records every fractional number (a double, a real, or a decimal of any precision) as a `float`, and DuckDB and Postgres record no native type beside it. So a fractional key builds only where both sides record one native type. On DuckDB and Postgres every fractional key is refused, a double against a double included.
+- Malloy records every fractional number (a double, a real, or a decimal of any precision) as a `float`. A fractional key would build only where both sides record one native type, so every fractional key is refused, on every dialect Publisher supports today (none records a native type for one), a double against a double included.
 
 **These sources built before and now answer live:**
 
 - a join that passes a parameterized source arguments other than its declared defaults (`s(p is 6)`, or `s(p is 5.0)` against a default of `5`), join_one or join_many;
 - a join whose key's two sides differ in Malloy type or number width: bigint against double, decimal against double, an integer against a float, a string against a number;
-- a join whose fractional key (double, real, decimal) does not record one native type on both sides, which is every fractional key on DuckDB and Postgres;
+- a join keyed on a fractional column (double, real, decimal): every fractional key is refused, on every dialect Publisher supports today (none records a native type for one);
 - a join whose key is compared to anything other than a field or a cast to a Malloy type: a function (`j.c = coalesce(c, 'x')`), a literal (`j.k = 1`), arithmetic, a cast to a native type name (`j.k = k::"BIGINT"`), or `x::number`, whose width the model does not record;
 - a join whose joining field is a computed number dimension the model records no width for (`dimension: kf is floor(f)`);
 - a join keyed on a column of another type (a `sql native` column such as a Postgres or DuckDB `UUID`, or json).
@@ -73,7 +73,7 @@ These still build:
 - a cast to the key's Malloy type (`on j.d = ts::date` against a date);
 - a dimension that casts to the key's type (`dimension: k_big is k::"BIGINT"`, then `on j.k = k_big`).
 
-**Still a wrong answer, not refused yet.** A string key whose two sides compare under different collations or character sets can still store a row twice. On MySQL, two charsets compare under the wider one's collation, often case-blind, while the check groups the joined column under its own, keeping `'A'` and `'a'` apart; Snowflake and SQL Server collation precedence can do the same. The same is unproven for a Snowflake `TIMESTAMP_TZ` key holding one instant at two offsets. Both are to be refused in a following change.
+**Still a wrong answer, not refused yet.** A string key whose two sides compare under different collations or character sets can still store a row twice. On MySQL, two charsets compare under the wider one's collation, often case-blind, while the check groups the joined column under its own, keeping `'A'` and `'a'` apart; Snowflake and SQL Server collation precedence can do the same. The same is unproven for a Snowflake `TIMESTAMP_TZ` key holding one instant at two offsets. And DuckDB maps both `UHUGEINT` and `HUGEINT` to `bigint` and compares that pair as `DOUBLE`, so unique `UHUGEINT` keys can each match one `HUGEINT` key. These are to be refused in a following change.
 
 **Who is affected:** packages with `#(materialize) inline=[…]` naming such a join. **How to tell:** the package's warnings carry `materialize-not-built` for the source. Its message starts `inline= names` and names either the arguments or the key and both sides' types. **What to do:** nothing is required, since the source answers correctly live. To build it again, remove the arguments, or compare the key to a field of exactly its type, such as a dimension that casts to it.
 
