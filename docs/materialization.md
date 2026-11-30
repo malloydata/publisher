@@ -375,7 +375,11 @@ not be the same thing as that live read, for three reasons:
 
 To materialize the joining source anyway, materialize a source that does not join the gated one,
 and add the join in an unmaterialized `extend` over it, which reads the gated source live at query
-time; or materialize the gated source on its own, under its own proven gate, as above.
+time; or materialize the gated source on its own, under its own proven gate, as above. The `extend`
+joins the gated source exactly as the original source did, so it raises the same `join-bypass`
+warning the original raises, when its own gates do not cover the joined source's
+([Author joins are checked at load](authorize.md#author-joins-are-checked-at-load)): the door it
+opens is the same one, and the warning still asks whether you meant it.
 
 ### Sources that read the current time
 
