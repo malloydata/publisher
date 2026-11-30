@@ -642,17 +642,19 @@ fleet and re-seeds every incremental source on it.
      `deals` sorts before `deals_including_deleted`, so the hosted entry names the inherited-only
      source.
    - The bind declines an entry when no plan source with that `sourceName` sits at its address
-     (`serve/bind.ts:124-136`, from #1713).
+     (`bindStorageEntries` in `serve/bind.ts`, from #1713).
    - So, in both modes: once an inherited-only extension that names a shared entry leaves the plan,
      the base's table is declined and serves live until a replan rewrites the manifest.
    - The fix is decision [D4](#decisions-kyle-2026-11-28), signed off: a temporary bind rule that accepts an
      entry whose named source is absent from the plan when a persist-leg source holds the entry's
      address. It needs no control-plane change, and it covers standalone and hosted manifests alike.
-     It ships in the flip release and is deleted once every cell has replanned.
-   - **How it binds.** For an entry whose named source has left the plan, the binding is keyed under
-     the `sourceIDs` of the plan sources that hold the entry's address. Those sources must pass
-     `eligibility.eligible`, as any binding's do. If none does, the entry is declined, as today. The
-     rule never binds a source the plan does not hold, and never skips eligibility.
+     It ships in the flip release and is deleted once every cell has replanned. **Deleted:** it
+     shipped in 0.18.7 and has since been removed with its counter (rollout step 3, section 5); the
+     bind is back to #1713's same-name check.
+   - **How it bound (deleted).** For an entry whose named source had left the plan, the binding was
+     keyed under the `sourceIDs` of the plan sources that held the entry's address. Those sources had
+     to pass `eligibility.eligible`, as any binding's do. If none did, the entry was declined. The
+     rule never bound a source the plan did not hold, and never skipped eligibility.
 6. **Pins. These are flip gates.** The three parity specs come with phase 0 (#2078), written
    against today's planner. The corpus planner and fixed-digest addressing they share live in
    `src/test_helpers/corpus_plan.ts`. As built at `f00c7d5`, they compare what is listed below;
@@ -1108,7 +1110,8 @@ None is treated as breaking.
    #2076 already counts it for chained string reads only.
 9. For one release window, the bind accepts a manifest entry whose named source is absent from the
    plan when a persist-leg source holds the entry's address (D4). This is a temporary relaxation of
-   #1713's same-name check, deleted once every cell has replanned.
+   #1713's same-name check, deleted once every cell has replanned. **Deleted:** it shipped in 0.18.7
+   and has since been removed, with its counter (rollout step 3, section 5).
 10. `#@ preaggregate` is a deprecated synonym of `#(rollup)`: it is read by the rollup leg, and
     plans, refuses and loads exactly as the `#(rollup)` line it rewrites to, keeping none of the
     four rules v1 applied to the spelling alone (decided 2026-11-28; plan-diff class
