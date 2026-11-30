@@ -1317,9 +1317,16 @@ function fitStoredType(
          }
          const liveFields = live.fields as { name?: unknown; as?: unknown }[];
          if (liveFields.length !== t.fields.length) return undefined;
+         // One to one: each live field matched by exactly one stored field,
+         // so a stored record naming a field twice never stands in for one
+         // with a field it lacks.
+         const matched = new Set<unknown>();
          const parts: string[] = [];
          for (const f of t.fields) {
-            const match = liveFields.find((l) => (l.as ?? l.name) === f.name);
+            const match = liveFields.find(
+               (l) => (l.as ?? l.name) === f.name && !matched.has(l),
+            );
+            if (match) matched.add(match);
             const inner =
                match && fitStoredType(f.type, match, keepsBigIntegers);
             if (!inner) return undefined;
