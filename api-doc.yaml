@@ -5730,11 +5730,17 @@ components:
       description: >-
         The stored source a refused refinement is read through, and the table
         that answers its queries.
-      required: [sourceName]
+      required: [sourceName, sourceID]
       properties:
         sourceName:
           type: string
           description: The stored source it refines, by name.
+        sourceID:
+          type: string
+          description: >-
+            That source's identity, as `ServeVerdict.sourceID` gives one
+            (package-relative on a `MaterializationItem`, as its own
+            `sourceID` is): a name alone is ambiguous across models.
         tableId:
           type: string
           description: >-

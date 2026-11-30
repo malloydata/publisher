@@ -1139,6 +1139,7 @@ export function readThroughBaseIn(
             const tableId = entityIdOf(base.sourceID);
             return {
                sourceName: map.node(base.sourceID)?.name ?? base.sourceID,
+               sourceID: base.sourceID,
                ...(tableId !== undefined ? { tableId } : {}),
             };
          }

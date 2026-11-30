@@ -96,6 +96,7 @@ describe("a refused refinement read through its base's table", () => {
       const verdict = verdicts.find((v) => v.sourceName === "refined");
       const base = verdicts.find((v) => v.sourceName === "base");
       expect(verdict?.readsThrough?.sourceName).toBe("base");
+      expect(verdict?.readsThrough?.sourceID).toBe(base?.sourceID);
       expect(verdict?.readsThrough?.tableId).toBeString();
       expect(verdict?.readsThrough?.tableId).toBe(
          fixture.pkg.materialization().getBuildPlan()?.sources?.[

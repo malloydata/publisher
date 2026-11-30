@@ -2650,6 +2650,17 @@ export class PackageMaterialization {
                message: visible(item.message),
             }),
             ...(item.fixes && { fixes: item.fixes.map(visible) }),
+            ...(item.readsThrough && {
+               readsThrough: {
+                  ...item.readsThrough,
+                  sourceID: visible(
+                     packageRelativeSourceID(
+                        packagePath,
+                        item.readsThrough.sourceID,
+                     ),
+                  ),
+               },
+            }),
             ...(item.facts && {
                facts: item.facts.map((f) => ({
                   ...f,

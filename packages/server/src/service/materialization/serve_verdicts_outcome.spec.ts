@@ -119,6 +119,7 @@ source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
    it("names the re-rooted base a refinement reads, with the table the plan addresses it by", async () => {
       expect(await readThrough(MODEL, id("refined"), new Set())).toEqual({
          sourceName: "base",
+         sourceID: id("base"),
          tableId: "entity-base",
       });
    });

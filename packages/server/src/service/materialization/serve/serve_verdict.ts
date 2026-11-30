@@ -245,6 +245,8 @@ export interface ServeVerdict {
 /** The stored source a refused refinement is read through, and its table. */
 export interface ReadThroughBase {
    sourceName: string;
+   /** The stored source's identity, `name@modelURL`: a name alone is ambiguous across models. */
+   sourceID: string;
    tableId?: string;
 }
 
