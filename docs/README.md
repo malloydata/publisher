@@ -19,14 +19,16 @@ SPDX-License-Identifier: MIT
 
 ## Examples
 
-Three runnable packages ship in the default `examples` environment, plus one standalone React app —
-every doc below points back to one of them, and each example's README points back to the docs.
+Three runnable packages ship in the default `examples` environment (four when serving from a clone,
+which adds `clinical-records`), plus one standalone React app — every doc below points back to one
+of them, and each example's README points back to the docs.
 
 | Example                                              | What it shows                                                                                                                     |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | [storefront](../examples/storefront)                 | A complete ecommerce model — joins, measures, `# dashboard` views, and a no-build HTML app. The flagship first-open package.      |
 | [governed-analytics](../examples/governed-analytics) | Givens, `#(access_filter)`, row-level access, and discovery curation in one small package.                                        |
 | [html-data-app](../examples/html-data-app)           | A no-build SaaS-subscriptions dashboard served from a package's `public/` directory.                                              |
+| [clinical-records](../examples/clinical-records)     | A HIPAA access policy, classified fields, analytical domains per role, and a compliance review. Served from a clone.             |
 | [data-app](../examples/data-app)                     | _Advanced/internal:_ a standalone React app built on the SDK, reading from `storefront`. Not a served package — run it with Vite. |
 
 ## Concepts

@@ -46,9 +46,14 @@ import { Worker } from "node:worker_threads";
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
-import { DatabaseBusyError, databaseBusyMarker } from "../errors";
+import {
+   DatabaseBusyError,
+   databaseBusyMarker,
+   databaseRefusedRead,
+} from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
+import { withMetrics } from "../telemetry";
 import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
 import type {
@@ -92,6 +97,11 @@ import {
    remoteConnectionTypeOf,
 } from "../service/connection_type";
 import { SchemaRefetches } from "./schema_refetch";
+import {
+   backoffDelayMs,
+   DEFAULT_RETRY,
+   type RetryPolicy,
+} from "../service/http_retry";
 import { sqlKey } from "@malloydata/malloy";
 
 // ──────────────────────────────────────────────────────────────────────
@@ -407,6 +417,7 @@ export class PackageLoadPool {
    private readonly schemaCacheBytes: number;
    private readonly mainThreadWorkBudgetMs: number;
    private readonly jobTimeoutMs: number;
+   private readonly refusedReadRetry: RefusedReadRetry;
    /** How long a job may run before it is terminated (see JOB_LIMIT_FACTOR). */
    private readonly jobLimitMs: number;
    /** Refreshing loads' refetches, shared while they overlap. */
@@ -427,6 +438,8 @@ export class PackageLoadPool {
          mainThreadWorkBudgetMs?: number;
          /** Overrides `packageLoad.jobTimeoutMs`. */
          jobTimeoutMs?: number;
+         /** Overrides {@link REFUSED_READ_RETRY}, so a test need not wait. */
+         refusedReadRetry?: RefusedReadRetry;
       } = {},
    ) {
       if (!Number.isFinite(maxWorkers) || maxWorkers < 1) {
@@ -451,6 +464,7 @@ export class PackageLoadPool {
       this.mainThreadWorkBudgetMs =
          options.mainThreadWorkBudgetMs ??
          MAIN_THREAD_WORK_BUDGET_SHARE * this.jobTimeoutMs;
+      this.refusedReadRetry = options.refusedReadRetry ?? REFUSED_READ_RETRY;
    }
 
    get size(): number {
@@ -735,7 +749,19 @@ export class PackageLoadPool {
       // The exit handler fails any residual jobs and redispatches.
    }
 
+   /**
+    * A new worker, always made outside any `withoutMetrics` scope
+    * ({@link withMetrics}): a spawn reached from a simulated build's reload
+    * would otherwise leave the worker, on Node, delivering every later
+    * message, and so serving every later job and RPC, unmetered, and its
+    * exit's respawn would spread that to the next.
+    */
    private spawnWorker(): PoolWorker {
+      return withMetrics(() => this.spawnWorkerMetered());
+   }
+
+   /** {@link spawnWorker}'s work. */
+   private spawnWorkerMetered(): PoolWorker {
       this.nextWorkerId += 1;
       const id = this.nextWorkerId;
       logger.info(
@@ -1038,6 +1064,79 @@ export class PackageLoadPool {
       };
    }
 
+   /**
+    * `read` of `tables` on `connectionName`, with each table the database
+    * refused at once ({@link databaseRefusedRead}) read again under
+    * {@link REFUSED_READ_RETRY} (three retries, after a growing random wait),
+    * each retry logged. Only a load retries: a served copy's pass reads
+    * once. Stops early when the job ends or another read already found its
+    * database busy. At most 4 reads per table: no caller retries a busy load
+    * on top of these (a rebind does not; see rebindVersionFromStore).
+    *
+    * `read` takes the time a retry asks from (`performance.now()`, the clock
+    * a refreshing load's `refreshRequestedAt` is read on), so a refreshing
+    * load's retry reads the database again instead of answering from the
+    * refetch it already made (see SchemaRefetches); undefined on the first
+    * read.
+    */
+   private async retryingRefusedReads(
+      ctx: JobContext,
+      connectionName: string,
+      tables: Record<string, string>,
+      read: (
+         tables: Record<string, string>,
+         retryRequestedAt?: number,
+      ) => Promise<{
+         schemas: Record<string, unknown>;
+         errors: Record<string, string>;
+      }>,
+   ): Promise<{
+      schemas: Record<string, unknown>;
+      errors: Record<string, string>;
+   }> {
+      const result = await read(tables);
+      // A served copy's pass reads once, as the inline pass it stands in for
+      // does, so its answer never depends on whether a worker was idle.
+      if (ctx.kind !== "load") return result;
+      const running = () =>
+         this.jobs.get(ctx.jobId) === ctx && ctx.databaseBusy === undefined;
+      const policy = this.refusedReadRetry;
+      for (let n = 1; n < policy.maxAttempts; n++) {
+         const refused = Object.keys(result.errors).filter((key) =>
+            databaseRefusedRead(result.errors[key]),
+         );
+         if (refused.length === 0 || !running()) break;
+         const delay = backoffDelayMs(policy, n);
+         logger.warn(
+            "PackageLoadPool: database refused a schema read; retrying",
+            {
+               jobId: ctx.jobId,
+               connection: connectionName,
+               attempt: n,
+               maxAttempts: policy.maxAttempts,
+               retryInMs: Math.round(delay),
+               tables: refused.length,
+               error: result.errors[refused[0]],
+            },
+         );
+         await policy.sleep(delay);
+         if (!running()) break;
+         const again = await read(
+            Object.fromEntries(refused.map((key) => [key, tables[key]])),
+            performance.now(),
+         );
+         for (const key of refused) {
+            if (again.schemas[key] !== undefined) {
+               result.schemas[key] = again.schemas[key];
+               delete result.errors[key];
+            } else if (again.errors[key] !== undefined) {
+               result.errors[key] = again.errors[key];
+            }
+         }
+      }
+      return result;
+   }
+
    private async handleConnectionMetadata(
       pw: PoolWorker,
       msg: ConnectionMetadataRequest,
@@ -1262,16 +1361,21 @@ export class PackageLoadPool {
             return;
          }
          const options = buildFetchOptions(msg.options);
-         const result =
-            options.refreshTimestamp !== undefined &&
-            ctx.refreshRequestedAt !== undefined
-               ? await this.refetchTables(
-                    conn,
-                    msg.tables,
-                    options,
-                    ctx.refreshRequestedAt,
-                 )
-               : await conn.fetchSchemaForTables(msg.tables, options);
+         const result = await this.retryingRefusedReads(
+            ctx,
+            msg.connectionName,
+            msg.tables,
+            (tables, retryRequestedAt) =>
+               options.refreshTimestamp !== undefined &&
+               ctx.refreshRequestedAt !== undefined
+                  ? this.refetchTables(
+                       conn,
+                       tables,
+                       options,
+                       retryRequestedAt ?? ctx.refreshRequestedAt,
+                    )
+                  : conn.fetchSchemaForTables(tables, options),
+         );
          this.noteDatabaseBusy(
             ctx,
             msg.connectionName,
@@ -1399,36 +1503,62 @@ export class PackageLoadPool {
          >[0];
          const options = buildFetchOptions(msg.options);
          const requestedAt = ctx.refreshRequestedAt;
-         let result: { structDef?: unknown; error?: string };
-         if (
-            options.refreshTimestamp !== undefined &&
-            requestedAt !== undefined
-         ) {
-            const key = sqlKey(sentence.connection, sentence.selectStr);
-            const answers = await this.sqlRefetches.fetch(
-               conn,
-               [key],
-               requestedAt,
-               async () =>
-                  new Map([
-                     [
-                        key,
-                        (await conn.fetchSchemaForSQLStruct(
-                           sentence,
-                           options,
-                        )) as {
-                           structDef?: SQLSourceDef;
-                           error?: string;
-                        },
-                     ],
-                  ]),
-            );
-            result = answers.get(key) ?? {
-               error: "No schema returned for the SQL",
-            };
-         } else {
-            result = await conn.fetchSchemaForSQLStruct(sentence, options);
-         }
+         const readSql = async (
+            retryRequestedAt?: number,
+         ): Promise<{
+            structDef?: unknown;
+            error?: string;
+         }> => {
+            let result: { structDef?: unknown; error?: string };
+            if (
+               options.refreshTimestamp !== undefined &&
+               requestedAt !== undefined
+            ) {
+               const key = sqlKey(sentence.connection, sentence.selectStr);
+               const answers = await this.sqlRefetches.fetch(
+                  conn,
+                  [key],
+                  retryRequestedAt ?? requestedAt,
+                  async () =>
+                     new Map([
+                        [
+                           key,
+                           (await conn.fetchSchemaForSQLStruct(
+                              sentence,
+                              options,
+                           )) as {
+                              structDef?: SQLSourceDef;
+                              error?: string;
+                           },
+                        ],
+                     ]),
+               );
+               result = answers.get(key) ?? {
+                  error: "No schema returned for the SQL",
+               };
+            } else {
+               result = await conn.fetchSchemaForSQLStruct(sentence, options);
+            }
+            return result;
+         };
+         // As one table of one read, so it retries the same way.
+         const read = await this.retryingRefusedReads(
+            ctx,
+            msg.connectionName,
+            { sql: "" },
+            async (_tables, retryRequestedAt) => {
+               const r = await readSql(retryRequestedAt);
+               const errors: Record<string, string> = {};
+               const schemas: Record<string, unknown> = {};
+               if (r.error !== undefined) errors.sql = r.error;
+               else schemas.sql = r.structDef;
+               return { schemas, errors };
+            },
+         );
+         const result: { structDef?: unknown; error?: string } =
+            read.errors.sql !== undefined
+               ? { error: read.errors.sql }
+               : { structDef: read.schemas.sql };
          this.noteDatabaseBusy(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
@@ -1510,6 +1640,25 @@ function nextRefreshTimestamp(): number {
    lastRefreshTimestamp = Math.max(Date.now() + 1, lastRefreshTimestamp + 1);
    return lastRefreshTimestamp;
 }
+
+/** How a load reads again a schema read the database refused at once. */
+export type RefusedReadRetry = Pick<
+   RetryPolicy,
+   "maxAttempts" | "baseDelayMs" | "maxDelayMs" | "sleep" | "random"
+>;
+
+/**
+ * The first read and three retries. The waits are between half and all of
+ * 0.5, 1, then 2 s ({@link backoffDelayMs}), so loads refused together do
+ * not come back together.
+ */
+export const REFUSED_READ_RETRY: RefusedReadRetry = {
+   maxAttempts: 4,
+   baseDelayMs: 500,
+   maxDelayMs: 2_000,
+   sleep: DEFAULT_RETRY.sleep,
+   random: Math.random,
+};
 
 function buildFetchOptions(options: {
    refreshTimestamp?: number;

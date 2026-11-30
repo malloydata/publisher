@@ -186,8 +186,8 @@ docker run -d \
 
 If you don't have a config yet, copy
 [`packages/server/publisher.config.example.duckdb.json`](../packages/server/publisher.config.example.duckdb.json)
-as a starting point — it loads the same three DuckDB example packages the server ships with
-(no credentials needed).
+as a starting point — it loads the three DuckDB example packages the server ships with, plus
+`clinical-records`, from GitHub (no credentials needed).
 
 ### Pre-built image
 

@@ -236,10 +236,15 @@ compiles it, and serves it. A package that declares no `version` fails to load. 
 ### Installed packages (from an earlier release)
 
 An earlier release with package versioning turned off installed a package from a `location` in
-place instead of publishing a version. Such a package keeps serving, and a `PATCH` on it that
-names a `location` still installs from it: the server downloads it, compiles the new
-copy beside the one that is serving (if any), and swaps it in; the previous copy answers queries
-until the swap. Four things follow from how that is recorded:
+place instead of publishing a version. Such a package keeps serving, and a reload re-fetches it
+from that location: the server downloads it, compiles the new copy beside the one that is
+serving, and swaps it in; the previous copy answers queries until the swap. A `PATCH` no longer
+installs a different `location` over it, or over a package registered from a directory: it
+answers 409 with `reason` `PACKAGE_NOT_VERSIONED`, and the package keeps serving as it was. To
+serve new content from a location, publish it as a version (`POST …/packages` with that
+`location`, and a semantic `version` in its `publisher.json`); the first publish replaces the
+unversioned package ([package-versions.md](package-versions.md#publish-a-version)). These things
+follow from how an install is recorded:
 
 - The server writes where it fetched the package from into its own file outside the package
   directory, `publisher_data/<env>/.install-records/<pkg>.json`. It never writes that into
@@ -248,16 +253,17 @@ until the swap. Four things follow from how that is recorded:
   the recorded location, so only the server may set it.
 - A `PATCH` whose `location` equals the recorded one is a metadata update. Nothing is fetched or
   recompiled beyond what a new `manifestLocation` requires. A `PATCH` with a different `location`
-  installs from it. A `PATCH` never changes the recorded location by itself. To fetch the same
-  location again, reload the package.
+  is refused (409 `PACKAGE_NOT_VERSIONED`), so a `PATCH` never changes the recorded location. To
+  fetch the same location again, reload the package.
 - A `PATCH` naming a `manifestLocation` that cannot be fetched or bound is refused, with 400
   `MANIFEST_NOT_FOUND` when nothing is at it, 422 `MANIFEST_INVALID` when what is there is not a
   build manifest, and otherwise 500 `MANIFEST_BIND_FAILED`; nothing of that `PATCH` is applied: `publisher.json` and the
   package's metadata stay as they were, and it serves what it served before. A manifest that binds
   with a table declined (one the warehouse does not hold) answers 200, with that source live.
 - A `PATCH` that arrives while a load of the package is in progress waits for it, and is applied
-  to whichever copy that load leaves resident. So it lands on the copy being installed, or, if the
-  install failed, on the copy that is still serving.
+  to (or, naming a location that copy was not installed from, refused for) whichever copy that
+  load leaves resident. So it lands on the copy being installed, or, if the install failed, on the
+  copy that is still serving.
 - A reload of an installed package re-fetches from the recorded location and re-applies the
   manifest binding it had. Everything else, the description, `explores`, policy, is what the
   re-fetched `publisher.json` declares.

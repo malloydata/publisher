@@ -213,7 +213,11 @@ describe("ConnectionController metadata operations", () => {
          undefined,
          { countRows: false },
       );
-      expect(declined.status).toBe("unsupported");
+      expect(declined).toMatchObject({
+         status: "answered",
+         method: "catalog",
+         rowCount: 2,
+      });
       expect(records()).toHaveLength(1);
       expect(records()[0]).toMatchObject({
          event: "access",
