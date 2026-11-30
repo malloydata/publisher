@@ -100,7 +100,6 @@ import {
 } from "./destination_overlap";
 import {
    destinationOfAlias,
-   registerDestinationGeneration,
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
@@ -145,6 +144,7 @@ import {
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import { StatusSnapshot } from "./status_snapshot";
 import { type MeteredSource, usageCatalog } from "./statement_usage";
+import { registerDestinationGeneration } from "./served_copy_metering";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";

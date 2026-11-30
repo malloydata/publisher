@@ -14,10 +14,9 @@ import {
 import { packageFiles } from "../text/package_files";
 import {
    registerDestinationGeneration,
-   servedCopyAlias,
-   servedCopyConfig,
    servedCopyMeteredSource,
-} from "./served_copy_config";
+} from "../../served_copy_metering";
+import { servedCopyAlias, servedCopyConfig } from "./served_copy_config";
 import type { FieldClassification } from "../../classification";
 import type { Binding } from "../domain/binding";
 import {

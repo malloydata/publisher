@@ -20,10 +20,10 @@ import {
 import { governorOf } from "../../test_helpers/governor";
 import type { GraftRuntime } from "../gate_classification";
 import {
-   registerDestinationGeneration,
    servedCopyAlias,
    servedCopyConfig,
 } from "../materialization/serve/served_copy_config";
+import { registerDestinationGeneration } from "../served_copy_metering";
 import { packageFiles } from "../materialization/text/package_files";
 import { toMalloyConfig } from "../model_runtime";
 import { overlayKeyOfPath } from "../overlay_key";

@@ -18,11 +18,13 @@ import { installSettings } from "../test_helpers/settings_env";
 import { prepareAndRun } from "./query_execution";
 import {
    destinationOfAlias,
-   registerDestinationGeneration,
    servedCopyAlias,
    servedCopyConfig,
-   servedCopyMeteredSource,
 } from "./materialization/serve/served_copy_config";
+import {
+   registerDestinationGeneration,
+   servedCopyMeteredSource,
+} from "./served_copy_metering";
 import { toMalloyConfig } from "./model_runtime";
 import { buildQueryMetadataInput } from "./query_metadata";
 import {

@@ -33,8 +33,8 @@ import { Environment } from "./environment";
 import {
    servedCopyAlias,
    servedCopyConfig,
-   servedCopyMeteredSource,
 } from "./materialization/serve/served_copy_config";
+import { servedCopyMeteredSource } from "./served_copy_metering";
 import { meteringReaders } from "./query_metadata";
 import { fakeOf } from "../test_helpers/store_fakes";
 import type { ConnectionAdmin } from "./environment_ports";

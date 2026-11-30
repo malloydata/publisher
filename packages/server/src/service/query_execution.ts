@@ -16,7 +16,7 @@ import {
    type Result,
 } from "@malloydata/malloy";
 import type { GovernedRunnable } from "./governance/governed_runnable";
-import { servedCopyMeteredSource } from "./materialization";
+import { servedCopyMeteredSource } from "./served_copy_metering";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
 import {
