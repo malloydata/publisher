@@ -326,11 +326,15 @@ export async function compilePackageBuildPlan(
 export async function computeLoadPlan(
    pkg: BuildPlanPackage,
    signal?: AbortSignal,
+   /**
+    * Where its findings are gathered, which the caller can pass to keep what
+    * a derivation that throws found before it threw.
+    */
+   diagnostics: PlanDiagnostic[] = [],
 ): Promise<{
    packagePlan: PackagePlan<PackageAnnotationFinding>;
    diagnostics: PlanDiagnostic[];
 }> {
-   const diagnostics: PlanDiagnostic[] = [];
    const packagePlan = await collectPlanDiagnostics(diagnostics, async () => {
       const parts = await collectPackageParts(pkg, signal, undefined);
       const compiled = await finishPackagePlan(parts, {
