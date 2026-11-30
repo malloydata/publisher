@@ -197,6 +197,7 @@ export const EVIDENCE: Readonly<
       relationProbe: NO_BIGQUERY,
       tableOwnership: NO_BIGQUERY,
       needsQualifiedTable: NO_BIGQUERY,
+      nestedColumns: NO_BIGQUERY,
       castsToIntegerType: NO_BIGQUERY,
       onlyBigIntegerType: NO_BIGQUERY,
       leafBudget: NO_BIGQUERY,

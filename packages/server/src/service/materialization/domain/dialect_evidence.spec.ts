@@ -44,7 +44,8 @@ const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    postgres: 1,
    // containerCatalog (F-03): a dataset's metadata, a schemata read; no
    // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
-   standardsql: 14,
+   // nestedColumns: an ARRAY or STRUCT column read back as built.
+   standardsql: 15,
    snowflake: 11,
    databricks: 5,
    trino: 0,
