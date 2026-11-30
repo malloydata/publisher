@@ -6662,7 +6662,8 @@ components:
             that holds no skills, a set past its skill cap, a skill named like a
             bundled skill that the set's `overrides` does not list (in a set
             that is not `default`, any such skill), a bad `overrides` value,
-            and an `overrides` on a set that is not `default`; and `skill-sets-unavailable` (no `subject`) when
+            an `overrides` name that matches no skill the set serves, and an
+            `overrides` on a set that is not `default`; and `skill-sets-unavailable` (no `subject`) when
             the walk failed, so no skill set or workflow is served until the
             package reloads. A `SkillSet.warnings` carries the set's own
             findings, and `Workflow.warnings` the workflow's `skill-shadowed`.
@@ -7485,8 +7486,10 @@ components:
           description: >-
             `sha256:<hex>` over what the set serves: each served file's path and
             as-written SHA-256, inline and listed files alike, and the set's
-            sorted `overrides`; a client recomputes it from a `SkillSet`. A
-            `.skillignore` moves it only through the files it leaves out. It
+            sorted `overrides`; a client recomputes it from a `SkillSet`, by
+            the preimage `docs/packages.md` gives under "The digest's
+            preimage". A `.skillignore` moves it only through the files it
+            leaves out. It
             does not cover the set's name, path or description, so two sets with
             the same content have the same digest and it is safe as a cache key.
             A set read returns exactly what its digest covers.
@@ -7502,9 +7505,9 @@ components:
         other Markdown file in its directory outside `assets/`, at any depth,
         while they fit the set's 256 KiB inline budget. Markdown past the
         budget is listed as a `SkillSetAsset` instead. The snake_case keys
-        (`relative_filepath`, `file_contents`) mirror the MCP `get_skill_set`
-        and `get_workflow` tools the shape is shared with, unlike the camelCase
-        used elsewhere in this API.
+        (`relative_filepath`, `file_contents`) are the names Credible's
+        code-assist `SkillFile` uses, unlike the camelCase used elsewhere in
+        this API.
       properties:
         relative_filepath:
           type: string
@@ -7596,9 +7599,11 @@ components:
         overrides:
           type: array
           description: >-
-            The bundled skill names the set's skills replace, sorted. Present
-            only on the `default` set, and only when it lists some. The digest
-            covers them, so a client can recompute the digest from this reply.
+            The names the `default` set's `overrides` declares, sorted; a name
+            replaces a bundled skill only where the set serves a skill of that
+            name. Present only on the `default` set, and only when it lists
+            some. The digest covers them, so a client can recompute the digest
+            from this reply (the preimage is in `docs/packages.md`).
           items:
             type: string
         skills:

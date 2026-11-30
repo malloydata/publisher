@@ -1991,7 +1991,7 @@ describe("readPackageWorkflows", () => {
          );
       });
 
-      it("is reproducible from the set as served: each file by path and as-written sha, and the overrides", () => {
+      it("is reproducible from the set as served: the preimage docs/packages.md gives, built by hand", () => {
          writeSkill(MAIN, "alpha");
          write(`${MAIN}/alpha/scripts/check.py`, "print('check')\n");
          write(`${MAIN}/alpha/assets/logo.bin`, Buffer.from([0, 1, 2, 255]));
@@ -2003,11 +2003,11 @@ describe("readPackageWorkflows", () => {
          }).sets.get(DEFAULT)!;
          const wire = skillSetView(set, "full");
 
-         const files = new Map<string, Record<string, string>>();
+         const files = new Map<string, Map<string, string>>();
          const add = (relativeFilepath: string, digest: string) => {
             const [skill, ...rest] = relativeFilepath.split("/");
-            const own = files.get(skill!) ?? {};
-            own[rest.join("/")] = digest;
+            const own = files.get(skill!) ?? new Map<string, string>();
+            own.set(rest.join("/"), digest);
             files.set(skill!, own);
          };
          for (const file of wire.skills as FullFile[]) {
@@ -2016,14 +2016,21 @@ describe("readPackageWorkflows", () => {
          for (const asset of wire.assets ?? []) {
             add(asset.relative_filepath, `sha256:${asset.sha256}`);
          }
-         const recomputed = `sha256:${revision.canonicalSha({
-            skills: [...files.keys()].sort().map((name) => ({
-               name,
-               files: files.get(name),
-            })),
-            overrides: wire.overrides ?? [],
-         })}`;
-         expect(recomputed).toBe(wire.digest);
+         const q = JSON.stringify;
+         const skills = [...files.keys()].sort().map((name) => {
+            const own = files.get(name)!;
+            const entries = [...own.keys()]
+               .sort()
+               .map((p) => `${q(p)}:${q(own.get(p))}`);
+            return `{"files":{${entries.join(",")}},"name":${q(name)}}`;
+         });
+         const preimage = `{"overrides":[${(wire.overrides ?? []).map((o) => q(o)).join(",")}],"skills":[${skills.join(",")}]}`;
+         expect(preimage).toStartWith(
+            '{"overrides":["alpha","beta"],"skills":[{"files":{"SKILL.md":"sha256:',
+         );
+         expect(
+            `sha256:${createHash("sha256").update(preimage).digest("hex")}`,
+         ).toBe(wire.digest);
       });
 
       it("is stable across reads, and moves a workflow's definitionSha on every part of the definition", () => {

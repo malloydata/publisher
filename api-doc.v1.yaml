@@ -8432,8 +8432,9 @@ components:
                 trailing slash are resolved or dropped from what `publisher.json` wrote."
             overrides:
               type: array
-              description: "The bundled skill names the set's skills replace, sorted. Present only on the `default` set, and only
-                when it lists some. `contentHash` covers them, so a client can recompute it from this reply."
+              description: "The names the `default` set's `overrides` declares, sorted; a name replaces a bundled skill only where the
+                set serves a skill of that name. Present only on the `default` set, and only when it lists some. `contentHash`
+                covers them, so a client can recompute it from this reply."
               items:
                 type: string
             skills:
@@ -8445,7 +8446,7 @@ components:
             warnings:
               type: array
               description: "The set's own findings: a file left out, a skill not served, a gap, a count past a cap, a bundled
-                skill's name the set does not list in `overrides`. A finding on a skill set is the set's, whichever workflows list it."
+                skill's name the set does not list in `overrides`, an `overrides` name that matches no skill the set serves. A finding on a skill set is the set's, whichever workflows list it."
               items:
                 $ref: "#/components/schemas/Problem"
 
@@ -8483,7 +8484,8 @@ components:
           type: string
           pattern: ^sha256:[0-9a-f]{64}$
           description: "`sha256:<hex>` over each served file's path and its as-written hash and the set's sorted `overrides`; a
-            client recomputes it from a `SkillSet`. A `.skillignore` moves it only through the files it leaves out. It does not
+            client recomputes it from a `SkillSet`, by the preimage `docs/packages.md` gives under \"The digest's preimage\". A
+            `.skillignore` moves it only through the files it leaves out. It does not
             cover the set's name, path or description, so two sets with the same content have the same hash, which makes it safe
             as a cache key. A read of the set returns exactly what it covers. It is the set's own, not the version's
             `contentHash`."
