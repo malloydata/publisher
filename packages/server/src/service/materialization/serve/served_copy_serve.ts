@@ -121,10 +121,9 @@ import {
    bindingServesModelSource,
    checkedKeyIs,
    deriveServeBindings,
-   EMPTY_SNAPSHOT,
    isDatabase,
-   pin,
    type Pinned,
+   pinNothing,
    type Snapshot,
 } from "../domain/binding";
 import { servedCopyReadsTier } from "../domain/placement";
@@ -133,7 +132,7 @@ import {
    authorModelLiftContext,
    type DerivedSourceDef,
 } from "../text/author_model";
-import { storedMalloyTypeFor } from "../stored_column_types";
+import { isZonedTimestamp, storedMalloyTypeFor } from "../stored_column_types";
 import { fieldNotes } from "../text/field_notes";
 import {
    buildServedCopy,
@@ -244,9 +243,6 @@ function importedFileURLs(modelDef: unknown): string[] {
    walk((modelDef as { dependencies?: unknown } | undefined)?.dependencies, 0);
    return [...urls];
 }
-
-/** Nothing bound, pinned: what a copy reads with no host tables. */
-const NOTHING_PINNED = pin(EMPTY_SNAPSHOT, new Date(0));
 
 /** No storage destination: a served copy of database tables alone. */
 const NO_DESTINATIONS = (): MalloyConfig =>
@@ -661,7 +657,7 @@ export class ServedCopyServe {
 
    /** The host's tables, pinned now, for a caller outside a query. */
    private current(): Pinned {
-      return this.host.pinned?.() ?? NOTHING_PINNED;
+      return this.host.pinned?.() ?? pinNothing();
    }
 
    /** Drop the compiled copy (bindings, destinations or the model changed). */
@@ -4264,8 +4260,7 @@ function materializedOwnColumns(
          // A zoned timestamp whose field live types `timestamptz` is
          // declared as one, as a v1 table's is.
          ...((fieldsByName.get(c.dimension) as { type?: unknown })?.type ===
-            "timestamptz" &&
-         /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(type.trim())
+            "timestamptz" && isZonedTimestamp(type)
             ? { timestamptz: true as const }
             : {}),
       });
@@ -4490,8 +4485,7 @@ function persistColumnsOf(
             ...(notes.length > 0 ? { notes } : {}),
             ...timeframeOf(c.name),
             ...(cast ? { castTo: cast } : {}),
-            ...(field?.type === "timestamptz" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(c.type.trim())
+            ...(field?.type === "timestamptz" && isZonedTimestamp(c.type)
                ? { timestamptz: true as const }
                : {}),
          };

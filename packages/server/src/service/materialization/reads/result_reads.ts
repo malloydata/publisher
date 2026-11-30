@@ -251,6 +251,8 @@ interface Col {
     * undefined when it reaches none ({@link storedUpstreamResolver}).
     */
    readonly upstream: string | undefined;
+   /** An expression computes the value from the column (`upper(c)`, `concat`). */
+   readonly derived?: true;
 }
 
 /**
@@ -308,6 +310,14 @@ function column(
    };
 }
 
+/** `src` as a value an expression computed from its columns. */
+function derived(src: Src): Src {
+   if (src.kind !== "columns") return src;
+   const cols = new Map<string, Col>();
+   for (const [k, c] of src.cols) cols.set(k, { ...c, derived: true });
+   return { kind: "columns", cols };
+}
+
 /** `src` with `name` among the names each of its columns goes by. */
 function alias(src: Src, name: unknown): Src {
    if (src.kind !== "columns" || typeof name !== "string") return src;
@@ -362,7 +372,13 @@ class Reads {
     */
    readonly elsewhereColumns = new Map<
       string,
-      { names: Set<string>; held: Set<string>; upstream: string | undefined }
+      {
+         names: Set<string>;
+         held: Set<string>;
+         upstream: string | undefined;
+         /** Every read is of the owner's own column, uncomputed and not through a join. */
+         plain: boolean;
+      }
    >();
    /** A string under the database's default collation was compared. */
    literal = false;
@@ -380,16 +396,19 @@ class Reads {
          if (!c.entry) {
             this.elsewhere = true;
             const seen = this.elsewhereColumns.get(k);
+            const plain = c.derived !== true && c.path.length === 1;
             if (seen === undefined) {
                this.elsewhereColumns.set(k, {
                   names: new Set(c.names),
                   held: new Set(c.held),
                   upstream: c.upstream,
+                  plain,
                });
             } else {
                for (const n of c.names) seen.names.add(n);
                for (const n of c.held) seen.held.add(n);
                if (seen.upstream !== c.upstream) seen.upstream = undefined;
+               seen.plain &&= plain;
             }
          } else {
             const key = c.path.join("\u0000");
@@ -440,8 +459,15 @@ class ResultReadWalk {
       private readonly modelDef: unknown,
       private readonly stored: ReadonlySet<string>,
       private readonly storedSources: ReadonlySet<string>,
+      /** More sources a column's upstream may resolve to (see `resultReadsOfQuery`). */
+      upstreams?: ReadonlySet<string>,
    ) {
-      this.upstreamOf = storedUpstreamResolver(modelDef, stored);
+      this.upstreamOf = storedUpstreamResolver(
+         modelDef,
+         upstreams === undefined
+            ? stored
+            : { has: (id) => stored.has(id) || upstreams.has(id) },
+      );
    }
 
    private tooDeep(): boolean {
@@ -928,7 +954,8 @@ class ResultReadWalk {
          case "":
             return NONE;
       }
-      return this.operation(n, scope, mode, stage, depth);
+      // A value an operation makes from a column is no longer that column.
+      return derived(this.operation(n, scope, mode, stage, depth));
    }
 
    /** A node with operands: what it does with them, and its value's collation. */
@@ -1108,6 +1135,7 @@ function readsOf(
                     names: [...c.names],
                     held: [...c.held],
                     upstream: c.upstream,
+                    ...(c.plain ? { plain: true as const } : {}),
                  }),
               ),
            }
@@ -1145,6 +1173,12 @@ export async function resultReadsOfQuery(
        * `stored`.
        */
       storedSources?: ReadonlySet<string>;
+      /**
+       * The stored upstreams, by ID, whose tables the answer's tables were
+       * built over (their `builtFrom`): a column's `upstream` may resolve to
+       * one of these too. Changes nothing else the walk reads.
+       */
+      upstreams?: ReadonlySet<string>;
    },
 ): Promise<ResultReads | undefined> {
    try {
@@ -1168,6 +1202,7 @@ export async function resultReadsOfQuery(
          prepared.modelDef,
          stored,
          options.storedSources ?? stored,
+         options.upstreams,
       );
       // A query-shaped entry point's own query, which every answer reads.
       walk.inner(entry);

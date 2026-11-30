@@ -12,6 +12,7 @@ import {
    bigIntegerReads,
    ducklakeStoresAsDouble,
    holdsDucklakeDouble,
+   isZonedTimestamp,
    storedColumnReadPlan,
    castToDeclaredTypes,
    liveKeepsBigIntegers,
@@ -863,5 +864,32 @@ describe("spelledNativeType of a catalog's nested type", () => {
       // DuckDB's catalog names its own spelling, which a capture reads
       // through Malloy's schema reader instead.
       expect(spelledNativeType("VARCHAR[]", "duckdb")).toBeUndefined();
+   });
+});
+
+describe("isZonedTimestamp", () => {
+   it("reads a zoned timestamp spelled either way, case and padding aside", () => {
+      for (const type of [
+         "TIMESTAMP WITH TIME ZONE",
+         "timestamptz",
+         " TimestampTZ ",
+         "timestamp with time zone",
+      ]) {
+         expect(isZonedTimestamp(type)).toBe(true);
+      }
+   });
+
+   it("reads no other type, and no nested one, as zoned", () => {
+      for (const type of [
+         "TIMESTAMP",
+         "TIMESTAMP_NS",
+         "TIMESTAMP WITHOUT TIME ZONE",
+         "TIMESTAMP  WITH TIME ZONE",
+         "STRUCT(t TIMESTAMPTZ)",
+         "TIMESTAMPTZ[]",
+         "VARCHAR",
+      ]) {
+         expect(isZonedTimestamp(type)).toBe(false);
+      }
    });
 });

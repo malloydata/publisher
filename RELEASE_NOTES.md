@@ -21,6 +21,21 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — more Postgres queries answered from database rollups; a simulated stacked table keeps a gate only where a build would
+
+**[change] On Postgres, a database rollup over a query-shaped base now answers a query that groups, compares or orders a string the base passes through.** Take `base is up -> { group_by: region, … }`, where `up` is stored at the database tier, and a `#(rollup)` on `base`. A query such as `run: r_base -> { group_by: region; … }` reads `region` through the base's own pipeline, so the column has no path from the query's source. Such a query used to answer live whenever a string column was read this way. It is now answered from the rollup's table when all of these hold:
+
+- `region` is a plain read of the upstream's column: no expression computes it and no join reaches it;
+- the upstream's table is bound on the source's own connection, with a recorded column contract that lists the column;
+- the rollup's manifest entry records that its build read that table (`builtFrom`);
+- the upstream source's column, as the latest bind read it from the warehouse, compares under the same collation the upstream's contract records and the rollup holds it under. A source column re-collated after the builds sends the query live from the next bind, as it does for a column read directly.
+
+Each condition is looked up from what the build and the bind recorded. Nothing is probed at query time. A computed column (`upper(region)`), a join, another connection, an upstream that is not stored, or a missing record still answers live. A `storage=` table's source-side check is unchanged.
+
+**[change] A database table bound straight after an auto-run now carries its `builtFrom`, as one loaded from the store does.** Before, the record came back only at the next load from the store, such as a restart, so the rollup change above took effect only then.
+
+**[change] Simulation now predicts a stacked `storage=` table's gate as a real build records it.** A `storage=` table built over other stored tables keeps a column exact for its gate only where every table it read records that column exact. Simulation did not apply that rule, so it could report a gate kept (and predict the gated queries served) where the real build answers them live. Simulated verdicts for such tables can now read `live` where they read served before. Real builds are unchanged.
+
 ## [Unreleased] — a `#(materialize)` source inlining a join to a persisted source builds over that source's current table
 
 **[fix] A `#(materialize)` source that extends a `#@ persist` source and inlines a join to a second persisted source now lists that source as an upstream.** For example, with `pa` and `pb` both `#@ persist`, `#(materialize) inline=["pb"] source: ma is pa extend { join_one: pb … }` reads `pb`'s stored table in its build, but the build plan's `dependsOn` for `ma` named only `pa`. Malloy groups `ma` with `pa`, whose persist it inherits, and the group keeps only the dependencies both share. Three things went wrong:

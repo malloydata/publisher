@@ -229,14 +229,12 @@ describe("a contract over reads that did not answer", () => {
 });
 
 /**
- * A known divergence, pinned so a fix shows here: a real `storage=` build
- * stacked on stored tables keeps a column's warehouse type (so its gate can
- * be read as exact) only where every table it read records that column
- * gate-exact (`gateExactThrough`, column_contract_capture.ts). The
- * simulated contract has no stacked-on input and keeps every upstream type
- * it is given, so a simulated stacked table may report a gate kept that the
- * real build would not. Tracked by audit PR 3, whose stored-read contract
- * module applies `gateExactThrough` on its stacked-on input.
+ * A `storage=` build stacked on stored tables keeps a column's warehouse
+ * type (so its gate can be read as exact) only where every table it read
+ * records that column gate-exact (`gateExactThrough`,
+ * domain/column_contract.ts). The real capture and the simulated contract
+ * both apply it to their stacked-on input, so a simulated stacked table
+ * reports a gate kept exactly where the real build would.
  */
 describe("a simulated storage= table stacked on a stored parent", () => {
    const columns = predictStoredColumns({
@@ -292,7 +290,35 @@ describe("a simulated storage= table stacked on a stored parent", () => {
       expect(gateExact(real)).toEqual({ region: true, amount: false });
    });
 
-   it("records it gate-exact when simulated (the divergence)", () => {
+   it("records it not gate-exact when simulated, as the real build does", () => {
+      const simulated = simulatedContract({
+         tier: "storage",
+         sourceDialect: "postgres",
+         columns,
+         collations,
+         live: new Map([["region", "binary"]]),
+         upstreamTypes,
+         stackedOn: [parent],
+         producer: "test",
+      });
+      expect(gateExact(simulated)).toEqual({ region: true, amount: false });
+   });
+
+   it("keeps no upstream type when a table it stacks on has no contract", () => {
+      const simulated = simulatedContract({
+         tier: "storage",
+         sourceDialect: "postgres",
+         columns,
+         collations,
+         live: new Map([["region", "binary"]]),
+         upstreamTypes,
+         stackedOn: [parent, undefined],
+         producer: "test",
+      });
+      expect(gateExact(simulated).amount).toBe(false);
+   });
+
+   it("keeps every upstream type when it stacks on nothing", () => {
       const simulated = simulatedContract({
          tier: "storage",
          sourceDialect: "postgres",

@@ -7,6 +7,7 @@ import { PostgresConnection } from "@malloydata/db-postgres";
 import { type Connection, SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { equalityOnlyExpr, gateReadsOfQuery } from "../../reads/gate_reads";
+import { resultReadsOfQuery } from "../../reads/result_reads";
 import { catalogIO } from "./catalog_io";
 import { lookupSourceRefusal, lookupStoredRefusal } from "../admission_lookup";
 import {
@@ -14,7 +15,7 @@ import {
    recordStringCapabilities,
 } from "../source_capability";
 import { captureDatabaseContract } from "../../run/column_contract_capture";
-import { makeSnapshot } from "../../domain/binding";
+import { type Binding, makeSnapshot } from "../../domain/binding";
 import { DUCKDB_COLLATION } from "./duckdb";
 import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
 
@@ -684,6 +685,279 @@ source: s_join is pg.table('public.dsc_base') extend {
          // A `where:` of its own: no named source reads its rows.
          expect(
             await refusal("s extend { where: id > 0 }", "dsc_st"),
+         ).toBeDefined();
+      });
+   },
+);
+
+/**
+ * A database rollup over a query-shaped base reads the base's columns
+ * through the base's own pipeline, with no path from the entry point. Such a
+ * column is judged by the contract of the stored upstream it passes through,
+ * as an entry path is by its source's recorded field, when it is a plain read
+ * of that upstream's column, the upstream's table is on the source's own
+ * connection with a contract, and the rollup's entry records its build read
+ * that table (`builtFrom`). Anything else still refuses.
+ */
+describe.skipIf(!url)(
+   "a Postgres database rollup reading a column through a query-shaped base",
+   () => {
+      const MODEL = `
+source: up is pg.table('public.ew_src')
+source: ids is pg.table('public.ew_ids')
+source: shadow is pg.table('public.ew_shadow')
+source: base is up -> { group_by: region, id }
+source: base_upper is up -> { group_by: region_u is upper(region), id }
+source: base_join is ids extend { join_one: u is up on u.id = id } -> {
+  group_by: u.region, id
+}
+`;
+      let pg: PostgresConnection;
+      const TABLES = [
+         "ew_src",
+         "ew_ids",
+         "ew_up",
+         "ew_roll",
+         "ew_roll_alt",
+         "ew_roll_upper",
+         "ew_shadow",
+      ];
+
+      beforeAll(async () => {
+         pg = new PostgresConnection(
+            "pg",
+            () => ({}),
+            async () => ({ connectionString: url }),
+         );
+         await pg.runSQL(
+            `DO $$ BEGIN CREATE COLLATION IF NOT EXISTS gate_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false); EXCEPTION WHEN others THEN NULL; END $$`,
+         );
+         for (const t of TABLES) await pg.runSQL(`DROP TABLE IF EXISTS ${t}`);
+         await pg.runSQL(
+            `CREATE TABLE ew_src (id int, region text COLLATE gate_ci)`,
+         );
+         await pg.runSQL(
+            `INSERT INTO ew_src VALUES (1,'a'),(2,'A'),(3,'b'),(4,'B')`,
+         );
+         await pg.runSQL(`CREATE TABLE ew_ids AS SELECT id FROM ew_src`);
+         // Another source with a same-named column, which no drift reaches.
+         await pg.runSQL(`CREATE TABLE ew_shadow AS SELECT * FROM ew_src`);
+         // As builds write them: CREATE TABLE AS keeps each column's
+         // collation, the upstream's table from its source and the rollup's
+         // from the upstream's table.
+         await pg.runSQL(`CREATE TABLE ew_up AS SELECT * FROM ew_src`);
+         await pg.runSQL(
+            `CREATE TABLE ew_roll AS SELECT region, count(*) AS n FROM ew_up GROUP BY region`,
+         );
+         await pg.runSQL(`CREATE TABLE ew_roll_alt AS SELECT * FROM ew_roll`);
+         await pg.runSQL(
+            `ALTER TABLE ew_roll_alt ALTER COLUMN region TYPE text COLLATE "C"`,
+         );
+         await pg.runSQL(
+            `CREATE TABLE ew_roll_upper AS SELECT upper(region) AS region_u, count(*) AS n FROM ew_up GROUP BY 1`,
+         );
+      });
+      afterAll(async () => {
+         for (const t of TABLES) {
+            await pg.runSQL(`DROP TABLE IF EXISTS ${t}`).catch(() => {});
+         }
+         await pg.close();
+      });
+
+      const refusal = async (
+         query: string,
+         options: {
+            rollup?: string;
+            builtFrom?: boolean;
+            upstreamContract?: boolean;
+            upstreamConnection?: string;
+            resolveUpstream?: boolean;
+            /** Runs before the bind's reads of the source: a change since the builds. */
+            beforeBind?: () => Promise<void>;
+            /** The upstream binding's name, when it is not `up`'s. */
+            bindName?: string;
+         } = {},
+      ) => {
+         const runtime = new SingleConnectionRuntime({ connection: pg });
+         const materializer = runtime.loadModel(MODEL);
+         const modelDef = (await materializer.getModel())._modelDef as {
+            contents: Record<string, { sourceID?: string }>;
+         };
+         const upID = modelDef.contents.up.sourceID!;
+         const author = materializer.loadQuery(query);
+         const reads = await resultReadsOfQuery(
+            author as never,
+            new Set(["the_rollup@m"]),
+            {
+               fromStage: 0,
+               ...(options.resolveUpstream === false
+                  ? {}
+                  : { upstreams: new Set([upID]) }),
+            },
+         );
+         await options.beforeBind?.();
+         recordStringCapabilities(
+            runtime,
+            await readStringCapabilities({
+               modelDef: modelDef as never,
+               load: (q) => materializer.loadQuery(q),
+               connection: async () => pg,
+            }),
+         );
+         const contract = (table: string) =>
+            captureDatabaseContract({
+               connection: pg,
+               tableName: table,
+               physicalTableName: table,
+            });
+         const rollup = options.rollup ?? "ew_roll";
+         const contracts = new Map([["r", await contract(rollup)]]);
+         if (options.upstreamContract !== false) {
+            contracts.set("u", await contract("ew_up"));
+         }
+         const upstream: Binding = {
+            kind: "persist",
+            tier: "database",
+            sourceName: options.bindName ?? "up",
+            sourceIDs: [upID],
+            destinationName: options.upstreamConnection ?? "pg",
+            virtualHandle: "u",
+            tablePath: "ew_up",
+            schema: [],
+         };
+         return lookupStoredRefusal({
+            tables: [
+               {
+                  tier: "database",
+                  tablePath: rollup,
+                  virtualHandle: "r",
+                  kind: "rollup",
+               } as never,
+            ],
+            authorRunnable: author as never,
+            reads: reads?.grouped,
+            bind: makeSnapshot(
+               [upstream],
+               {
+                  r: {
+                     tableName: rollup,
+                     ...(options.builtFrom === false
+                        ? {}
+                        : {
+                             builtFrom: [
+                                {
+                                   sourceEntityId: "u",
+                                   physicalTableName: "ew_up",
+                                   builtAt: "2026-01-01T00:00:00.000Z",
+                                },
+                             ],
+                          }),
+                  },
+                  u: { tableName: "ew_up" },
+               },
+               undefined,
+               undefined,
+               contracts,
+            ),
+         });
+      };
+
+      it("keeps a plain read of the upstream's column, held under the upstream's recorded collation", async () => {
+         expect(
+            await refusal("run: base -> { group_by: region }"),
+         ).toBeUndefined();
+      });
+
+      it("refuses a rollup whose column moved to another collation than the upstream records", async () => {
+         expect(
+            await refusal("run: base -> { group_by: region }", {
+               rollup: "ew_roll_alt",
+            }),
+         ).toBeDefined();
+      });
+
+      it("refuses when a record is missing: no builtFrom, or no upstream contract", async () => {
+         expect(
+            await refusal("run: base -> { group_by: region }", {
+               builtFrom: false,
+            }),
+         ).toBeDefined();
+         expect(
+            await refusal("run: base -> { group_by: region }", {
+               upstreamContract: false,
+            }),
+         ).toBeDefined();
+      });
+
+      it("refuses an upstream on another connection, and one it cannot resolve", async () => {
+         expect(
+            await refusal("run: base -> { group_by: region }", {
+               upstreamConnection: "other",
+            }),
+         ).toBeDefined();
+         expect(
+            await refusal("run: base -> { group_by: region }", {
+               resolveUpstream: false,
+            }),
+         ).toBeDefined();
+      });
+
+      // The stored contracts agree with each other, but live now compares
+      // the source's column under another collation: the rollup's order is
+      // no longer live's.
+      it("refuses once the upstream's source column is re-collated after the builds", async () => {
+         try {
+            expect(
+               await refusal("run: base -> { group_by: region }", {
+                  beforeBind: () =>
+                     pg.runSQL(
+                        `ALTER TABLE ew_src ALTER COLUMN region TYPE text COLLATE "C"`,
+                     ) as Promise<never>,
+               }),
+            ).toBeDefined();
+         } finally {
+            await pg.runSQL(
+               `ALTER TABLE ew_src ALTER COLUMN region TYPE text COLLATE gate_ci`,
+            );
+         }
+         expect(
+            await refusal("run: base -> { group_by: region }"),
+         ).toBeUndefined();
+      });
+
+      // The live field is the one the column resolved to (by its sourceID),
+      // whatever source the binding's name names.
+      it("judges the upstream by its sourceID, not by the binding's name", async () => {
+         try {
+            expect(
+               await refusal("run: base -> { group_by: region }", {
+                  bindName: "shadow",
+                  beforeBind: () =>
+                     pg.runSQL(
+                        `ALTER TABLE ew_src ALTER COLUMN region TYPE text COLLATE "C"`,
+                     ) as Promise<never>,
+               }),
+            ).toBeDefined();
+         } finally {
+            await pg.runSQL(
+               `ALTER TABLE ew_src ALTER COLUMN region TYPE text COLLATE gate_ci`,
+            );
+         }
+         expect(
+            await refusal("run: base -> { group_by: region }", {
+               bindName: "nope",
+            }),
+         ).toBeUndefined();
+      });
+
+      it("refuses a column an expression computes, and one a join reaches", async () => {
+         expect(
+            await refusal("run: base_upper -> { group_by: region_u }", {
+               rollup: "ew_roll_upper",
+            }),
+         ).toBeDefined();
+         expect(
+            await refusal("run: base_join -> { group_by: region }"),
          ).toBeDefined();
       });
    },

@@ -51,10 +51,7 @@ import {
 import type { GateReads, ProbedTable } from "../reads/gate_reads_types";
 import { type CollationLookup, collationLookup } from "./admission_lookup";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
-import {
-   exactNumberType,
-   givensRenderAsDouble,
-} from "../domain/number_given_literal";
+import { givensRenderAsDouble } from "../domain/number_given_literal";
 import { type ResultReads, resultReadsOfQuery } from "../reads/result_reads";
 import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
 
@@ -282,7 +279,6 @@ export class ReadAdmission {
          tables,
          readsOf,
          (this.bind as Snapshot | undefined)?.contracts,
-         this.givens,
       );
    }
 
@@ -341,6 +337,10 @@ export class ReadAdmission {
       const judged = await this.gateColumnsOf(read, scopeReads);
       const reads =
          leg === "served" || leg === "rollup" ? await scopeReads() : undefined;
+      // Only a `storage=` table compares a given as its destination writes it.
+      const doubleNumberGiven =
+         read.some((t) => t.tier === "storage") &&
+         doubleNumberGivenOf(await scopeReads(), this.givens);
       const filters = await this.queryFilters(leg, answer);
       const result = await this.resultOrder(leg, answer);
       const readsAsOfBuild = [
@@ -365,6 +365,7 @@ export class ReadAdmission {
                   ? undefined
                   : { scoped: reads.scoped, gated: reads.gated },
             columnsListed: judged !== read,
+            ...(doubleNumberGiven ? { doubleNumberGiven } : {}),
             queryFilters: filters.facts,
             resultOrder: result.facts,
             ...(readsAsOfBuild
@@ -490,10 +491,15 @@ export class ReadAdmission {
       if (answer.rollupBaseSourceID !== undefined) {
          storedSources.add(answer.rollupBaseSourceID);
       }
+      const upstreams = builtOverSourceIDs(
+         tables,
+         this.bind as Snapshot | undefined,
+      );
       const reads = await resultReadsOfQuery(authorRunnable, storedIDs, {
          fromStage,
          ...(orderOnly !== undefined ? { orderOnly } : {}),
          storedSources,
+         ...(upstreams.size > 0 ? { upstreams } : {}),
       });
       if (reads === undefined) {
          return { facts: { applies: true, reads: "unread", tables }, tables };
@@ -693,6 +699,35 @@ function tableIdsOf(tables: readonly TableRead[]): string[] {
    });
 }
 
+/**
+ * The sources (by `sourceID`) of the bound database tables that the database
+ * tables in `tables` record their builds read (each entry's `builtFrom`):
+ * the stored upstreams a column the result reads through a query-shaped
+ * base's pipeline may pass through, which the stored side then judges by
+ * that upstream's contract (`admission_lookup.ts`).
+ */
+function builtOverSourceIDs(
+   tables: readonly TableRead[],
+   snapshot: Snapshot | undefined,
+): Set<string> {
+   const addresses = new Set<string>();
+   for (const t of tables) {
+      if (t.tier !== "database") continue;
+      const handle = (t as { virtualHandle?: unknown }).virtualHandle;
+      if (typeof handle !== "string") continue;
+      for (const b of snapshot?.entries[handle]?.builtFrom ?? []) {
+         addresses.add(b.sourceEntityId);
+      }
+   }
+   const ids = new Set<string>();
+   if (addresses.size === 0) return ids;
+   for (const b of snapshot?.bindings ?? []) {
+      if (b.tier !== "database" || !addresses.has(b.virtualHandle)) continue;
+      for (const id of b.sourceIDs ?? []) ids.add(id);
+   }
+   return ids;
+}
+
 /** The sources (by `sourceID`) whose stored tables `tables` are. */
 function storedSourceIDs(tables: readonly TableRead[]): Set<string> {
    const ids = new Set<string>();
@@ -715,19 +750,13 @@ function storedSourceIDs(tables: readonly TableRead[]): Set<string> {
  * contract, or whose gates cannot be read or name a column no table read
  * holds, keeps no gate.
  *
- * A `storage=` table whose gates read an exact number column (a `DECIMAL`,
- * an integer) keeps no gate either when the caller's value of a given the
- * gates compare (every given, when the rows are also scoped by a `where:`)
- * would be written as a literal the destination reads as a double
- * (`givensRenderAsDouble`, domain/number_given_literal.ts): the column would
- * be compared as a double there, which no warehouse's live comparison is
- * guaranteed to match, so the query answers live.
+ * Whether a gate column holding an exact number is compared as a double is
+ * admission's (`ReadFacts.doubleNumberGiven`, {@link doubleNumberGivenOf}).
  */
 async function withRecordedGateColumns(
    tables: readonly TableRead[],
    readsOf: () => Promise<GateReads | undefined>,
    contracts: ReadonlyMap<string, ColumnContract> | undefined,
-   givens?: Readonly<Record<string, unknown>>,
 ): Promise<readonly TableRead[]> {
    const contractOf = (t: TableRead) => {
       const handle = (t as { virtualHandle?: unknown }).virtualHandle;
@@ -745,18 +774,6 @@ async function withRecordedGateColumns(
    const reads = await readsOf();
    const { types, exact } = gateColumnsExactOf(reads, storage.map(contractOf));
    const held = new Set((reads?.columns ?? []).flat());
-   // The caller's values of the givens the gates compare (every given when
-   // the reads do not name them).
-   const gateGivens =
-      reads?.givenNames === undefined
-         ? givens
-         : Object.fromEntries(
-              Object.entries(givens ?? {}).filter(([name]) =>
-                 reads.givenNames!.has(name),
-              ),
-           );
-   const doubleNumberGiven =
-      givensRenderAsDouble(gateGivens) || reads?.doubleLiteral === true;
    const readsNoColumn =
       reads !== undefined &&
       !reads.unresolved &&
@@ -765,16 +782,12 @@ async function withRecordedGateColumns(
    return tables.map((t) => {
       if (t.tier === "storage") {
          const i = storage.indexOf(t);
-         const comparedAsDouble =
-            doubleNumberGiven && (types[i] ?? []).some(exactNumberType);
          return {
             ...t,
             gateColumnTypes: types[i],
-            ...(comparedAsDouble
-               ? { gateColumnsExactRecorded: false }
-               : exact[i] !== undefined
-                 ? { gateColumnsExactRecorded: exact[i] }
-                 : {}),
+            ...(exact[i] !== undefined
+               ? { gateColumnsExactRecorded: exact[i] }
+               : {}),
             ...(readsNoColumn ? { gatesReadNoColumn: true } : {}),
          };
       }
@@ -792,6 +805,28 @@ async function withRecordedGateColumns(
          gateColumnsExactRecorded: judged.length === 0,
       };
    });
+}
+
+/**
+ * Whether a value the gates and row scope compare would be written as a
+ * literal the `storage=` destination reads as a double
+ * (`ReadFacts.doubleNumberGiven`): the caller's value of a given they compare
+ * (every given, when the reads do not name them: the rows are also scoped by
+ * a `where:`), by `givensRenderAsDouble` (domain/number_given_literal.ts), or
+ * a number literal in their text.
+ */
+function doubleNumberGivenOf(
+   reads: GateReads | undefined,
+   givens: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+   const names = reads?.givenNames;
+   const compared =
+      names === undefined
+         ? givens
+         : Object.fromEntries(
+              Object.entries(givens ?? {}).filter(([name]) => names.has(name)),
+           );
+   return givensRenderAsDouble(compared) || reads?.doubleLiteral === true;
 }
 
 /**

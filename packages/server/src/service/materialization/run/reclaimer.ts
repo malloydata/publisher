@@ -42,10 +42,7 @@ import {
    withReclaimReport,
 } from "./run_telemetry";
 import type { DropOccasion } from "../../../materialization_metrics";
-import {
-   Materialization,
-   ResourceRepository,
-} from "../../../storage/DatabaseInterface";
+import { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName, parsePackageName } from "../../identity";
 import type { ApiConnection } from "../../model";
@@ -62,7 +59,11 @@ import {
    writeTargetsIn,
    type WriteTarget,
 } from "../../versions/materialization_scope";
-import type { MaterializationEnvironment, MaterializationHost } from "../host";
+import type {
+   MaterializationEnvironment,
+   MaterializationHost,
+   RunStore,
+} from "../host";
 import {
    isLegacyFailedEntry,
    type KeptTable,
@@ -178,7 +179,7 @@ function newestListing(
  * whenever the package (re)loads, as its served tables are.
  */
 export function keptTablesResolverFor(
-   repository: Pick<ResourceRepository, "listMaterializations">,
+   repository: Pick<RunStore, "listMaterializations">,
    environmentId: string,
 ): (packageName: string, reader: ServingReader) => Promise<KeptTable[]> {
    return async (packageName, reader) => {
@@ -816,7 +817,7 @@ type DropManifestEntries = Reclaimer["dropManifestEntries"];
 export class Reclaimer {
    constructor(
       private readonly deps: {
-         repository: () => ResourceRepository;
+         repository: () => RunStore;
          host: MaterializationHost;
          lifecycle: RunLifecycle;
          /**
@@ -852,7 +853,7 @@ export class Reclaimer {
       },
    ) {}
 
-   private get repository(): ResourceRepository {
+   private get repository(): RunStore {
       return this.deps.repository();
    }
 

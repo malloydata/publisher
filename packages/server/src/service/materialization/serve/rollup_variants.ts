@@ -189,6 +189,7 @@ import { type ColumnCast, storedTypedSource } from "./stored_typed_source";
 import { alteredColumnsDetail } from "./view_variants";
 import {
    canonicalStoredSchema,
+   isZonedTimestamp,
    nativeTypeLookup,
    storedColumnReadPlan,
    storedTypeServesAs,
@@ -3084,9 +3085,7 @@ function storedRollupReads(
          if (
             column.kind === "dimension" &&
             field?.type === "timestamptz" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(
-               storedColumn.type.trim(),
-            )
+            isZonedTimestamp(storedColumn.type)
          ) {
             column = { ...column, timestamptz: true };
          }
