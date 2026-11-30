@@ -46,8 +46,8 @@ import { errMessage } from "../../../utils";
 import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
 import {
    addressSQL,
-   computeSourceEntityId,
    declaredStorage,
+   plannedAddressOf,
    type RunPlan,
 } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
@@ -345,6 +345,16 @@ export function indexInstructions(
    return { bySourceID, bySourceEntityId, ...(planned ? { planned } : {}) };
 }
 
+/** What a run addresses a planned table from ({@link plannedAddressOf}). */
+type AddressedPlan = Pick<
+   RunPlan,
+   | "tables"
+   | "connectionDigests"
+   | "tableFolds"
+   | "upstreamSchemas"
+   | "addresses"
+>;
+
 /**
  * The instruction that applies to one persist source, or undefined when the
  * run has nothing to build for it.
@@ -352,9 +362,7 @@ export function indexInstructions(
 export function resolveInstruction(
    index: InstructionIndex,
    persistSource: PersistSource,
-   connectionDigests: RunPlan["connectionDigests"],
-   tableFolds?: RunPlan["tableFolds"],
-   upstreamSchemas?: RunPlan["upstreamSchemas"],
+   plan: AddressedPlan,
 ): ResolvedInstruction | undefined {
    // sourceID first, so the caller's sourceEntityId scheme stays opaque; the
    // sourceEntityId lookup is the fallback for instructions without one.
@@ -367,17 +375,15 @@ export function resolveInstruction(
    // refused sibling the caller never asked to build) must be skipped, not
    // examined, or its 422 aborts the whole run.
    //
-   // computeSourceEntityId throws for a free-parameter or given source, which
-   // the wire build plan omits, so no caller can hold an id for it. Treat the
-   // throw as "no match" rather than abort every other instructed source.
+   // A free-parameter or given source has no address, and the wire build
+   // plan omits it, so no caller can hold an id for it. Treat the throw as
+   // "no match" rather than abort every other instructed source.
    let sourceEntityId: string;
    try {
-      sourceEntityId = computeSourceEntityId(
+      sourceEntityId = plannedAddressOf(
+         plan,
+         persistSource.sourceID,
          persistSource,
-         connectionDigests,
-         undefined,
-         tableFolds,
-         upstreamSchemas,
       );
    } catch {
       return undefined;
@@ -438,11 +444,8 @@ export function planRefusalOf(
  */
 export function assertNoTableCollisions(
    builds: RunPlan["builds"],
-   tables: RunPlan["tables"],
-   connectionDigests: RunPlan["connectionDigests"],
+   plan: AddressedPlan,
    index: InstructionIndex,
-   tableFolds?: RunPlan["tableFolds"],
-   upstreamSchemas?: RunPlan["upstreamSchemas"],
 ): void {
    // Keyed by the table segment on its connection or destination: `main.t`
    // and `t` may be one table, as the plan's collision check reads them
@@ -471,16 +474,13 @@ export function assertNoTableCollisions(
       }
    };
    for (const build of builds) {
-      for (const persistSource of sourcesInBuildOrder(build, tables)) {
+      for (const { sourceID, source: persistSource } of sourcesInBuildOrder(
+         build,
+         plan.tables,
+      )) {
          let address: string;
          try {
-            address = computeSourceEntityId(
-               persistSource,
-               connectionDigests,
-               undefined,
-               tableFolds,
-               upstreamSchemas,
-            );
+            address = plannedAddressOf(plan, sourceID, persistSource);
          } catch {
             // getSQL() throws for a source the eligibility gate is about to
             // refuse with a clean 422. That refusal is the build loop's to

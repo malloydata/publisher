@@ -161,14 +161,17 @@ export function projectToStoredColumns(
 
 // The plan's per-source derivations the run reads: addresses, build SQL,
 // annotation fields, stored columns, and the gates a source is held to.
-export { buildSQLOf, upstreamSchemasOfSource } from "../plan/addressing";
+export {
+   buildSQLOf,
+   plannedAddressOf,
+   upstreamSchemasOfSource,
+} from "../plan/addressing";
 export {
    addressSQL,
    buildReadsTable,
    collectIncrementalDeclarations,
    compiledSourceIDOf,
    compilerBuildId,
-   computeSourceEntityId,
    deriveAnnotationFields,
    deriveColumns,
    foldDistinctTableNames,
@@ -179,7 +182,6 @@ export {
    storedColumnNames,
    storedColumnOf,
    tierGateInputs,
-   type TableFolds,
 } from "../plan/build_plan";
 export { generatedNameOwner } from "../plan/build_file_generator";
 export {

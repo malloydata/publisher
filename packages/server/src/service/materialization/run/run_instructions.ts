@@ -61,7 +61,7 @@ import {
    assertNoUnboundParameter,
    assertPlacementNamed,
    assertTierEligible,
-   computeSourceEntityId,
+   plannedAddressOf,
    foldDistinctTableNames,
    planAddresses,
    type RunPlan,
@@ -70,7 +70,10 @@ import {
    tierGateInputs,
    unkeyableRefusal,
 } from "./run_plan";
-import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
+import {
+   edgesBySourceID,
+   sourcesInBuildOrder,
+} from "../domain/compiled_build_plan";
 import {
    BuildInstruction,
    BuildPlan,
@@ -180,7 +183,10 @@ function gateSources(
          compiled.addresses ?? planAddresses({ ...compiled, tableFolds }),
    });
    for (const build of compiled.builds) {
-      for (const persistSource of sourcesInBuildOrder(build, compiled.tables)) {
+      for (const { sourceID, source: persistSource } of sourcesInBuildOrder(
+         build,
+         compiled.tables,
+      )) {
          const pulled = pulledIn.has(persistSource.sourceID);
          if (!pulled) {
             if (include && !include.has(persistSource.name)) continue;
@@ -189,7 +195,7 @@ function gateSources(
          const destination = resolveStorageDestination(persistSource);
          const isRollup = !!compiled.tables[persistSource.sourceID]?.rollup;
          let sourceEntityId: string;
-         // Gate BEFORE computeSourceEntityId: an unbound parameter or a given
+         // Gate BEFORE addressing it: an unbound parameter or a given
          // makes its getSQL() throw opaquely.
          //
          // A refused source is SKIPPED and recorded, not thrown for, so one
@@ -219,12 +225,10 @@ function gateSources(
                });
             }
             sourceEntityId = keyedAddressOf(persistSource, () =>
-               computeSourceEntityId(
+               plannedAddressOf(
+                  { ...compiled, tableFolds },
+                  sourceID,
                   persistSource,
-                  compiled.connectionDigests,
-                  undefined,
-                  tableFolds,
-                  compiled.upstreamSchemas,
                ),
             );
          } catch (err) {
@@ -1113,7 +1117,7 @@ export function deriveSelfInstructions(
                : options,
          })
       ) {
-         carried[sourceEntityId] = prior!;
+         carried[sourceEntityId] = underHolder(prior!, persistSource, compiled);
          carriedInstructions.set(sourceEntityId, instruction);
          // A table at the author's `name=` may have been written by
          // another package since (or before the mark existed).
@@ -1187,6 +1191,66 @@ export function deriveSelfInstructions(
 }
 
 /**
+ * A carried entry, recorded under `holder` (the source this run would build
+ * the address for) when the source the entry names has left the plan.
+ *
+ * A content address does not include its source's name, so an entry can hold
+ * a current source's table under a name the plan no longer has: a `storage=`
+ * `#@ persist` source renamed with its SQL unchanged, one of two sources that
+ * share an address deleted, or an extension that only inherited `#@ persist`
+ * (planned at its base's address before 0.18.7). The bind reads an entry only
+ * under the name it records, so without this the source answers live until
+ * the table is rebuilt. Only the name moves: the table, its physical name and
+ * every other field are kept, so nothing is rebuilt or reclaimed.
+ *
+ * The holder is the first source at the address in the plan's build order,
+ * the one a rebuild of the address would record (a later one is a duplicate
+ * the build skips); the bind then serves every source at the address under
+ * it, as it serves a table that source built.
+ *
+ * Re-stamped only where nothing but the name can differ:
+ * - a `storage=` entry: a database entry is bound by its address, whatever
+ *   it names, so it is left as it is;
+ * - a `#@ persist` entry (`origin` absent or `persist`) for a `#@ persist`
+ *   holder: a `#(materialize)`, view, query or rollup table is left as it is;
+ * - on the holder's connection (its destination and physical name are equal
+ *   already, or the entry would not be carried);
+ * - with no incremental state (`refresh`, `ledger`), which is the source's;
+ * - naming no source the plan holds, refused ones included: an entry naming
+ *   one is that source's, and the bind decides it.
+ * Eligibility, gates and freshness are not the entry's: the bind and the
+ * freshness stamp judge them from the current plan, as for a table the holder
+ * built.
+ */
+export function underHolder(
+   prior: ManifestEntry,
+   holder: PersistSource,
+   compiled: RunPlan,
+): ManifestEntry {
+   const table = compiled.tables[holder.sourceID];
+   // Every name the plan holds a table for, refused sources included.
+   const plannedNames = new Set(
+      Object.values(compiled.tables).map((t) => t.source.name),
+   );
+   const restamp =
+      prior.sourceName !== undefined &&
+      prior.sourceName !== holder.name &&
+      !plannedNames.has(prior.sourceName) &&
+      !!prior.storageDestinationName &&
+      (prior.origin === undefined || prior.origin === "persist") &&
+      table?.kind === "persist" &&
+      // Defence in depth: `TablePlan` gives a `persist` table no `rollup`,
+      // so the kind check above already excludes one.
+      !table.rollup &&
+      prior.connectionName === holder.connectionName &&
+      prior.refresh === undefined &&
+      // Defence in depth for an entry Publisher wrote, whose `refresh` is
+      // present whenever its `ledger` is; not for one a host wrote.
+      prior.ledger === undefined;
+   return restamp ? { ...prior, sourceName: holder.name } : prior;
+}
+
+/**
  * Claim a readable name this run derived, where it lives, for one table
  * (`derived`, by placed leaf key): false when another table this run writes
  * already holds it.
@@ -1217,12 +1281,7 @@ function upstreamClosure(
 ): Set<string> {
    const out = new Set<string>();
    if (!include) return out;
-   const reads = new Map<string, readonly string[]>();
-   for (const build of compiled.builds) {
-      for (const [id, deps] of Object.entries(build.dependsOn)) {
-         reads.set(id, [...(reads.get(id) ?? []), ...deps]);
-      }
-   }
+   const reads = edgesBySourceID(compiled.builds);
    const queue = Object.entries(compiled.tables)
       .filter(([, t]) => include.has(t.source.name))
       .map(([id]) => id);

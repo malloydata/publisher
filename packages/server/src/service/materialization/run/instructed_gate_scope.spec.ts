@@ -195,12 +195,11 @@ describe("a host-instructed run with an uninstructed gated extension", () => {
          p.runPlan.tables,
       );
       const resolve = (name: string) =>
-         resolveInstruction(
-            index,
-            p.runPlan.tables[p.idOf(name)].source,
-            p.runPlan.connectionDigests,
-            p.runPlan.tableFolds,
-         );
+         resolveInstruction(index, p.runPlan.tables[p.idOf(name)].source, {
+            tables: p.runPlan.tables,
+            connectionDigests: p.runPlan.connectionDigests,
+            tableFolds: p.runPlan.tableFolds,
+         });
       expect(resolve("open_storage")?.orchestrated).toBe(true);
    });
 
