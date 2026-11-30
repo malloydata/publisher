@@ -646,40 +646,31 @@ export class RollupVariantServe {
       // Each rollup's own decline, by its synthesized source name: the path
       // report gives each rollup its own reason.
       const members = new Map<string, LegDecline>();
-      // An extension that adds more than fields declines its base's rollups
-      //; its own joins' rollups are still tried.
+      // An extension that adds more than fields, or a source that invokes
+      // the rolled-up one with other arguments, declines its base's rollups;
+      // its own joins' rollups are still tried.
       let ownPlans = plans;
       let extension: RollupQuery["extension"];
-      if (target?.extension) {
-         const verdict = statics.extension;
-         if (verdict && "decline" in verdict) {
-            first = verdict.decline;
-            ownPlans = [];
-            for (const plan of plans) {
-               members.set(plan.rollupSourceName, verdict.decline);
-            }
-         } else {
-            extension = {
-               baseDef: target.extension.baseDef,
-               ...(verdict ? { delta: verdict.delta } : {}),
-            };
-         }
-      }
-      // A source that invokes the rolled-up one with other arguments reads
-      // other rows than its rollup, which was built at its declaration's.
-      if (ownPlans.length > 0) {
-         const bound = boundArgumentsDecline(
-            struct,
-            SourceMap.of(modelDef).node(ownPlans[0].baseSourceID)?.def,
-            ownPlans[0].baseSourceName,
-         );
-         if (bound) {
-            first = bound;
-            for (const plan of ownPlans) {
-               members.set(plan.rollupSourceName, bound);
-            }
-            ownPlans = [];
-         }
+      const verdict = target?.extension ? statics.extension : undefined;
+      const declined =
+         verdict && "decline" in verdict
+            ? verdict.decline
+            : plans.length > 0
+              ? boundArgumentsDecline(
+                   struct,
+                   SourceMap.of(modelDef).node(plans[0].baseSourceID)?.def,
+                   plans[0].baseSourceName,
+                )
+              : undefined;
+      if (declined) {
+         first = declined;
+         ownPlans = [];
+         for (const plan of plans) members.set(plan.rollupSourceName, declined);
+      } else if (target?.extension) {
+         extension = {
+            baseDef: target.extension.baseDef,
+            ...(verdict && "delta" in verdict ? { delta: verdict.delta } : {}),
+         };
       }
       // The views the query reads by name: the one its text runs,
       // and each it nests, carried onto the variant as the author wrote them,
