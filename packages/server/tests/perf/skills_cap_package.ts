@@ -23,6 +23,7 @@ import {
    SKILL_SET_ASSETS_MAX_FILES,
    SKILL_SET_INLINE_MAX_FILES,
    SKILL_SET_MARKDOWN_MAX_BYTES,
+   SKILLS_PER_SET_MAX,
    WORKFLOW_SKILL_SETS_MAX,
 } from "../../src/service/skills/package_workflows";
 
@@ -37,6 +38,10 @@ export interface Shape {
    inline: number;
    /** Listed files per set, of 1 KiB, in the first skill's `assets/`. */
    listed: number;
+   /** Skills per set, the inline files shared out evenly; the most `references/` folders of 1,000 files the inline files need when absent. */
+   skills?: number;
+   /** Bytes of `[{},{},...]` in each SKILL.md's frontmatter, which is as many empty mappings as fit. */
+   frontmatter?: number;
 }
 
 /** Every per-set cap spent. */
@@ -45,11 +50,19 @@ export const CAP_SHAPE: Shape = {
    listed: SKILL_SET_ASSETS_MAX_FILES,
 };
 
+/** The most skills a set serves, each with a frontmatter of nearly the 4 KiB the reader parses, and the SKILL.md files together under the set's 256 KiB. */
+export const FRONTMATTER_SHAPE: Shape = {
+   inline: SKILLS_PER_SET_MAX,
+   listed: 0,
+   skills: SKILLS_PER_SET_MAX,
+   frontmatter: 3800,
+};
+
 /** The sets a cap package of the most sets declares. */
 export const CAP_SETS = DECLARED_SKILL_SETS_MAX;
 
-const SKILL_MD = (name: string) =>
-   `---\nname: ${name}\ndescription: A skill of ${name} that the cap bench builds.\n---\n\n# ${name}\n\nSee references/.\n`;
+const SKILL_MD = (name: string, frontmatter = 0) =>
+   `---\nname: ${name}\ndescription: A skill of ${name} that the cap bench builds.\n${frontmatter > 0 ? `x-nodes: [${"{},".repeat(Math.floor(frontmatter / 3))}]\n` : ""}---\n\n# ${name}\n\nSee references/.\n`;
 
 function write(file: string, bytes: Buffer | string): void {
    fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -58,9 +71,14 @@ function write(file: string, bytes: Buffer | string): void {
 
 /** One set's skills, named for the set so no two of a workflow's sets share a name: `shape.inline` Markdown files in all, and `shape.listed` assets in the first skill. */
 function capSet(dir: string, setIndex: number, shape: Shape): void {
-   const skills = Math.ceil(shape.inline / REFERENCES_PER_FOLDER);
+   const skills =
+      shape.skills ?? Math.ceil(shape.inline / REFERENCES_PER_FOLDER);
+   const perSkill =
+      shape.skills === undefined
+         ? REFERENCES_PER_FOLDER
+         : Math.ceil(shape.inline / shape.skills);
    const skillMdBytes = Array.from({ length: skills }, (_, skill) =>
-      Buffer.byteLength(SKILL_MD(`s${setIndex}-${skill}`)),
+      Buffer.byteLength(SKILL_MD(`s${setIndex}-${skill}`, shape.frontmatter)),
    ).reduce((a, b) => a + b, 0);
    // Each reference takes an equal share of what the SKILL.md files leave of the set's cap.
    const references = shape.inline - skills;
@@ -74,8 +92,11 @@ function capSet(dir: string, setIndex: number, shape: Shape): void {
    let left = shape.inline;
    for (let skill = 0; left > 0; skill++) {
       const name = `s${setIndex}-${skill}`;
-      const here = Math.min(left, REFERENCES_PER_FOLDER);
-      write(path.join(dir, name, "SKILL.md"), SKILL_MD(name));
+      const here = Math.min(left, perSkill);
+      write(
+         path.join(dir, name, "SKILL.md"),
+         SKILL_MD(name, shape.frontmatter),
+      );
       for (let i = 1; i < here; i++) {
          const file = `r${String(i).padStart(4, "0")}.md`;
          write(

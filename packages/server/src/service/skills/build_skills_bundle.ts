@@ -43,8 +43,8 @@ export interface SkillCatalogEntry {
    name: string;
    /** The SKILL.md frontmatter as JSON (dates as ISO strings, keys as strings); empty when it did not parse. */
    frontmatter: Record<string, unknown>;
-   /** Every served file by path relative to the skill, inline or listed; `digest` is `sha256:` and the hex of the file's raw bytes. */
-   files: Record<string, { digest: string; size: number }>;
+   /** Every served file by path relative to the skill, inline or listed; `digest` is `sha256:` and the hex of the file's raw bytes, and is absent from a package skill the main thread holds. */
+   files: Record<string, { digest?: string; size: number }>;
 }
 
 /** A bundled skill: the catalog entry a package skill has, plus its Markdown files' verbatim text by path. */

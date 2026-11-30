@@ -3885,8 +3885,8 @@ describe("readPackageWorkflows", () => {
             expect(Object.hasOwn(files, name)).toBe(true);
          }
          expect(Object.hasOwn(files, "valueOf")).toBe(false);
-         expect(files).toEqual(
-            walked.sets.get(HOUSE)!.skills[0]!.catalog.files,
+         expect(Object.keys(files)).toEqual(
+            Object.keys(walked.sets.get(HOUSE)!.skills[0]!.catalog.files),
          );
       });
 
@@ -3899,6 +3899,30 @@ describe("readPackageWorkflows", () => {
          const adopted = shipped(walked);
          expect("contentShas" in adopted).toBe(false);
          expect("paths" in adopted).toBe(false);
+      });
+
+      it("ships neither a skill's .skillignore sha nor a file's digest, which main never reads", async () => {
+         write(`${CONVENTIONS}/.skillignore`, "a.txt\n");
+         write(`${CONVENTIONS}/scripts/run.py`, "print(1)\n");
+         const walked = read(declared());
+         const walkedSkill = walked.sets.get(HOUSE)!.skills[0]!;
+         expect(walkedSkill.skillignoreSha).toBeDefined();
+         expect(walkedSkill.catalog.files["SKILL.md"]!.digest).toBeDefined();
+
+         const skill = shipped(walked).sets.get(HOUSE)!.skills[0]!;
+         expect("skillignoreSha" in skill).toBe(false);
+         for (const [relative, file] of Object.entries(skill.catalog.files)) {
+            expect(Object.keys(file)).toEqual(["size"]);
+            expect(file.size).toBe(walkedSkill.catalog.files[relative]!.size);
+         }
+         // A listed file is still held to the sha its listing carries.
+         expect(await skill.served.read("scripts/run.py")).toEqual({
+            text: "print(1)\n",
+         });
+         write(`${CONVENTIONS}/scripts/run.py`, "print(2)\n");
+         expect(await skill.served.read("scripts/run.py")).toEqual({
+            changed: true,
+         });
       });
 
       it("keeps the refusal of a whole declaration", () => {

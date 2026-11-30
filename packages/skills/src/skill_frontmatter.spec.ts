@@ -186,6 +186,20 @@ const PARITY: [string, string, string, string, string][] = [
       ">-",
    ],
    [
+      "a folded description beside 253 values, one over the 256-value cap, read line by line",
+      `---\nname: x\ndescription: >-\n  one\n  two\nl: [${Array(253).fill("{}").join(",")}]\n---\n`,
+      "dir",
+      "x",
+      ">-",
+   ],
+   [
+      "a folded description beside 252 values, at the cap, read as YAML",
+      `---\nname: x\ndescription: >-\n  one\n  two\nl: [${Array(252).fill("{}").join(",")}]\n---\n`,
+      "dir",
+      "x",
+      "one two",
+   ],
+   [
       "CRLF line endings",
       "---\r\nname: x\r\ndescription: d\r\n---\r\nBody\r\n",
       "dir",

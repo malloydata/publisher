@@ -35,7 +35,9 @@ import {
 import {
    CAP_SETS,
    CAP_SHAPE,
+   FRONTMATTER_SHAPE,
    writeCapPackage,
+   type Shape,
 } from "../../tests/perf/skills_cap_package";
 import { Package } from "./package";
 import {
@@ -66,11 +68,6 @@ describe("loading and reloading a cap-size package", () => {
          path.join(dir, "model.malloy"),
          `source: t is duckdb.sql("select 1 as id")\n`,
       );
-      const declared = writeCapPackage(dir, CAP_SETS, CAP_SHAPE);
-      fs.writeFileSync(
-         path.join(dir, "publisher.json"),
-         JSON.stringify({ name: "pkg", version: "1", ...declared }),
-      );
       duckdb = new DuckDBConnection("duckdb", ":memory:");
       malloyConfig = new MalloyConfig({ connections: {} });
       malloyConfig.wrapConnections(
@@ -83,8 +80,15 @@ describe("loading and reloading a cap-size package", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   it("never holds the event loop for long, receipt of the worker's result included", async () => {
-      // The first load starts the worker and warms the compiler and the page cache.
+   /** Writes the cap package of `shape` and loads it twice: once to start the worker and warm the compiler and the page cache, then under the event-loop probe. */
+   async function loadUnderProbe(
+      shape: Shape,
+   ): Promise<{ pkg: Package; maxBlockMs: number }> {
+      const declared = writeCapPackage(dir, CAP_SETS, shape);
+      fs.writeFileSync(
+         path.join(dir, "publisher.json"),
+         JSON.stringify({ name: "pkg", version: "1", ...declared }),
+      );
       await Package.create("env", "pkg", dir, malloyConfig);
 
       // The event loop's longest gap: a 10 ms timer's lateness, as the
@@ -107,6 +111,19 @@ describe("loading and reloading a cap-size package", () => {
       } finally {
          clearInterval(timer);
       }
+      return { pkg, maxBlockMs };
+   }
+
+   /** Hosted macOS and Windows runners exceed 500 ms here at random (1.4 s once on macOS), so the bound holds on Linux only, where main-thread-regression is calibrated too. */
+   const expectBounded = (maxBlockMs: number) => {
+      if (process.platform === "linux") {
+         expect(maxBlockMs).toBeLessThan(MAX_BLOCK_MS);
+      }
+   };
+
+   // Three cap-size loads take ~33 s on a macOS runner and over 80 s on a slow one.
+   it("never holds the event loop for long, receipt of the worker's result included", async () => {
+      const { pkg, maxBlockMs } = await loadUnderProbe(CAP_SHAPE);
 
       // The walk ran, and served every set whole: a set past a cap would be refused, which is less work.
       expect(pkg.listWorkflows().map((w) => w.name)).toEqual([
@@ -139,10 +156,25 @@ describe("loading and reloading a cap-size package", () => {
          expect(bytes).toBeLessThanOrEqual(SKILL_SET_MARKDOWN_MAX_BYTES);
          expect(bytes).toBeGreaterThan(0.99 * SKILL_SET_MARKDOWN_MAX_BYTES);
       }
-      // Hosted macOS and Windows runners exceed 500 ms here at random (1.4 s once on macOS), so the bound holds on Linux only, where main-thread-regression is calibrated too.
-      if (process.platform === "linux") {
-         expect(maxBlockMs).toBeLessThan(MAX_BLOCK_MS);
-      }
-      // Three cap-size loads take ~33 s on a macOS runner and over 80 s on a slow one.
+      expectBounded(maxBlockMs);
+   }, 180_000);
+
+   it("never holds the event loop for long when every set holds the most skills, each with a frontmatter of thousands of empty mappings", async () => {
+      const { pkg, maxBlockMs } = await loadUnderProbe(FRONTMATTER_SHAPE);
+
+      // The frontmatter is past the reader's value cap, so each skill is served with the finding and an empty one, not as a clone of ~1,300 objects.
+      const sets = pkg
+         .listWorkflows()
+         .flatMap((w) => pkg.getWorkflow(w.name)!.skillSets);
+      expect(sets).toHaveLength(CAP_SETS);
+      expect(sets.reduce((n, set) => n + set.skills.length, 0)).toBe(
+         CAP_SETS * FRONTMATTER_SHAPE.inline,
+      );
+      expect(
+         pkg
+            .getPackageMetadata()
+            .warnings?.some((w) => w.message.includes("more than 256 values")),
+      ).toBe(true);
+      expectBounded(maxBlockMs);
    }, 180_000);
 });

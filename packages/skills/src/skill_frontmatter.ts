@@ -20,6 +20,9 @@ const EMIT_SLACK = 10_000;
 /** YAML's parse time grows faster than its input, so a longer frontmatter is line-read; kept equal to the server reader's cap. */
 const FRONTMATTER_MAX_BYTES = 4 * 1024;
 
+/** Values the parsed frontmatter may hold, aliases expanded; kept equal to the server reader's cap. */
+const FRONTMATTER_MAX_NODES = 256;
+
 /** The frontmatter as a JSON object, or undefined when YAML cannot be trusted to read it. */
 function parseYaml(front: string): Record<string, unknown> | undefined {
    if (Buffer.byteLength(front) > FRONTMATTER_MAX_BYTES) return undefined;
@@ -27,9 +30,13 @@ function parseYaml(front: string): Record<string, unknown> | undefined {
       const doc = parseDocument(front, { logLevel: "silent" });
       if (doc.errors.length > 0) return undefined;
       let emitted = 0;
+      let nodes = 0;
       const limit = EMIT_FACTOR * front.length + EMIT_SLACK;
       const bounded = (_key: string, node: unknown): unknown => {
          emitted += 1;
+         if (++nodes > FRONTMATTER_MAX_NODES) {
+            throw new Error("more values than the cap");
+         }
          if (typeof node === "string") emitted += node.length;
          else if (node === null || typeof node !== "object") {
             emitted += JSON.stringify(node)?.length ?? 0;

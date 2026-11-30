@@ -35,25 +35,25 @@ describe("parseFrontmatter: what an alias can expand to", () => {
       expect(out.warnings[0]).toContain("valid YAML but too large");
    });
 
-   it("still parses an alias-free list of 400 items", () => {
-      const items = Array.from({ length: 400 }, (_, i) => `- i${i}`).join("\n");
+   it("still parses an alias-free list of 200 items", () => {
+      const items = Array.from({ length: 200 }, (_, i) => `- i${i}`).join("\n");
       const out = parseFrontmatter(
          skill(`name: long\ndescription: d\nitems:\n${items}`),
          "long",
       );
       expect(out.warnings).toEqual([]);
-      expect((out.frontmatter.items as string[]).length).toBe(400);
+      expect((out.frontmatter.items as string[]).length).toBe(200);
    });
 
-   it("still parses an alias-free list of 600 values that print far longer than they are written", () => {
+   it("still parses an alias-free list of 200 values that print far longer than they are written", () => {
       const out = parseFrontmatter(
          skill(
-            `name: big\ndescription: d\nv: [${Array(600).fill("1e20").join(",")}]`,
+            `name: big\ndescription: d\nv: [${Array(200).fill("1e20").join(",")}]`,
          ),
          "big",
       );
       expect(out.warnings).toEqual([]);
-      expect((out.frontmatter.v as number[]).length).toBe(600);
+      expect((out.frontmatter.v as number[]).length).toBe(200);
    });
 
    it("still parses a short mapping referenced twice", () => {
@@ -64,6 +64,49 @@ describe("parseFrontmatter: what an alias can expand to", () => {
       expect(out.warnings).toEqual([]);
       expect(out.frontmatter.a).toEqual({ x: 1 });
       expect(out.frontmatter.c).toEqual({ x: 1 });
+   });
+});
+
+describe("parseFrontmatter: how many values it reads", () => {
+   // The root, `name`, `description` and the list are 4 nodes; each `{}` is one more.
+   const withObjects = (n: number) =>
+      parseFrontmatter(
+         skill(
+            `name: x\ndescription: d\nl: [${Array(n).fill("{}").join(",")}]`,
+         ),
+         "x",
+      );
+
+   it("reads a frontmatter of exactly 256 values, and falls back one over, naming the cap", () => {
+      const at = withObjects(252);
+      expect(at.warnings).toEqual([]);
+      expect((at.frontmatter.l as unknown[]).length).toBe(252);
+      const over = withObjects(253);
+      expect(over.frontmatter).toEqual({});
+      expect(over.warnings[0]).toContain("valid YAML but too large");
+      expect(over.warnings[0]).toContain("more than 256 values");
+      expect(over.name).toBe("x");
+      expect(over.description).toBe("d");
+   });
+
+   it("falls back on a 4 KiB list of empty mappings, whose clone would cost the main thread most", () => {
+      const out = parseFrontmatter(
+         skill(`name: x\ndescription: d\nl: [${"{},".repeat(1300)}]`),
+         "x",
+      );
+      expect(out.frontmatter).toEqual({});
+      expect(out.warnings[0]).toContain("more than 256 values");
+   });
+
+   it("counts each expansion of an alias", () => {
+      const out = parseFrontmatter(
+         skill(
+            `name: x\ndescription: d\nbase: &b [${Array(60).fill("1").join(",")}]\n${refs("b", 4)}`,
+         ),
+         "x",
+      );
+      expect(out.frontmatter).toEqual({});
+      expect(out.warnings[0]).toContain("more than 256 values");
    });
 });
 

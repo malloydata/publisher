@@ -39,6 +39,9 @@ const EMIT_SLACK = 10_000;
 /** YAML's parse time grows faster than its input (plain keys, anchors and errors alike), so the text it is given is capped; the largest bundled frontmatter is under 1 KiB. */
 const FRONTMATTER_MAX_BYTES = 4 * 1024;
 
+/** Every value of the parsed frontmatter, aliases expanded, is a node. A skill's frontmatter crosses to the main thread whole, where 64 skills x 32 sets of a 4 KiB `[{},{},...]` would be millions of objects in one clone; the largest bundled frontmatter has under 30. */
+const FRONTMATTER_MAX_NODES = 256;
+
 /** The frontmatter block as a JSON object, or why it is not one; `bound` marks YAML that parsed but cannot be read within the expansion limits. Never throws. */
 function parseYaml(
    front: string,
@@ -51,9 +54,15 @@ function parseYaml(
       }
       // Each alias is walked again, so the replacer sees (and stops) an expansion before its string is built.
       let emitted = 0;
+      let nodes = 0;
       const limit = EMIT_FACTOR * front.length + EMIT_SLACK;
       const bounded = (_key: string, node: unknown): unknown => {
          emitted += 1;
+         if (++nodes > FRONTMATTER_MAX_NODES) {
+            throw new Error(
+               `frontmatter has more than ${FRONTMATTER_MAX_NODES} values`,
+            );
+         }
          if (typeof node === "string") emitted += node.length;
          else if (node === null || typeof node !== "object") {
             emitted += JSON.stringify(node)?.length ?? 0;
@@ -121,7 +130,7 @@ export function parseFrontmatter(md: string, dirName: string): Frontmatter {
          body,
          warnings: [
             parsed.bound
-               ? `has frontmatter that is valid YAML but too large to read once its aliases are expanded (${parsed.problem}), so its name and description are read line by line. Fix: remove the aliases`
+               ? `has frontmatter that is valid YAML but too large to read (${parsed.problem}), so its name and description are read line by line. Fix: remove the aliases, or shorten the lists and mappings`
                : `has frontmatter that is not valid YAML (${parsed.problem}), so its name and description are read line by line. Fix: correct the YAML`,
          ],
       };

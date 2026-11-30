@@ -36,6 +36,7 @@ import {
 import {
    CAP_SETS,
    CAP_SHAPE,
+   FRONTMATTER_SHAPE,
    writeCapPackage,
    writeFloorPackage,
    type Declaration,
@@ -144,6 +145,10 @@ const SCENARIOS: Array<[string, Shape]> = [
    [
       `inline Markdown only (${SKILL_SET_INLINE_MAX_FILES} per set)`,
       { inline: SKILL_SET_INLINE_MAX_FILES, listed: 0 },
+   ],
+   [
+      `most skills per set, each with a 4 KiB frontmatter of empty mappings`,
+      FRONTMATTER_SHAPE,
    ],
 ];
 

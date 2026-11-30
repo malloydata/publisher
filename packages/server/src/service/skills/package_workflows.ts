@@ -724,12 +724,13 @@ export interface ReadSkill {
    dirName: string;
    rel: string;
    meta: SkillMeta;
-   /** The sha256 of the `.skillignore` applied to the skill; null when none was. */
-   skillignoreSha: string | null;
+   /** The sha256 of the `.skillignore` applied to the skill; absent when none was, and on the main thread, which never reads it. */
+   skillignoreSha?: string;
    /** SKILL.md first, then the rest in path order, each as written; `relative` is within the skill. */
    inline: Array<{ relative: string; text: string }>;
    /** `relative_filepath` is `<skill>/<path>`. */
    listed: ListedFile[];
+   /** Each file's `digest` is absent on the main thread, which reads a listed file's sha from `listed`. */
    catalog: SkillCatalogEntry;
 }
 
@@ -974,7 +975,7 @@ function readRest(d: SkillDraft, ctx: FinishContext): ReadSkill {
       dirName: s.dirName,
       rel: s.rel,
       meta: s.meta,
-      skillignoreSha: s.skillignoreSha,
+      ...(s.skillignoreSha !== null && { skillignoreSha: s.skillignoreSha }),
       inline: d.inline.sort(
          (a, b) =>
             Number(b.relative === SKILL_MD) - Number(a.relative === SKILL_MD) ||
@@ -1129,10 +1130,10 @@ function inlineShas(read: ReadSkill, shas: Map<string, string>) {
    for (const f of read.inline) {
       shas.set(
          `${read.rel}/${f.relative}`,
-         read.catalog.files[f.relative]!.digest.slice(SHA_PREFIX.length),
+         read.catalog.files[f.relative]!.digest!.slice(SHA_PREFIX.length),
       );
    }
-   if (read.skillignoreSha !== null) {
+   if (read.skillignoreSha !== undefined) {
       shas.set(`${read.rel}/.skillignore`, read.skillignoreSha);
    }
 }
@@ -1143,11 +1144,10 @@ export function packageSkill(
    read: ReadSkill,
 ): ServedSkill {
    const texts = new Map(read.inline.map((f) => [f.relative, f.text]));
-   const binary = new Set(
-      read.listed
-         .filter((f) => f.binary)
-         .map((f) => f.relative_filepath.slice(read.dirName.length + 1)),
-   );
+   const inSkill = (f: ListedFile) =>
+      f.relative_filepath.slice(read.dirName.length + 1);
+   const binary = new Set(read.listed.filter((f) => f.binary).map(inSkill));
+   const listedShas = new Map(read.listed.map((f) => [inSkill(f), f.sha256]));
    return {
       name: read.meta.name,
       description: read.meta.description,
@@ -1160,7 +1160,7 @@ export function packageSkill(
             packagePath,
             read.rel,
             relative,
-            read.catalog.files[relative]!.digest.slice(SHA_PREFIX.length),
+            listedShas.get(relative)!,
          );
          return listed ?? { changed: true };
       },
@@ -1490,7 +1490,9 @@ function* servedPaths(
          for (const relative of Object.keys(skill.catalog.files)) {
             yield `${skill.rel}/${relative}`;
          }
-         if (skill.skillignoreSha !== null) yield `${skill.rel}/.skillignore`;
+         if (skill.skillignoreSha !== undefined) {
+            yield `${skill.rel}/.skillignore`;
+         }
       }
    }
    for (const workflow of walk.workflows.values()) {
@@ -1780,7 +1782,7 @@ function readSkillSet(
             files: Object.fromEntries(
                Object.entries(skill.catalog.files).map(([relative, file]) => [
                   relative,
-                  file.digest,
+                  file.digest!,
                ]),
             ),
          })),
@@ -2525,7 +2527,7 @@ interface PackageWorkflowWire extends Omit<PackageWorkflow, "sets"> {
    sets: SkillSetWire[];
 }
 
-/** A walk as it crosses the worker boundary: structured clone keeps the maps and every shared skill, but not `served`, a function, which {@link adoptWorkflows} rebuilds, and no content sha, which the worker hashed into the source pin. */
+/** A walk as it crosses the worker boundary: structured clone keeps the maps and every shared skill, but not `served`, a function, which {@link adoptWorkflows} rebuilds, and none of what only the pins read: no content sha, no `.skillignore` sha, no file digest. */
 export interface PackageWorkflowsWire
    extends Omit<ServedWorkflows, "workflows" | "sets"> {
    workflows: Map<string, PackageWorkflowWire>;
@@ -2539,8 +2541,24 @@ export function workflowsToWire(walk: PackageWorkflows): PackageWorkflowsWire {
    const skillOf = (skill: SetSkill): ReadSkill => {
       let read = skills.get(skill);
       if (!read) {
-         const { served: _served, ...rest } = skill;
-         read = rest;
+         const {
+            served: _served,
+            skillignoreSha: _skillignoreSha,
+            catalog,
+            ...rest
+         } = skill;
+         read = {
+            ...rest,
+            catalog: {
+               ...catalog,
+               files: Object.fromEntries(
+                  Object.entries(catalog.files).map(([relative, { size }]) => [
+                     relative,
+                     { size },
+                  ]),
+               ),
+            },
+         };
          skills.set(skill, read);
       }
       return read;
