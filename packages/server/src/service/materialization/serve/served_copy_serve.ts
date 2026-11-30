@@ -132,7 +132,7 @@ import {
    authorModelLiftContext,
    type DerivedSourceDef,
 } from "../text/author_model";
-import { storedMalloyTypeFor } from "../stored_column_types";
+import { isZonedTimestamp, storedMalloyTypeFor } from "../stored_column_types";
 import { fieldNotes } from "../text/field_notes";
 import {
    buildServedCopy,
@@ -4260,8 +4260,7 @@ function materializedOwnColumns(
          // A zoned timestamp whose field live types `timestamptz` is
          // declared as one, as a v1 table's is.
          ...((fieldsByName.get(c.dimension) as { type?: unknown })?.type ===
-            "timestamptz" &&
-         /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(type.trim())
+            "timestamptz" && isZonedTimestamp(type)
             ? { timestamptz: true as const }
             : {}),
       });
@@ -4486,8 +4485,7 @@ function persistColumnsOf(
             ...(notes.length > 0 ? { notes } : {}),
             ...timeframeOf(c.name),
             ...(cast ? { castTo: cast } : {}),
-            ...(field?.type === "timestamptz" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(c.type.trim())
+            ...(field?.type === "timestamptz" && isZonedTimestamp(c.type)
                ? { timestamptz: true as const }
                : {}),
          };

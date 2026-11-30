@@ -46,6 +46,7 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import {
+   isZonedTimestamp,
    spelledNativeType,
    storedColumnsOfOutput,
    storedMalloyType,
@@ -583,9 +584,6 @@ export function deriveDatabaseServeBindings(args: {
    return bindings;
 }
 
-/** A captured zoned timestamp's spelling (`storedColumnsOfOutput`). */
-const ZONED_TIMESTAMP = /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i;
-
 /**
  * A database `#(materialize)` table's columns: the plan's, typed as Malloy
  * declares them (a truncation's `DATE`, which the warehouse may hold as a
@@ -603,7 +601,7 @@ function plannedWithCaptured(
    return [
       ...planned,
       ...(captured ?? []).filter(
-         (c) => !named.has(c.name) && ZONED_TIMESTAMP.test(c.type.trim()),
+         (c) => !named.has(c.name) && isZonedTimestamp(c.type),
       ),
    ];
 }
