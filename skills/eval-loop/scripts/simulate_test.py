@@ -480,6 +480,41 @@ class CheckAgainstAnotherBuild(unittest.TestCase):
         self.assertEqual(got["tables_not_in_replay"], ["materialized of fw"])
 
 
+class DistinctCountRollups(unittest.TestCase):
+    """With rollup_distinct_counts (Publisher #2140), a distinct count of a
+    plain field is in reach of a rollup whose grain has that field."""
+
+    def test_needs_follow_arithmetic_and_stop_at_an_average(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "m.malloy").write_text(
+            "source: o is x.table('t') extend {\n"
+            "  measure: checklists is count(SUB_ID)\n"
+            "  measure: birds is how_many.sum()\n"
+            "  measure: per_checklist is birds / checklists\n"
+            "  measure: richness is count(species.code)\n"
+            "  measure: avg_birds is how_many.avg()\n"
+            "  measure: odd is count(concat(a, b))\n}\n")
+        got = sim.distinct_needs(d)
+        self.assertEqual(got["checklists"], {"SUB_ID"})
+        self.assertEqual(got["per_checklist"], {"SUB_ID"})
+        self.assertEqual(got["richness"], {"species.code"})
+        self.assertEqual(got["birds"], set())
+        self.assertIsNone(got["avg_birds"])
+        self.assertIsNone(got["odd"])
+
+    def test_a_rollup_covers_only_with_the_counted_field_in_its_grain(self):
+        row = {"qid": "q", "shape": {"sourceName": "o", "groupedBy": ["state"], "measures": ["checklists"]},
+               "needs_grain": ["SUB_ID"], "unmergeable": []}
+        no = {"kind": "rollup", "source": "o", "grain": ["state"], "measures": ["checklists"]}
+        yes = {**no, "grain": ["state", "SUB_ID"]}
+        self.assertEqual(sim.covers(no, row)[0], False)
+        self.assertIn("DISTINCT_NOT_IN_GRAIN", sim.covers(no, row)[1])
+        self.assertEqual(sim.covers(yes, row), (True, None))
+        tables = sim.proposed_tables([{**row, "served_by": {"kind": "live"}}])
+        self.assertIn(["SUB_ID", "state"], [t["grain"] for t in tables if t["kind"] == "rollup"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

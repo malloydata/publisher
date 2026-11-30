@@ -144,6 +144,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "credible_free_storage_gb": get("credible_free_storage_gb"),
             "small_table_rows": get("small_table_rows"),
             "allow_model_changes": get("allow_model_changes") is True,
+            "rollup_distinct_counts": get("rollup_distinct_counts") is True,
             "table_read_ms": get("table_read_ms"),
             "table_storage": config.table_storage(cfg),
             "max_query_ms": get("max_query_ms")}
@@ -161,6 +162,52 @@ NOT_MERGEABLE = (
     (re.compile(r"\b(percentile|median|stddev|variance|string_agg|count_distinct|"
                 r"approx_\w+)\s*\(", re.I), "an aggregate that cannot be added up"),
 )
+
+
+DISTINCT_OF_FIELD = re.compile(r"^count\s*\(\s*([A-Za-z_][\w.]*)\s*\)$")
+
+
+def distinct_needs(repo: pathlib.Path | None) -> dict[str, set[str] | None]:
+    """Each measure a rollup can hold once its grain has the right fields,
+    with those fields: a distinct count of a plain field, `count(x)`, needs x
+    (Publisher stores one row per x and counts them; #2140), and arithmetic
+    over such counts and sums needs the union. None for a measure that stays
+    out of reach (an average, a distinct count of an expression)."""
+    if not repo or not repo.is_dir():
+        return {}
+    text = "\n".join(f.read_text() for f in sorted(repo.rglob("*.malloy")))
+    defs: dict[str, str] = {}
+    for m in MEASURE.finditer(text):
+        for part in re.split(r",\s*\n", m.group(1)):
+            name, _, expr = part.partition(" is ")
+            if expr:
+                defs.setdefault(name.strip(), expr.strip())
+    out: dict[str, set[str] | None] = {}
+
+    def needs(name: str, seen: frozenset[str] = frozenset()) -> set[str] | None:
+        if name in out:
+            return out[name]
+        expr = defs.get(name, "")
+        hit = DISTINCT_OF_FIELD.match(expr)
+        if hit:
+            got: set[str] | None = {hit.group(1)}
+        elif any(rx.search(expr) for rx, _ in NOT_MERGEABLE):
+            got = None
+        else:
+            got = set()
+            for other in re.findall(r"[A-Za-z_]\w*", expr):
+                if other in defs and other != name and other not in seen:
+                    inner = needs(other, seen | {name})
+                    if inner is None:
+                        got = None
+                        break
+                    got |= inner
+        out[name] = got
+        return got
+
+    for n in defs:
+        needs(n)
+    return out
 
 
 def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
@@ -290,6 +337,10 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
     shape = row.get("shape")
     if table["kind"] == "rollup" and row.get("unmergeable"):
         return False, "NOT_MERGEABLE: " + "; ".join(row["unmergeable"])
+    lacking = sorted(set(row.get("needs_grain") or []) - set(table.get("grain") or []))
+    if table["kind"] == "rollup" and lacking:
+        return False, (f"DISTINCT_NOT_IN_GRAIN: a distinct count needs {', '.join(lacking)} "
+                       f"in the grain")
     if not shape:
         return False, "no path report for this query, so its shape is unknown"
     if shape.get("sourceName") != table["source"]:
@@ -332,7 +383,8 @@ def proposed_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         by_source.setdefault(r["shape"]["sourceName"], []).append(r)
     out, seen = [], set()
     for src, rs in sorted(by_source.items()):
-        grains = [sorted(dims(r["shape"])) for r in rs]
+        # A query with a distinct count needs the counted field in the grain.
+        grains = [sorted(dims(r["shape"]) | set(r.get("needs_grain") or [])) for r in rs]
         union = sorted(set().union(*map(set, grains)))
         if len(union) <= MAX_GRAIN:
             grains.append(union)
@@ -341,7 +393,7 @@ def proposed_tables(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if key in seen:
                 continue
             seen.add(key)
-            measures = sorted({m for r in rs if dims(r["shape"]) <= set(g)
+            measures = sorted({m for r in rs if dims(r["shape"]) | set(r.get("needs_grain") or []) <= set(g)
                                and not r.get("unmergeable")
                                for m in r["shape"].get("measures") or []})
             if measures:
@@ -1277,8 +1329,19 @@ def main(argv: list[str] | None = None) -> int:
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
               "set it to read which cannot (distinct counts, averages)", file=sys.stderr)
+    distinct = (distinct_needs(pathlib.Path(repo) if repo else None)
+                if obj.get("rollup_distinct_counts") else {})
     for r in rows:
         r["unmergeable"] = unmergeable(r.get("shape"), kinds)
+        if distinct and r["unmergeable"]:
+            # A rollup keeping one row per counted value can hold a distinct
+            # count (Publisher #2140): the query is in reach when every measure
+            # it needs resolves to fields a grain can carry.
+            ms = [m.split(".")[-1] for m in (r.get("shape") or {}).get("measures") or []]
+            got = [distinct.get(m) for m in ms]
+            if ms and all(g is not None for g in got):
+                r["needs_grain"] = sorted(set().union(*got))
+                r["unmergeable"] = []
     errors: list[str] = []
     if a.candidate and not local_server(cfg.model_publisher()):
         raise SystemExit(

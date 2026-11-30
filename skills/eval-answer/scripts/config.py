@@ -126,6 +126,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # model (a new source queries are rewritten to read).
                     # Default no: it can change what the agent finds.
                     "allow_model_changes": bool,
+                    "rollup_distinct_counts": bool,
                     # Where a materialized table may live: "warehouse" (the
                     # source's own, the default), "credible" (a storage
                     # destination, `storage=`), or "either". Improve mode
