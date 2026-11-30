@@ -32,7 +32,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 Each condition is looked up from what the build and the bind recorded. Nothing is probed at query time. A computed column (`upper(region)`), a join, another connection, an upstream that is not stored, or a missing record still answers live. A `storage=` table's source-side check is unchanged.
 
-**[change] A table bound straight after a standalone run now carries its `builtFrom`, as one loaded from the store does.** Before, the record came back only at the next load from the store, such as a restart. It also lets a standalone run that follows prove which build of its parent's table an incremental extension last read, so that extension can refresh by delta rather than rebuild in full, as it already did after a restart.
+**[change] A database table bound straight after an auto-run now carries its `builtFrom`, as one loaded from the store does.** Before, the record came back only at the next load from the store, such as a restart, so the rollup change above took effect only then.
 
 **[change] Simulation now predicts a stacked `storage=` table's gate as a real build records it.** A `storage=` table built over other stored tables keeps a column exact for its gate only where every table it read records that column exact. Simulation did not apply that rule, so it could report a gate kept (and predict the gated queries served) where the real build answers them live. Simulated verdicts for such tables can now read `live` where they read served before. Real builds are unchanged.
 
