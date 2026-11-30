@@ -28,20 +28,21 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   BuildPlanRefreshingError,
    ConnectionNotFoundError,
    DatabaseBusyError,
    DestinationNotFoundError,
+   DryRunCapacityError,
    EnvironmentNotFoundError,
    InvalidModelPathError,
    ManifestBindFailedError,
+   PackageAdmissionRefusedError,
    PackageNotFoundError,
    PackageVersionError,
    ServiceUnavailableError,
    WriteRollbackFailedError,
    WriteRolledBackError,
    WriteVerifyError,
-   DryRunCapacityError,
-   PackageAdmissionRefusedError,
 } from "../errors";
 import { isPackageInlineFieldsEnabled } from "../config";
 import { logger } from "../logger";
@@ -101,6 +102,7 @@ import {
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import {
+   BUILD_PLAN_REFRESH_WAIT_MS,
    destinationOfAlias,
    type PackageMaterialization,
    SimulationCache,
@@ -146,6 +148,8 @@ import {
 } from "./configured_publish_retry";
 import { VersionRegistry, VersionService } from "./versions/version_service";
 import { StatusSnapshot } from "./status_snapshot";
+import { type MeteredSource, usageCatalog } from "./statement_usage";
+import { registerDestinationGeneration } from "./served_copy_metering";
 import { recordedInliningLimit } from "./dialects/ducklake_inlining";
 import { getPackageLoadWorkerCount } from "../package_load/package_load_pool";
 import { readManifestVersion, VersionStore } from "./versions/version_store";
@@ -1095,6 +1099,23 @@ export class Environment {
                onDuckLakeReopened: () => this.invalidateCompiledLegs(),
             },
          );
+         // Where a read through this generation is metered, fixed with the
+         // configs its attaches are built from: a statement compiled over it
+         // runs on it (draining, once retired), so its record names this
+         // catalog even after a cutover or a removal (query_execution.ts).
+         const sources = new Map<string, MeteredSource>();
+         for (const d of named) {
+            if (d.name) {
+               sources.set(d.name, {
+                  connection: d.name,
+                  catalog: usageCatalog(d),
+               });
+            }
+         }
+         registerDestinationGeneration(
+            this.destinationMalloyConfig.malloyConfig,
+            sources,
+         );
       } catch (error) {
          logger.error(
             `Failed to assemble storage destinations for environment ${this.environmentName}; serving without them`,
@@ -1228,9 +1249,7 @@ export class Environment {
                retryFailed,
                // A version's files never change; only the unversioned package
                // a reload replaces can serve an older model than its files.
-               isStale: () =>
-                  next.getVersionId() === undefined &&
-                  this.getRefusedReloads().has(next.getPackageName()),
+               isStale: () => this.servesOlderModel(next),
             })
             .then((derived) => {
                if (derived) {
@@ -3586,6 +3605,7 @@ export class Environment {
          signature,
       }: ReturnType<Environment["splitStoreEntries"]>,
    ): Promise<boolean> {
+      await this.replanIfContainersAppeared(pkg, { bind: true });
       let reloaded = false;
       if (
          Object.keys(tableNameManifest).length > 0 ||
@@ -4841,6 +4861,46 @@ export class Environment {
    }
 
    /**
+    * {@link Package.replanIfContainersAppeared} for `pkg`, judged stale as a
+    * connection edit's re-derivation is: an unversioned package whose last
+    * reload refused its files keeps the plan it has. Before a bind of
+    * entries a run elsewhere built (a host's manifest, the store), and before
+    * a host reads or is checked against the plan. `bind` reuses only a
+    * check in flight, never a finished one, so a bind does not admit against
+    * a stale finished read (a check in flight may still have started just
+    * before the container was created). `bounded` (a request's)
+    * waits at most BUILD_PLAN_REFRESH_WAIT_MS, then rejects with
+    * BuildPlanRefreshingError (a 503 with Retry-After); nothing else throws.
+    */
+   public replanIfContainersAppeared(
+      pkg: Package,
+      options: { bind?: boolean; bounded?: boolean } = {},
+   ): Promise<boolean> {
+      return pkg
+         .replanIfContainersAppeared({
+            isStale: () => this.servesOlderModel(pkg),
+            ...(options.bind ? { reuse: "pending" as const } : {}),
+            ...(options.bounded ? { waitMs: BUILD_PLAN_REFRESH_WAIT_MS } : {}),
+         })
+         .catch((err: unknown) => {
+            if (err instanceof BuildPlanRefreshingError) throw err;
+            return false;
+         });
+   }
+
+   /**
+    * Whether `pkg` serves an older model than its files: an unversioned
+    * package whose last reload refused them. A plan derived from its files
+    * then is not the package's.
+    */
+   public servesOlderModel(pkg: Package): boolean {
+      return (
+         pkg.getVersionId() === undefined &&
+         this.getRefusedReloads().has(pkg.getPackageName())
+      );
+   }
+
+   /**
     * Rebind an unversioned package from the store: `read` answers what the
     * store says it serves, and is called under the package's lock, which
     * the bind holds too, so nothing created under the same lock (a load, a
@@ -4888,6 +4948,7 @@ export class Environment {
                return;
             }
             const { database, storage } = await read();
+            await this.replanIfContainersAppeared(pkg, { bind: true });
             if (
                Object.keys(database).length > 0 ||
                pkg.materialization().hasBoundTableNameManifest()
@@ -4962,6 +5023,9 @@ export class Environment {
          const { tableNameManifest, storageEntries } = await (fetched ??
             this.fetchManifestEntriesWithTimeout(manifestLocation));
          applying = true;
+         // A table the host built once a container this plan refused for
+         // was created: the plan must plan it before the bind can admit it.
+         await this.replanIfContainersAppeared(pkg, { bind: true });
 
          // Storage entries bind without a recompile. Bind when there are any
          // or were any, so vanished entries drop their old bindings. Take both

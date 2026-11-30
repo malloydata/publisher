@@ -26,6 +26,7 @@ import type {
    SourceBuild,
 } from "./package_plan";
 import type { MaterializePlan, TablePlan } from "./table_plans";
+import type { TargetContainer } from "./target_containers";
 import type { UpstreamSchemaReadings } from "./upstream_schemas";
 
 export type { SourceBuild } from "./package_plan";
@@ -125,6 +126,12 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * none judged.
     */
    stringCapabilityReads?: Readonly<Record<string, string>>;
+   /**
+    * The container each source refused `container_not_found` was placed in,
+    * by sourceID: what a later check reads again to tell whether it exists
+    * now (`Package.replanIfContainersAppeared`). Absent: none refused so.
+    */
+   missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**
     * Each source served through another's `#@ persist` table rather than
     * planned (an extension or rename that only inherits `#@ persist`), by
