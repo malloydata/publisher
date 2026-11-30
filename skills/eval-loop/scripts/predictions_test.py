@@ -82,10 +82,23 @@ class Outcomes(unittest.TestCase):
         o, why = pr.outcome(self.pred(min_n="50"), self.versions, self.data, None, AT)
         self.assertEqual((o, why), (None, "version 1.5.0 has 3 of the 50 needed"))
 
-    def test_a_change_edited_before_merging_is_recorded_with_no_number(self):
-        o, _ = pr.outcome(self.pred(candidate_commit="fff"), self.versions, self.data, None, AT)
-        self.assertIsNone(o["measured"])
-        self.assertIn("edited before merging", o["note"])
+    def test_an_unpublished_change_is_expired_not_final_and_checked_again(self):
+        o, why = pr.outcome(self.pred(candidate_commit="fff"), self.versions, self.data, None, AT)
+        self.assertIsNone(o)
+        self.assertTrue(why.startswith("expired:"), why)
+        # It merges later: the same prediction now gets its number.
+        later = self.versions + [{**self.versions[-1], "commit": "fff"}]
+        o, _ = pr.outcome(self.pred(candidate_commit="fff"), later, self.data, None, AT)
+        self.assertIsNotNone(o)
+
+    def test_two_options_of_one_simulation_are_two_predictions(self):
+        args = ("speed", "sim-1", "abc", None, "mean_query_ms", "duration_ms", 100.0, 50.0, 40.0,
+                60.0, "m", 1, 7, AT)
+        self.assertNotEqual(pr.row(*args, "a")["prediction_id"], pr.row(*args, "b")["prediction_id"])
+        # No option: the id it always had.
+        import hashlib
+        self.assertEqual(pr.row(*args)["prediction_id"],
+                         hashlib.sha256(b"sim-1|abc|mean_query_ms").hexdigest()[:16])
 
 
 class Main(unittest.TestCase):

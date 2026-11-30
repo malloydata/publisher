@@ -104,6 +104,14 @@ class HotSource(unittest.TestCase):
         self.assertEqual(ev["skipReasons"], {"GRAIN_TOO_COARSE": 1})
         self.assertEqual(ev["shapes"]["c"]["groupedBy"], ["brand"])
 
+    def test_a_query_with_no_time_is_left_out_not_counted_as_zero(self):
+        # Before: a slow query with no median crashed the sort, and an untimed
+        # one counted as 0 ms toward its source's share.
+        rows = [{**row("a", "orders", None, True), "count": 5}, row("b", "items", 90, False)]
+        got = self.findings(rows)
+        self.assertEqual(list(got), ["perf-hot-items"])
+        self.assertEqual(got["perf-hot-items"]["evidence"]["weightedMs"], 90.0)
+
     def test_a_source_that_is_already_persisted_is_not(self):
         rows = [{**row("a", "orders", 10, False), "count": 40}, row("b", "items", 90, False)]
         self.assertEqual(self.findings(rows, persisted=["orders"]), {})

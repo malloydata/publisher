@@ -78,8 +78,12 @@ def now() -> datetime.datetime:
 
 def row(loop: str, made_from: str, commit: str, pr: str | None, metric: str, mversion: str | None,
         baseline: float | None, predicted: float, low: float, high: float, method: str,
-        min_n: int, days: int, at: datetime.datetime) -> dict[str, Any]:
-    pid = hashlib.sha256(f"{made_from}|{commit}|{metric}".encode()).hexdigest()[:16]
+        min_n: int, days: int, at: datetime.datetime, option: str | None = None) -> dict[str, Any]:
+    # Two options of one simulation at one commit are two predictions. A
+    # prediction with no option keeps the id it always had, so a re-run
+    # still finds it recorded.
+    key = f"{made_from}|{commit}|{metric}" + (f"|{option}|{mversion}" if option else "")
+    pid = hashlib.sha256(key.encode()).hexdigest()[:16]
     return {"prediction_id": pid, "made_at": at.isoformat(timespec="seconds"), "loop": loop,
             "made_from": made_from, "candidate_commit": commit, "pr_url": pr, "metric": metric,
             "metric_version": mversion, "baseline": baseline, "predicted": predicted, "low": low,
@@ -123,9 +127,11 @@ def from_simulation(sim: dict[str, Any], option: str | None, band: float,
     mean, over = weighted(preds, limit_ms)
     how = f"option {chosen['option']} of {sim['label']} ({sim['tier']}); range is latency_band {band:g}"
     out = [{"metric": "mean_query_ms", "metric_version": "duration_ms", "predicted": mean,
+            "option": chosen["option"],
             "low": round(mean * (1 - band), 1), "high": round(mean * (1 + band), 1), "method": how}]
     if over is not None:
         out.append({"metric": "over_limit_share", "metric_version": f"over {limit_ms:g} ms",
+                    "option": chosen["option"],
                     "predicted": over, "low": round(over * (1 - band), 4),
                     "high": round(min(1.0, over * (1 + band)), 4), "method": how})
     return out
@@ -162,9 +168,10 @@ def outcome(p: dict[str, str], versions: list[dict[str, str]], data: pathlib.Pat
              and (v["commit"].startswith(commit) or commit.startswith(v["commit"]))]
     base = {"prediction_id": p["prediction_id"], "checked_at": at.isoformat(timespec="seconds")}
     if not match:
-        return {**base, "version": None, "measured": None, "n": 0, "inside_range": None,
-                "gap": None, "note": "no published version has this commit: the change was "
-                                     "edited before merging, or not merged"}, "recorded"
+        # Not final: the change may still merge, or merge edited. No outcome
+        # row is written, so a later run checks it again.
+        return None, ("expired: no published version has this commit yet (edited before "
+                      "merging, or not merged); checked again on every run")
     version = match[0]["version"]
     measured, n = measure(p["metric"], p["metric_version"] or None, version, data, limit_ms)
     if measured is None or n < int(p["min_n"] or 1):
@@ -210,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                               if live else None) for g in got}
         rows = [row(loop, made_from, a.commit, a.pr, g["metric"], g["metric_version"], base[g["metric"]],
                     g["predicted"], g["low"], g["high"], g["method"], min_n,
-                    a.check_after_days, at) for g in got]
+                    a.check_after_days, at, g.get("option")) for g in got]
         new = [r for r in rows if r["prediction_id"] not in have]
         append(data / "predictions.csv", cols, new)
         for r in rows:

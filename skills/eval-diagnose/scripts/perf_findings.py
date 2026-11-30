@@ -39,7 +39,10 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
     meta = json.loads((run / "run.json").read_text())
     mat = meta.get("materialization") or {}
     budget = meta.get("budgetMs")
-    rows = [r for r in ledger.read_jsonl(run / "results.jsonl") if not r.get("error")]
+    # A query with no time is left out, not counted as 0 ms: zero would make
+    # its source look cheaper than it is.
+    rows = [r for r in ledger.read_jsonl(run / "results.jsonl")
+            if not r.get("error") and r.get("median_ms") is not None]
     persisted, refused = set(mat.get("persistSources") or []), set(mat.get("refusedSources") or [])
     bound = mat.get("bound")
     groups: dict[str, list[dict[str, Any]]] = {}
@@ -138,7 +141,9 @@ def hot_source(rows: list[dict[str, Any]], persisted: set[str], named: set[Any]
     qids: dict[str, list[str]] = {}
     for r in rows:
         src = r.get("source")
-        ms = (r.get("median_ms") or 0) * (r.get("count") or 1)
+        if r.get("median_ms") is None:
+            continue
+        ms = r["median_ms"] * (r.get("count") or 1)
         # Time a table already saves cannot be saved again: a query the path
         # report says a table answered does not count toward its source. One
         # with no path report (an older server) counts, as before.
@@ -147,7 +152,7 @@ def hot_source(rows: list[dict[str, Any]], persisted: set[str], named: set[Any]
         if src:
             cost[src] = cost.get(src, 0.0) + ms
             qids.setdefault(src, []).append(r["qid"])
-    total = sum((r.get("median_ms") or 0) * (r.get("count") or 1) for r in rows)
+    total = sum(r["median_ms"] * (r.get("count") or 1) for r in rows if r.get("median_ms") is not None)
     # Ruled out before the max, not after: a persisted source that costs more
     # must not hide an unpersisted one that also clears HOT_SHARE.
     cost = {s: c for s, c in cost.items() if s not in persisted and s not in named}

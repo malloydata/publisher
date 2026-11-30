@@ -70,17 +70,24 @@ def billing(obj: dict[str, Any]) -> str | None:
     return None
 
 
+def billed_bytes(scanned: float | None, obj: dict[str, Any]) -> float | None:
+    """The bytes a warehouse bills for one query: none when it scanned none
+    (the result cache answered it), else at least the per-query minimum when
+    the warehouse bills by bytes. Unreported (None) stays unknown."""
+    if scanned is None or scanned == 0:
+        return scanned
+    if billing(obj) != "bytes":
+        return scanned
+    return max(scanned, obj.get("min_bytes_per_query") or MIN_BYTES)
+
+
 def scan_usd(scanned: float | None, obj: dict[str, Any]) -> float | None:
     """What one query's scan costs on a warehouse billed by bytes: nothing
     when it scanned nothing (the result cache answered it), else at least the
     minimum. Unreported bytes (None) cost unknown, not nothing. The history
     model prices each logged query by the same rule (query_usd_sql)."""
-    if scanned is None:
-        return None
-    if scanned == 0:
-        return 0.0
-    floor = obj.get("min_bytes_per_query") or MIN_BYTES
-    return max(scanned, floor) * (per_byte(obj) or 0.0)
+    billed = billed_bytes(scanned, {**obj, "warehouse_billing": "bytes"})
+    return None if billed is None else billed * (per_byte(obj) or 0.0)
 
 
 def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
@@ -147,8 +154,12 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         unit = (f"${obj['usd_per_tib_scanned']:g}/TiB" if obj.get("usd_per_tib_scanned")
                 else f"${obj['usd_per_tb_scanned']:g}/TB")
         floor = obj.get("min_bytes_per_query") or MIN_BYTES
+        unpriced = (sum(1 for q in live if q["bytes"] is None),
+                    sum(1 for t in builds if t["bytes"] is None))
+        note = (f"; {unpriced[0]} queries and {unpriced[1]} builds report no bytes and are "
+                f"priced at $0" if any(unpriced) else "")
         return usd, (f"bytes scanned at {unit}, at least {floor / MIB:g} MiB a query, "
-                     f"cached runs free")
+                     f"cached runs free{note}")
     rate = obj.get("usd_per_compute_hour")
     if not rate:
         return None, f"warehouse_billing is {b} but usd_per_compute_hour is not set"

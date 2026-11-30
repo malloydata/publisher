@@ -214,7 +214,7 @@ on a warehouse like BigQuery, and the speed side guards against each:
   query a table answers: a stored table has no such cache, and a rollup does
   not take the filter.
 - **Time is not the bill.** BigQuery on demand bills bytes scanned. Set
-  `usd_per_tb_scanned` and `simulate` prices each option by the bytes its live
+  `usd_per_tib_scanned` (BigQuery's unit, 2^40 bytes) and `simulate` prices each option by the bytes its live
   queries and builds read (`queryCostBytes`). Speed stays the goal; dollars are
   the limit (`max_usd_per_day`) and break ties between equally fast options. `max_staleness_hours` above a day means fewer than one
   build a day: a week is one build every seven days.
@@ -293,7 +293,7 @@ warehouse bills, and `simulate` prices each option to match:
 
 | Billing | Warehouses | What it costs | Set |
 |---|---|---|---|
-| `bytes` | BigQuery on demand | Bytes scanned, at least 10 MB a query; a cached run is free | `usd_per_tb_scanned` (6.25), `min_bytes_per_query` |
+| `bytes` | BigQuery on demand | Bytes scanned, at least 10 MiB a query; a cached run is free; a query that reports no bytes is priced at $0 and counted in the price note | `usd_per_tib_scanned` (6.25), `min_bytes_per_query`. `usd_per_tb_scanned` is per 10^12 bytes; set one, not both |
 | `time` | BigQuery editions, MotherDuck Pulse | Seconds each query and build runs | `usd_per_compute_hour` |
 | `uptime` | Snowflake, Databricks SQL, a MotherDuck instance | Seconds the warehouse runs: each resume bills at least a minute, and it stays up until it suspends | `usd_per_compute_hour` (credits an hour times the credit price), `auto_suspend_seconds`, `min_resume_seconds`, `active_hours_per_day` |
 | `fixed` | Postgres, MySQL, SQL Server, self-hosted Trino | Nothing a query; report the load it takes off, in ms | nothing |
@@ -362,7 +362,7 @@ cd <optimization package>-hosted && cred publish
 **What Credible saved.** `prod_queries.engine` says where a query ran
 (`warehouse` or `credible`; empty means live ran on the warehouse and a table
 read on Credible). The history model prices each where it ran
-(`usd_per_compute_hour` or `usd_per_tb_scanned` with `bytes_scanned` on the
+(`usd_per_compute_hour` or `usd_per_tib_scanned` with `bytes_scanned` on the
 warehouse, `credible_usd_per_compute_hour` on Credible) and estimates what each
 table-served query would have cost live, from the same query's live runs or
 its source's. Saved is that live cost, less what serving cost, less the

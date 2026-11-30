@@ -157,5 +157,23 @@ class Budget(unittest.TestCase):
         self.assertEqual(base["objective_after"], round(10 * (0.8 * 900 + 0.2 * 250), 1))
 
 
+class BilledBytes(unittest.TestCase):
+    def test_floor_only_on_a_warehouse_billed_by_bytes(self):
+        import costmodel as cm
+        by_bytes = {"usd_per_tib_scanned": 6.25}
+        self.assertEqual(cm.billed_bytes(1000, by_bytes), cm.MIN_BYTES)
+        self.assertEqual(cm.billed_bytes(0, by_bytes), 0)
+        self.assertIsNone(cm.billed_bytes(None, by_bytes))
+        self.assertEqual(cm.billed_bytes(1000, {"usd_per_compute_hour": 3.6}), 1000)
+
+    def test_unpriced_queries_are_counted_in_the_note(self):
+        import costmodel as cm
+        live = [{"bytes": None, "count": 1, "cache": 0.0, "ms": 5},
+                {"bytes": 2 ** 40, "count": 1, "cache": 0.0, "ms": 5}]
+        usd, note = cm.warehouse_usd({"usd_per_tib_scanned": 6.25}, live, [], 1.0)
+        self.assertAlmostEqual(usd, 6.25)
+        self.assertIn("1 queries and 0 builds report no bytes", note)
+
+
 if __name__ == "__main__":
     unittest.main()

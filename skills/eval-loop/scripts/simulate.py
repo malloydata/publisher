@@ -518,8 +518,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         stored_bytes if on_credible else 0.0)
     wh_storage = 0.0 if on_credible else stored_bytes / 1e9 * (obj.get("usd_per_gb_month") or 0) / 30
     usd = None if wh_usd is None else round(wh_usd + cr_compute + cr_storage + wh_storage, 4)
-    floor = obj.get("min_bytes_per_query") or 0
-    bytes_day = round(sum(max(q["bytes"] or 0, floor) * q["count"] * (1 - q["cache"]) for q in live)
+    bytes_day = round(sum((costmodel.billed_bytes(q["bytes"], obj) or 0) * q["count"] * (1 - q["cache"])
+                          for q in live)
                       + sum(b["bytes"] or 0 for b in builds) * per_day)
     build_only, _ = costmodel.warehouse_usd(obj, [], builds, per_day)
     why_not = []
