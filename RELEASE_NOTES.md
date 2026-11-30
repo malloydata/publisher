@@ -21,6 +21,31 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — `inline=` inlines a join_one keyed by several columns; a string or Snowflake `timestamptz` key builds only where its check is proven
+
+**[feature] An inlined join_one may be keyed by several columns.** Sessions joined to daily ad spend `on: dt = spend.dt and campaign = spend.campaign` used to be refused (`whose condition is not one equality on a column of the joined source`) and answered live; the workaround was a synthetic combined column on both sides. `#(materialize) inline=["spend"]` now builds it. The `on:` may be any equalities joined by `and`, in either order, with parentheses, over one line or several. Each must compare a field of the joined source to a field of this source, or a cast to a Malloy type, of exactly its type (the single key's rule, per column). The build first checks that no combination of the key's columns repeats in the joined source. A combination with a NULL in any column is left out, since it matches no source row. A repeat fails the build, naming the combination: `holds a ('dt', 'campaign') combination more than once (NULLs aside)`. The check of one column is unchanged byte for byte, so a recorded pass still holds. A parenthesised or repeated single key (`on: (j.k = k)`, `on: j.k = a and j.k = b`), refused before, now builds as the one column it pins.
+
+**[change] Each shape that stays refused says why.** The one message `whose condition is not one equality on a column of the joined source` is replaced by one per shape: an `or`; a `not` or `!=`; a side computed from the joined source (`upper(j.c) = c`); any other term (a filter on either side such as `j.label = 'x'`, `j.a = j.b`, `>`, `= null`); and, for several columns, a side that is not a field or a cast. A message names field paths only, never a literal. A tool that matched the old text no longer finds it; the code (`materialize-not-built`) and the reason (`inline_unsupported`) are unchanged.
+
+**[fix] A Snowflake `timestamptz` key is refused.** Snowflake's `TIMESTAMP_TZ` `=` compares the UTC instant; whether its GROUP BY puts one instant written at two offsets in one group is not yet proven. If it does not, the check passes a key the join matches twice. Any inlined join_one keyed on one, single or one of several, is now refused until a real-warehouse run proves it.
+
+**[fix] A string key builds only where its two sides provably compare under one collation.** The check groups the joined column under its own collation; the join compares under the one both sides resolve to, which, when they differ, can be coarser. On MySQL two charsets compare under the wider one's collation, often case-blind, so `'A'` and `'a'`, kept apart by the check, both match one source row and the table stores it twice. A string key, single or one of several, now builds only where a build can prove one collation:
+
+- DuckDB: the instance sets no `default_collation` and holds no definition naming a `COLLATE`, and neither source's text writes one.
+- Postgres and BigQuery: both sides are plain columns of tables. The build reads both columns' collations from their catalogs, and they must be the same; otherwise it fails before writing anything, naming the key.
+- Any other dialect (Snowflake, MySQL, SQL Server, Trino, Presto, Databricks): refused, since Publisher does not read its collations.
+
+**These sources built before and now answer live** (a `materialize-not-built` warning, refused `inline_unsupported`, whose message starts `inline= names`):
+
+- a join_one keyed on a Snowflake `timestamptz` column;
+- a join_one keyed on a string on Snowflake, MySQL, SQL Server, Trino, Presto or Databricks;
+- on Postgres or BigQuery, a join_one keyed on a string whose joined source, or the source inlining it, is not a table (a `.sql()` source, a query source), whose joined key is a computed dimension of the joined source, or whose key is compared to a computed field or a cast (`campaign::string = j.campaign`), since only a plain table column's collation is read;
+- on DuckDB, a join_one keyed on a string where the word `collate` appears anywhere in either source's compiled definition: a `COLLATE` in its SQL, but also a doc string or a column named `collate` (these are false positives: the check reads the definitions as text and refuses on any doubt).
+
+**These now fail their build** (`inlined_join_not_unique`, the source answering live): a Postgres or BigQuery string key whose two columns' collations differ, or cannot be read, and a DuckDB string key in an instance that sets a `default_collation` or holds a definition naming a `COLLATE`.
+
+**Who is affected:** packages with `#(materialize) inline=[…]` naming a join_one keyed on a string off DuckDB, or on a Snowflake `timestamptz`. **What to do:** nothing is required; each answers correctly live. To build it again, key it on a column that is not a string (a numeric id, a date), or, on Postgres and BigQuery, compare two table columns of one collation.
+
 ## [Unreleased] — `--init` says what it resets and what it keeps, in one line
 
 Starting with `--init` used to print "Database will be dropped and recreated" and a "Dropped table" line per table, at the default log level. That read as data loss, and since the search index is kept it was not true. It now prints one line at info that says what `--init` does. Environments, connections, storage destinations, packages and the theme are reloaded from the config, so a change made through the API and not in the config is discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists. The table list is one debug line.
@@ -66,7 +91,7 @@ These still build:
 - a cast to the key's Malloy type (`on j.d = ts::date` against a date);
 - a dimension that casts to the key's type (`dimension: k_big is k::"BIGINT"`, then `on j.k = k_big`).
 
-**Still a wrong answer, not refused yet.** A string key whose two sides compare under different collations or character sets can still store a row twice. On MySQL, two charsets compare under the wider one's collation, often case-blind, while the check groups the joined column under its own, keeping `'A'` and `'a'` apart; Snowflake and SQL Server collation precedence can do the same. The same is unproven for a Snowflake `TIMESTAMP_TZ` key holding one instant at two offsets. And DuckDB maps both `UHUGEINT` and `HUGEINT` to `bigint` and compares that pair as `DOUBLE`, so unique `UHUGEINT` keys can each match one `HUGEINT` key. These are to be refused in a following change.
+**Still a wrong answer, not refused yet.** DuckDB maps both `UHUGEINT` and `HUGEINT` to `bigint` and compares that pair as `DOUBLE`, so unique `UHUGEINT` keys can each match one `HUGEINT` key. This is to be refused in a following change. A string key compared under two collations or character sets, and a Snowflake `TIMESTAMP_TZ` key, are refused from this release: see the section on `inline=` keyed by several columns above.
 
 **Who is affected:** packages with `#(materialize) inline=[…]` naming such a join. **How to tell:** the package's warnings carry `materialize-not-built` for the source. Its message starts `inline= names` and names either the arguments or the key and both sides' types. **What to do:** nothing is required, since the source answers correctly live. To build it again, remove the arguments, or compare the key to a field of exactly its type, such as a dimension that casts to it.
 
