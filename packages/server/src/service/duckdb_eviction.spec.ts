@@ -11,6 +11,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { livenessFault, resetLivenessForTests } from "../liveness";
+import { logger } from "../logger";
 import { internalErrorToHttpError, isTransientUnavailability } from "../errors";
 import { rawSQL } from "../test_helpers/ducklake_fake";
 import { installSettings } from "../test_helpers/settings_env";
@@ -197,6 +198,32 @@ describe("an environment's DuckDB connection whose instance died", () => {
       expect(await lookup(env)).toBe(fresh);
       // The nameless lookup answers with the same replacement.
       expect(await env.malloyConfig.connections.lookupConnection()).toBe(fresh);
+   });
+
+   it("names the instance in the death log and the eviction log alike", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      try {
+         const env = environment();
+         const first = await opened(env);
+         await kill(first);
+         await lookup(env);
+
+         const death = error.mock.calls.find(
+            ([, fields]) =>
+               (fields as { code?: string })?.code ===
+               "duckdb_instance_invalidated",
+         )?.[1] as { instance?: number; fatalType: string };
+         const eviction = info.mock.calls.find(([message]) =>
+            String(message).startsWith("Replacing a DuckDB connection"),
+         )?.[1] as { instance?: number };
+         expect(death.fatalType).toBe("INTERNAL");
+         expect(typeof death.instance).toBe("number");
+         expect(death.instance).toBe(eviction.instance);
+      } finally {
+         error.mockRestore();
+         info.mockRestore();
+      }
    });
 
    it("is replaced once for concurrent lookups, and its death is reported once", async () => {

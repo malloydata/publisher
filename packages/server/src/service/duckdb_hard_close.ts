@@ -54,7 +54,11 @@ import type { Connection, MalloyConfig } from "@malloydata/malloy";
 import { markUnrecoverable } from "../liveness";
 import { logger } from "../logger";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "./duckdb_fatal";
-import { firstDuckDBWord, tokenizeDuckDBSQL } from "./duckdb_lockdown";
+import {
+   duckDBInstanceId,
+   firstDuckDBWord,
+   tokenizeDuckDBSQL,
+} from "./duckdb_lockdown";
 
 /** The node-api handle, as far as this module touches it. */
 interface NativeConnection {
@@ -321,7 +325,6 @@ const pinned = new Map<DuckDBActiveInstance, DeadInstance>();
 /** Abandoned instances a spec reset took out of `pinned`; never cleared, since collecting them aborts the process. */
 const abandonedForGood: DeadInstance[] = [];
 const deathListeners: Array<(instance: DuckDBActiveInstance) => void> = [];
-let deathSequence = 0;
 /**
  * Each instance's bound handles that are not yet disconnected, with their
  * wrappers (weakly, so a record never keeps a wrapper alive). A handle leaves
@@ -479,7 +482,7 @@ function markInstanceDead(
    // The type only, never the message, which can quote a value.
    logger.error("A fatal DuckDB error invalidated a shared instance", {
       code: "duckdb_instance_invalidated",
-      instanceId: ++deathSequence,
+      instance: duckDBInstanceId(undefined, instance.instance),
       fatalType: fatalErrorType(error),
    });
    // Last: closing runs the detach and disconnect paths, which must find the instance dead and every handle pinned.
