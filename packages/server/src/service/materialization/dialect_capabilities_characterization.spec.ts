@@ -543,7 +543,8 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
    v1KeepsNest: {
       duckdb: true,
       postgres: false,
-      standardsql: false,
+      // A BigQuery table holds an ARRAY or STRUCT natively.
+      standardsql: true,
       snowflake: false,
       databricks: false,
       trino: false,
@@ -555,7 +556,8 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
    capturedKeepsNest: {
       duckdb: true,
       postgres: false,
-      standardsql: false,
+      // A BigQuery table holds an ARRAY or STRUCT natively.
+      standardsql: true,
       snowflake: false,
       databricks: false,
       trino: false,

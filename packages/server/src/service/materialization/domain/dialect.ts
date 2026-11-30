@@ -338,6 +338,10 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       relationProbe: true,
       tableOwnership: true,
       needsQualifiedTable: true,
+      // A BigQuery table holds an ARRAY or STRUCT column natively, and a
+      // Malloy nest is stored as one (not as JSON, as on Postgres or
+      // Snowflake), so Malloy reads it back as the list or record it built.
+      nestedColumns: true,
       castsToIntegerType: true,
       onlyBigIntegerType: "INT64",
       leafBudget: 120,

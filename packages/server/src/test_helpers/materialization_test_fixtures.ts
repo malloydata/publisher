@@ -461,7 +461,7 @@ export function okWorkerPlan(
       ok: true,
       packagePlan,
       durationMs: 1,
-      digestSkipped: [],
+      diagnostics: [],
    };
 }
 
@@ -473,7 +473,7 @@ export function failedWorkerPlan(
       ok: false,
       error,
       durationMs: 1,
-      digestSkipped: [],
+      diagnostics: [],
       eligibilityRefused: {},
    };
 }

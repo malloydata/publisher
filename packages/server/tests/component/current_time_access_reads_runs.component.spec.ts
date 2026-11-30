@@ -9,7 +9,14 @@
  * refused (`current_time`) and answers live: once a grant expires, it is
  * gone from every answer. An ungated relation no access decision reads is
  * stored as of its build: it keeps the expired grant until the next run,
- * which rebuilds it although nothing changed, and then drops it.
+ * which rebuilds it although its model did not change, and then drops it.
+ *
+ * The grant expires without waiting out a fixed lead: the grants live in a
+ * table of the warehouse (a file the DuckDB warehouse reads, a table on
+ * Postgres), and the moving grant's expiry is moved there to an instant
+ * after the first run that has just passed (`anInstantPassedSince`), which
+ * is what time passing does to it, and catches a `now` a build froze. No stored table holds the expiry:
+ * the one relation stored over the grants filters them at its build.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -30,7 +37,10 @@ import type {
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
-import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import {
+   anInstantPassedSince,
+   freshLoadPool,
+} from "../../src/test_helpers/conformance/package_runner";
 import { serviceOverEnvironment } from "../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
@@ -39,13 +49,15 @@ const ENV = "e1";
 const ENV_ID = "env-1";
 const PKG = "pkg";
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
-/** How far after the load the moving grant expires. */
-const LEAD_MS = 30_000;
-let MOVING = "";
-const modelText = () => `##! experimental { persistence givens }
+/** The moving grant's expiry before the clock passes it. */
+const AHEAD = "2100-06-01 00:00:00";
+/** The grants, as CSV: doc 20's is the moving one. */
+const grantsCsv = (moving: string) =>
+   `doc_id,user_id,expires_at\n10,1,2100-01-01 00:00:00\n20,1,${moving}\n30,1,2001-01-01 00:00:00\n`;
+const modelText = (grants: string) => `##! experimental { persistence givens }
 given: USER :: number
 given: ORG :: number
-source: graw is warehouse.sql("""SELECT * FROM (VALUES (10, 1, TIMESTAMP '2100-01-01 00:00:00'), (20, 1, TIMESTAMP '${MOVING}'), (30, 1, TIMESTAMP '2001-01-01 00:00:00')) AS t(doc_id, user_id, expires_at)""")
+source: graw is warehouse.sql("""${grants}""")
 source: draw is warehouse.sql("""SELECT * FROM (VALUES (10, 1), (20, 1), (30, 1)) AS t(id, org)""")
 
 #@ persist name="vis5"
@@ -99,10 +111,7 @@ interface Fixture {
    cleanup: () => Promise<void>;
 }
 
-async function fixture(
-   warehouse: unknown,
-   model = modelText(),
-): Promise<Fixture> {
+async function fixture(warehouse: unknown, model: string): Promise<Fixture> {
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "current-time-access-")),
    );
@@ -110,7 +119,7 @@ async function fixture(
    fs.mkdirSync(envPath);
    writePackageFiles(
       path.join(envPath, PKG),
-      { "m.malloy": model },
+      { "m.malloy": model, "grants.csv": grantsCsv(AHEAD) },
       { manifest: { name: PKG, description: "fixture" } },
    );
    const db = new DuckDBConnection(":memory:");
@@ -193,7 +202,14 @@ async function ask(
 
 const tiers: {
    label: string;
-   warehouse: () => Promise<{ config: unknown; drop?: () => Promise<void> }>;
+   warehouse: () => Promise<{
+      config: unknown;
+      /** The SQL `graw` reads the grants with. */
+      grants: string;
+      /** Move the moving grant's expiry to `passed`. */
+      expire: (f: Fixture, passed: string) => Promise<void>;
+      drop?: () => Promise<void>;
+   }>;
 }[] = [
    {
       label: "DuckDB",
@@ -202,6 +218,14 @@ const tiers: {
             name: "warehouse",
             type: "duckdb",
             duckdbConnection: { setupSQL: "SELECT 1" },
+         },
+         // An environment connection reads from the environment directory.
+         grants: `SELECT * FROM read_csv('${PKG}/grants.csv', header = true, columns = {'doc_id': 'INTEGER', 'user_id': 'INTEGER', 'expires_at': 'TIMESTAMP'})`,
+         expire: async (f, passed) => {
+            fs.writeFileSync(
+               path.join(f.pkg.getPackagePath(), "grants.csv"),
+               grantsCsv(passed),
+            );
          },
       }),
    },
@@ -217,6 +241,14 @@ const tiers: {
                  });
                  await admin.runSQL(`CREATE DATABASE ${db}`);
                  const parsed = new URL(POSTGRES_URL);
+                 parsed.pathname = `/${db}`;
+                 const owner = new PostgresConnection({
+                    name: "owner",
+                    connectionString: parsed.toString(),
+                 });
+                 await owner.runSQL(
+                    `CREATE TABLE grants AS SELECT * FROM (VALUES (10, 1, TIMESTAMP '2100-01-01 00:00:00'), (20, 1, TIMESTAMP '${AHEAD}'), (30, 1, TIMESTAMP '2001-01-01 00:00:00')) AS t(doc_id, user_id, expires_at)`,
+                 );
                  return {
                     config: {
                        name: "warehouse",
@@ -229,7 +261,14 @@ const tiers: {
                           databaseName: db,
                        },
                     },
+                    grants: "SELECT * FROM grants",
+                    expire: async (_f: Fixture, passed: string) => {
+                       await owner.runSQL(
+                          `UPDATE grants SET expires_at = TIMESTAMP '${passed}' WHERE doc_id = 20`,
+                       );
+                    },
                     drop: async () => {
+                       await owner.close().catch(() => undefined);
                        await admin
                           .runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
                           .catch(() => undefined);
@@ -249,7 +288,7 @@ for (const tier of tiers) {
       let restore: () => void;
       let f: Fixture;
       let drop: (() => Promise<void>) | undefined;
-      let movingAt = 0;
+      let expire: (f: Fixture, passed: string) => Promise<void>;
       beforeAll(async () => {
          restore = installSettings({
             env: {
@@ -259,12 +298,8 @@ for (const tier of tiers) {
          await freshLoadPool();
          const w = await tier.warehouse();
          drop = w.drop;
-         movingAt = Math.ceil((Date.now() + LEAD_MS) / 1000) * 1000;
-         MOVING = new Date(movingAt)
-            .toISOString()
-            .replace("T", " ")
-            .slice(0, 19);
-         f = await fixture(w.config);
+         expire = w.expire;
+         f = await fixture(w.config, modelText(w.grants));
       }, 300_000);
       afterAll(async () => {
          await f?.cleanup();
@@ -301,11 +336,12 @@ for (const tier of tiers) {
          }
          const run1 = await build(f);
          expect(run1.status).toBe("MANIFEST_FILE_READY");
+         const builtAt = Date.now();
          const before: Record<string, string> = {};
          for (const [k, q] of Object.entries(QUERIES))
             before[k] = fmt(await ask(f, q, G));
-         expect(Date.now()).toBeLessThan(movingAt);
-         await Bun.sleep(Math.max(0, movingAt - Date.now()) + 2_000);
+         // The clock passes the moving grant's expiry.
+         await expire(f, await anInstantPassedSince(builtAt));
          const after: Record<string, string> = {};
          for (const [k, q] of Object.entries(QUERIES))
             after[k] = fmt(await ask(f, q, G));
@@ -336,6 +372,6 @@ for (const tier of tiers) {
          };
          expect(meta.sourcesBuilt).toBe(1);
          expect(meta.sourcesReused).toBe(1);
-      }, 200_000);
+      });
    });
 }

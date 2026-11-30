@@ -32,11 +32,16 @@ import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
 import { quoteTablePath } from "../quoting";
 import type { Collation, TableCollations } from "./domain/collation";
-import type { ColumnContract } from "./domain/column_contract";
+import {
+   type ColumnContract,
+   dialectReadsCollations,
+   parseContract,
+} from "./domain/column_contract";
 import { underCompilerKeys } from "./domain/binding";
 import type { ManifestEntry, ObservedColumns } from "./domain/types";
 import { instructionTier } from "./domain/placement";
 import { upstreamTypesOf } from "./domain/upstream_schemas";
+import { edgesBySourceID } from "./domain/compiled_build_plan";
 import type { Tier } from "./domain/vocabulary";
 import {
    builtCollationIdentities,
@@ -44,10 +49,7 @@ import {
    liveCollationsOf,
 } from "./run/column_contract_capture";
 import { capabilitiesOf } from "./domain/dialect";
-import {
-   readsCollations,
-   readsDescribedNativeTypes,
-} from "./run/warehouse_sql";
+import { readsDescribedNativeTypes } from "./run/warehouse_sql";
 import {
    buildReadsTable,
    buildSQLOf,
@@ -131,6 +133,8 @@ export interface SimulatedBuild {
    entries: Record<string, ManifestEntry>;
    /** The reads it could not make, for the caller to log. */
    notes: readonly SimulationNote[];
+   /** What its warehouse reads came to, for the caller to count. */
+   reads: ReadBudget["tally"];
 }
 
 /** What a simulated build read of one table, kept until an explicit reload. */
@@ -515,6 +519,8 @@ async function simulateTable(
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
       destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
+      /** The contracts of the tables its build stacks on ({@link stackedOnContracts}). */
+      stackedOn?: readonly (ColumnContract | undefined)[];
    },
 ): Promise<SimulatedTable> {
    const { runPlan, sql, builtAt } = context;
@@ -554,7 +560,7 @@ async function simulateTable(
    // whose read did not answer: unread, never a read `none`.
    const collationsUnread =
       planned.tier === "database" &&
-      readsCollations(dialect) &&
+      dialectReadsCollations(dialect) === true &&
       (capabilitiesOf(dialect).stringCollation === "column"
          ? reads.identities === undefined
          : reads.live === undefined ||
@@ -611,6 +617,7 @@ async function simulateTable(
       collations,
       ...(reads.live ? { live: reads.live } : {}),
       upstreamTypes,
+      ...(context.stackedOn ? { stackedOn: context.stackedOn } : {}),
       ...(collationsUnread
          ? {
               collationsUnread: new Set(
@@ -663,17 +670,6 @@ async function simulateTable(
    return { ...base, keys, facts, contract, entry };
 }
 
-/** sourceID -> the sourceIDs it reads, merged across every connection's build: the plan's edges, as a run reads them. */
-function planEdges(runPlan: RunPlan): Map<string, string[]> {
-   const out = new Map<string, string[]>();
-   for (const build of runPlan.builds) {
-      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
-         out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
-      }
-   }
-   return out;
-}
-
 /**
  * Whether the build of the table planned at `sourceID` reads the table of
  * the upstream at `upstreamID`: the plan's own judgement
@@ -702,11 +698,67 @@ function buildReadsOf(runPlan: RunPlan): BuildReads {
 /** What judges one planned table against its upstreams. */
 interface UpstreamRelation {
    runPlan: RunPlan;
-   /** The plan's edges ({@link planEdges}). */
+   /** The plan's edges ({@link edgesBySourceID}). */
    edges: ReadonlyMap<string, readonly string[]>;
    /** Each table the run would build, by its sourceID. */
    plannedBySourceID: ReadonlyMap<string, PlannedInstruction>;
    reads: BuildReads;
+}
+
+/** The {@link UpstreamRelation} of a run's planned tables. */
+export function upstreamRelationOf(
+   planned: readonly PlannedInstruction[],
+   runPlan: RunPlan,
+   reads: BuildReads = buildReadsOf(runPlan),
+): UpstreamRelation {
+   return {
+      runPlan,
+      edges: edgesBySourceID(runPlan.builds),
+      plannedBySourceID: new Map(planned.map((p) => [p.sourceID, p])),
+      reads,
+   };
+}
+
+/**
+ * The contracts of the stored tables a `storage=` build stacks on in its
+ * destination, as a run reads them in place of its source, or undefined
+ * when it stacks on none: each `storage=` table in the same destination it
+ * is compiled over ({@link storedUpstreamsOf}'s `direct`), and each along
+ * its edges whose table its build reads. A table in the set that was not
+ * simulated has no contract, so the contract writer keeps no upstream type
+ * (`gateExactThrough`), as for a real build over a table with none.
+ */
+export function stackedOnContracts(
+   planned: PlannedInstruction,
+   relation: UpstreamRelation,
+   entries: Readonly<Record<string, ManifestEntry>>,
+): (ColumnContract | undefined)[] | undefined {
+   if (planned.tier !== "storage") return undefined;
+   const inDestination = (id: string) => {
+      const upstream = relation.plannedBySourceID.get(id);
+      return (
+         upstream?.tier === "storage" &&
+         upstream.destinationName === planned.destinationName
+      );
+   };
+   const { direct, edges } = storedUpstreamsOf(planned, relation);
+   const ids = new Set([...direct].filter(inDestination));
+   for (const id of edges) {
+      if (
+         !ids.has(id) &&
+         inDestination(id) &&
+         relation.reads(planned.sourceID, id)
+      ) {
+         ids.add(id);
+      }
+   }
+   if (ids.size === 0) return undefined;
+   return [...ids].map((id) => {
+      const address = relation.plannedBySourceID.get(id)?.address;
+      return address === undefined
+         ? undefined
+         : parseContract(entries[address]?.contract);
+   });
 }
 
 /**
@@ -731,7 +783,7 @@ interface UpstreamRelation {
  * table (`refuseAcrossPlacements`), so such an edge that survives to a run
  * is unread, and skipping it only saves asking.
  *
- * A persisted view's or a rollup's edges (`withDownstreamEdges`) only order
+ * A persisted view's or a rollup's edges (`withReadEdges`) only order
  * the run: without an over-stored build, its SQL reads the warehouse.
  */
 function storedUpstreamsOf(
@@ -886,12 +938,7 @@ export function withoutRefusedBuilds(
    note: (note: SimulationNote) => void,
    reads: BuildReads = buildReadsOf(runPlan),
 ): void {
-   const relation: UpstreamRelation = {
-      runPlan,
-      edges: planEdges(runPlan),
-      plannedBySourceID: new Map(planned.map((p) => [p.sourceID, p])),
-      reads,
-   };
+   const relation = upstreamRelationOf(planned, runPlan, reads);
    const plannedAddresses = new Set(planned.map((p) => p.address));
    const addressOf = (sourceID: string) => {
       const address = runPlan.addresses?.[sourceID];
@@ -973,7 +1020,11 @@ async function simulateBuildUnmetered(
    request: SimulateBuildRequest,
 ): Promise<SimulatedBuild> {
    const builtAt = (request.now ?? new Date()).toISOString();
-   const { runPlan, packagePlan } = await compileRunPlan(request.pkg);
+   const { runPlan, packagePlan } = await compileRunPlan(
+      request.pkg,
+      undefined,
+      request.packageName,
+   );
    const planned = plannedInstructions(runPlan, request);
    // Every database table the run builds, under the name its build writes:
    // a downstream's SQL reads each from its table, as a run in dependency
@@ -993,6 +1044,7 @@ async function simulateBuildUnmetered(
    const notes: SimulationNote[] = [];
    const note = (n: SimulationNote) => notes.push(n);
    const budget = new ReadBudget(READ_BUDGET_MS, READ_TIMEOUT_MS);
+   const relation = upstreamRelationOf(planned, runPlan);
    for (const p of planned) {
       let sql: string;
       let readSQL: string;
@@ -1017,6 +1069,7 @@ async function simulateBuildUnmetered(
       const origin = packagePlan.plan?.sources?.[p.sourceID]?.origin as
          | ManifestEntry["origin"]
          | undefined;
+      const stackedOn = stackedOnContracts(p, relation, entries);
       const table = await simulateTable(p, {
          runPlan,
          sql,
@@ -1030,11 +1083,19 @@ async function simulateBuildUnmetered(
          ...(request.destinationCatalogMissing
             ? { destinationCatalogMissing: request.destinationCatalogMissing }
             : {}),
+         ...(stackedOn ? { stackedOn } : {}),
       });
       tables.set(p.address, table);
       entries[p.address] = table.entry;
    }
-   withoutRefusedBuilds(planned, runPlan, tables, entries, note);
+   withoutRefusedBuilds(
+      planned,
+      runPlan,
+      tables,
+      entries,
+      note,
+      relation.reads,
+   );
    request.cache.retain(new Set(planned.map((p) => p.address)));
-   return { builtAt, tables, entries, notes };
+   return { builtAt, tables, entries, notes, reads: { ...budget.tally } };
 }

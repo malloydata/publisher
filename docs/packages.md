@@ -214,7 +214,7 @@ counted in `publisher_annotation_findings_total` with the other annotation findi
 
 When an environment is first created, Publisher publishes each configured package as the version
 its `publisher.json` declares, into its own storage at `publisher_data/<env>/<pkg>/<version>/` (in
-the server root: the directory the server was launched from, unless `--server_root` set another),
+the server root: the directory the server was launched from, unless `--root` set another),
 compiles it, and serves it. A package that declares no `version` fails to load. Consequences:
 
 - A published version is immutable. Editing your original source directory afterwards changes

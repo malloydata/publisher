@@ -27,8 +27,8 @@ import { rowFilterOnComposite } from "../../composite_row_filter";
 import { createEventLoopYielder } from "../../event_loop_yield";
 import { resolveStructRefSource } from "../../governance/ir/prepared_query";
 import type { Binding, Snapshot } from "../domain/binding";
-import { gateReadsOfSource } from "./gate_reads";
-import type { GateReads } from "./gate_reads_types";
+import { gateReadsOfSource } from "../reads/gate_reads";
+import type { GateReads } from "../reads/gate_reads_types";
 
 /** One named source's flags. */
 interface SourceFlags {

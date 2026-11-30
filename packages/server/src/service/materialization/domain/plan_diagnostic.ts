@@ -1,0 +1,63 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * What a build plan's derivation found and could not say in the plan itself:
+ * a degraded read, a source dropped with no other record, a companion that
+ * did not compile ({@link PlanDiagnostic}). `plan/` never logs or counts;
+ * it hands each one to its caller, which logs it with the package's name
+ * and counts it under its {@link PlanFindingCode}. Plain data, so the
+ * package-load worker returns them with its plan.
+ */
+
+/**
+ * Each finding's code: the closed `code` label of
+ * `publisher_materialization_plan_findings_total`. Adding one is a reviewed
+ * change.
+ */
+export const PLAN_FINDING_CODES = [
+   // A connection's digest was left out of the plan: it did not resolve.
+   "connection_digest_skipped",
+   "connection_unresolved",
+   "persist_gate_unclassified",
+   "persist_annotation_unparseable",
+   "persist_companion_omitted",
+   "persist_annotations_unread",
+   "persist_projection_failed",
+   "incremental_declaration_unread",
+   "refused_source_unaddressable",
+   "eligible_source_unaddressable",
+   "cross_file_chain_failed",
+   "storage_extension_unchained",
+   "chained_copy_omits_declarations",
+   "extension_not_over_parent",
+   "generated_build_failed",
+   "extensions_not_over_parents",
+   "cross_file_parent_unplanned",
+   "cross_file_parent_not_rerooted",
+   "cross_file_columns_differ",
+   "companion_failed",
+   "persist_columns_underived",
+   "rollup_base_copy_failed",
+   "rollup_bases_copy_failed",
+   "rollups_from_warehouse",
+   "parent_key_check_uncompiled",
+   "grain_join_unchecked",
+   "grain_join_check_uncompiled",
+   "rollup_key_check_uncompiled",
+] as const;
+export type PlanFindingCode = (typeof PLAN_FINDING_CODES)[number];
+
+/** The level its caller logs a finding at. */
+export type PlanDiagnosticLevel = "debug" | "info" | "warn" | "error";
+
+/**
+ * One finding: its code, the level and message it is logged with, and the
+ * log fields (no row value, SQL or driver message: an error is its code).
+ */
+export interface PlanDiagnostic {
+   code: PlanFindingCode;
+   level: PlanDiagnosticLevel;
+   message: string;
+   fields: Record<string, unknown>;
+}

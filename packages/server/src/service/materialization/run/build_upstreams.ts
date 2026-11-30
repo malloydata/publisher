@@ -19,10 +19,9 @@ import {
    buildSQLOf,
    compiledSourceIDOf,
    compilerBuildId,
-   computeSourceEntityId,
    declaredStorage,
    generatedNameOwner,
-   type TableFolds,
+   plannedAddressOf,
 } from "./run_plan";
 import { type MaterializePlan } from "../domain/table_plans";
 import type { ChainBuildRequest, ChainBuildText } from "../domain/chain_build";
@@ -34,7 +33,6 @@ import { ManifestEntry, RefusedSource, SourceFailure } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../model";
 import { packageRelativeText } from "../../../package_relative_text";
-import type { UpstreamSchemaReadings } from "../domain/upstream_schemas";
 import { splitSourceID } from "../domain/table_plans";
 
 /**
@@ -330,7 +328,7 @@ export function upstreamReuseFromManifest(params: {
  * not over its upstreams' tables, a database build over a stored table), and
  * a strict render or the moved-upstream check refuses the rest, so `inlined`
  * ({@link upstreamReuseFromManifest}) is expected empty. Should one get
- * through, the build is refused loudly (logged with `reasonCode:
+ * through, the build is refused loudly (logged with `reason:
  * upstream_inlined`, failed as `chained_shape_not_carried`), never written.
  */
 export function refuseInlinedUpstreams(
@@ -340,7 +338,7 @@ export function refuseInlinedUpstreams(
    if (inlined.length === 0) return;
    logger.error(
       "A build would recompute a persisted upstream from its definition; refused",
-      { sourceName, reasonCode: "upstream_inlined", reasons: inlined },
+      { sourceName, reason: "upstream_inlined", reasons: inlined },
    );
    throw new ChainedShapeNotCarriedError(
       `Failed to materialize source '${sourceName}': ${inlined.join("; ")}, ` +
@@ -419,20 +417,18 @@ export function compilerMissingUpstream(
 /**
  * Derive {@link ChainedPlanFacts} from the compiled plan.
  *
- * Each source is addressed by `computeSourceEntityId`, which
- * `build_targets_address_equality.spec.ts` pins equal to `target.buildId` for
- * a source whose address folds in no destination. A folded `storage=`
+ * Each source is addressed as its plan recorded it (`plannedAddressOf`),
+ * which `build_targets_address_equality.spec.ts` pins equal to
+ * `target.buildId` for a source whose address folds in no destination. A folded `storage=`
  * destination moves the address but not the key the compiler files the table
  * under, so the compiler's key is kept beside it (`compilerKeyBySourceId`, read
  * by `manifestForCompiler`).
  */
 export function chainedPlanFacts(
-   tables: Readonly<Record<string, { source: PersistSource }>>,
-   connectionDigests: Record<string, string>,
-   /** The plan's table folds (RunPlan.tableFolds). */
-   tableFolds: TableFolds | undefined,
-   /** The plan's upstream readings (RunPlan.upstreamSchemas). */
-   upstreamSchemas: UpstreamSchemaReadings | undefined,
+   /** The plan's tables, with what it addresses them by. */
+   plan: Parameters<typeof plannedAddressOf>[0] & {
+      tables: Readonly<Record<string, { source: PersistSource }>>;
+   },
    /**
     * The run's instruction for a source, when it has one: its `destination`
     * decides the source's current tier over the `storage=` annotation, since a
@@ -453,16 +449,11 @@ export function chainedPlanFacts(
    const compilerKeyBySourceId: Record<string, string | undefined> = {};
    const declaredTiersByAddress: Record<string, (string | null)[]> = {};
    const namesByAddress: Record<string, string[]> = {};
+   const { tables } = plan;
    for (const [sourceID, { source }] of Object.entries(tables)) {
       let sourceEntityId: string | undefined;
       try {
-         sourceEntityId = computeSourceEntityId(
-            source,
-            connectionDigests,
-            undefined,
-            tableFolds,
-            upstreamSchemas,
-         );
+         sourceEntityId = plannedAddressOf(plan, sourceID, source);
          compilerKeyBySourceId[sourceID] = compilerBuildId(source);
       } catch {
          // Unrenderable (unbound parameter, given): no address to group by.

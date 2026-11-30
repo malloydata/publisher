@@ -544,7 +544,7 @@ for (const [tier, mechanism] of tiers.flatMap((t) =>
       it("binds every table a build wrote as its contract recorded it: none incompatible or missing its contract", async () => {
          // The bind every run's commit, a manifest bind and a restart take.
          await pkg.reloadAllModels(
-            pkg.materialization().boundDatabaseEntries() ?? {},
+            pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          const judged = pkg
             .materialization()

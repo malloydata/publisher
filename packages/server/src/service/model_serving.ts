@@ -34,7 +34,13 @@ import {
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { DataStyles } from "@malloydata/render";
 import { lazyCounter, lazyHistogram } from "../telemetry";
-import { recordVariantRouting, routeQuery } from "./query_router";
+import { recordPinExcluded } from "../materialization_metrics";
+import { trace } from "@opentelemetry/api";
+import {
+   recordRouteDenied,
+   recordVariantRouting,
+   routeQuery,
+} from "./query_router";
 import {
    answerOf,
    queryPathFor,
@@ -62,8 +68,8 @@ import {
    manifestUnderCompilerKey,
    readsUnderCompilerKeys,
    underCompilerKeys,
-   EMPTY_SNAPSHOT,
    pin,
+   pinNothing,
    type Pinned,
    readsByAddress,
    type Snapshot,
@@ -218,6 +224,85 @@ export interface ModelQueryResults {
     * which it carries verbatim.
     */
    queryCostBytes: number | null;
+}
+
+/**
+ * How a query reached its stored answer, as the query metrics and the query
+ * span both name it: `malloy.model.query.served_from` and, beside it,
+ * `malloy.materialization.mode`. A simulated table's answer is never a
+ * stored hit (its rows came from live), so it carries no `served_from`, only
+ * its mode.
+ */
+function servedFromAttributes(args: {
+   servedFrom?: ServedFrom;
+   mode?: Snapshot["mode"];
+}): Record<string, string> {
+   return {
+      ...(args.servedFrom && args.mode !== "simulated"
+         ? { "malloy.model.query.served_from": args.servedFrom }
+         : {}),
+      ...(args.servedFrom && args.mode
+         ? { "malloy.materialization.mode": args.mode }
+         : {}),
+   };
+}
+
+/**
+ * The query span's attributes for an answered query: the metrics' (see
+ * {@link servedFromAttributes}) and what the answer was measured on, which
+ * the metrics leave out.
+ */
+export function querySpanAttributes(args: {
+   servedFrom?: ServedFrom;
+   mode?: Snapshot["mode"];
+   measuredOn?: "table" | "live";
+}): Record<string, string> {
+   return {
+      ...servedFromAttributes(args),
+      ...(args.servedFrom && args.measuredOn
+         ? { "malloy.model.query.measured_on": args.measuredOn }
+         : {}),
+   };
+}
+
+/**
+ * `pinned`, counting each built table a lookup finds left out
+ * (`publisher_materialization_pin_excluded_total`), once per table per
+ * query: the legs look a source up more than once. A simulated table was
+ * never built, so none is counted.
+ */
+export function countingExclusions(pinned: Pinned): Pinned {
+   const counted = new Set<Binding>();
+   return Object.freeze({
+      get snapshot() {
+         return pinned.snapshot;
+      },
+      get asOf() {
+         return pinned.asOf;
+      },
+      get fresh() {
+         return pinned.fresh;
+      },
+      get compilerManifest() {
+         return pinned.compilerManifest;
+      },
+      get hasEntries() {
+         return pinned.hasEntries;
+      },
+      serves: (binding: Binding) => pinned.serves(binding),
+      tableFor(sourceID: string, kind: Parameters<Pinned["tableFor"]>[1]) {
+         const lookup = pinned.tableFor(sourceID, kind);
+         if (
+            lookup.state === "stale" &&
+            pinned.snapshot.mode !== "simulated" &&
+            !counted.has(lookup.binding)
+         ) {
+            counted.add(lookup.binding);
+            recordPinExcluded("stale");
+         }
+         return lookup;
+      },
+   });
 }
 
 /** What the pipeline reads from the model that owns the query. */
@@ -424,7 +509,7 @@ export class ModelServing {
     * window crossed mid-query cannot split the query.
     */
    private pin(): Pinned {
-      return pin(this.host.snapshot(), new Date());
+      return countingExclusions(pin(this.host.snapshot(), new Date()));
    }
 
    // ---- Stage 2: prepare ------------------------------------------------
@@ -772,11 +857,27 @@ export class ModelServing {
             reprovesGivenTerms: answer.leg === "rollup",
          },
       });
-      const { runnable: governed, decision } = await governor.govern(
-         governRequest,
-         // The LIVE compile keeps the caller's joins; a routed one does not.
-         { runnable, live: liveRunnable },
-      );
+      let governedQuery: Awaited<ReturnType<QueryGovernor["govern"]>>;
+      try {
+         governedQuery = await governor.govern(
+            governRequest,
+            // The LIVE compile keeps the caller's joins; a routed one does not.
+            { runnable, live: liveRunnable },
+         );
+      } catch (err) {
+         // Governance vetoed the stored answer the router chose: the
+         // router's own count of that leg, since report() never runs. A
+         // simulated query's route counts nothing, as below.
+         if (
+            err instanceof AccessDeniedError &&
+            answer.leg !== "live" &&
+            ctx.mode !== "simulated"
+         ) {
+            recordRouteDenied(answer.leg);
+         }
+         throw err;
+      }
+      const { runnable: governed, decision } = governedQuery;
       if (runCount !== undefined && runCount > 1) {
          queryExecutionHistogram().record(
             performance.now() - ctx.startTime,
@@ -905,9 +1006,7 @@ export class ModelServing {
       const unbuilt = await unbuiltIndexSource({
          runnable: prepared.liveRunnable,
          modelDef: this.host.modelDef(),
-         pinned: simulated
-            ? pin(EMPTY_SNAPSHOT, args.pinned.asOf)
-            : args.pinned,
+         pinned: simulated ? pinNothing(args.pinned.asOf) : args.pinned,
          plan: catalog && {
             plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
             refused: (id) => catalog.refused?.has(id) ?? false,
@@ -1416,9 +1515,16 @@ export class ModelServing {
          connection: queryResults.connectionName,
          servedFrom: servedFromOf(answer),
          mode: ctx.mode,
-         measuredOn: ran.measuredOn,
       });
       queryExecutionHistogram().record(executionTime, metricAttributes);
+      // The query's span (`publisher.query`, model.ts) under the same names.
+      trace.getActiveSpan()?.setAttributes(
+         querySpanAttributes({
+            servedFrom: servedFromOf(answer),
+            mode: ctx.mode,
+            measuredOn: ran.measuredOn,
+         }),
+      );
       // Only when reported, so the counter is absent rather than a false zero.
       const queryCostBytes = queryResults.runStats?.queryCostBytes;
       if (queryCostBytes !== undefined) {
@@ -1537,8 +1643,6 @@ export class ModelServing {
       servedFrom?: ServedFrom;
       /** How the package's tables came to be, once pinned. */
       mode?: Snapshot["mode"];
-      /** A routed answer's: what it was measured on. */
-      measuredOn?: Ran["measuredOn"];
    }): Record<string, string | number | undefined> {
       return {
          "malloy.model.path": this.host.modelPath,
@@ -1552,19 +1656,10 @@ export class ModelServing {
          ...(args.connection
             ? { "malloy.model.query.connection": args.connection }
             : {}),
-         // A simulated table's answer is never a stored hit: its rows came
-         // from live, so it carries no `served_from`, only its mode.
-         ...(args.servedFrom && args.mode !== "simulated"
-            ? { "malloy.model.query.served_from": args.servedFrom }
-            : {}),
-         // Only beside a stored answer: a simulated table's is never a
-         // stored hit.
-         ...(args.servedFrom && args.mode
-            ? { "malloy.materialization.mode": args.mode }
-            : {}),
-         ...(args.servedFrom && args.measuredOn
-            ? { "malloy.model.query.measured_on": args.measuredOn }
-            : {}),
+         // No `measured_on`: on this histogram it follows from `served_from`
+         // and `mode` (live exactly when live_fallback or simulated), and
+         // would double its series. The query's span carries it.
+         ...servedFromAttributes(args),
       };
    }
 

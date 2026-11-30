@@ -26,6 +26,7 @@ describe("the decline reasons", () => {
          "column_types",
          "no_declaration",
          "definition_not_parsed",
+         "refinement_left_as_written",
          "pair_join_not_found",
          "pair_not_compiled",
          "fields_not_carried",
