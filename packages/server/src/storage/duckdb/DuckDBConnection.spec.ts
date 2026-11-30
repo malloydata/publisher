@@ -16,6 +16,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { livenessFault, resetLivenessForTests } from "../../liveness";
+import { logger } from "../../logger";
 import { DuckDBConnection } from "./DuckDBConnection";
 
 describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
@@ -318,6 +319,33 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
 
          const rows = await conn.all<{ v: string }>("SELECT v FROM k");
          expect(rows.map((r) => r.v)).toEqual(["committed"]);
+      });
+
+      it("inside transaction() logs the first fatal type, not the rollback's", async () => {
+         const native = internals().connection;
+         const run = native.run.bind(native);
+         spyOn(native, "run").mockImplementation((query, ...rest) =>
+            /^ROLLBACK/.test(String(query))
+               ? Promise.reject(new Error("FATAL Error: rollback refused"))
+               : run(query, ...rest),
+         );
+         spyOn(native, "runAndReadAll").mockRejectedValueOnce(fatal());
+         const error = spyOn(logger, "error").mockImplementation(() => logger);
+         try {
+            await conn
+               .transaction(async (tx) => tx.all("SELECT v FROM k"))
+               .catch(() => {});
+            await conn.all("SELECT v FROM k");
+
+            const logged = error.mock.calls.find(
+               ([, fields]) =>
+                  (fields as { code?: string })?.code ===
+                  "duckdb_store_invalidated",
+            )?.[1] as { fatalErrorType: string };
+            expect(logged.fatalErrorType).toBe("INTERNAL");
+         } finally {
+            error.mockRestore();
+         }
       });
    });
 });

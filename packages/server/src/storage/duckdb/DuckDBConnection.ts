@@ -308,7 +308,8 @@ export class DuckDBConnection {
          err instanceof Error && DUCKDB_FATAL_ERROR.test(err.message)
             ? err
             : undefined;
-      if (fatal) this.invalidatedBy = fatalErrorType(fatal);
+      // `??=`: a transaction's ROLLBACK after the failing statement raises its own FATAL.
+      if (fatal) this.invalidatedBy ??= fatalErrorType(fatal);
       return new Error(
          `Query execution failed: ${message}\nQuery: ${query}`,
          fatal ? { cause: fatal } : undefined,
