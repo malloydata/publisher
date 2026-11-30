@@ -55,7 +55,8 @@ export function parseFrameAncestors(raw: string | undefined): string {
 export function hostOriginPattern(source: string): string | undefined {
    if (source.toLowerCase() === "'self'") return "'self'";
    // A backslash is refused: URL reads `\` as `/`, but a browser drops the CSP source, so the two would disagree on the origin.
-   const match = /^(https?):\/\/(\*\.)?([^/\\?#@*\s]+)$/i.exec(source);
+   // A `%` is refused too: URL decodes `%2e` in a host, but a browser drops the CSP source, so the two would disagree on the origin.
+   const match = /^(https?):\/\/(\*\.)?([^/\\?#@*%\s]+)$/i.exec(source);
    if (!match) return undefined;
    const [, scheme, wildcard, authority] = match;
    try {

@@ -143,6 +143,8 @@ describe("hostOriginPattern", () => {
          "https://a.example/",
          "https://evil.example\\.ignored",
          "https://*.evil.example\\.ignored",
+         "https://evil%2eexample.com",
+         "https://*.evil%2eexample.com",
          "https://a.example?x=1",
          "https://user@a.example",
          "https://*",
