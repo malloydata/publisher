@@ -14,7 +14,7 @@ export const DUCKDB_FATAL_ERROR = /^(INTERNAL|FATAL) Error:/;
 export const DUCKDB_INVALIDATED_ERROR =
    /^FATAL Error: Failed: database has been invalidated because of a previous fatal error\. The database must be restarted prior to being used again\./;
 
-/** Whether `message`, DuckDB's own text (a schema read reports it bare; other databases' texts carry a prefix and never match), is a fatal error that is not the invalidation answer: the statement that killed the instance. */
+/** Whether `message` is a fatal error that is not the invalidation answer: the statement that killed the instance. A DuckDB schema read reports it bare; a Postgres, Databricks or SQL Server table read prefixes its text and never matches, but another database's bare text that starts the same way would. */
 export function isKillerMessage(message: string): boolean {
    return (
       DUCKDB_FATAL_ERROR.test(message) &&
