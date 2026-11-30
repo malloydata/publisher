@@ -1147,15 +1147,16 @@ export class MaterializationService {
          // What earlier deltas found missing, from the manifest bound now;
          // a delta or skip carries it until a rebuild.
          if (incremental) {
-            incremental.priorLateRows = pkg.boundLateRows?.();
+            const bound = pkg.boundTables?.();
+            incremental.priorLateRows = bound?.boundLateRows();
             incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
                pkg.noteIncrementalCheck?.(sourceEntityId, finding);
-            incremental.boundEntries = pkg.boundIncrementalEntries?.();
+            incremental.boundEntries = bound?.boundIncrementalEntries();
             // Standalone only: which build of its parent's table each
             // incremental extension last read, when the local ledger store
             // cannot say. A caller's ledger carries it (incremental_build.ts).
             if (opts.ledger === undefined) {
-               incremental.boundParentReads = pkg.boundParentReads?.();
+               incremental.boundParentReads = bound?.boundParentReads();
             }
          }
 

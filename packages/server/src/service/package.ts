@@ -6,6 +6,7 @@ import {
    chainBuildStringReads,
    planChainBuildText,
 } from "./materialization";
+import type { BoundTables } from "./materialization";
 import type {
    BoundStorageColumns,
    BoundStorageContract,
@@ -144,10 +145,9 @@ import type {
    ChainBuildRequest,
    ChainBuildText,
 } from "./materialization/domain/chain_build";
-import type { KeptTable, LateRows } from "./materialization/domain/types";
+import type { KeptTable } from "./materialization/domain/types";
 import type {
    IncrementalCheckFinding,
-   LedgerParent,
    UnprovenGeneration,
 } from "./materialization/domain/incremental";
 import { underCompilerKeys } from "./materialization/domain/binding";
@@ -1939,22 +1939,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       return this.packageName;
    }
 
-   /** The host port's `boundLateRows` (PackageMaterialization.boundLateRows). */
-   public boundLateRows(): ReadonlyMap<string, LateRows> {
-      return this.mz.boundTables().boundLateRows();
-   }
-
-   /** The host port's `boundParentReads` (PackageMaterialization.boundParentReads). */
-   public boundParentReads(): ReadonlyMap<string, readonly LedgerParent[]> {
-      return this.mz.boundTables().boundParentReads();
-   }
-
-   /** The host port's `boundIncrementalEntries` (PackageMaterialization.boundIncrementalEntries). */
-   public boundIncrementalEntries(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   > {
-      return this.mz.boundTables().boundIncrementalEntries();
+   /** The host port's `boundTables` (PackageMaterialization.boundTables). */
+   public boundTables(): BoundTables {
+      return this.mz.boundTables();
    }
 
    /** The host port's `setUnprovenGenerations`. */

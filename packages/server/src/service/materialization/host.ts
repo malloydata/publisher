@@ -152,10 +152,10 @@ interface MaterializationPackage extends BuildPlanPackage {
     */
    setKeptTables?(tables: readonly KeptTable[]): void;
    /**
-    * The `lateRows` the package's bound manifest entries report, by content
-    * address, which an incremental delta carries until a rebuild.
+    * What the package binds now, read live: the late rows, the incremental
+    * entries and the parent reads a run's incremental builds start from.
     */
-   boundLateRows?(): ReadonlyMap<string, LateRows>;
+   boundTables?(): BoundTables;
    /**
     * What a run found of an incremental source's checks, by content address
     * (IncrementalRunContext.noteIncrementalCheck), which the package warns of.
@@ -164,21 +164,6 @@ interface MaterializationPackage extends BuildPlanPackage {
       sourceEntityId: string,
       finding: IncrementalCheckFinding,
    ): void;
-   /**
-    * Which build of each parent's table each bound entry was reached over, by
-    * the entry's address (incremental_upstream.ts, `boundParentReads`): what
-    * a standalone run's incremental extension last read.
-    */
-   boundParentReads?(): ReadonlyMap<string, readonly LedgerParent[]>;
-   /**
-    * Each bound manifest entry's `builtAt` and `ledger`, by content address:
-    * the build an incremental source's step starts from, as the bound entry
-    * names it (incremental_build.ts, `boundEntries`).
-    */
-   boundIncrementalEntries?(): ReadonlyMap<
-      string,
-      Pick<ManifestEntry, "builtAt" | "ledger">
-   >;
    /**
     * The incremental extensions the newest run rebuilt because no record
     * said which build of their parent's table they last read, which the
