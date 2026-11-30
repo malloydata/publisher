@@ -8430,6 +8430,12 @@ components:
               type: string
               description: "Version-relative path of the set's folder, normalized: `./` and `..` segments, doubled slashes and a
                 trailing slash are resolved or dropped from what `publisher.json` wrote."
+            overrides:
+              type: array
+              description: "The bundled skill names the set's skills replace, sorted. Present only on the `default` set, and only
+                when it lists some. `contentHash` covers them, so a client can recompute it from this reply."
+              items:
+                type: string
             skills:
               type: array
               description: "The set's skills, by name, each a `Skill` read as `GET …/skills/{skillName}` reads one: its `content`
@@ -8476,10 +8482,11 @@ components:
         contentHash:
           type: string
           pattern: ^sha256:[0-9a-f]{64}$
-          description: "`sha256:<hex>` over each served file's path and its as-written hash, each skill's applied `.skillignore`,
-            and the set's sorted `overrides`. It does not cover the set's name, path or description, so two sets with the same
-            content have the same hash, which makes it safe as a cache key. A read of the set returns exactly what it covers.
-            It is the set's own, not the version's `contentHash`."
+          description: "`sha256:<hex>` over each served file's path and its as-written hash and the set's sorted `overrides`; a
+            client recomputes it from a `SkillSet`. A `.skillignore` moves it only through the files it leaves out. It does not
+            cover the set's name, path or description, so two sets with the same content have the same hash, which makes it safe
+            as a cache key. A read of the set returns exactly what it covers. It is the set's own, not the version's
+            `contentHash`."
         versionId:
           $ref: "#/components/schemas/VersionId"
           readOnly: true

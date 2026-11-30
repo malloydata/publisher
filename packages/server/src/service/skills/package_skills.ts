@@ -59,6 +59,7 @@ export function skillSetView(
       ...(set.description !== undefined && { description: set.description }),
       path: set.path,
       digest: set.digest,
+      ...(set.overrides.length > 0 && { overrides: set.overrides }),
       skills: view === "full" ? rows.full : rows.summary,
       ...(view === "full" && rows.assets.length > 0 && { assets: rows.assets }),
       warnings: set.findings,

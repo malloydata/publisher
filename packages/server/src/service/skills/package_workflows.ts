@@ -1433,7 +1433,7 @@ export interface SkillSet {
    description?: string;
    /** The skill names this set may serve in place of a bundled skill, sorted. */
    overrides: string[];
-   /** sha256 over what the set serves: each file's path and as-written sha256, each skill's applied `.skillignore` sha256 and the `overrides`. It covers every skill in the set and not the set's name, path or description. */
+   /** sha256 over what the set serves, so a client can recompute it from the reply: each file's path and as-written sha256 and the `overrides`. An applied `.skillignore` moves it only through the files it leaves out. It covers every skill in the set and not the set's name, path or description. */
    digest: string;
    skills: SetSkill[];
    /** Each finding as it is published, once per set. */
@@ -1780,9 +1780,6 @@ function readSkillSet(
                   file.digest,
                ]),
             ),
-            ...(skill.skillignoreSha !== null && {
-               skillignore: skill.skillignoreSha,
-            }),
          })),
          overrides: decl.overrides,
       });

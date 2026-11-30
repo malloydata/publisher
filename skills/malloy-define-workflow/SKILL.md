@@ -119,7 +119,7 @@ Each skill set is measured on its own:
 - A file that breaks a limit, a `.malloy` file, or one named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `publisher.json` or (below the skill's root) `SKILL.md`, in any letter case, is skipped with a warning.
 - A single skill file of about 33,800 characters or more (fewer when it holds quotes or backslashes, which JSON escapes) may not come back whole from `get_skill`, whose reply budget is 35,000 characters; keep each well under it.
 
-Every set has a `digest` (`sha256:<hex>` over what it serves: each file's path and as-written SHA-256, each skill's applied `.skillignore`, and its sorted `overrides`), and every workflow a `definitionSha` (`sha256:<hex>` too) over its name, description, instructions and its sets' names and digests. Editing another set or another workflow moves neither, so a caller can prove which bytes ran. One exception: sets are charged to the 8 MiB package cap in name order, so a package that crosses it refuses the later set whole.
+Every set has a `digest` (`sha256:<hex>` over what it serves: each file's path and as-written SHA-256, and its sorted `overrides`, which the set reply carries), and every workflow a `definitionSha` (`sha256:<hex>` too) over its name, description, instructions and its sets' names and digests. Editing another set or another workflow moves neither, so a caller can prove which bytes ran. One exception: sets are charged to the 8 MiB package cap with `default` first and then in name order, so a package that crosses it refuses the set that crosses it whole.
 
 ## Refusal versus skip
 

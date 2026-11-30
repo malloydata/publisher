@@ -249,7 +249,7 @@ describe("a skill is its whole directory", () => {
       expect(json).toBe(fs.readFileSync(EXPECTED, "utf8"));
    });
 
-   it("moves definitionSha and the content hash with an edit to a listed file or to .skillignore, and with nothing that is ignored", () => {
+   it("moves definitionSha and the content hash with an edit to a listed file, the content hash alone with one to .skillignore that serves the same files, and neither with what is ignored", () => {
       const base = { definition: definitionSha(), content: contentSha() };
 
       write("scripts/run.py", "print('changed')\n");
@@ -266,7 +266,7 @@ describe("a skill is its whole directory", () => {
       expect(definitionSha()).toBe(afterScript.definition);
       expect(contentSha()).toBe(afterScript.content);
 
-      // A comment leaves the same files, so only the hashed text can have moved.
+      // A comment leaves the same files, and the definition is hashed from what is served.
       const files = () => [
          ...viewOf(workflowOf()).skills.map((f) => f.relative_filepath),
          ...viewOf(workflowOf()).assets.map((a) => a.relative_filepath),
@@ -274,8 +274,13 @@ describe("a skill is its whole directory", () => {
       const before = files();
       write(".skillignore", `${SKILLIGNORE}# a note\n`);
       expect(files()).toEqual(before);
-      expect(definitionSha()).not.toBe(afterScript.definition);
+      expect(definitionSha()).toBe(afterScript.definition);
       expect(contentSha()).not.toBe(afterScript.content);
+
+      // A pattern that leaves a served file out moves both.
+      write(".skillignore", `${SKILLIGNORE}scripts/run.py\n`);
+      expect(files()).not.toEqual(before);
+      expect(definitionSha()).not.toBe(afterScript.definition);
    });
 
    it("hashes a workflow's content from the shas the walk took, reading no file, and still moves with an edit to one", () => {

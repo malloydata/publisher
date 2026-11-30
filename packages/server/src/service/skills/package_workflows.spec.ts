@@ -1970,6 +1970,58 @@ describe("readPackageWorkflows", () => {
          expect(houseDigest(entry)).not.toBe(before);
       });
 
+      it("does not move with a .skillignore edit that leaves the served files as they were, though the source content sha takes the file", () => {
+         const entry = analyst();
+         const before = read({ analyst: entry });
+         write(`${CONVENTIONS}/.skillignore`, "matches-nothing.txt\n");
+         const after = read({ analyst: entry });
+         expect(after.sets.get(HOUSE)!.digest).toBe(
+            before.sets.get(HOUSE)!.digest,
+         );
+         expect(definition(after)).toBe(definition(before));
+         expect(before.contentShas.has(`${CONVENTIONS}/.skillignore`)).toBe(
+            false,
+         );
+         expect(after.contentShas.has(`${CONVENTIONS}/.skillignore`)).toBe(
+            true,
+         );
+      });
+
+      it("is reproducible from the set as served: each file by path and as-written sha, and the overrides", () => {
+         writeSkill(MAIN, "alpha");
+         write(`${MAIN}/alpha/scripts/check.py`, "print('check')\n");
+         write(`${MAIN}/alpha/assets/logo.bin`, Buffer.from([0, 1, 2, 255]));
+         write(`${MAIN}/alpha/.skillignore`, "ignored.txt\n");
+         write(`${MAIN}/alpha/ignored.txt`, "left out");
+         writeSkill(MAIN, "beta");
+         const set = read(undefined, {
+            default: { path: MAIN, overrides: ["beta", "alpha"] },
+         }).sets.get(DEFAULT)!;
+         const wire = skillSetView(set, "full");
+
+         const files = new Map<string, Record<string, string>>();
+         const add = (relativeFilepath: string, digest: string) => {
+            const [skill, ...rest] = relativeFilepath.split("/");
+            const own = files.get(skill!) ?? {};
+            own[rest.join("/")] = digest;
+            files.set(skill!, own);
+         };
+         for (const file of wire.skills as FullFile[]) {
+            add(file.relative_filepath, `sha256:${sha(file.file_contents)}`);
+         }
+         for (const asset of wire.assets ?? []) {
+            add(asset.relative_filepath, `sha256:${asset.sha256}`);
+         }
+         const recomputed = `sha256:${revision.canonicalSha({
+            skills: [...files.keys()].sort().map((name) => ({
+               name,
+               files: files.get(name),
+            })),
+            overrides: wire.overrides ?? [],
+         })}`;
+         expect(recomputed).toBe(wire.digest);
+      });
+
       it("is stable across reads, and moves a workflow's definitionSha on every part of the definition", () => {
          const entry = analyst();
          const base = definition(read({ analyst: entry }));
@@ -2156,6 +2208,24 @@ describe("readPackageWorkflows", () => {
          expect(
             advertisedSkills(read({ default: listing(HOUSE) })).skills,
          ).toEqual([]);
+      });
+
+      it("serves the default set's overrides sorted on the set, and none when it has none", () => {
+         writeSkill(MAIN, "malloy-analysis");
+         writeSkill(MAIN, "malloy-review");
+         const view = (overrides?: string[]) =>
+            skillSetView(
+               read(undefined, { default: { path: MAIN, overrides } }).sets.get(
+                  DEFAULT,
+               )!,
+               "summary",
+            );
+         expect(view(["malloy-review", "malloy-analysis"]).overrides).toEqual([
+            "malloy-analysis",
+            "malloy-review",
+         ]);
+         expect("overrides" in view()).toBe(false);
+         expect("overrides" in view([])).toBe(false);
       });
 
       it("carry the names the default set overrides, which resolveSkills lets them replace", () => {
