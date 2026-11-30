@@ -20,7 +20,7 @@ import {
    readRouteIfAny,
 } from "./declaration";
 import { components } from "../../../api";
-import { logger } from "../../../logger";
+import { reportPlanDiagnostic } from "./plan_diagnostics";
 
 type WireColumn = components["schemas"]["Column"];
 
@@ -34,10 +34,15 @@ export function deriveColumns(persistSource: PersistSource): WireColumn[] {
             type: String((f as AtomicField).type),
          }));
    } catch (err) {
-      logger.warn("Failed to derive columns for persist source", {
-         sourceID: persistSource.sourceID,
-         code: errorCodeOf(err),
-      });
+      reportPlanDiagnostic(
+         "warn",
+         "persist_columns_underived",
+         "Failed to derive columns for persist source",
+         {
+            sourceID: persistSource.sourceID,
+            code: errorCodeOf(err),
+         },
+      );
       return [];
    }
 }
@@ -198,14 +203,10 @@ export function unkeyableInChain(
    map: SourceMap,
    sourceID: string,
 ): string | undefined {
-   let node = map.node(sourceID);
-   for (let hops = 0; node && hops < 64; hops++) {
-      if (readsBoundArgument(node.def)) return node.sourceID;
-      const base = node.base;
-      if (!base || base.hop === "query" || base.sourceID === undefined) {
-         return undefined;
-      }
-      node = map.node(base.sourceID);
+   for (const id of map.refinementChain(sourceID)) {
+      const node = map.node(id);
+      if (!node) return undefined;
+      if (readsBoundArgument(node.def)) return id;
    }
    return undefined;
 }

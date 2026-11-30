@@ -27,6 +27,66 @@ const MAX_MODEL_PATH_LEN = 1024;
 const SAFE_ENVIRONMENT_PATH_RE = /^(?:\/|[A-Za-z]:[\\/])[\x20-\x7E]*$/;
 const MAX_ENVIRONMENT_PATH_LEN = 4096;
 
+/**
+ * The name in `existing` that differs from `name` only in letter case, if
+ * any. An environment's directory is named after it, so on a case-insensitive
+ * file system (macOS, Windows) the two resolve to one directory.
+ */
+export function caseVariantOf(
+   name: string,
+   existing: Iterable<string>,
+): string | undefined {
+   const folded = name.toLowerCase();
+   for (const other of existing) {
+      if (other !== name && other.toLowerCase() === folded) return other;
+   }
+   return undefined;
+}
+
+/**
+ * Reject an environment name that differs only in case from one in
+ * `existing`: on a case-insensitive file system both would resolve to one
+ * directory, and share its files.
+ */
+export function assertNoCaseVariantEnvironment(
+   name: string,
+   existing: Iterable<string>,
+): void {
+   const variant = caseVariantOf(name, existing);
+   if (variant !== undefined) {
+      throw new BadRequestError(
+         `Environment name "${name}" differs only in letter case from the ` +
+            `existing environment "${variant}". Environment names must ` +
+            `differ in more than case; choose another name.`,
+      );
+   }
+}
+
+/**
+ * Reject a request body whose `name` names another `kind` than the URL does:
+ * a write applies only to the resource its URL names, which is what a gateway
+ * authorizes by. A body that omits `name`, or repeats the URL's, passes.
+ */
+export function assertBodyNamesPath(
+   kind: "environment" | "connection",
+   pathName: string,
+   body: unknown,
+): void {
+   const bodyName =
+      body !== null && typeof body === "object"
+         ? (body as { name?: unknown }).name
+         : undefined;
+   if (bodyName === undefined || bodyName === pathName) return;
+   if (typeof bodyName !== "string") {
+      throw new BadRequestError(`The body's name must be a string.`);
+   }
+   throw new BadRequestError(
+      `The body names ${kind} ${JSON.stringify(bodyName)}, but the URL names ` +
+         `${JSON.stringify(pathName)}. A ${kind} write applies only to the ` +
+         `${kind} its URL names, and cannot rename it.`,
+   );
+}
+
 /** Reject anything that is not a plausible single-segment package name. */
 export function assertSafePackageName(
    packageName: unknown,

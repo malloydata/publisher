@@ -3,7 +3,7 @@
 
 /**
  * Materialization's mechanical checks beside the import-direction rows
- * (src/import_direction.spec.ts pins R5 to R10 and H5):
+ * (src/import_direction.spec.ts pins R5 to R11 and H5):
  *
  *  - H1 and H2, the documentation lint rules (eslint.config.mjs): they allow
  *    no exceptions.
@@ -36,7 +36,7 @@ import { LEGS, TABLE_KINDS, TIERS } from "./domain/vocabulary";
 const SERVER_DIR = path.resolve(__dirname, "../../..");
 const SRC_DIR = path.join(SERVER_DIR, "src");
 const MZ_DIR = __dirname;
-const LAYERS = ["domain", "text", "plan", "run", "serve"] as const;
+const LAYERS = ["domain", "text", "reads", "plan", "run", "serve"] as const;
 
 /**
  * A step of the plan, as an entry's tag names it (`D2` to `D4`: the dialect

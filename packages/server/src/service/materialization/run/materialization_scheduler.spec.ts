@@ -330,6 +330,72 @@ describe("MaterializationScheduler", () => {
       expect(service.calls.length).toBe(1);
    });
 
+   it("logs each fire as an event: fired, skipped while a run is active, failed", async () => {
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+      try {
+         const events = () =>
+            [...info.mock.calls, ...warn.mock.calls]
+               .map((call) => call as unknown as [string, unknown])
+               .filter(([message]) =>
+                  message.startsWith("materialization.schedule."),
+               );
+         for (const opts of [
+            {},
+            { throwConflict: true },
+            { throwError: true },
+         ]) {
+            const sched = makeScheduler(
+               [fakePackage("p", { schedule: "* * * * *" })],
+               fakeService(opts),
+            );
+            await sched.tick(t0);
+            await sched.tick(dueLater);
+         }
+         expect(events()).toEqual([
+            [
+               "materialization.schedule.fired",
+               { environmentName: "env1", packageName: "p" },
+            ],
+            [
+               "materialization.schedule.skipped",
+               {
+                  reason: "run_active",
+                  environmentName: "env1",
+                  packageName: "p",
+                  versionId: undefined,
+               },
+            ],
+            [
+               "materialization.schedule.failed",
+               expect.objectContaining({
+                  environmentName: "env1",
+                  packageName: "p",
+                  code: expect.any(String),
+               }),
+            ],
+         ]);
+      } finally {
+         info.mockRestore();
+         warn.mockRestore();
+      }
+   });
+
+   it("logs its start as an event, without the retired fire cap", () => {
+      const info = spyOn(logger, "info").mockImplementation(() => logger);
+      const sched = makeScheduler([], fakeService());
+      try {
+         sched.start();
+         expect(info.mock.calls as unknown[][]).toContainEqual([
+            "materialization.schedule.started",
+            { intervalMs: 60_000 },
+         ]);
+      } finally {
+         sched.stop();
+         info.mockRestore();
+      }
+   });
+
    it("isolates an unexpected fire error (sweep keeps going)", async () => {
       const service = fakeService({ throwError: true });
       const sched = makeScheduler(
@@ -481,14 +547,18 @@ describe("MaterializationScheduler: published versions", () => {
          const v1 = fakeVersion("1.0.0", null);
          const sched = versionScheduler([v1], service);
          const unreadable = () =>
-            (warn.mock.calls as unknown as unknown[][]).filter(([message]) =>
-               String(message).includes("cannot be read"),
+            (warn.mock.calls as unknown as unknown[][]).filter(
+               ([message, fields]) =>
+                  message === "materialization.schedule.skipped" &&
+                  (fields as { reason?: string }).reason ===
+                     "publisher_json_unreadable",
             );
          await sched.tick(t0);
          await sched.tick(dueLater);
          expect(service.calls).toEqual([]);
          expect(unreadable()).toHaveLength(1);
          expect(unreadable()[0][1]).toEqual({
+            reason: "publisher_json_unreadable",
             environmentName: "env1",
             packageName: "v",
             versionId: "1.0.0",

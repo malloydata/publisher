@@ -18,7 +18,7 @@ import {
    tableNamesMeet,
 } from "../domain/table_name";
 import type { PersistSource } from "@malloydata/malloy";
-import { logger } from "../../../logger";
+import { reportPlanDiagnostic } from "./plan_diagnostics";
 import { errMessage } from "../../../utils";
 import {
    planAddressOf,
@@ -581,9 +581,11 @@ export function collectDatabaseSourceEligibility(
          try {
             sourceEntityId = planAddressOf(compiled, sourceID);
          } catch (idErr) {
-            // No id to key the refusal under; the log is the only record that
-            // it was examined and refused.
-            logger.warn(
+            // No id to key the refusal under; the finding is the only record
+            // that it was examined and refused.
+            reportPlanDiagnostic(
+               "warn",
+               "refused_source_unaddressable",
                "Dropping a refused database source: its content address could not be computed",
                {
                   sourceID,
@@ -605,7 +607,9 @@ export function collectDatabaseSourceEligibility(
       try {
          sourceEntityId = planAddressOf(compiled, sourceID);
       } catch (err) {
-         logger.warn(
+         reportPlanDiagnostic(
+            "warn",
+            "eligible_source_unaddressable",
             "Dropping an eligible database source: its content address could not be computed",
             { sourceID, sourceName: source.name, code: errorCodeOf(err) },
          );

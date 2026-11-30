@@ -182,12 +182,22 @@ export async function routeQuery<Extra>(
     * when the caller counts after the run instead ({@link recordVariantRouting}),
     * so a variant whose run fails and falls back live is not counted `used`.
     */
-   { recordMetrics = true }: { recordMetrics?: boolean } = {},
+   {
+      recordMetrics = true,
+      timed = true,
+   }: {
+      recordMetrics?: boolean;
+      /**
+       * Record `publisher_query_route_duration_ms`. Off for a simulated
+       * query, whose stored legs route to tables that do not exist.
+       */
+      timed?: boolean;
+   } = {},
 ): Promise<RouteDecision<Extra>> {
    const startedAt = performance.now();
    const decision = await decideRoute(variants, blockedByGate);
    // Timed only when a leg applied: otherwise there was nothing to choose.
-   if (variants.some((v) => v.applicable)) {
+   if (timed && variants.some((v) => v.applicable)) {
       recordQueryRouteDuration(
          performance.now() - startedAt,
          decision.served === "variant" ? decision.kind : "live",
@@ -225,6 +235,15 @@ export function recordVariantRouting(
    ) {
       recordQueryRoute("live", "used", "NONE");
    }
+}
+
+/**
+ * A chosen leg whose answer governance refused (`govern()` threw an access
+ * denial), so the query was refused rather than answered: counted `denied`.
+ * Only a serving leg: a live answer governance refuses is no router decision.
+ */
+export function recordRouteDenied(leg: Leg): void {
+   recordQueryRoute(leg, "denied", "NONE");
 }
 
 /**

@@ -173,7 +173,7 @@ describe("an explicit refresh refetches table schemas", () => {
       await env.addPackage("pkg");
       await warehouse.runSQL("ALTER TABLE t ADD COLUMN b INTEGER");
 
-      // A publish from a location (and a PATCH that reinstalls, and a
+      // A publish from a location (and a
       // reload of a package installed from one) loads a staged tree.
       const source = path.join(rootDir, "source");
       writePackageFiles(source, MODELS);
@@ -239,10 +239,6 @@ describe("publishing a version refetches table schemas", () => {
                manifestPath: "",
             });
             return true;
-         },
-         removePackageRecord: async (packageName) => {
-            const row = await repo.getPackageByName(ENV_ID, packageName);
-            if (row) await repo.deletePackage(row.id);
          },
       });
    });
