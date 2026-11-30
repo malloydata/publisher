@@ -2682,6 +2682,11 @@ function chainBelow(
    return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
 }
 
+/** A name as a decline message shows it, in backticks. */
+function quotedName(name: string): string {
+   return "`" + name + "`";
+}
+
 /**
  * Why a query on a source cannot read the rollups of `baseDef`, the source
  * they aggregate, because the source, or any source between it and the base
@@ -2713,7 +2718,7 @@ export function boundArgumentsDecline(
       ),
    ];
    if (bound.length === 0) return undefined;
-   const params = bound.map((p) => `\`${p}\``).join(", ");
+   const params = bound.map(quotedName).join(", ");
    return new LegDecline(
       "rollup_grain_too_coarse",
       `the query's source invokes \`${baseName}\` with arguments (${params}), ` +
