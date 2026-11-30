@@ -47,6 +47,7 @@ import {
    type PersistedResultOf,
    type NotServedIn,
    type ReadThroughBase,
+   refusedMessage,
    type ServedCopyOutcome,
    type ServeVerdict,
    type ViewServeVerdict,
@@ -719,8 +720,22 @@ export class ServeVerdicts {
       const throughBase = new Set<string>();
       const gateDeclined = new Set<string>();
       const problems = new Map<string, string>();
-      for (const model of host.models().values()) {
+      // Each model's preview copy, for what a refused refinement reads
+      // through: judged from the preview's own bindings, never the bind's.
+      const copies: CompiledServedCopy[] = [];
+      for (const [modelPath, model] of host.models()) {
          const preview = await model.previewServedCopy?.(bindings);
+         if (preview) {
+            copies.push({
+               modelPath,
+               modelDef: model.getModelDef?.(),
+               rerooted: preview.rerooted,
+               throughBase: preview.throughBase,
+               gateDeclined: preview.gateDeclined,
+               gateDeclinesSource: preview.gateDeclinesSource,
+               problems: preview.problems,
+            });
+         }
          for (const id of preview?.rerooted ?? []) rerooted.add(id);
          for (const id of preview?.throughBase ?? []) throughBase.add(id);
          for (const id of preview?.gateDeclined ?? []) gateDeclined.add(id);
@@ -730,13 +745,23 @@ export class ServeVerdicts {
             }
          }
       }
-      return verdicts.map((v) => {
-         const path = servePathOf(v, {
-            rerooted,
-            throughBase,
-            gateDeclined,
-            problems,
-         });
+      const buildPlan = plan.buildPlan;
+      return verdicts.map((verdict) => {
+         const v = refusedReadThrough(verdict, buildPlan, (sourceID) =>
+            readThroughBaseIn(
+               sourceID,
+               copies,
+               (id) => buildPlan?.sources?.[id]?.sourceEntityId,
+            ),
+         );
+         const path = v.readsThrough
+            ? { path: "served_copy" as const, reason: "through_base" }
+            : servePathOf(v, {
+                 rerooted,
+                 throughBase,
+                 gateDeclined,
+                 problems,
+              });
          return {
             ...v,
             servePath: path.path,
@@ -1177,6 +1202,34 @@ export function readThroughBaseIn(
  */
 function gateDeclinedIn(copy: CompiledServedCopy, sourceID: string): boolean {
    return copy.gateDeclined?.has(sourceID) ?? false;
+}
+
+/**
+ * A plan-refused source's verdict, its `readsThrough` and message judged
+ * again by `readThrough` (the dry run's preview copies, in place of the
+ * bind's). Any other verdict is returned as it is.
+ */
+function refusedReadThrough(
+   v: ServeVerdict,
+   buildPlan: BuildPlan | null | undefined,
+   readThrough: (sourceID: string) => ReadThroughBase | undefined,
+): ServeVerdict {
+   const refused = buildPlan?.refusedSources?.[v.sourceID];
+   if (
+      !refused ||
+      v.sourceID in (buildPlan?.sources ?? {}) ||
+      v.verdict !== "live" ||
+      v.reason !== "refused"
+   ) {
+      return v;
+   }
+   const base = readThrough(v.sourceID);
+   const { readsThrough: _bind, ...rest } = v;
+   return {
+      ...rest,
+      message: refusedMessage(refused.message, base?.sourceName),
+      ...(base ? { readsThrough: base } : {}),
+   };
 }
 
 /** A plan source's wire columns with both a name and a type. */

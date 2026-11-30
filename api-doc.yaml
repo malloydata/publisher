@@ -5699,7 +5699,8 @@ components:
             the like), the verdict's own `reason`, or `not_rerooted` when none
             names one. With a `served_copy` `servePath`: `through_base` (an
             extension of a re-rooted source, left as written, which reads that
-            source's table by name). An open string.
+            source's table by name, a plan-refused one with `readsThrough`
+            included). An open string.
         views:
           type: array
           description: >-
@@ -5722,8 +5723,12 @@ components:
             table, which is never built. Read off the compiled served copies
             and the build plan as they stand, never by running a query; absent
             when no served copy reads it through a base (the base is reached
-            across a query, the served copy declines the base for a gate, or
-            the copy has yet to compile).
+            across a query, the served copy declines the base or the source
+            itself for a gate, or the copy has yet to compile). On a dry run
+            it is judged from the preview's served copy, compiled over
+            bindings declared from the plan, as `servePath` is, and such a
+            source's `servePath` is `served_copy` with `servePathReason`
+            `through_base`.
 
     ReadsThrough:
       type: object

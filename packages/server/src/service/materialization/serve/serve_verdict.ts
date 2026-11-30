@@ -489,7 +489,7 @@ export function computeServeVerdicts(facts: ServeVerdictFacts): ServeVerdict[] {
  * reads it through the stored source it refines, whose table then answers
  * its queries although its own is never built.
  */
-function refusedMessage(why: string, base: string | undefined): string {
+export function refusedMessage(why: string, base: string | undefined): string {
    return base === undefined
       ? `Not built, so queries on it are answered live: ${why}`
       : `Not built, so it has no table of its own: ${why} Its queries ` +

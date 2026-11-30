@@ -12,6 +12,7 @@
  * hop reads no base by name, so its verdict carries no `readsThrough`.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { components } from "../../src/api";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
@@ -44,6 +45,8 @@ source: rolled is base -> {
 
 const QUERY = "run: refined -> { aggregate: total }";
 const CALLERS = [{ ORG_ID: 1 }, { ORG_ID: 2 }];
+/** A verdict as the wire carries it, a dry run's `servePath` included. */
+type ApiServeVerdict = components["schemas"]["ServeVerdict"];
 
 describe("a refused refinement read through its base's table", () => {
    let restore: () => void = () => {};
@@ -51,6 +54,9 @@ describe("a refused refinement read through its base's table", () => {
    let fixture: LoadedFixture;
    const live: Outcome[] = [];
    const served: Outcome[] = [];
+   // The dry run's verdicts, before any bind and after one.
+   let previewBefore: ApiServeVerdict[] = [];
+   let previewAfter: ApiServeVerdict[] = [];
 
    beforeAll(async () => {
       restore = installSettings({ env: {} }).restore;
@@ -58,10 +64,12 @@ describe("a refused refinement read through its base's table", () => {
       loader = await loadFixture({ "m.malloy": MODEL });
       for (const c of CALLERS)
          live.push(await loader.run("m.malloy", QUERY, c));
+      previewBefore = await loader.pkg.materialization().previewServeVerdicts();
       fixture = await loader.bind();
       for (const c of CALLERS) {
          served.push(await fixture.run("m.malloy", QUERY, c));
       }
+      previewAfter = await fixture.pkg.materialization().previewServeVerdicts();
    }, 300_000);
    afterAll(async () => {
       restore();
@@ -106,6 +114,35 @@ describe("a refused refinement read through its base's table", () => {
       for (const s of served) {
          if ("error" in s) throw new Error(s.error);
          expect(s.answer.tableId).toBe(verdict?.readsThrough?.tableId);
+      }
+   });
+
+   it("on a dry run, before a bind and after one, says it is served through its base", () => {
+      const verdicts = fixture.pkg.materialization().serveVerdicts();
+      const bound = verdicts.find((v) => v.sourceName === "refined");
+      for (const [when, preview] of [
+         ["before", previewBefore],
+         ["after", previewAfter],
+      ] as const) {
+         const v = preview.find((p) => p.sourceName === "refined");
+         expect([when, v?.verdict, v?.reason]).toEqual([
+            when,
+            "live",
+            "refused",
+         ]);
+         expect([when, v?.servePath, v?.servePathReason]).toEqual([
+            when,
+            "served_copy",
+            "through_base",
+         ]);
+         expect([when, v?.readsThrough]).toEqual([when, bound?.readsThrough]);
+         expect([when, v?.message]).toEqual([when, bound?.message]);
+         const rolled = preview.find((p) => p.sourceName === "rolled");
+         expect([when, rolled?.readsThrough, rolled?.servePath]).toEqual([
+            when,
+            undefined,
+            "live",
+         ]);
       }
    });
 
