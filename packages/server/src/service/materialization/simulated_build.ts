@@ -975,7 +975,11 @@ async function simulateBuildUnmetered(
    request: SimulateBuildRequest,
 ): Promise<SimulatedBuild> {
    const builtAt = (request.now ?? new Date()).toISOString();
-   const { runPlan, packagePlan } = await compileRunPlan(request.pkg);
+   const { runPlan, packagePlan } = await compileRunPlan(
+      request.pkg,
+      undefined,
+      request.packageName,
+   );
    const planned = plannedInstructions(runPlan, request);
    // Every database table the run builds, under the name its build writes:
    // a downstream's SQL reads each from its table, as a run in dependency
