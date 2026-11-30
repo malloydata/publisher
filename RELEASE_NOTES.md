@@ -45,6 +45,10 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **When you upgrade:** a package with this shape plans one more table per such source, built on the next run, and its queries then answer from it. Nothing else is built or moved.
 
+## [Unreleased] — simulated materialization records no production metric
+
+**[fix] Simulated materialization no longer counts tables that do not exist in production metrics.** On a server started with `--materialize-simulate`, the simulated build and its bind ran through code a real run counts, so the server's metrics counted predicted tables as if they were real: `publisher_materialization_eligibility_refused_total` (a `storage=` source whose column surface could not be read), the bind and served-copy outcomes of the predicted tables, `publisher_report_discovery_duration_ms{during="reload"}` for the recompile over them, and `publisher_query_route_total` and `publisher_query_route_duration_ms`, which counted a query routed to a simulated table as `used`. The simulated build and its bind now record no metric, and on a server with simulation on no query counts a route metric. A query's own duration is still recorded, labelled `malloy.materialization.mode: simulated`, as before. A server with simulation off is unchanged.
+
 ## [Unreleased] — the path report gives the real reason a stored answer was declined
 
 **[change] A read-admission decline now carries its own reason, where it said `ROW_LEVEL_GATE` (or `MISSING_FIELD`).** When a stored table could answer a query but its read would not compare as live does, the query answers live, as before; only the reason reported changes. The path report's `reason` and the `reason` label of `publisher_query_route_total` now say why:

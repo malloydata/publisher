@@ -687,7 +687,9 @@ export class ModelServing {
                  ? "entry_point"
                  : true;
          },
-         { recordMetrics: false },
+         // A simulated query's route is to tables that do not exist: no
+         // route metric counts it (nor, below, its considered legs).
+         { recordMetrics: false, timed: ctx.mode !== "simulated" },
       );
       return answerOf(route);
    }
@@ -1448,10 +1450,12 @@ export class ModelServing {
       }
       // Counted once the run answered, so a variant whose run failed and fell
       // back live counts as skipped (`run_failed`), not used.
-      recordVariantRouting(
-         answer.considered,
-         answer.leg !== "live" && answer.runFailed,
-      );
+      if (ctx.mode !== "simulated") {
+         recordVariantRouting(
+            answer.considered,
+            answer.leg !== "live" && answer.runFailed,
+         );
+      }
       const path = await queryPathFor(
          this.host.servingHost(args.servedCopy),
          answer,
