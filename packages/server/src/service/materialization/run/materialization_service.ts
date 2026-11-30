@@ -35,10 +35,7 @@ import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
 import type { MaterializationMode } from "../../../materialization_metrics";
-import {
-   Materialization,
-   ResourceRepository,
-} from "../../../storage/DatabaseInterface";
+import { Materialization } from "../../../storage/DatabaseInterface";
 import { DuplicateActiveMaterializationError } from "../../../storage/duckdb/MaterializationRepository";
 import type { components } from "../../../api";
 import { withSpan } from "../../../telemetry";
@@ -55,7 +52,7 @@ import {
    tableNamesIn,
    WRITES_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationHost } from "../host";
+import type { MaterializationHost, RunStore } from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import {
    BuildInstruction,
@@ -469,7 +466,7 @@ export class MaterializationService {
       };
    }
 
-   private get repository(): ResourceRepository {
+   private get repository(): RunStore {
       return this.host.storageManager.getRepository();
    }
 

@@ -281,13 +281,37 @@ export interface MaterializationEnvironment {
 }
 
 /**
+ * The part of the server's repository a run, a reclaim, the run lifecycle
+ * and the table claims read and write: materialization records, the
+ * incremental ledger, versions, and the environment lookup by name.
+ */
+export type RunStore = Pick<
+   ResourceRepository,
+   | "createMaterialization"
+   | "deleteIncrementalLedgerEntry"
+   | "deleteMaterialization"
+   | "getActiveMaterialization"
+   | "getEnvironmentByName"
+   | "getIncrementalLedgerEntry"
+   | "getLatestScheduledFireAt"
+   | "getMaterializationById"
+   | "getVersion"
+   | "listEnvironmentMaterializations"
+   | "listMaterializations"
+   | "listVersionsByEnvironment"
+   | "updateMaterialization"
+   | "updateMaterializationFrom"
+   | "upsertIncrementalLedgerEntry"
+>;
+
+/**
  * The server the materialization module runs in: the run store, and the
  * environments it builds for. `EnvironmentStore` is one; `main_server.ts`
  * passes it.
  */
 export interface MaterializationHost {
    /** The handle the run store (materializations, ledgers, versions) is read through. */
-   readonly storageManager: { getRepository(): ResourceRepository };
+   readonly storageManager: { getRepository(): RunStore };
    getEnvironment(
       environmentName: EnvironmentName,
       reload?: boolean,

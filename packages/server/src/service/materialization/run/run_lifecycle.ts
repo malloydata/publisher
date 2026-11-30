@@ -25,8 +25,8 @@ import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
 import {
    Materialization,
    MaterializationUpdate,
-   ResourceRepository,
 } from "../../../storage/DatabaseInterface";
+import type { RunStore } from "../host";
 import { errMessage } from "../../../utils";
 import { MaterializationStatus } from "../domain/types";
 import { VALID_TRANSITIONS } from "./run_status";
@@ -65,7 +65,7 @@ export class RunLifecycle {
       settled: Promise<void>;
    }>();
 
-   constructor(private readonly repository: () => ResourceRepository) {}
+   constructor(private readonly repository: () => RunStore) {}
 
    /**
     * Register a create of `owner`'s run before the create's first await, so
