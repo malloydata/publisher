@@ -50,8 +50,6 @@ The plan now adds an edge from each `#(materialize)` table to the persisted tabl
 
 **Who is affected:** packages with a `#(materialize)` source that extends a `#@ persist` source and inlines a join to another `#@ persist` source. **How to tell:** in the build plan (`GET …/packages/{pkg}` `buildPlan.graphs`), such a source's node now lists the joined source in `dependsOn`. A scoped run of it that used to fail with `runtime-manifest-strict-miss` now succeeds. **What to do:** its address does not change, so an ordinary run carries its table. To rebuild it over the joined source's current rows, run it with `forceRefresh: true` and `sourceNames: ["<source>"]`. A scheduled run already forces its rebuild.
 
-## [Unreleased] — a refused refinement's serve verdict names the table its queries read
-
 ## [Unreleased] — the bind no longer reads a pre-0.18.7 manifest entry under another source's name
 
 **[removed] `publisher_materialization_bind_renamed_entries_total`.** It counted manifest entries the bind read under another source's name, and was added in 0.18.8 so the rule behind it could be retired once it stayed at zero. The rule is retired, so the counter is gone. **What to do:** drop any alert or dashboard panel on it.
