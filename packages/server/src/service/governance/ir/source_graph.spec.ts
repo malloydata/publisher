@@ -401,4 +401,41 @@ source: s is duckdb.table('sp') extend {
          .keyComponents;
       expect(k).toEqual({ problem: { shape: "not", reads: ["j.label"] } });
    });
+
+   it("reads an `or` inside a side's expression as that side's value, not as a disjunction of the condition", async () => {
+      const pick = "(pick campaign when n = 1 or n = 2 else campaign)::string";
+      // A single key: its one component, from the same sides as keySides.
+      const single = await joinOf(`j.campaign = ${pick}`);
+      expect(single.keyColumn).toBe("campaign");
+      expect(single.keyComponents).toEqual({
+         components: [
+            expect.objectContaining({
+               column: "campaign",
+               joined: { type: "string" },
+               joining: single.keySides!.joining,
+               joiningField: undefined,
+            }),
+         ],
+      });
+      // Several columns: a component whose joining side is a cast.
+      const several = (await joinOf(`dt = j.dt and j.campaign = ${pick}`))
+         .keyComponents;
+      if (!("components" in several)) throw new Error("expected components");
+      expect(several.components[1].joining.label).toEqual({ cast: "string" });
+      // Without the cast, an expression.
+      const bare = (
+         await joinOf(
+            "dt = j.dt and j.campaign = (pick campaign when n = 1 or n = 2 else campaign)",
+         )
+      ).keyComponents;
+      if (!("components" in bare)) throw new Error("expected components");
+      expect(bare.components[1].joining.label).toEqual({ expression: true });
+   });
+
+   it("gives a whole-on: single equality its one component whatever its other side", async () => {
+      for (const on of ["j.n = 1", "j.n = coalesce(n, 0)", "j.n = n"]) {
+         const j = await joinOf(on);
+         expect([on, "components" in j.keyComponents]).toEqual([on, true]);
+      }
+   });
 });

@@ -995,6 +995,10 @@ export function sourceJoins(def: unknown): SourceJoin[] {
       const name = fieldName(f);
       if (!name) continue;
       const keyColumn = joinKeyColumn(name, f.onExpression);
+      const keySides =
+         keyColumn === undefined
+            ? undefined
+            : joinKeySides(name, keyColumn, f, reader.byName);
       out.push({
          name,
          relationship: f.join as SourceJoin["relationship"],
@@ -1008,11 +1012,33 @@ export function sourceJoins(def: unknown): SourceJoin[] {
                ? (f.arguments as Record<string, unknown>)
                : {},
          keyColumn,
-         keySides:
-            keyColumn === undefined
-               ? undefined
-               : joinKeySides(name, keyColumn, f, reader.byName),
-         keyComponents: joinKeyComponents(name, f, reader.byName),
+         keySides,
+         // A whole-`on:` single equality is its one component, built from
+         // the same sides as `keySides`, so no reader of the components (a
+         // key type or collation guard) can see a problem where the single
+         // key is planned.
+         keyComponents:
+            keyColumn !== undefined && keySides !== undefined
+               ? {
+                    components: [
+                       {
+                          column: keyColumn,
+                          joinedField: (Array.isArray(f.fields)
+                             ? f.fields
+                             : []
+                          ).find((g) => fieldName(g as IrField) === keyColumn),
+                          joined: keySides.joined,
+                          joining: keySides.joining,
+                          joiningField:
+                             "field" in keySides.joining.label
+                                ? reader.byName.get(
+                                     keySides.joining.label.field,
+                                  )
+                                : undefined,
+                       },
+                    ],
+                 }
+               : joinKeyComponents(name, f, reader.byName),
          baseKey: joinBaseKey(name, f.onExpression),
          condition: reader.conditionOf(name),
          fields: Array.isArray(f.fields) ? f.fields : [],
@@ -1105,7 +1131,6 @@ function joinKeyComponents(
       ),
    ];
    if (on === undefined) return { problem: { shape: "term", reads: [] } };
-   if (hasNode(on, "or")) return { problem: { shape: "or" } };
    const conjuncts: IrExpr[] = [];
    const flatten = (e: IrExpr | undefined, depth: number): void => {
       if (!e) return;
@@ -1130,6 +1155,9 @@ function joinKeyComponents(
       expressionPaths(e).some((p) => p[0] === join);
    const components: JoinKeyComponent[] = [];
    for (const c of conjuncts) {
+      // Only a conjunct that is itself an `or`: one inside a side's
+      // expression (a `pick … when a or b`) is that side's value.
+      if (c.node === "or") return { problem: { shape: "or" } };
       if (c.node === "not" || c.node === "!=") {
          return { problem: { shape: "not", reads: dotted(c) } };
       }
@@ -1175,14 +1203,6 @@ function joinKeyComponents(
    return components.length > 0
       ? { components }
       : { problem: { shape: "term", reads: [] } };
-}
-
-/** Whether `e` holds a node of kind `kind`, at any depth. */
-function hasNode(e: unknown, kind: string, depth = 0): boolean {
-   if (depth > 64 || !e || typeof e !== "object") return false;
-   if (Array.isArray(e)) return e.some((x) => hasNode(x, kind, depth + 1));
-   if ((e as IrExpr).node === kind) return true;
-   return Object.values(e).some((v) => hasNode(v, kind, depth + 1));
 }
 
 /** The distinct joined columns of a key's components, in conjunct order. */

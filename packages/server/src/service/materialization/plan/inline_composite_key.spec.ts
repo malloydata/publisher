@@ -265,6 +265,15 @@ source: orders is tzsessions extend {
       }
    }, 60000);
 
+   it("refuses a single key whose joining side holds an `or`", async () => {
+      const { plans, refused } = await asDialect(
+         "j.ts_at = (pick ts_at when n = 1 or n = 2 else ts_at)::timestamptz",
+         "snowflake",
+      );
+      expect(plans).toEqual([]);
+      expect(refused.map((r) => r.reason)).toEqual([text]);
+   }, 60000);
+
    it("builds the same keys on another dialect", async () => {
       for (const on of ["j.ts_at = ts_at", "ts_at = j.ts_at and n = j.n"]) {
          const { plans, refused } = await asDialect(on, undefined);
@@ -379,5 +388,44 @@ describe("D6: a string key column", () => {
       ).toEqual([
          refused("Publisher does not read string collations on mysql"),
       ]);
+   }, 30000);
+
+   // An `or` inside the joining side's expression once read as a disjunction
+   // of the condition, and the string guard, finding no component, let the
+   // key through.
+   const PICK = "(pick campaign when id = 1 or id = 2 else campaign)::string";
+
+   it("refuses a single key whose joining side holds an `or`, on a dialect whose collations are not read", async () => {
+      expect(
+         (await planAs(`j.campaign = ${PICK}`, "mysql")).refused.map(
+            (x) => x.reason,
+         ),
+      ).toEqual([
+         refused("Publisher does not read string collations on mysql"),
+      ]);
+   }, 30000);
+
+   it("refuses it where collations are read per column, as its side is no table column", async () => {
+      expect(
+         (await planAs(`j.campaign = ${PICK}`, "postgres")).refused.map(
+            (x) => x.reason,
+         ),
+      ).toEqual([
+         refused(
+            "its other side is not a column of a table, whose collation Publisher reads",
+         ),
+      ]);
+   }, 30000);
+
+   it("gives a key of several columns whose joining side holds an `or` the expression message", async () => {
+      expect(
+         (
+            await outcomeOf(
+               "dt = j.dt and j.campaign = (pick campaign when id = 1 or id = 2 else campaign)",
+            )
+         ).refused,
+      ).toBe(
+         "inline= names `j`, whose condition compares `j.campaign` to an expression; a key of several columns compares each column to a field of this source, or a cast to its type, so the two provably compare in one type; the join answers live. Declare the expression as a dimension of this source and compare to that",
+      );
    }, 30000);
 });
