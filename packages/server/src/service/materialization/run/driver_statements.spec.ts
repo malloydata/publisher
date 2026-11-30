@@ -14,10 +14,10 @@ import { driverStatements } from "./warehouse_sql";
 
 /** The subquery wrapper around `inner`, as the route sends it. */
 const subquery = (inner: string) =>
-   `SELECT row_to_json(__p) AS "row" FROM (\n${inner}\n) AS __p`;
+   `SELECT row_to_json(__p.*) AS "row" FROM (\n${inner}\n) AS __p`;
 /** The top-level CTE wrapper around `inner`, as the route sends it. */
 const cte = (inner: string) =>
-   `WITH __p AS (\n${inner}\n) SELECT row_to_json(__p) AS "row" FROM __p`;
+   `WITH __p AS (\n${inner}\n) SELECT row_to_json(__p.*) AS "row" FROM __p`;
 
 const pg = (sql: string) => driverStatements("postgres", sql);
 

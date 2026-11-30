@@ -71,6 +71,7 @@ import { ConnectionService } from "../service/connection_service";
 import {
    type ColumnCollations,
    driverStatements,
+   wrappedRows,
    readColumnCollations,
    readTableStats,
    statsCountRows,
@@ -299,27 +300,39 @@ function sqlRunFailure(
  * so a caller's own syntax error is answered with the error about their text.
  *
  * The statement still runs once: only a rejection of the text itself falls
- * back, and Postgres raises that before anything runs. Such an error carries
- * `position`, its offset in the text. A syntax error that dynamic SQL (a
- * function's EXECUTE) raises while the statement runs has no `position`, only
- * `internalPosition`, and by then the statement has run, so it is thrown.
+ * back, and Postgres raises that before anything runs. Such an error either
+ * carries `position`, its offset in the text (the parser and the analyzer), or
+ * comes from the rewriter (`file` is `rewriteHandler.c`), which runs after
+ * those and before planning. The rewriter is how a table's rule refuses the
+ * CTE wrapper: a DO ALSO rule fails `INSERT ... RETURNING` under WITH (0A000,
+ * no `position`), where the statement as sent is valid. A syntax error that
+ * dynamic SQL (a function's EXECUTE) raises while the statement runs has no
+ * `position`, only `internalPosition`, and by then the statement has run, so
+ * it is thrown.
+ *
+ * A wrapper's rows go through {@link wrappedRows}; the statement as sent
+ * answers with the driver's rows.
  */
-async function runFirstAccepted<T>(
+async function runFirstAccepted<T extends { rows: unknown[] }>(
    statements: string[],
    run: (sql: string) => Promise<T>,
 ): Promise<T> {
    const last = statements.length - 1;
    for (let i = 0; i < last; i++) {
       try {
-         return await run(statements[i]);
+         return wrappedRows(await run(statements[i]));
       } catch (error) {
          const rejected = error as {
             code?: unknown;
             position?: unknown;
+            file?: unknown;
          } | null;
+         const beforeRunning =
+            rejected?.position !== undefined ||
+            rejected?.file === "rewriteHandler.c";
          if (
             (rejected?.code !== "42601" && rejected?.code !== "0A000") ||
-            rejected.position === undefined
+            !beforeRunning
          )
             throw error;
       }
@@ -1612,7 +1625,7 @@ export class ConnectionController {
                      throw error;
                   if (error instanceof UnreadableRowError) {
                      throw new BadRequestError(
-                        `Raw SQL on connection '${connectionName}' ran, but Publisher cannot read the rows it returned. Anything it wrote has taken effect, so do not resend it unchanged. On Postgres these return rows here: a SELECT, VALUES or TABLE; a WITH whose main statement is a SELECT; and an INSERT, UPDATE or DELETE with RETURNING, also under a WITH. A WITH whose CTE writes and whose main statement reads does not: put the write at the top level with RETURNING. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
+                        `Raw SQL on connection '${connectionName}' ran, but Publisher cannot read the rows it returned. Anything it wrote has taken effect, so do not resend it unchanged. On Postgres these return rows here: a SELECT, VALUES or TABLE; a WITH whose main statement is a SELECT; and an INSERT, UPDATE or DELETE with RETURNING, also under a WITH. A WITH whose CTE writes and whose main statement reads does not: put the write at the top level with RETURNING. A RETURNING write to a table with rules may not either. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
                      );
                   }
                   // If the timer fired, runWithQueryTimeout replaces this with

@@ -10,7 +10,9 @@ import {
    it,
    setDefaultTimeout,
 } from "bun:test";
+import { PostgresConnection } from "@malloydata/db-postgres";
 import fs from "fs";
+import pg from "pg";
 import path from "path";
 import {
    spawnServer,
@@ -53,6 +55,17 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
             : undefined,
          body,
       };
+   };
+
+   /** The statement's rows as Postgres returns them, with no driver between. */
+   const pgDirect = async (sql: string) => {
+      const client = new pg.Client({ connectionString: url });
+      await client.connect();
+      try {
+         return (await client.query(sql)).rows;
+      } finally {
+         await client.end();
+      }
    };
 
    beforeAll(async () => {
@@ -245,6 +258,75 @@ describe.skipIf(!url)("raw SQL on a Postgres connection", () => {
       expect(read.rows).toEqual([{ last_value: 1 }]);
       expect((await run(`DROP FUNCTION ${fn}()`)).status).toBe(200);
       expect((await run(`DROP SEQUENCE ${seq}`)).status).toBe(200);
+   });
+
+   it("returns SQL that already projects a lone `row` column as Malloy's driver does", async () => {
+      // A `publisher` proxy connection (db-publisher) sends Malloy-compiled SQL
+      // here and reads the answer as the remote driver's rows. On Postgres that
+      // SQL projects one JSON column, `row`, which the driver unwraps.
+      const compiled = `WITH __stage0 AS (SELECT 1 AS x, 'é' AS s UNION ALL SELECT 2, 'b')\nSELECT row_to_json(finalStage) as row FROM __stage0 AS finalStage ORDER BY finalStage.x`;
+      const driver = new PostgresConnection({
+         name: "oracle",
+         connectionString: url,
+      });
+      const expected = (await driver.runSQL(compiled)).rows;
+      expect(expected.length).toBe(2);
+      const out = await run(compiled);
+      expect({ status: out.status, rows: out.rows }).toEqual({
+         status: 200,
+         rows: expected,
+      });
+      // A `row` column beside another is an ordinary column.
+      const beside = `SELECT 1 AS row, 2 AS b`;
+      const besideOut = await run(beside);
+      expect({ status: besideOut.status, rows: besideOut.rows }).toEqual({
+         status: 200,
+         rows: await pgDirect(beside),
+      });
+   });
+
+   it("returns every column when one of them is named __p", async () => {
+      for (const sql of [`SELECT 1 AS __p`, `SELECT 1 AS a, 2 AS __p`]) {
+         const out = await run(sql);
+         expect({ sql, status: out.status, rows: out.rows }).toEqual({
+            sql,
+            status: 200,
+            rows: await pgDirect(sql),
+         });
+      }
+      // Beside a composite `__p`, column `a` used to vanish with no error.
+      const out = await run(`SELECT 1 AS a, ROW(2, 3) AS __p`);
+      expect(out.status).toBe(200);
+      expect(Object.keys((out.rows as object[])[0])).toEqual(["a", "__p"]);
+      expect((out.rows as { a: number }[])[0].a).toBe(1);
+   });
+
+   it("runs a RETURNING write to a table with a DO ALSO rule once, and says it ran", async () => {
+      // The rule makes Postgres's rewriter refuse the CTE wrapper (0A000, no
+      // `position`) before anything runs, so the insert runs as sent.
+      const suffix = Math.random().toString(36).slice(2, 8);
+      const table = `raw_sql_rule_${suffix}`;
+      const log = `raw_sql_rule_log_${suffix}`;
+      for (const sql of [
+         `CREATE TABLE ${table} (id int)`,
+         `CREATE TABLE ${log} (id int)`,
+         `CREATE RULE ${table}_r AS ON INSERT TO ${table} DO ALSO INSERT INTO ${log} VALUES (NEW.id)`,
+      ])
+         expect({ sql, status: (await run(sql)).status }).toEqual({
+            sql,
+            status: 200,
+         });
+      const out = await run(`INSERT INTO ${table} VALUES (1) RETURNING id`);
+      // Its rows have no `row` column to read, so it answers the 400 that
+      // says the write has taken effect.
+      expect(out.status).toBe(400);
+      expect(JSON.stringify(out.body)).toContain("has taken effect");
+      const counts = await run(
+         `SELECT (SELECT count(*) FROM ${table})::int AS t, (SELECT count(*) FROM ${log})::int AS l`,
+      );
+      expect(counts.rows).toEqual([{ t: 1, l: 1 }]);
+      expect((await run(`DROP TABLE ${table}`)).status).toBe(200);
+      expect((await run(`DROP TABLE ${log}`)).status).toBe(200);
    });
 
    it("answers a caller's own syntax error as a 4xx naming their text", async () => {
