@@ -668,18 +668,8 @@ function joinsHeldOnChain(
 ): ReadonlySet<string> {
    const held = new Set<string>();
    if (typeof sourceID !== "string" || !storedJoins) return held;
-   let at: string | undefined = sourceID;
-   let hop: string | undefined;
-   for (
-      let hops = 0;
-      at !== undefined && hop !== "query" && hops < 64;
-      hops++
-   ) {
+   for (const at of chain.refinementChain(sourceID)) {
       for (const join of storedJoins(at) ?? []) held.add(join);
-      const next: { hop: string; sourceID: string | undefined } | undefined =
-         chain.node(at)?.base;
-      hop = next?.hop;
-      at = next?.sourceID;
    }
    return held;
 }
@@ -727,20 +717,10 @@ export function reachPersisted(
    const chainedOver = (
       sourceID: string,
    ): { name: string; sourceID: string } | undefined => {
-      let at: string | undefined = chain.node(sourceID)?.base?.sourceID;
-      let hop: string | undefined = chain.node(sourceID)?.base?.hop;
-      for (
-         let hops = 0;
-         at !== undefined && hop !== "query" && hops < 64;
-         hops++
-      ) {
+      for (const at of chain.refinementChain(sourceID).slice(1)) {
          const name =
             ctx.sourceNameById.get(at) ?? splitSourceID(at)?.name ?? at;
          if (isPersisted(name, at)) return { name, sourceID: at };
-         const next: { hop: string; sourceID: string | undefined } | undefined =
-            chain.node(at)?.base;
-         hop = next?.hop;
-         at = next?.sourceID;
       }
       return undefined;
    };
