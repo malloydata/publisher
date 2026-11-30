@@ -22,6 +22,7 @@ import {
    attachDuckLakeReadWrite,
 } from "../../connection";
 import { escapeSQL } from "../../duckdb_session_setup";
+import { assertAttachableCatalogName } from "../../reserved_catalog_names";
 import {
    storageDestinationFile,
    storageDestinationRoot,
@@ -168,6 +169,7 @@ export async function listStorageTables(params: {
          ) {
             return [];
          }
+         assertAttachableCatalogName(destinationName);
          await session.runSQL(
             `ATTACH '${escapeSQL(dbPath)}' AS ${quoteIdentifier(destinationName, STORAGE_DIALECT)} (READ_ONLY)`,
          );
