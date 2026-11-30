@@ -189,8 +189,8 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
   reading query's own `WHERE` on top of it, so filtered rows come back filtered. When the compiler can
   _prove_ the gate is the entry point's own row-level filter and nothing else is reachable beneath it,
   the source is eligible and serves correctly filtered from the materialized table. It is still
-  refused when that cannot be proven — a gate reachable only through a join (join-only gate
-  attribution is not traced), an inherited gate the compiler cannot attribute cleanly, or a gate that
+  refused when that cannot be proven — a gate reachable only through a join (refused by rule, see
+  [below](#a-gate-reached-through-a-join-is-never-frozen)), an inherited gate the compiler cannot attribute cleanly, or a gate that
   does not classify as a row filter at all. Drop `#(materialize)` from the source, or restructure it so the
   condition is the entry point's own proven row-level gate.
 - **A rollup** (`#(rollup)`, or `#@ preaggregate` read as one) over a gated source is built, in
@@ -342,6 +342,38 @@ carrying its message, under its mechanism's not-built code: `materialize-not-bui
 it from the message. A rollup's code was `preaggregate-not-built`, which 0.15.0 and 0.16 repeated
 beside each `rollup-not-built` warning; since 0.17.0 it is no longer produced. Nor is
 `persist-source-refused`, which 0.14.0 repeated beside `persist-not-built`.
+
+#### A gate reached through a join is never frozen
+
+This is a deliberate rule, not a gap waiting to be traced. No materialization mechanism builds a
+table over an `#(authorize)` or `#(access_filter)` gate it can reach: not `#@ persist`, not
+`#(materialize)`, not a persisted view or named query, not a `#(rollup)`, on either tier. That
+includes a gate reached only through a join: a source that joins a gated source is refused
+(`persist-not-built`, `materialize-not-built`, `persist-view-not-built`, `persist-query-not-built`
+or `rollup-not-built`, reason `access_filter` for a row filter, `authorize` for a lock), and its
+queries are answered live.
+
+That holds even though a live query on the joining source does not apply the joined source's gate.
+A gate follows the entry point's own `extend` and `->` chain, never a join (see
+[authorize.md](authorize.md) and [row-level-access.md](row-level-access.md)), so live, a query on
+`orders` that joins a gated `customers` reads `customers` without its gate. A frozen table would
+not be the same thing as that live read, for three reasons:
+
+- **It holds the joined source's rows at rest.** A live read reaches the joined rows only through
+  a query Publisher compiles and governs. A table holds them in the warehouse or in a storage
+  destination, where other readers can reach them outside that path: whoever can read the
+  destination's files, another package on the same connection or destination, or a data app.
+- **A gate change does not purge it.** Tightening the joined source's gate changes the next live
+  query at once. A table built before the change keeps the rows the old gate admitted until its
+  next build replaces it.
+- **The leak checks would have to count it.** `#(carries)` and [classification](classification.md)
+  judge what each entry point may expose. A table that stored a gated source's fields through a join
+  would expose those fields to every reader of the table, so those checks would have to treat the
+  copy as exposing them, which is not what the model declares.
+
+To materialize the joining source anyway, materialize a source that does not join the gated one,
+and add the join in an unmaterialized `extend` over it, which reads the gated source live at query
+time; or materialize the gated source on its own, under its own proven gate, as above.
 
 ### Sources that read the current time
 
