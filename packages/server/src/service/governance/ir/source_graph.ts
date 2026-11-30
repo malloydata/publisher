@@ -22,6 +22,12 @@
  */
 
 import { isSourceDef, type ModelDef, type SourceDef } from "@malloydata/malloy";
+import {
+   joiningKeySide,
+   recordedKeyType,
+   type KeySide,
+   type KeyType,
+} from "./key_type";
 
 /**
  * The declared source a struct was created from, via `ModelDef.sourceRegistry`
@@ -747,6 +753,12 @@ export interface SourceJoin {
     */
    keyColumn: string | undefined;
    /**
+    * The types {@link keyColumn}'s equality compares: the joined column's,
+    * and the other side's ({@link joiningKeySide}); undefined when
+    * `keyColumn` is.
+    */
+   keySides: { joined: KeyType | undefined; joining: KeySide } | undefined;
+   /**
     * The joining source's own field the join is keyed on, when its condition
     * is one equality between a field of the joined source and one plain field
     * of the joining source (`join_one: carriers with carrier`, `on
@@ -927,7 +939,7 @@ function joinReader(def: unknown) {
       return result;
    };
 
-   return { fields, visit, conditionOf, readsOf };
+   return { fields, byName, visit, conditionOf, readsOf };
 }
 
 /** The joins `def` declares or inherits, in field order. */
@@ -938,6 +950,7 @@ export function sourceJoins(def: unknown): SourceJoin[] {
       if (!isJoin(f)) continue;
       const name = fieldName(f);
       if (!name) continue;
+      const keyColumn = joinKeyColumn(name, f.onExpression);
       out.push({
          name,
          relationship: f.join as SourceJoin["relationship"],
@@ -950,7 +963,11 @@ export function sourceJoins(def: unknown): SourceJoin[] {
             f.arguments && typeof f.arguments === "object"
                ? (f.arguments as Record<string, unknown>)
                : {},
-         keyColumn: joinKeyColumn(name, f.onExpression),
+         keyColumn,
+         keySides:
+            keyColumn === undefined
+               ? undefined
+               : joinKeySides(name, keyColumn, f, reader.byName),
          baseKey: joinBaseKey(name, f.onExpression),
          condition: reader.conditionOf(name),
          fields: Array.isArray(f.fields) ? f.fields : [],
@@ -999,6 +1016,26 @@ function joinKeyColumn(join: string, on: unknown): string | undefined {
    const other = sides.find((s) => s !== joined[0]);
    if (expressionPaths(other).some((p) => p[0] === join)) return undefined;
    return (joined[0]?.path as string[])[1];
+}
+
+/** See {@link SourceJoin.keySides}. */
+function joinKeySides(
+   join: string,
+   keyColumn: string,
+   f: IrField,
+   byName: ReadonlyMap<string, IrField>,
+): NonNullable<SourceJoin["keySides"]> {
+   const joinedField = (Array.isArray(f.fields) ? f.fields : []).find(
+      (g) => fieldName(g as IrField) === keyColumn,
+   );
+   const expr = f.onExpression as IrExpr;
+   const other = [expr.kids?.left, expr.kids?.right].find(
+      (side) => !(Array.isArray(side?.path) && side?.path[0] === join),
+   );
+   return {
+      joined: recordedKeyType(joinedField),
+      joining: joiningKeySide(other, (n) => byName.get(n)),
+   };
 }
 
 /** See {@link SourceJoin.baseKey}. */

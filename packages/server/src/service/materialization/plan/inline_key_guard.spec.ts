@@ -120,3 +120,129 @@ describe("inline= over a joined source invoked with arguments", () => {
       );
    }
 });
+
+describe("inline= join_one key types", () => {
+   const refusedCases = [
+      [
+         "a bigint key against a double",
+         "join_one: j is big on j.k = kf",
+         "inline= names `j`, whose condition compares `j.k` (number, bigint) " +
+            "to `kf` (number, float), so the warehouse converts one to the " +
+            "other's type before comparing, and two rows of `j` its uniqueness " +
+            "check tells apart can match one source row; the join answers " +
+            "live. Compare `j.k` to a field of exactly its type, such as a " +
+            "dimension of this source that casts to it, to inline it",
+      ],
+      [
+         "an integer key against a bigint",
+         "join_one: j is big on j.k = ki",
+         /compares `j\.k` \(number, bigint\) to `ki` \(number, integer\)/,
+      ],
+      [
+         "a string key against a number",
+         "join_one: j is big on j.c = ki",
+         /compares `j\.c` \(string\) to `ki` \(number, integer\)/,
+      ],
+      [
+         "a key against a function of the source's fields",
+         "join_one: j is big on j.c = coalesce(s, 'x')",
+         "inline= names `j`, whose condition compares `j.c` (string) to an " +
+            "expression whose type the model does not record, so its " +
+            "uniqueness check cannot prove the two compare in one type; the " +
+            "join answers live. Compare `j.c` to a field of exactly its type, " +
+            "such as a dimension of this source that casts to it, to inline it",
+      ],
+      [
+         "a key against a literal",
+         "join_one: j is big on j.i = 1",
+         /compares `j\.i` \(number, integer\) to an expression whose type the model does not record/,
+      ],
+      [
+         "a key against a native-type cast, whose type the condition does not record",
+         'join_one: j is big on j.k = kf::"BIGINT"',
+         /compares `j\.k` \(number, bigint\) to an expression whose type the model does not record/,
+      ],
+      [
+         "a number key against a cast to number, of no recorded width",
+         "join_one: j is big on j.f = kf::number",
+         /compares `j\.f` \(number, float\) to a cast to number, of a width the model does not record/,
+      ],
+      [
+         "a key of a type outside the scalar key types",
+         "join_one: j is base on j.u = u",
+         "inline= names `j`, whose key `j.u` (sql native, UUID) is not a " +
+            "string, number, boolean, date, timestamp or timestamptz, the " +
+            "types its uniqueness check is proven for, so the join answers " +
+            "live. Key it on a column of one of those types to inline it",
+      ],
+   ] as const;
+   for (const [label, join, why] of refusedCases) {
+      it(
+         `refuses ${label}`,
+         async () => {
+            const { plans, refused } = await planOf(inlining("j", `  ${join}`));
+            expect(plans).toEqual([]);
+            expect(
+               refused.map((r) => [r.sourceName, refusedReason(r)]),
+            ).toEqual([["orders", "inline_unsupported"]]);
+            if (typeof why === "string") expect(refused[0].reason).toBe(why);
+            else expect(refused[0].reason).toMatch(why);
+         },
+         { timeout: 30000 },
+      );
+   }
+
+   // Every single-key shape that still builds: each compares the key in its
+   // own type.
+   const plannedCases = [
+      [
+         "a key against a field of its type",
+         "join_one: j is big on j.k = kb",
+         "k",
+      ],
+      ["the sides reversed", "join_one: j is big on kb = j.k", "k"],
+      ["`with` on the primary key", "join_one: j is big with kb", "k"],
+      ["a string key", "join_one: j is big on j.c = s", "c"],
+      [
+         "a date key against a cast to date",
+         "join_one: j is big on j.d = ts::date",
+         "d",
+      ],
+      ["a date key against a date field", "join_one: j is big on j.d = d", "d"],
+      [
+         "a key against a dimension that casts to its type",
+         'join_one: j is big on j.k = kf_big\n  dimension: kf_big is kf::"BIGINT"',
+         "k",
+      ],
+      ["a float key against a float", "join_one: j is big on j.f = f", "f"],
+   ] as const;
+   for (const [label, join, key] of plannedCases) {
+      it(
+         `plans ${label}`,
+         async () => {
+            const { plans, refused } = await planOf(inlining("j", `  ${join}`));
+            expect(refused).toEqual([]);
+            expect(plans[0].uniquenessChecks?.map((c) => c.keyColumn)).toEqual([
+               key,
+            ]);
+         },
+         { timeout: 30000 },
+      );
+   }
+
+   it(
+      "does not type-check a join_many's key, which no uniqueness check reads",
+      async () => {
+         const { refused } = await planOf(`
+${ARGS_AND_TYPES}
+#(materialize) storage="lake" inline=["j"]
+source: orders is base extend {
+  primary_key: id
+  join_many: j is big on j.k = kf
+}
+`);
+         expect(refused).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+});

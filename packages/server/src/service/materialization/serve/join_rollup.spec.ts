@@ -24,6 +24,7 @@ function join(over: Partial<SourceJoin> = {}): SourceJoin {
       primaryKey: "seg_id",
       arguments: {},
       keyColumn: "flight_id",
+      keySides: undefined,
       baseKey: "id",
       condition: { joins: new Set(["segments"]), nested: false },
       fields: [],

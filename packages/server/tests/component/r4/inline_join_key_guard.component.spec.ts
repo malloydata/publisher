@@ -122,3 +122,54 @@ describe("R4: inline= over a query source over the invocation checks its argumen
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });
+
+describe("R4: inline= keyed across types (bigint against double) is refused, and answers live", () => {
+   const fixture = scenario("join_one: j is keyed on j.k = k");
+
+   it("is refused, naming both types", () => {
+      expect(
+         fixture().materializeRefusals.map((r) => [r.sourceName, r.reason]),
+      ).toEqual([["orders", "inline_unsupported"]]);
+      expect(fixture().materializeRefusals[0].message).toContain(
+         "compares `j.k` (number, bigint) to `k` (number, float)",
+      );
+   });
+
+   it("answers live, one row per order (a table storing order 1 twice, once per bigint it matches as a double, counted it twice)", async () => {
+      const malloy =
+         "run: orders -> { group_by: id; aggregate: order_rows; order_by: id }";
+      const run = await fixture().run({
+         name: malloy,
+         malloy,
+         expectLive: true,
+      });
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+      expect(run.live).toEqual([
+         { id: 1, order_rows: 1 },
+         { id: 2, order_rows: 1 },
+      ]);
+   });
+});
+
+describe("R4: inline= keyed on a dimension cast to the key's type builds, and serves equal to live", () => {
+   const fixture = scenario(
+      'dimension: k_big is k::"BIGINT"\n  join_one: j is keyed on j.k = k_big',
+   );
+
+   it("plans it, and its check passes", () => {
+      expect(fixture().materializeRefusals).toEqual([]);
+      expect(fixture().checkFailures).toEqual({});
+   });
+
+   it("serves a joined dimension from the table, equal to live", async () => {
+      const malloy =
+         "run: orders -> { group_by: id, j.label; aggregate: order_rows; order_by: id }";
+      const run = await fixture().run({ name: malloy, malloy });
+      expect(run.servedVia).toBe("served_copy");
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+      expect(run.live).toEqual([
+         { id: 1, label: "first", order_rows: 1 },
+         { id: 2, label: null, order_rows: 1 },
+      ]);
+   });
+});

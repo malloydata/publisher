@@ -266,6 +266,61 @@ source: orders_wide_local is orders_raw extend {
       ],
    },
    {
+      // Two inlined join_ones whose uniqueness check could pass while the
+      // join matched a row twice, refused and answered live, beside the
+      // remedy, which builds.
+      name: "materialize inline= join key refusals",
+      files: {
+         "m.malloy": `##! experimental { parameters }
+import "raw.malloy"
+
+source: orders_in(s::string is 'placed') is orders_raw extend {
+  where: status = s
+}
+
+// Refused: its check would read the default, s = 'placed'.
+#(materialize) storage="lake" inline=["shipped"]
+source: customers_shipped is customers_raw extend {
+  join_one: shipped is orders_in(s is 'shipped') on shipped.customer_id = id
+  measure: n is count()
+}
+
+// Refused: a bigint key compared to a double.
+#(materialize) storage="lake" inline=["customers"]
+source: orders_by_amount is orders_raw extend {
+  join_one: customers is customers_raw on customers.id = amount
+  measure: n is count()
+}
+
+// Built: the key compared to a dimension of its own type.
+#(materialize) storage="lake" inline=["customers"]
+source: orders_by_cast is orders_raw extend {
+  dimension: amount_id is amount::"BIGINT"
+  join_one: customers is customers_raw on customers.id = amount_id
+  measure: n is count()
+}
+`,
+         ...raw,
+      },
+      queries: [
+         {
+            name: "a join with arguments, live",
+            malloy:
+               "run: customers_shipped -> { group_by: shipped.region; aggregate: n }",
+         },
+         {
+            name: "a key compared across types, live",
+            malloy:
+               "run: orders_by_amount -> { group_by: customers.segment; aggregate: n }",
+         },
+         {
+            name: "a key compared to a cast dimension, served",
+            malloy:
+               "run: orders_by_cast -> { group_by: customers.segment; aggregate: n }",
+         },
+      ],
+   },
+   {
       name: "pair tables",
       files: {
          "m.malloy": `import "raw.malloy"

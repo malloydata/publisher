@@ -64,6 +64,13 @@ import {
 } from "../../annotation_reader";
 import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
+import {
+   describeKeyType,
+   keyTypeProblem,
+   SCALAR_KEY_TYPES,
+   type KeySide,
+   type KeyType,
+} from "../../governance/ir/key_type";
 import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
@@ -655,14 +662,7 @@ function inlinedJoinColumns(
 }
 
 /** The Malloy types a pair table can store as a typed null (`null::<type>`). */
-const NULLABLE_TYPES: ReadonlySet<string> = new Set([
-   "string",
-   "number",
-   "boolean",
-   "date",
-   "timestamp",
-   "timestamptz",
-]);
+const NULLABLE_TYPES: ReadonlySet<string> = SCALAR_KEY_TYPES;
 
 /**
  * The joins an `inline=` entry names, from the source down (`"items"`, or a
@@ -783,7 +783,8 @@ function quotedName(name: string): string {
  * condition reading no other join, joining a declared source with the
  * arguments its declaration reads ({@link boundArgumentsRefusal}); a join_one
  * keyed by one equality on a column of it (what the uniqueness check groups
- * by). What a join_many needs beyond this is {@link pairRefusal}'s.
+ * by), compared in that column's own type ({@link keyTypeRefusal}). What a
+ * join_many needs beyond this is {@link pairRefusal}'s.
  */
 function inlineRefusal(
    name: string,
@@ -838,7 +839,63 @@ function inlineRefusal(
             : "declare it as a source so the served copy can read it from the pair table")
       );
    }
-   return boundArgumentsRefusal(`inline= names \`${name}\`, which`, join, map);
+   const bound = boundArgumentsRefusal(
+      `inline= names \`${name}\`, which`,
+      join,
+      map,
+   );
+   if (bound) return bound;
+   return join.relationship === "one" && join.keyColumn && join.keySides
+      ? keyTypeRefusal(name, join.keyColumn, join.keySides)
+      : undefined;
+}
+
+/**
+ * Why an inlined join_one's key equality may match one source row to two
+ * joined rows its uniqueness check tells apart, or undefined when it cannot.
+ * The check groups the joined column in its own type, so it proves one row
+ * per value of that type; the join's `=` compares in that type only when
+ * the other side has exactly that type too ({@link keyTypeProblem}).
+ * Otherwise the warehouse converts a side first, and two bigints the check
+ * keeps apart can both equal one double. A key of a type the check is not
+ * proven on is refused too.
+ */
+function keyTypeRefusal(
+   name: string,
+   keyColumn: string,
+   sides: { joined: KeyType | undefined; joining: KeySide },
+): string | undefined {
+   const problem = keyTypeProblem(sides.joined, sides.joining.type);
+   if (!problem) return undefined;
+   const key = quotedName(`${name}.${keyColumn}`);
+   if (problem.problem === "unsupported") {
+      return (
+         `inline= names ${quotedName(name)}, whose key ${key} ` +
+         `(${sides.joined ? describeKeyType(sides.joined) : "of no recorded type"}) ` +
+         "is not a string, number, boolean, date, timestamp or timestamptz, " +
+         "the types its uniqueness check is proven for, so the join answers " +
+         "live. Key it on a column of one of those types to inline it"
+      );
+   }
+   const { label, type } = sides.joining;
+   const other =
+      "field" in label
+         ? `${quotedName(label.field)} (${type ? describeKeyType(type) : "of no recorded type"})`
+         : "cast" in label
+           ? `a cast to ${type ? describeKeyType(type) : label.cast}`
+           : "an expression whose type the model does not record";
+   const why = problem.proven
+      ? "so the warehouse converts one to the other's type before " +
+        `comparing, and two rows of ${quotedName(name)} its uniqueness check ` +
+        "tells apart can match one source row"
+      : "so its uniqueness check cannot prove the two compare in one type";
+   return (
+      `inline= names ${quotedName(name)}, whose condition compares ${key} ` +
+      `(${sides.joined ? describeKeyType(sides.joined) : "of no recorded type"}) ` +
+      `to ${other}, ${why}; the join answers live. Compare ${key} to a ` +
+      "field of exactly its type, such as a dimension of this source that " +
+      "casts to it, to inline it"
+   );
 }
 
 /**
