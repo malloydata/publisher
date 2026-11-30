@@ -32,7 +32,10 @@ import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
 import { quoteTablePath } from "../quoting";
 import type { Collation, TableCollations } from "./domain/collation";
-import type { ColumnContract } from "./domain/column_contract";
+import {
+   type ColumnContract,
+   dialectReadsCollations,
+} from "./domain/column_contract";
 import { underCompilerKeys } from "./domain/binding";
 import type { ManifestEntry, ObservedColumns } from "./domain/types";
 import { instructionTier } from "./domain/placement";
@@ -44,10 +47,7 @@ import {
    liveCollationsOf,
 } from "./run/column_contract_capture";
 import { capabilitiesOf } from "./domain/dialect";
-import {
-   readsCollations,
-   readsDescribedNativeTypes,
-} from "./run/warehouse_sql";
+import { readsDescribedNativeTypes } from "./run/warehouse_sql";
 import {
    buildReadsTable,
    buildSQLOf,
@@ -556,7 +556,7 @@ async function simulateTable(
    // whose read did not answer: unread, never a read `none`.
    const collationsUnread =
       planned.tier === "database" &&
-      readsCollations(dialect) &&
+      dialectReadsCollations(dialect) === true &&
       (capabilitiesOf(dialect).stringCollation === "column"
          ? reads.identities === undefined
          : reads.live === undefined ||

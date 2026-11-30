@@ -59,13 +59,13 @@ import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
 import { DUCKLAKE } from "../../dialects/ducklake";
 import { readDuckLakeTableStats } from "./ducklake_table_stats";
+import { dialectReadsCollations } from "../domain/column_contract";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import {
    catalogInstant,
    catalogNumber,
    defaultCollationRead,
    duckdbStorageEstimateRead,
-   readsCollations,
    readsTableMetadata,
    readsThroughDuckDBGate,
    relationKindRead,
@@ -297,16 +297,17 @@ export async function readColumnCollations(
       nativeType: c.nativeType ?? c.type ?? "",
       ...(c.storedAsDouble ? { storedAsDouble: true } : {}),
    }));
-   if (!readsCollations(dialect) || !collations) {
+   if (!dialectReadsCollations(dialect) === true || !collations) {
       return {
          method: "catalog",
          asOf,
          columns: typed,
-         collationUnsupported: !readsCollations(dialect)
-            ? `Collations are not read for ${dialect} connections`
-            : kind === "view"
-              ? "Collations are not read for a view"
-              : "The catalog's collation read failed",
+         collationUnsupported:
+            !dialectReadsCollations(dialect) === true
+               ? `Collations are not read for ${dialect} connections`
+               : kind === "view"
+                 ? "Collations are not read for a view"
+                 : "The catalog's collation read failed",
       };
    }
    return {

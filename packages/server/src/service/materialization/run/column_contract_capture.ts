@@ -31,6 +31,7 @@ import type { Collation, TableCollations } from "../domain/collation";
 import {
    type ColumnContract,
    deriveContract,
+   dialectReadsCollations,
    parseContract,
    weakestStringVerdict,
 } from "../domain/column_contract";
@@ -45,7 +46,6 @@ import {
    builtCollationIdentityReads,
    describedNativeTypeReads,
    liveCollationReads,
-   readsCollations,
 } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
 
@@ -95,7 +95,7 @@ async function storedFacts(
       return { failed: `its columns did not read: ${read.unread}` };
    }
    const dialect = connection.dialectName;
-   if (!tableCollations && readsCollations(dialect)) {
+   if (!tableCollations && dialectReadsCollations(dialect) === true) {
       return { failed: "its column collations did not read" };
    }
    return {

@@ -38,6 +38,7 @@ import type {
 } from "../domain/types";
 import {
    compatible,
+   dialectReadsCollations,
    parseContract,
    spelledType,
 } from "../domain/column_contract";
@@ -49,7 +50,6 @@ import {
    type CatalogTable,
    collationCatalogBatches,
    nativeTypeCatalogBatches,
-   readsCollations,
 } from "./warehouse_sql";
 
 /**
@@ -118,7 +118,7 @@ export function withCollations(
       const own = collations.get(t.key);
       if (own) {
          out.set(t.key, { ...read, collations: own });
-      } else if (read.dialect && readsCollations(read.dialect)) {
+      } else if (dialectReadsCollations(read.dialect) === true) {
          out.set(t.key, {
             unread: "catalog_query_failed",
             detail: "its column collations did not read",
