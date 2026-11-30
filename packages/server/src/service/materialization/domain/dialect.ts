@@ -377,11 +377,9 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       leafBudget: 120,
       // `TIMESTAMP_TZ` `=` compares the UTC instant; whether GROUP BY puts
       // one instant written at two offsets in one group is unproven. Lift
-      // this entry only once the real-warehouse nightly
-      // (`warehouse_conformance.component.spec.ts`, run by
-      // `.github/workflows/warehouse-conformance.yml`; its Snowflake case W2
-      // writes one instant at two offsets in a joined source, and the build
-      // must fail) proves it.
+      // this entry only once the nightly warehouse conformance run
+      // (pending) proves it: its Snowflake case writes one instant at two
+      // offsets in a joined source, and the build must fail.
       unprovenKeyGrouping: {
          malloy: ["timestamptz"],
          native: /^TIMESTAMP_?TZ\b/i,
