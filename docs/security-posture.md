@@ -51,9 +51,10 @@ stands in front of Publisher and does all of the following:
      metadata and writes none. The table read's `include=collations` adds only the
      columns' types and collations, and is allowed or blocked with the table read itself;
    - the MCP `search_database_schema` tool given a `tableName`, which returns the same stats for
-     that table (exact DuckLake and BigQuery row counts and bytes, Postgres and Snowflake catalog
-     figures, DuckDB's row-group estimate for a DuckDB or MotherDuck table; never a counted one),
-     the model's gates aside, as the stats route does;
+     that table (BigQuery's exact row counts and bytes, DuckLake's from its catalog, exact unless a
+     `rowCountBand` marks an estimate, Postgres and Snowflake catalog figures, DuckDB's row-group
+     estimate for a DuckDB or MotherDuck table; never a counted one), the model's gates aside, as
+     the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
@@ -454,7 +455,7 @@ of two policies, chosen by what the instance legitimately needs
 | An environment `duckdb` connection with `attachedDatabases`               | Its own setupSQL, attaches and secrets, then an allowlist (the environment directory and the URL scheme of each attached bucket), external access off, and the lock |
 | A `ducklake` connection, and a storage destination served from one        | Its catalog ATTACH and scoped secret, then an allowlist of exactly its data path, external access off, and the lock          |
 | A `motherduck` connection                                                 | Locked after open, like the networked readers                                                                                |
-| A build, load or copy session                                             | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
+| A build session, or an admin table load                                   | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
 
 Under every policy: no file outside the allowlist (`..` and symlinks included), no ambient `AWS_*`
 credentials (httpfs's env-seeded settings are blanked and its global S3 fallback is off), no
