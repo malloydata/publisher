@@ -384,3 +384,12 @@ export interface BigQueryBuildUnread {
     */
    projectReadDenied?: true;
 }
+
+/**
+ * A package's round of capability reads (`serve/source_capability.ts`'s
+ * `CapabilityReadRound`), as a model hands it on to the reader it was given
+ * without reading it.
+ */
+export interface CapabilityRound {
+   readonly kind: "capability-read-round";
+}

@@ -44,12 +44,14 @@ let mcpClient: Client | undefined;
 
 const SECRET = `source: secret is duckdb.sql("SELECT 7 AS answer")\n`;
 const BASE = `source: numbers is duckdb.sql("SELECT 1 AS answer")\n`;
+/** The version a package here declares, so a publish serves it from `<env>/<pkg>/1.0.0`. */
+const VERSION = "1.0.0";
 
 /** A package folder under the suite's temp root, with `files`. */
 function writePackage(
    folder: string,
    files: Record<string, string>,
-   manifest: Record<string, unknown> = { name: folder, version: "1.0.0" },
+   manifest: Record<string, unknown> = { name: folder, version: VERSION },
 ): string {
    const dir = path.join(root, folder);
    fs.rmSync(dir, { recursive: true, force: true });
@@ -114,7 +116,6 @@ async function installUnversioned(
    await environment.installPackage(
       name,
       (staging) => fs.promises.cp(location, staging, { recursive: true }),
-      undefined,
       { update: { location } },
    );
 }
@@ -388,6 +389,130 @@ describe("beside the version root", () => {
             "run: numbers -> { select: answer }",
          ),
       ).toBe(1);
+   }, 120_000);
+});
+
+describe("an absolute link beside the version root, with no ..", () => {
+   // <env>/<pkg>/1.0.0 is served; version 2.0.0 links into it (a target that
+   // exists) or into <env>/<pkg>/0.9.0 (one that does not). The text has no
+   // `..`, so it is the same on POSIX and Windows, and it never leaves the
+   // package's own directory: confinement is the version root, so every
+   // surface refuses it, alike for either target.
+   let envPath = "";
+   beforeAll(async () => {
+      const { bootMainServer } = await import("../../harness/main_server");
+      const { environmentStore } = await bootMainServer();
+      envPath = (
+         await environmentStore.getEnvironment(parseEnvironmentName(ENV_NAME))
+      ).getEnvironmentPath();
+   });
+
+   /**
+    * For each target, publish `<tag><p|a>` at 1.0.0 with secret content,
+    * then at 2.0.0 made by `make` with the link to `<env>/<pkg>/<which>/<rest>`.
+    * Returns the 2.0.0 publish's answer per target, masked: its refusal, or
+    * for a served version what `served` reads from it.
+    */
+   async function beside(
+      tag: string,
+      rest: string,
+      make: (dir: string, target: string) => void,
+      served?: (folder: string) => Promise<string>,
+   ): Promise<string[]> {
+      const answers: string[] = [];
+      for (const which of ["1.0.0", "0.9.0"]) {
+         const folder = `${tag}${which === "1.0.0" ? "p" : "a"}`;
+         expect(
+            await publish(
+               folder,
+               writePackage(folder, {
+                  "ok.malloy": BASE,
+                  "lib/real.malloy": SECRET,
+                  "secret.csv": "secretcolumn\n7\n",
+                  "web/index.html": "<p>SECRETBESIDE</p>",
+               }),
+            ),
+         ).toBe(200);
+         const target = path.join(envPath, folder, which, rest);
+         expect(target).not.toContain("..");
+         expect(fs.existsSync(target)).toBe(which === "1.0.0");
+         const dir = writePackage(
+            folder,
+            { "ok.malloy": BASE, "own.csv": "owncolumn\n1\n" },
+            { name: folder, version: "2.0.0" },
+         );
+         make(dir, target);
+         const res = await publishing(folder, dir);
+         expect(res.text).not.toContain("SELECT 7");
+         // A served version is compared by what it serves (its own body
+         // carries a revision id); a refused one by its refusal.
+         const answer =
+            res.status === 200
+               ? `200 ${served ? await served(folder) : ""}`
+               : `${res.status} ${res.text}`;
+         answers.push(
+            answer.replaceAll(folder, "<pkg>").replaceAll(which, "<which>"),
+         );
+      }
+      expect(answers[0]).toBe(answers[1]);
+      return answers;
+   }
+
+   it("refuses an import through it", async () => {
+      const answers = await beside("vbi", "lib/real.malloy", (dir, target) => {
+         fs.symlinkSync(target, path.join(dir, "probe.malloy"));
+         fs.writeFileSync(
+            path.join(dir, "m.malloy"),
+            'import "probe.malloy"\nsource: s is secret\n',
+         );
+      });
+      expect(answers[0]).toStartWith("424");
+      expect(answers[0]).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+   }, 120_000);
+
+   it("refuses a model file that is the link", async () => {
+      const answers = await beside("vbm", "lib/real.malloy", (dir, target) => {
+         fs.symlinkSync(target, path.join(dir, "x.malloy"));
+      });
+      expect(answers[0]).toStartWith("424");
+      expect(answers[0]).toContain(IMPORT_OUTSIDE_PACKAGE_MESSAGE);
+   }, 120_000);
+
+   it("lists no data file that is the link", async () => {
+      const answers = await beside(
+         "vbd",
+         "secret.csv",
+         (dir, target) => {
+            fs.symlinkSync(target, path.join(dir, "d.csv"));
+         },
+         async (folder) =>
+            await (await fetch(api(`/${folder}/databases`))).text(),
+      );
+      expect(answers[0]).toStartWith("200");
+      expect(answers[0]).toContain("own.csv");
+      expect(answers[0]).not.toContain("d.csv");
+      expect(answers[0]).not.toContain("secretcolumn");
+   }, 120_000);
+
+   it("serves and lists nothing from a public/ that is the link", async () => {
+      const answers = await beside(
+         "vbp",
+         "web",
+         (dir, target) => {
+            fs.symlinkSync(target, path.join(dir, "public"), "dir");
+         },
+         async (folder) => {
+            const res = await fetch(
+               `${baseUrl}/environments/${ENV_NAME}/packages/${folder}/index.html`,
+            );
+            const list = await (
+               await fetch(api(`/${folder}/data-apps`))
+            ).text();
+            return `${res.status} ${await res.text()} | ${list}`;
+         },
+      );
+      // Published, but the page is refused and no data app is listed.
+      expect(answers[0]).toBe("200 403  | []");
    }, 120_000);
 });
 
@@ -802,10 +927,11 @@ describe("the data probe of a package's files", () => {
 });
 
 describe("a path that goes out of the package and comes back", () => {
-   // `../orx/../<pkg>/…` passes through a sibling package that exists (orx)
-   // or does not (ory), and returns into the package itself; the absolute
-   // form spells the environment's own path. Either way the walk refuses at
-   // the sibling, before looking at it, so the two answers match.
+   // `../../orx/../<pkg>/1.0.0/…` passes through a sibling package that
+   // exists (orx) or does not (ory), and returns into the package's own
+   // version root, `<env>/<pkg>/1.0.0`; the absolute form spells the
+   // environment's own path. Either way the walk refuses at the sibling,
+   // before looking at it, so the two answers match.
    let envPath = "";
    beforeAll(async () => {
       expect(
@@ -818,11 +944,15 @@ describe("a path that goes out of the package and comes back", () => {
       ).getEnvironmentPath();
    });
 
-   /** The link text through `via` back to `<pkg>/<rest>`, in `form`. */
+   /**
+    * The link text through `via` back to `<pkg>/<VERSION>/<rest>`, in `form`.
+    * The link sits in the version root, so the relative form climbs two
+    * levels to the environment.
+    */
    const text = (form: string, via: string, pkg: string, rest: string) =>
       form === "rel"
-         ? `../${via}/../${pkg}/${rest}`
-         : `${envPath}/${via}/../${pkg}/${rest}`;
+         ? `../../${via}/../${pkg}/${VERSION}/${rest}`
+         : `${envPath}/${via}/../${pkg}/${VERSION}/${rest}`;
 
    /** Publish one package per sibling, masked so the answers can be compared. */
    async function pair(
@@ -899,8 +1029,13 @@ describe("a path that goes out of the package and comes back", () => {
             );
          });
          expect(manifest[0]).toBe(manifest[1]);
-         if (refused) expect(manifest[0]).not.toStartWith("200");
-         else expect(manifest[0]).toStartWith("200");
+         // The version is read from the staged copy, confined to it
+         // (readManifestVersion), so a publisher.json that links out of
+         // the staging root reads as no manifest, whatever it leads to and
+         // whether its text was kept or resolved when the link was made.
+         expect(manifest[0]).toContain(
+            "The package has no publisher.json, so it declares no version.",
+         );
 
          const probe = await pair(`d${form}`, (dir, folder, via) => {
             fs.symlinkSync(
@@ -1082,7 +1217,7 @@ describe("a public/ that is itself a link", () => {
          });
          const through = path.join(pubout, which);
          fs.symlinkSync(
-            `${through}/${path.relative(through, path.join(envPath, folder, "web"))}`,
+            `${through}/${path.relative(through, path.join(envPath, folder, VERSION, "web"))}`,
             path.join(dir, "public"),
          );
          expect(await publish(folder, dir)).toBe(200);

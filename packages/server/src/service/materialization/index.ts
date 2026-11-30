@@ -15,6 +15,7 @@
  */
 
 export { PackageMaterialization } from "./package_materialization";
+export { BUILD_PLAN_REFRESH_WAIT_MS } from "./plan_lifecycle";
 export { withNameProblems } from "./plan/load_gate_text";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
@@ -37,6 +38,7 @@ export {
 export { destinationOfAlias } from "./serve/served_copy_config";
 export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
 export { SimulationCache, simulateBuild } from "./simulated_build";
+export { simulationNoteMessage } from "./simulation_facts";
 export {
    readColumnCollations,
    readTableStats,

@@ -21,7 +21,9 @@ import type { CoreConnectionEntry, NamedConnection } from "./dialects/types";
 import { logger } from "../logger";
 import { resolveCloudStorageCredentials } from "./gcs_s3_utils";
 import { simulationActive } from "./simulation";
+import { DUCKLAKE } from "./dialects/ducklake";
 import { PUBLISHER } from "./dialects/publisher";
+import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import {
    ALLOW_UNVERIFIED_SSH_HOST_KEY_ENV,
    allowUnverifiedHostKey,
@@ -150,6 +152,65 @@ export function validateConnectionSqlFields(
          connection.name,
       );
    });
+}
+
+/**
+ * Why each name of `connection` that becomes a DuckDB catalog alias is one
+ * DuckDB reserves (reserved_catalog_names.ts): a DuckLake connection's own
+ * name, which its catalog is attached as, and each `attachedDatabases[]` name
+ * of a database type (postgres, bigquery, snowflake), which is attached under
+ * it. Nothing else is attached by its name: a Postgres connection named
+ * `main`, or a `gcs`, `s3` or `azure` entry (only a secret, named from it), is
+ * not refused.
+ */
+export function reservedAttachNameRefusals(
+   connection: Partial<ApiConnection>,
+): string[] {
+   const refusals: string[] = [];
+   if (connection.type === DUCKLAKE.type) {
+      const refusal = reservedCatalogNameRefusal(
+         connection.name,
+         `The name of DuckLake connection "${connection.name}"`,
+      );
+      if (refusal !== undefined) refusals.push(refusal);
+   }
+   const attached = connection.duckdbConnection?.attachedDatabases;
+   if (Array.isArray(attached)) {
+      attached.forEach((attachedDb, index) => {
+         const entry = attachedDb as { name?: unknown; type?: unknown } | null;
+         if (!attachesUnderItsName(entry?.type)) return;
+         const refusal = reservedCatalogNameRefusal(
+            entry?.name,
+            `attachedDatabases[${index}].name on connection "${connection.name}"`,
+         );
+         if (refusal !== undefined) refusals.push(refusal);
+      });
+   }
+   return refusals;
+}
+
+/** Whether an `attachedDatabases[]` entry of `type` is ATTACHed under its name. */
+export function attachesUnderItsName(type: unknown): boolean {
+   return (
+      typeof type === "string" &&
+      connectionDialectOf(type)?.attached !== undefined
+   );
+}
+
+/**
+ * Throws the first {@link reservedAttachNameRefusals} entry. Called where a
+ * connection is authored (a create, an update, a test, an environment write),
+ * never at config load: such a config may predate the check, and a load
+ * failure would take its whole environment down. Load only warns
+ * ({@link assembleEnvironmentConnections}); a DuckLake connection's attach
+ * then refuses its name (assertAttachableCatalogName), failing that one
+ * connection, and an attached database under one is skipped.
+ */
+export function validateReservedAttachNames(
+   connection: Partial<ApiConnection>,
+): void {
+   const [refusal] = reservedAttachNameRefusals(connection);
+   if (refusal !== undefined) throw new Error(refusal);
 }
 
 // Narrows the environment-author API surface: rejects securityPolicy,
@@ -608,6 +669,12 @@ export function validateStorageDestinations(
          });
          continue;
       }
+      // A destination is attached on its build session as its own name.
+      const reservedName = reservedCatalogNameRefusal(name, "The name");
+      if (reservedName !== undefined) {
+         rejected.push({ name, reason: reservedName });
+         continue;
+      }
       if (seen.has(name)) {
          rejected.push({
             name,
@@ -844,6 +911,11 @@ export function assembleEnvironmentConnections(
 
       processedConnections.add(connection.name);
       validateDuckdbApiSurface(connection);
+      for (const refusal of reservedAttachNameRefusals(connection)) {
+         logger.warn(
+            `${refusal} Publisher will not attach a database under it.`,
+         );
+      }
       validateConnectionShape(connection, origin);
       warnOnConnectionQueryMetadata(connection);
 

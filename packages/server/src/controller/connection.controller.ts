@@ -51,6 +51,7 @@ import {
 import {
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
+   validateReservedAttachNames,
 } from "../service/connection_config";
 import { managedSchemas } from "../service/connection_type";
 import {
@@ -142,6 +143,12 @@ function validateAdminAuthoredConnection(
 
    try {
       validateDuckdbApiSurface(connectionConfig);
+      // The path's name is the one stored, so it is the one checked: a body
+      // may omit its own.
+      validateReservedAttachNames({
+         ...connectionConfig,
+         name: connectionName,
+      });
    } catch (error) {
       throw new BadRequestError((error as Error).message);
    }
@@ -501,8 +508,9 @@ function mergedCollations(
 /** How a caller asks for a metadata operation, beyond the table it names. */
 export interface TableMetadataOptions {
    /**
-    * False: a connection whose stats are counted (DuckDB) answers
-    * `unsupported` rather than count. The REST route counts; the MCP table
+    * False: a connection whose stats are counted (DuckDB) answers DuckDB's
+    * row-group estimate, banded, rather than count, or `unsupported` for a
+    * table DuckDB does not store itself. The REST route counts; the MCP table
     * tier does not.
     */
    countRows?: boolean;
@@ -1764,6 +1772,7 @@ export class ConnectionController {
       // any ATTACH is tried.
       try {
          validateConnectionSqlFields(connectionConfig);
+         validateReservedAttachNames(connectionConfig);
       } catch (error) {
          throw new BadRequestError((error as Error).message);
       }
