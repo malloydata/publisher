@@ -79,26 +79,47 @@ and holds two models, each with an app:
 | | Model 1: `history.malloy` | Model 2: `optimization.malloy` |
 |---|---|---|
 | Answers | How did production do, per day and per model version? | What did the loop try, what did it predict, and was it right? |
-| Tables | `prod_turns`, `prod_transcripts`, `prod_queries`, `prod_table_builds`, `model_versions`, `prod_judgments`, `price_card` | `runs`, `versions`, `tag_scores`, `routines`, `attempts`, `flips`, `predictions`, `outcomes` |
+| Tables | `prod_turns`, `prod_transcripts`, `prod_queries`, `prod_table_builds`, `model_versions`, `prod_judgments`, `price_card` | `runs`, `versions`, `tag_scores`, `routines`, `attempts`, `flips`, `predictions`, `outcomes`, and the drill-down: `questions`, `answers`, `answer_texts`, `tool_calls`, `issues`, `timings`, `options`, `option_queries`, `touches` |
 | Written by | `eval.py ingest` (appends log rows once each, drops the loop's own traffic), `eval.py judge-sample collect` | `eval.py history` (rebuilt from the runs), `eval.py predict`, `eval.py outcomes` |
 
-One app, `public/`, reads both models and tells the whole optimization story
-for the served package, both loops on one page, in order:
+**The drill-down model.** `eval.py history` also rebuilds the per-question
+record of every run, with export_run.py's builders, so every number has the rows
+behind it. In `optimization.malloy`:
 
-1. Where it stands: the newest full eval run's passed of decided, the newest
-   replay's total and median time, a day's serving time and cost (production
-   when ingested, else the simulation's baseline), and edits kept of tried.
-2. Over time: every eval run's pass rate and every replay's total time,
-   oldest first, main line and experiments marked apart; replays compare only
-   over the same number of queries, so each workload size is its own chart.
-3. Quality loop: the newest run's results by tag, every edit tried with the
-   rule it failed and its lesson, questions that changed verdict between
-   versions, and production verdicts by version when any are ingested.
-4. Latency and cost loop: each forecast scenario beside actual days
-   (`scenarios -> forecast_vs_actual`, with the forecast's range), and each
-   version's replay.
-5. Predictions against outcomes, for both loops.
-6. The routine log: each pass, how it ended, and what it cost.
+```
+runs.run ──< answers (run_id, qid) >── questions.qid       the eval set and its keys
+              ├──< tool_calls   (run_id|qid)                each search and query, in order
+              ├──< issues       (run_id|qid)                diagnosed causes, with an owner
+              └─── answer_texts (run_id|qid)                answer, judge write-up, transcript (cut)
+runs.run ──< timings (run_id, qid) ── replays (one per replay; saved against the first replay of the same queries)
+options (simulation|option) ──< option_queries              forecast per query
+touches (origin, qid, kind, name)                           what each eval question and workload query reaches
+work_done                                                   one row of counts: what the loop did
+```
+
+Every number the app shows is a measure or dimension there: `answers.pass_rate`,
+`dev_pass_rate` and `holdout_pass_rate`; `replays.seconds_saved` and `usd_saved`
+(measured, serving only); `options.seconds_saved` and `usd_saved` (forecast, with
+builds and storage), `on_frontier` and `setpoint`; `touches -> overlap`. So the
+same answers come from a query with no page: "how much did Credible save" is
+`run: replays -> best_change` (measured) and `run: options -> named_setpoints`
+(forecast); "which questions does the eval set miss" is `run: touches -> overlap`.
+
+One app, `public/`, is a view on that model and computes nothing. Five tabs, each
+addressed by the URL hash so a tab or a drill-down can be linked:
+
+1. Overview: the seven steps, both loops on each; four headline numbers, each a
+   link; and "what Credible did for you", counted (`work_done -> totals`).
+2. Quality: score by run (dev and holdout apart) -> a run's questions -> one
+   answer: the agent's tool calls in order, its answer and final query, the
+   judge's reasons, the key and how it was verified, and the diagnosed cause.
+3. Questions: how the eval set was made and its holdout; eval set against
+   workload, by source and measure; each question across every run.
+4. Speed and cost: every replay measured, with time and money saved against the
+   first; each simulation's options on one dollars-against-seconds chart with
+   the frontier and setpoints; an option -> its per-query forecast; a replay ->
+   its queries and what answered each; a query -> every replay of it.
+5. Every run: routines and runs, each a link to its detail.
 
 Each tile runs its own queries and shows its own empty or error state.
 

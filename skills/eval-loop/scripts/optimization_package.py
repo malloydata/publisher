@@ -118,6 +118,52 @@ REBUILT_TYPES: dict[str, dict[str, str]] = {
     "flips": {
         "version": "VARCHAR", "vs": "VARCHAR", "run": "VARCHAR", "vs_run": "VARCHAR",
         "qid": "VARCHAR", "question": "VARCHAR", "before": "VARCHAR", "after": "VARCHAR",},
+    # The drill-down tables: every run's per-question record, built by
+    # build_history.py from export_run.py's builders.
+    "questions": {
+        "set_name": "VARCHAR", "qid": "VARCHAR", "question": "VARCHAR", "tags": "VARCHAR",
+        "split": "VARCHAR", "golden_kind": "VARCHAR", "golden_status": "VARCHAR",
+        "golden_value": "VARCHAR", "rubric": "VARCHAR", "must_state": "VARCHAR",
+        "derived_first": "VARCHAR", "derived_second": "VARCHAR", "verify_note": "VARCHAR",
+        "canonical_query": "VARCHAR", "verify_query": "VARCHAR", "source_note": "VARCHAR",},
+    "answers": {
+        "run_id": "VARCHAR", "qid": "VARCHAR", "sample": "VARCHAR", "phase": "VARCHAR",
+        "verdict": "VARCHAR", "passed": "BOOLEAN", "confidence": "DOUBLE", "split": "VARCHAR",
+        "submitted": "BOOLEAN", "final_query": "VARCHAR", "n_get_context": "INTEGER",
+        "n_execute": "INTEGER", "n_execute_errors": "INTEGER", "cost_usd": "DOUBLE",
+        "num_turns": "INTEGER", "wall_seconds": "DOUBLE", "recall": "DOUBLE",
+        "precision": "DOUBLE", "judge_reason": "VARCHAR", "error": "VARCHAR",},
+    "answer_texts": {
+        "run_id": "VARCHAR", "qid": "VARCHAR", "answer": "VARCHAR", "judge": "VARCHAR",
+        "transcript": "VARCHAR",},
+    "tool_calls": {
+        "run_id": "VARCHAR", "qid": "VARCHAR", "seq": "INTEGER", "tool": "VARCHAR",
+        "asked": "VARCHAR", "query": "VARCHAR", "returned": "VARCHAR", "n_returned": "INTEGER",
+        "retrieval_mode": "VARCHAR", "error": "VARCHAR",},
+    "issues": {
+        "run_id": "VARCHAR", "issue_id": "VARCHAR", "qid": "VARCHAR", "primary_code": "VARCHAR",
+        "component": "VARCHAR", "owner": "VARCHAR", "severity": "VARCHAR",
+        "diagnosis": "VARCHAR", "status": "VARCHAR",},
+    "timings": {
+        "run_id": "VARCHAR", "qid": "VARCHAR", "tags": "VARCHAR", "source": "VARCHAR",
+        "query": "VARCHAR", "median_ms": "DOUBLE", "min_ms": "DOUBLE", "max_ms": "DOUBLE",
+        "query_cost_bytes": "BIGINT", "n_rows": "BIGINT", "count": "INTEGER", "error": "VARCHAR",
+        "answered_by": "VARCHAR", "table_id": "VARCHAR", "skipped": "VARCHAR",
+        "measures": "VARCHAR",},
+    "options": {
+        "simulation": "VARCHAR", "made_at": "TIMESTAMP", "option": "VARCHAR",
+        "setpoints": "VARCHAR", "how_found": "VARCHAR", "kind": "VARCHAR", "tables": "VARCHAR",
+        "model_change": "BOOLEAN", "feasible": "BOOLEAN", "why_not": "VARCHAR",
+        "seconds_per_day": "DOUBLE", "seconds_low": "DOUBLE", "seconds_high": "DOUBLE",
+        "baseline_seconds": "DOUBLE", "usd_per_day": "DOUBLE", "baseline_usd": "DOUBLE",
+        "covered": "INTEGER", "cost_method": "VARCHAR", "tier": "VARCHAR",},
+    "option_queries": {
+        "simulation": "VARCHAR", "option": "VARCHAR", "qid": "VARCHAR", "source": "VARCHAR",
+        "count": "INTEGER", "before_ms": "DOUBLE", "predicted_ms": "DOUBLE", "low_ms": "DOUBLE",
+        "high_ms": "DOUBLE", "answered_by": "VARCHAR", "table_name": "VARCHAR",
+        "method": "VARCHAR", "covered": "BOOLEAN", "why_not": "VARCHAR",},
+    "touches": {
+        "origin": "VARCHAR", "qid": "VARCHAR", "kind": "VARCHAR", "name": "VARCHAR",},
 }
 
 # Written from eval.toml [performance] at every install: one row, overwritten.
@@ -265,6 +311,10 @@ def install(package: pathlib.Path, prices: dict[str, Any]) -> pathlib.Path:
     # the same mode without inferring it again.
     card = {c: prices.get(c) for c in PRICE_COLUMNS}
     card["warehouse_billing"] = costmodel.billing(prices)
+    # Two sets of one package (a quality set and a speed set) share this
+    # package. A set that prices nothing leaves the card another set wrote.
+    if not any(v not in (None, "") for v in card.values()) and (data / "price_card.csv").is_file():
+        return data
     with (data / "price_card.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(PRICE_COLUMNS))
         w.writeheader()

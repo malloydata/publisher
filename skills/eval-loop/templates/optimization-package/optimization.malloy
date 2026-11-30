@@ -155,3 +155,323 @@ source: flips is duckdb.sql("""
     order_by: version desc, after
   }
 }
+
+// ------------------------------------------------------------ drill-down
+//
+// How the pieces join:
+//   runs.run -> answers.run_id -> (tool_calls, issues, answer_texts) on run_id + qid
+//   questions.qid <- answers.qid            (the eval set: the question and its key)
+//   runs.run -> timings.run_id               (a replay: one row per stored query)
+//   options.simulation + option -> option_queries   (a simulation's forecast, per query)
+//   touches.qid                               (what each eval question and workload query reaches)
+// Every number the app shows is a measure or dimension below; the page computes nothing.
+
+#(doc) One question in the eval set: its text, which part of the set it is in (`dev`, used to diagnose and improve, or `holdout`, kept back so a score on it cannot be the result of tuning to it), and its answer key: the value, the rubric the judge reads, and how the key was verified (two queries shaped differently that had to agree).
+source: questions is duckdb.sql("""
+  select * from {{read:questions}}
+""") extend {
+  primary_key: qid
+  measure:
+    question_count is count()
+    #(doc) Questions whose key two differently shaped queries agreed on.
+    verified_count is count() { where: golden_status = 'verified' }
+    #(doc) Questions kept back from diagnosis and edits, so their score shows whether a change generalizes.
+    holdout_count is count() { where: split = 'holdout' }
+    dev_count is count() { where: split != 'holdout' or split is null }
+  #(doc) How the eval set was made: where its questions came from, how many keys are verified, and the dev/holdout split.
+  view: how_built is {
+    group_by: set_name, source_note
+    aggregate: question_count, verified_count, dev_count, holdout_count
+  }
+  #(doc) Every question with its split and key status.
+  view: list is {
+    group_by: qid, question, split, tags, golden_kind, golden_status
+    order_by: split, qid
+  }
+  #(doc) One question's answer key and how it was verified. Filter on qid.
+  view: key is {
+    group_by: qid, question, split, tags, golden_kind, golden_status, golden_value, must_state,
+      rubric, derived_first, derived_second, verify_note, canonical_query, verify_query
+  }
+}
+
+#(doc) One tool call an answering agent made on one question: a search (`get_context`, what it asked for and the entities that came back, best first) or a query (`execute_query`, its Malloy text and any error).
+source: tool_calls is duckdb.sql("""
+  select *, run_id || '|' || qid as answer_key from {{read:tool_calls}}
+""") extend {
+  measure:
+    call_count is count()
+    search_count is count() { where: tool = 'get_context' }
+    query_count is count() { where: tool = 'execute_query' }
+    error_count is count() { where: error is not null and error != '' }
+  #(doc) One question's calls in order. Filter on answer_key (run id | question id).
+  view: timeline is {
+    group_by: seq, tool, asked, returned, n_returned, retrieval_mode, query, error
+    order_by: seq
+  }
+}
+
+#(doc) A diagnosed cause of a wrong answer, one row per question it explains: its code, who owns the fix (`model`, `package-skill`, `agent-skill`, `dataset`), and the diagnosis in words.
+source: issues is duckdb.sql("""
+  select *, run_id || '|' || qid as answer_key from {{read:issues}}
+""") extend {
+  measure: issue_count is count(issue_id)
+  #(doc) Each cause in a run, with how many questions it explains.
+  view: by_issue is {
+    group_by: run_id, issue_id, primary_code, owner, severity, status, diagnosis
+    aggregate: questions is count()
+    order_by: questions desc
+  }
+}
+
+#(doc) The answering agent's final answer, the judge's write-up, and the start of the agent's transcript (cut to keep the package small; the run directory has the whole file).
+source: answer_texts is duckdb.sql("""
+  select *, run_id || '|' || qid as answer_key from {{read:answer_texts}}
+""") extend {
+  primary_key: answer_key
+}
+
+#(doc) One answer: one question asked in one eval run, the judge's verdict, how many searches and queries the agent made, and how much of what the key needs the searches returned (recall: share of the key's entities returned; precision: share of what came back that the key needed). Empty recall means the key names no entities to check.
+source: answers is duckdb.sql("""
+  select *, run_id || '|' || qid as answer_key from {{read:answers}}
+""") extend {
+  primary_key: answer_key
+  join_one: q is questions with qid
+  join_one: texts is answer_texts with answer_key
+  join_one: run is runs on run_id = run.run
+  join_many: calls is tool_calls on answer_key = calls.answer_key
+  join_many: causes is issues on answer_key = causes.answer_key
+  dimension:
+    #(doc) right, wrong, or not scored (a near match, a key not yet verified, or a voided answer).
+    outcome is pick 'right' when passed = true pick 'wrong' when passed = false else 'not scored'
+  measure:
+    answer_count is count()
+    #(doc) Answers the judge called right or wrong; the rest are not scored.
+    decided is count() { where: passed is not null }
+    right_count is count() { where: passed = true }
+    wrong_count is count() { where: passed = false }
+    #(doc) Right over decided.
+    pass_rate is right_count / nullif(decided, 0)
+    dev_right is count() { where: passed = true and split != 'holdout' }
+    dev_decided is count() { where: passed is not null and split != 'holdout' }
+    dev_pass_rate is dev_right / nullif(dev_decided, 0)
+    holdout_right is count() { where: passed = true and split = 'holdout' }
+    holdout_decided is count() { where: passed is not null and split = 'holdout' }
+    #(doc) The score on questions kept back from tuning: the one to trust when it differs from dev.
+    holdout_pass_rate is holdout_right / nullif(holdout_decided, 0)
+    mean_recall is recall.avg()
+    mean_precision is `precision`.avg()
+    answer_cost_usd is cost_usd.sum()
+    searches_per_answer is n_get_context.avg()
+    queries_per_answer is n_execute.avg()
+  #(doc) Each eval run's score, overall and on dev and holdout, oldest first.
+  view: by_run is {
+    group_by: run_id, started is run.started, line is run.line
+    aggregate: pass_rate, right_count, decided, dev_pass_rate, dev_right, dev_decided,
+      holdout_pass_rate, holdout_right, holdout_decided, mean_recall, answer_cost_usd
+    order_by: started
+  }
+  #(doc) Every question in one run with its verdict. Filter on run_id.
+  view: run_questions is {
+    group_by: qid, q.question, split, q.tags, verdict, outcome, n_get_context, n_execute,
+      n_execute_errors, recall, `precision`, cost_usd
+    order_by: outcome desc, qid
+  }
+  #(doc) One answer in full: the question, the agent's answer and final query, and the judge's verdict and reasons. Filter on answer_key.
+  view: detail is {
+    group_by: run_id, qid, q.question, split, verdict, outcome, confidence, judge_reason,
+      final_query, texts.answer, texts.judge, texts.transcript, recall, `precision`,
+      n_get_context, n_execute, n_execute_errors, cost_usd, wall_seconds, error
+  }
+  #(doc) Each question across every run: how often it was answered right.
+  view: by_question is {
+    group_by: qid, q.question, split
+    aggregate: right_count, decided, pass_rate
+    order_by: pass_rate, qid
+  }
+}
+
+#(doc) One stored query timed in one replay: how long it took (median of the timed calls, in ms), what answered it (`live` on the warehouse, or a kind of stored table), why a table was passed over, and what it cost. `runs_a_day` is how often the query runs in a day; seconds and dollars a day weight each query by it. Dollars are serving only, priced by the same rule as production queries; table builds are not in a replay. `baseline_run` is the first replay of the same set of queries, the one every later replay is compared with.
+source: timings is duckdb.sql("""
+  with t as (
+    select * exclude ("count"), coalesce("count", 1) as runs_a_day,
+           {{ran_on}} as ran_on
+    from (select *, null as engine, answered_by as served_by from {{read:timings}})),
+  w as (
+    select run_id, md5(string_agg(qid, ',' order by qid)) as workload, count(*) as workload_size,
+           count(*) = max(count(*)) over () as main_workload
+    from t group by run_id),
+  b as (
+    select w.workload, arg_min(w.run_id, r.started) as baseline_run
+    from w join {{read:runs}} r on r.run = w.run_id group by w.workload)
+  select t.*, w.workload, w.workload_size, w.main_workload, b.baseline_run,
+         t.median_ms * t.runs_a_day / 1000.0 as seconds_a_day,
+         {{usd:t.ran_on|t.median_ms|t.query_cost_bytes}} * t.runs_a_day as usd_a_day
+  from t join w using (run_id) join b using (workload)
+  left join {{read:price_card}} p on true
+""") extend {
+  dimension:
+    answered_by_table is answered_by is not null and answered_by != 'live'
+  measure:
+    query_count is count()
+    seconds_per_day is seconds_a_day.sum()
+    usd_per_day is usd_a_day.sum()
+    table_answered is count() { where: answered_by_table }
+  #(doc) Every query in one replay, slowest first. Filter on run_id.
+  view: run_queries is {
+    group_by: qid, tags, `source`, answered_by, table_id, median_ms, min_ms, runs_a_day,
+      query_cost_bytes, skipped, error
+    order_by: median_ms desc
+  }
+  #(doc) One query across every replay: how long it took, and what answered it, each time. Filter on qid.
+  view: query_history is {
+    group_by: run_id, answered_by, table_id, median_ms, min_ms, query_cost_bytes, skipped, query
+    order_by: median_ms desc
+  }
+}
+
+#(doc) One replay's totals: seconds and dollars a day over its set of queries.
+source: replay_totals is timings -> {
+  group_by: run_id, workload, workload_size, main_workload, baseline_run
+  aggregate: query_count, seconds_per_day, usd_per_day, table_answered
+}
+
+#(doc) One replay as a whole: seconds and dollars a day for its set of queries, and against the first replay of the same queries, the time and money saved (positive is better). A measurement, unlike `options`, which is a forecast.
+source: replays is replay_totals extend {
+  primary_key: run_id
+  join_one: base is replay_totals on baseline_run = base.run_id
+  join_one: run is runs on run_id = run.run
+  dimension:
+    is_baseline is run_id = baseline_run
+    #(doc) Seconds a day saved against the first replay of the same queries.
+    seconds_saved is base.seconds_per_day - seconds_per_day
+    #(doc) Serving dollars a day saved against the first replay of the same queries.
+    usd_saved is base.usd_per_day - usd_per_day
+  #(doc) Today, measured: the first replay of the main workload (the largest set of stored queries).
+  view: today is {
+    where: is_baseline and main_workload
+    group_by: run_id, workload_size, seconds_per_day, usd_per_day
+    limit: 1
+  }
+  #(doc) The measured change on the main workload that saved the most time against today, with the version line it ran. A line may change the model's shape; the replay does not record which.
+  view: best_change is {
+    where: not is_baseline and main_workload
+    group_by: run_id, line is run.line, workload_size, seconds_per_day, seconds_saved, usd_saved
+    order_by: seconds_saved desc
+    limit: 1
+  }
+  #(doc) Every replay with what it saved, measured.
+  view: measured is {
+    group_by: run_id, line is run.line, version is run.version, started is run.started,
+      workload_size, is_baseline, seconds_per_day, usd_per_day, seconds_saved, usd_saved,
+      table_answered, baseline_run, p50_ms is run.p50_ms
+    order_by: workload_size desc, started
+  }
+}
+
+#(doc) The workload's queries one simulated option affects: the time today and forecast (ms, with a low-high band), what would answer each, and why not when nothing would. `method` says how the time was forecast: measured on a built table, a small table, or no gain assumed.
+source: option_queries is duckdb.sql("""
+  select * exclude ("count"), coalesce("count", 1) as runs_a_day,
+         simulation || '|' || option as option_key
+  from {{read:option_queries}}
+""") extend {
+  measure:
+    query_count is count()
+    covered_count is count() { where: covered = true }
+  #(doc) One option's queries, biggest saving first. Filter on option_key (simulation | option).
+  view: per_query is {
+    group_by: qid, `source`, runs_a_day, before_ms, predicted_ms, low_ms, high_ms, answered_by,
+      table_name, method, why_not
+    order_by: before_ms desc
+  }
+}
+
+#(doc) One option a simulation priced: a set of tables to build, with forecast seconds a day (and the band: the low and high end of the forecast) and dollars a day (serving plus builds plus storage), against `baseline`, today. `setpoints` names the cost limits it is the fastest choice under (fastest-100 = fastest at no more than today's cost; 110 and 150 allow 10% and 50% more). `on_frontier` is true when no other feasible option of the same simulation is both as fast and as cheap and better on one. `model_change` marks an option that changes the model's shape, which the loop never picks without approval.
+source: options is duckdb.sql("""
+  with o as (select *, simulation || '|' || option as option_key from {{read:options}}),
+  latest as (select simulation from o order by made_at desc limit 1)
+  select o.*,
+         o.baseline_seconds - o.seconds_per_day as seconds_saved,
+         o.baseline_usd - o.usd_per_day as usd_saved,
+         o.simulation in (select simulation from latest) as is_latest,
+         coalesce(o.feasible, false) and not exists (
+           select 1 from o x where x.simulation = o.simulation and coalesce(x.feasible, false)
+             and x.option != o.option and x.seconds_per_day <= o.seconds_per_day
+             and x.usd_per_day <= o.usd_per_day
+             and (x.seconds_per_day < o.seconds_per_day or x.usd_per_day < o.usd_per_day)) as on_frontier
+  from o
+""") extend {
+  primary_key: option_key
+  join_many: queries is option_queries on option_key = queries.option_key
+  dimension:
+    #(doc) The named choices: today, the cheapest, the fastest under each cost limit, or none.
+    setpoint is pick 'today' when option = 'baseline'
+      pick 'fastest' when option = 'fastest'
+      pick 'cheapest' when option = 'cheapest'
+      pick 'every candidate' when option = 'all'
+      else null
+  measure:
+    option_count is count()
+    simulation_count is count(simulation)
+  #(doc) Every option of one simulation on one cost-versus-time chart: dollars a day against seconds a day, with the frontier and the named setpoints marked. Filter on simulation (`is_latest` for the newest).
+  view: frontier is {
+    group_by: simulation, option, setpoint, setpoints, on_frontier, feasible, model_change, tier,
+      seconds_per_day, seconds_low, seconds_high, usd_per_day, baseline_seconds, baseline_usd,
+      seconds_saved, usd_saved, covered, tables, why_not
+    order_by: usd_per_day
+  }
+  #(doc) The named setpoints of every simulation, newest first: what each would save, forecast.
+  view: named_setpoints is {
+    where: setpoint is not null or setpoints is not null
+    group_by: made_at, simulation, option, setpoint, setpoints, feasible, model_change,
+      seconds_per_day, seconds_low, seconds_high, usd_per_day, seconds_saved, usd_saved, tables
+    order_by: made_at desc, usd_per_day
+  }
+  #(doc) Every simulation with its options counted, newest first.
+  view: simulations is {
+    group_by: simulation, made_at, tier, baseline_seconds, baseline_usd
+    aggregate: option_count
+    order_by: made_at desc
+  }
+}
+
+#(doc) What one question reaches in the model: its source, and the model's measures it uses. `origin` is `eval set` (read from its key's query text) or `workload` (from the replayed query's path report).
+source: touches is duckdb.sql("""
+  select * from {{read:touches}}
+""") extend {
+  measure:
+    eval_questions is count(qid) { where: origin = 'eval set' }
+    workload_queries is count(qid) { where: origin = 'workload' }
+  #(doc) Each source and measure, and how many eval questions and workload queries use it: where the eval set covers what people run, and where it does not.
+  view: overlap is {
+    group_by: kind, name
+    aggregate: eval_questions, workload_queries
+    order_by: workload_queries desc, eval_questions desc
+  }
+}
+
+#(doc) One row: what the loop has done for this package, counted. Each count is also a measure of its own source.
+source: work_done is duckdb.sql("""
+  select
+    (select count(*) from {{read:questions}}) as questions,
+    (select count(*) from {{read:questions}} where golden_status = 'verified') as verified_keys,
+    (select count(*) from {{read:questions}} where split = 'holdout') as holdout_questions,
+    (select count(*) from {{read:runs}} where kind in ('run', 'slice')) as eval_runs,
+    (select count(*) from {{read:answers}}) as answers_judged,
+    (select count(*) from {{read:tool_calls}}) as tool_calls_read,
+    (select count(distinct issue_id) from {{read:issues}}) as causes_diagnosed,
+    (select count(*) from {{read:attempts}}) as edits_tried,
+    (select count(*) from {{read:attempts}} where outcome = 'accepted') as edits_kept,
+    (select count(*) from {{read:runs}} where kind = 'perf') as replays,
+    (select count(*) from {{read:timings}}) as queries_timed,
+    (select count(distinct simulation) from {{read:options}}) as simulations,
+    (select count(*) from {{read:options}}) as options_priced,
+    (select count(*) from {{read:routines}}) as routines,
+    (select sum(cost_usd) from {{read:routines}}) as routine_cost_usd
+""") extend {
+  view: totals is {
+    group_by: questions, verified_keys, holdout_questions, eval_runs, answers_judged,
+      tool_calls_read, causes_diagnosed, edits_tried, edits_kept, replays, queries_timed,
+      simulations, options_priced, routines, routine_cost_usd
+  }
+}

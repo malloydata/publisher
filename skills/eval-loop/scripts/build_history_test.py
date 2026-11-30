@@ -116,5 +116,71 @@ class History(unittest.TestCase):
         self.assertIn('"routines -> latest"', (out / "optimization_report.malloy").read_text())
 
 
+class DrillDown(History):
+    """The per-question tables behind the app's drill-down: one answer row per
+    question per run with the judge's reasons, the agent's tool calls in order,
+    each diagnosed cause once per question it explains, and the key."""
+
+    def test_answers_calls_causes_and_keys(self):
+        runs = self.root / "w" / "runs"
+        d = runs / "r4"
+        answer_run(d, "1.2.0", {})
+        ev = [{"kind": "attempt", "qid": "a", "n_get_context": 1, "n_execute": 1, "final_query": "run: s -> v"},
+              {"kind": "tool_call", "qid": "a", "tool": "get_context",
+               "search_targets": [{"target_type": "measure", "search_text": "revenue"}],
+               "rankedSummary": {"entityIds": [f"measure:s:m{i}" for i in range(14)]}},
+              {"kind": "tool_call", "qid": "a", "tool": "execute_query", "query": "run: s -> v",
+               "error": "boom"},
+              {"kind": "score", "qid": "a", "verdict": "no_match", "reason": "Wrong total."},
+              {"kind": "issue", "issue_id": "r4:x", "qids": ["a", "b"], "owner": "model",
+               "diagnosis": "Undocumented."}]
+        (d / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        (d / "artifacts" / "a").mkdir(parents=True)
+        (d / "artifacts" / "a" / "answerer.jsonl").write_text("x" * (build_history.TRANSCRIPT_CHARS + 10))
+        (self.cfg.set_dir / "cases.jsonl").write_text(json.dumps({
+            "qid": "a", "question": "A?", "split": "holdout", "golden": {
+                "kind": "scalar", "value": {"v": 1}, "status": "verified", "canonicalQuery": "run: s -> v",
+                "verification": {"verifyQuery": "run: s -> w", "primaryAxis": "one way"}}}) + "\n")
+        build_history.build(self.cfg)
+        data = self.cfg.optimization_dir() / "data"
+        a = [r for r in read(data / "answers.csv") if r["run_id"] == "r4"]
+        self.assertEqual([(r["qid"], r["passed"], r["judge_reason"], r["split"]) for r in a],
+                         [("a", "false", "Wrong total.", "holdout")])
+        calls = [r for r in read(data / "tool_calls.csv") if r["run_id"] == "r4"]
+        self.assertEqual([(c["seq"], c["tool"], c["asked"], c["n_returned"], c["error"]) for c in calls],
+                         [("1", "get_context", "measure: revenue", "14", ""),
+                          ("2", "execute_query", "", "", "boom")])
+        self.assertTrue(calls[0]["returned"].endswith("and 2 more"))
+        causes = [(r["qid"], r["owner"]) for r in read(data / "issues.csv") if r["run_id"] == "r4"]
+        self.assertEqual(causes, [("a", "model"), ("b", "model")])
+        text = [r for r in read(data / "answer_texts.csv") if r["run_id"] == "r4"][0]["transcript"]
+        self.assertIn("[cut at", text)
+        key = read(data / "questions.csv")[0]
+        self.assertEqual((key["qid"], key["golden_status"], key["verify_query"], key["derived_first"]),
+                         ("a", "verified", "run: s -> w", "one way"))
+
+    def test_options_and_their_per_query_forecasts(self):
+        sim = self.root / "w" / "simulations" / "s1"
+        sim.mkdir(parents=True)
+        (sim / "options.json").write_text(json.dumps({
+            "label": "s1", "tier": "estimate", "objective": {"objective": "weighted_ms"},
+            "options": [{"option": "baseline", "objective_after": 10000, "usd_per_day": 2.0, "tables": [],
+                         "feasible": True},
+                        {"option": "fastest", "objective_after": 4000, "objective_low": 3000,
+                         "objective_high": 9000, "usd_per_day": 1.5, "feasible": True,
+                         "also": ["fastest-100"], "how_found": "exact",
+                         "tables": [{"kind": "rollup", "source": "o", "grain": ["g"]}]}],
+            "predictions": [{"option": "fastest", "qid": "q1", "count": 3, "before_ms": 900,
+                             "predicted_ms": 50, "answered_by": "rollup", "table": "t"}]}))
+        build_history.build(self.cfg)
+        data = self.cfg.optimization_dir() / "data"
+        o = {r["option"]: r for r in read(data / "options.csv")}
+        self.assertEqual((o["fastest"]["seconds_per_day"], o["fastest"]["baseline_seconds"],
+                          o["fastest"]["baseline_usd"], o["fastest"]["setpoints"], o["fastest"]["tables"]),
+                         ("4.0", "10.0", "2.0", "fastest-100", "rollup of o by g"))
+        p = read(data / "option_queries.csv")
+        self.assertEqual([(r["qid"], r["count"], r["table_name"]) for r in p], [("q1", "3", "t")])
+
+
 if __name__ == "__main__":
     unittest.main()

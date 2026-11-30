@@ -29,6 +29,8 @@ sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
 import run_index  # noqa: E402
+import export_run  # noqa: E402
+import score_retrieval  # noqa: E402
 from build_run_package import register, stamp_version, write_csv  # noqa: E402
 from flip_table import verdicts  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
@@ -166,6 +168,223 @@ def tag_rows(rows: list[dict[str, Any]], cases: dict[str, dict[str, Any]]) -> li
     return out
 
 
+# --------------------------------------------------------------- drill-down
+#
+# Every run's per-question record, so the app can go from a score to a
+# question to the agent's tool calls. Built from export_run.py's builders,
+# the same rows a run's own export writes; this only keeps the columns the
+# optimization package's model reads, and adds the parsed tool calls.
+
+TRANSCRIPT_CHARS = 20000   # keeps the package small enough to load; the run dir has the whole file
+DRILL = ("questions", "answers", "answer_texts", "tool_calls", "issues", "timings",
+         "options", "option_queries", "touches")
+
+
+def cut(text: str | None, n: int = TRANSCRIPT_CHARS) -> str | None:
+    if text is None or len(text) <= n:
+        return text
+    return text[:n] + f"\n\n[cut at {n:,} of {len(text):,} characters; the run directory has all of it]"
+
+
+def question_rows(cfg: config.Config, cases: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    import json
+    meta = {}
+    try:
+        meta = json.loads((cfg.set_dir / "set.json").read_text())
+    except (OSError, ValueError):
+        pass
+    note = meta.get("sourceNote") or meta.get("description")
+    out = []
+    for r in export_run.rows_cases("", None, list(cases.values())):
+        g = (json.loads(r["golden"]) if r.get("golden") else None) or {}
+        ver = g.get("verification") or {}
+        out.append({"set_name": meta.get("name") or cfg.set_name, "qid": r["qid"],
+                    "question": r["question"],
+                    "tags": ", ".join(json.loads(r["tags"]) if r.get("tags") else []),
+                    "split": r.get("split") or "dev", "golden_kind": g.get("kind"),
+                    "golden_status": g.get("status"),
+                    "golden_value": export_run.as_text(g.get("value")),
+                    "rubric": g.get("rubric") or g.get("criteria"), "must_state": g.get("mustState"),
+                    "derived_first": ver.get("primaryAxis"), "derived_second": ver.get("variesAxis"),
+                    "verify_note": ver.get("note"), "canonical_query": g.get("canonicalQuery"),
+                    "verify_query": ver.get("verifyQuery"), "source_note": note})
+    return out
+
+
+def quality_rows(path: pathlib.Path, cases: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """One quality run's answers, texts, tool calls and issues."""
+    events = read_jsonl(path / "events.jsonl") if (path / "events.jsonl").is_file() else []
+    out: dict[str, list[dict[str, Any]]] = {t: [] for t in ("answers", "answer_texts", "tool_calls", "issues")}
+    scores = {(e.get("qid"), e.get("sample")): e for e in events if e.get("kind") == "score"}
+    for r in export_run.rows_attempts(path, events, cases):
+        s = scores.get((r["qid"], r.get("sample")), {})
+        rec = {"recall": r.get("recall"), "precision": r.get("precision")}
+        case = cases.get(r["qid"])
+        if case and (case.get("expectedEntities") or {}) and rec["recall"] is None:
+            got = score_retrieval.score_case(case, events, (r["qid"], r.get("sample"), r.get("phase")),
+                                             r.get("verdict"))
+            rec = {"recall": got.get("recall"), "precision": got.get("precision")}
+        out["answers"].append({**{k: r.get(k) for k in REBUILT["answers"]}, **rec,
+                               "split": r.get("split") or "dev", "judge_reason": s.get("reason")})
+    for r in export_run.rows_transcripts(path, events):
+        out["answer_texts"].append({"run_id": r["run_id"], "qid": r["qid"], "answer": cut(r["answer"]),
+                                    "judge": cut(r["judge"]), "transcript": cut(r["transcript"])})
+    seq: dict[str, int] = {}
+    for e in events:
+        if e.get("kind") != "tool_call":
+            continue
+        q = e.get("qid")
+        seq[q] = seq.get(q, 0) + 1
+        ranked = (e.get("rankedSummary") or {}).get("entityIds") or []
+        asked = e.get("targets") or [f"{t.get('target_type')}: {t.get('search_text')}"
+                                     for t in e.get("search_targets") or []]
+        out["tool_calls"].append({
+            "run_id": path.name, "qid": q, "seq": seq[q], "tool": e.get("tool"),
+            "asked": "; ".join(asked) or None, "query": e.get("query"),
+            "returned": ", ".join(ranked[:12]) + (f" and {len(ranked) - 12} more" if len(ranked) > 12 else "")
+                        if ranked else None,
+            "n_returned": len(ranked) if ranked else None, "retrieval_mode": e.get("retrieval_mode"),
+            "error": e.get("error") if isinstance(e.get("error"), str) else export_run.as_text(e.get("error"))})
+    status = {e.get("issue_id"): e.get("status") for e in events if e.get("kind") == "issue_status"}
+    for e in events:
+        if e.get("kind") != "issue":
+            continue
+        for q in e.get("qids") or [None]:
+            out["issues"].append({"run_id": path.name, "issue_id": e.get("issue_id"), "qid": q,
+                                  "primary_code": e.get("primary_code"), "component": e.get("component"),
+                                  "owner": e.get("owner"), "severity": e.get("severity"),
+                                  "diagnosis": e.get("diagnosis"), "status": status.get(e.get("issue_id"))})
+    return out
+
+
+def timing_rows(path: pathlib.Path, meta: dict[str, Any]) -> list[dict[str, Any]]:
+    """One replay's per-query timings, with what answered each and why a table was passed over."""
+    raw = {r.get("qid"): r for r in read_jsonl(path / "results.jsonl")} if (path / "results.jsonl").is_file() else {}
+    out = []
+    for r in export_run.rows_timings(path, meta):
+        x = raw.get(r["qid"]) or {}
+        sb = x.get("served_by") if isinstance(x.get("served_by"), dict) else {}
+        shape = x.get("shape") or {}
+        out.append({**{k: r.get(k) for k in REBUILT["timings"]},
+                    "tags": ", ".join(x.get("tags") or []), "answered_by": sb.get("kind"),
+                    "table_id": sb.get("tableId"),
+                    "skipped": "; ".join(sorted({f"{k.get('reason')}: {k.get('detail') or ''}".strip(": ")
+                                                for k in x.get("skipped") or []})) or None,
+                    "measures": ", ".join(shape.get("measures") or []) or None,
+                    "count": x.get("count") or 1})
+    return out
+
+
+def option_rows(workdir: pathlib.Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every simulation's options and per-query forecasts, from simulations/*/options.json."""
+    import datetime
+    import json
+    opts, preds = [], []
+    for f in sorted((workdir / "simulations").glob("*/options.json")):
+        try:
+            sim = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        if (sim.get("objective") or {}).get("objective") not in (None, "weighted_ms"):
+            continue   # seconds a day are only defined for the weighted-time objective
+        label = sim.get("label") or f.parent.name
+        made = datetime.datetime.fromtimestamp(f.stat().st_mtime, datetime.timezone.utc).isoformat(timespec="seconds")
+        base = next((o for o in sim.get("options") or [] if o.get("option") == "baseline"), {})
+        for o in sim.get("options") or []:
+            sec = lambda v: None if v is None else round(v / 1000, 2)
+            opts.append({"simulation": label, "made_at": made, "option": o["option"],
+                         "setpoints": ", ".join(o.get("also") or []) or None,
+                         "how_found": o.get("how_found"), "kind": o.get("kind"),
+                         "tables": "; ".join(t.get("name") or f"{t.get('kind')} of {t.get('source')} by "
+                                             f"{','.join(t.get('grain') or []) or '-'}"
+                                             for t in o.get("tables") or []) or None,
+                         "model_change": any(t.get("model_change") for t in o.get("tables") or []),
+                         "feasible": o.get("feasible"), "why_not": o.get("why_not"),
+                         "seconds_per_day": sec(o.get("objective_after")),
+                         "seconds_low": sec(o.get("objective_low")),
+                         "seconds_high": sec(o.get("objective_high")),
+                         "baseline_seconds": sec(base.get("objective_after")),
+                         "usd_per_day": o.get("usd_per_day"), "baseline_usd": base.get("usd_per_day"),
+                         "covered": o.get("covered"), "cost_method": o.get("cost_method"),
+                         "tier": sim.get("tier")})
+        for p in sim.get("predictions") or []:
+            preds.append({"simulation": label, "option": p.get("option"), "qid": p.get("qid"),
+                          "source": p.get("source"), "count": p.get("count"),
+                          "before_ms": p.get("before_ms"), "predicted_ms": p.get("predicted_ms"),
+                          "low_ms": p.get("low_ms"), "high_ms": p.get("high_ms"),
+                          "answered_by": p.get("answered_by"), "table_name": p.get("table"),
+                          "method": p.get("method"), "covered": p.get("covered"),
+                          "why_not": p.get("why_not")})
+    return opts, preds
+
+
+def touch_rows(cfg: config.Config, questions: list[dict[str, Any]],
+               timings: list[dict[str, Any]], cases: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """What each question reaches in the model: its source and measures. A
+    workload query's come from its path report; an eval question's from its
+    canonical query's text (the source after `run:`, and the model's measure
+    names it mentions), which is a reading of text, not a compile."""
+    import re
+    import simulate
+    repo = cfg.get("model", "repo")
+    measures = set(simulate.measure_kinds(pathlib.Path(repo) if repo else None))
+    out, seen = [], set()
+
+    def add(origin: str, qid: str, kind: str, name: str | None) -> None:
+        if name and (origin, qid, kind, name) not in seen:
+            seen.add((origin, qid, kind, name))
+            out.append({"origin": origin, "qid": qid, "kind": kind, "name": name})
+    for q in questions:
+        # A key that names its entities (`expectedEntities`) says exactly what
+        # it needs, in the served model's names; otherwise read the key's
+        # query, which may be written against the truth package's names.
+        exp = (cases.get(q["qid"]) or {}).get("expectedEntities") or {}
+        ids = [*(exp.get("required") or []), *[e for g in exp.get("requiredAnyOf") or [] for e in g[:1]]]
+        if ids:
+            for e in ids:
+                kind, _, rest = e.partition(":")
+                src, _, name = rest.partition(":")
+                add("eval set", q["qid"], "source", src)
+                if kind == "measure":
+                    add("eval set", q["qid"], "measure", name)
+            continue
+        text = q.get("canonical_query") or ""
+        m = re.search(r"run:\s*([A-Za-z_]\w*)", text)
+        add("eval set", q["qid"], "source", m.group(1) if m else None)
+        for w in sorted(set(re.findall(r"[A-Za-z_]\w*", text)) & measures):
+            add("eval set", q["qid"], "measure", w)
+    for t in timings:
+        add("workload", t["qid"], "source", t.get("source"))
+        for w in (t.get("measures") or "").split(", "):
+            add("workload", t["qid"], "measure", w.split(".")[-1] if w else None)
+    return out
+
+
+def drill_rows(cfg: config.Config, rows: list[dict[str, Any]],
+               cases: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    import json
+    out: dict[str, list[dict[str, Any]]] = {t: [] for t in DRILL}
+    out["questions"] = question_rows(cfg, cases)
+    for r in rows:
+        path = pathlib.Path(r["path"])
+        try:
+            meta = json.loads((path / "run.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if meta.get("phase") == "query-replay":
+            out["timings"] += timing_rows(path, meta)
+        elif r["kind"] in ("run", "slice"):
+            for t, v in quality_rows(path, cases).items():
+                out[t] += v
+    out["options"], out["option_queries"] = option_rows(cfg.workdir())
+    # Only the latest replay of each query says what the workload touches.
+    latest: dict[str, dict[str, Any]] = {}
+    for t in out["timings"]:
+        latest[t["qid"]] = t
+    out["touches"] = touch_rows(cfg, out["questions"], list(latest.values()), cases)
+    return out
+
+
 def build(cfg: config.Config) -> dict[str, int]:
     rows = run_index.set_runs(cfg)
     out = cfg.optimization_dir()
@@ -183,9 +402,13 @@ def build(cfg: config.Config) -> dict[str, int]:
     write_csv(data / "attempts.csv", attempts, ATTEMPT_COLUMNS)
     flips = flip_rows(rows, versions, cases)
     write_csv(data / "flips.csv", flips, FLIP_COLUMNS)
+    drill = drill_rows(cfg, rows, cases)
+    for t, v in drill.items():
+        write_csv(data / f"{t}.csv", v, list(REBUILT[t]))
     stamp_version(out / "publisher.json")   # a rebuild publishes as a new version
     return {"runs": len(runs), "versions": len(versions), "tag rows": len(tags),
-            "routines": len(routines), "attempts": len(attempts), "flips": len(flips)}
+            "routines": len(routines), "attempts": len(attempts), "flips": len(flips),
+            **{t: len(v) for t, v in drill.items()}}
 
 
 def main(argv: list[str] | None = None) -> int:

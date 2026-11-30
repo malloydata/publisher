@@ -185,6 +185,15 @@ class Scenarios(unittest.TestCase):
         self.assertAlmostEqual(f["total_usd"], f["build_usd"] + 2 * 0.05 / 3600 * 3.6)
 
 
+class SharedPriceCard(unittest.TestCase):
+    def test_a_set_that_prices_nothing_keeps_the_card(self):
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        data = op.install(out, {"usd_per_tib_scanned": 6.25})
+        self.assertEqual(op.install(out, {}), data)
+        self.assertEqual(op.read(data / "price_card.csv")[0]["usd_per_tib_scanned"], "6.25")
+
+
 class Append(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp())
