@@ -92,6 +92,31 @@ describe("manifestBindKey", () => {
       expect(key({ storage: { s: { ...entry, x: 2 } } })).not.toBe(key());
    });
 
+   it("differs by the configuration of a storage destination the entries name", () => {
+      const lake = (catalog: string) => ({
+         lake: { name: "lake", type: "ducklake", catalog },
+      });
+      const withLake = (catalog: string) =>
+         manifestBindKey(
+            "gs://b/m.json",
+            "1.0.0",
+            { a: entry },
+            { s: { ...entry, storageDestinationName: "lake" } },
+            lake(catalog),
+         );
+      expect(withLake("a")).toBe(withLake("a"));
+      expect(withLake("b")).not.toBe(withLake("a"));
+      expect(
+         manifestBindKey(
+            "gs://b/m.json",
+            "1.0.0",
+            { a: entry },
+            { s: { ...entry, storageDestinationName: "lake" } },
+            { lake: null },
+         ),
+      ).not.toBe(withLake("a"));
+   });
+
    it("differs by an entry added, removed, or moved to the other tier", () => {
       expect(key({ database: { a: entry, b: entry } })).not.toBe(key());
       expect(key({ database: {} })).not.toBe(key());
