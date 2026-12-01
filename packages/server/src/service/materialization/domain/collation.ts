@@ -143,6 +143,26 @@ export function duckdbTableCollations(definition: string): TableCollations {
       : { byColumn, otherwise: BINARY_COLLATION };
 }
 
+/**
+ * Each column's collation in a table a DuckLake catalog stores, read as
+ * {@link duckdbTableCollations} reads its definition, without reading it:
+ * every column `binary`, compared under the reading session's
+ * `default_collation` (`setting`). DuckLake refuses a collation in any table
+ * it stores: `CREATE TABLE lake.t (s VARCHAR COLLATE nocase)` and a CTAS of
+ * a collated expression both fail with "Collations are not supported in
+ * DuckLake storage", and its catalog's `ducklake_column` records no
+ * collation. So no definition of a DuckLake table names a `COLLATE`, and
+ * this is what the definition read answers for every one of them
+ * (`run/stored_table_read.spec.ts` holds the two reads equal).
+ */
+export function ducklakeTableCollations(setting: unknown): TableCollations {
+   return {
+      byColumn: new Map(),
+      otherwise: BINARY_COLLATION,
+      defaultCollation: duckdbDefaultCollation(setting),
+   };
+}
+
 /** A name with its double quotes off. */
 function unquoted(name: string): string {
    return /^".*"$/.test(name) ? name.slice(1, -1).replace(/""/g, '"') : name;
