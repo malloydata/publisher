@@ -136,6 +136,7 @@ describe.skipIf(!POSTGRES_URL)(
       let during: Answer;
       let stale = "";
       let kept: string[] = [];
+      let problems: ReturnType<typeof packageLoadProblems> = [];
 
       beforeAll(async () => {
          setTransientRetryPolicyForTesting({
@@ -162,6 +163,7 @@ describe.skipIf(!POSTGRES_URL)(
          during = await lake.ask("m.malloy", Q("deals"));
          stale = lake.env.getStaleCompileErrors().get("pkg")?.message ?? "";
          kept = (await currentPackage()).keptUnreadSources();
+         problems = packageLoadProblems("e1", lake.env);
       }, 300_000);
 
       afterAll(async () => {
@@ -193,6 +195,17 @@ describe.skipIf(!POSTGRES_URL)(
          );
          expect(stale).toContain("deals keep serving their stored tables");
          expect(stale).not.toContain("changed since the last build, so");
+         // One /status entry for the package: stale, and transient, naming
+         // the source kept serving and why its upstream was not read.
+         expect(problems).toEqual([
+            expect.objectContaining({
+               package: "pkg",
+               stale: true,
+               transient: true,
+               sources: ["deals"],
+               lastError: expect.stringContaining("too many clients"),
+            }),
+         ]);
       });
 
       it("reads the upstream again once the database answers, and stops serving a table whose upstream changed", async () => {
@@ -217,6 +230,9 @@ describe.skipIf(!POSTGRES_URL)(
          const after = await lake.ask("m.malloy", Q("deals"));
          expect(after.kind).toBe("live");
          expect(after.rows).toEqual(live.rows);
+         expect(
+            packageLoadProblems("e1", lake.env).filter((p) => p.transient),
+         ).toEqual([]);
       });
    },
 );
