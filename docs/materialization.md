@@ -915,9 +915,12 @@ query: for a database table, one catalog query per schema or dataset
 (`information_schema.columns`), one for every Postgres table, and DuckDB's in-process `DESCRIBE`
 per table, at most four at once, each bounded by 15 seconds; for a `storage=` table, its
 destination's `DESCRIBE` on a read-only session of its own, every table of one destination inside
-one read-only transaction (one catalog snapshot), each statement bounded by 15 seconds and the
-whole read by 30. A rebind of the manifest already bound, holding the same entries, with nothing
-changed since (no other bind, reload or re-derived plan, and no table unread or found incompatible),
+one read-only transaction (one catalog snapshot). Each statement is bounded by 15 seconds and the
+whole read by 30: a statement past either bound is interrupted, the bind stops waiting at 30 seconds
+even for a catalog that does not answer (the session closes behind it once the statement ends), and
+the tables it did not read are unread. A rebind of the manifest already bound, holding the same entries, with nothing
+changed since (no other bind, reload or re-derived plan, no change to the configuration of a storage
+destination its entries name, and no table unread or found incompatible),
 reads nothing and commits nothing. A table whose column has changed since
 the build (an `ALTER TABLE` outside Publisher: a column retyped, even by a widening that loses
 nothing, recollated, or gone) no longer matches its column contract, so it is left out whole as
