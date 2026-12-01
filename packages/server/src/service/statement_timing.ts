@@ -233,13 +233,28 @@ function integerOf(value: string | undefined): number | undefined {
 }
 
 /**
+ * libuv's reading of a set `UV_THREADPOOL_SIZE`: `atoi` (the leading integer
+ * after optional whitespace, so `" 8"` is 8 and `6.5` is 6; empty or `abc` is
+ * 0) into an unsigned count, 0 raised to 1 and anything above 1024 lowered to
+ * it. A negative value wraps to a huge unsigned one, so it is 1024. Measured
+ * on Node 24: empty and `abc` give 1, `6.5` gives 6.
+ */
+function libuvThreads(value: string): number {
+   const leading = /^\s*([+-]?\d+)/.exec(value);
+   const n = leading ? Number(leading[1]) : 0;
+   if (n < 0) return 1024;
+   return Math.min(1024, Math.max(1, n));
+}
+
+/**
  * {@link nativePoolSize}'s rule. Under Bun (`bunCpus` its CPU count,
  * `navigator.hardwareConcurrency`, which follows a cgroup CPU quota rounded
  * down): `UV_THREADPOOL_SIZE` when it is an integer of at least 2, else
  * `GOMAXPROCS` on the same terms, else the CPU count with a floor of 2; a
  * value below 2 is ignored, not applied. Measured on Bun 1.4.4 (Linux, under
- * `docker --cpus`, and macOS). Under Node, libuv's: `UV_THREADPOOL_SIZE`
- * clamped to 1..1024, else 4; Node does not read `GOMAXPROCS`.
+ * `docker --cpus`, and macOS). Under Node, libuv's: a set
+ * `UV_THREADPOOL_SIZE` read as `atoi` reads it (see {@link libuvThreads}),
+ * else 4; Node does not read `GOMAXPROCS`.
  */
 export function computeNativePoolSize(env: {
    uvThreadpoolSize: string | undefined;
@@ -248,7 +263,9 @@ export function computeNativePoolSize(env: {
 }): number {
    const uv = integerOf(env.uvThreadpoolSize);
    if (env.bunCpus === undefined) {
-      return uv === undefined ? 4 : Math.min(1024, Math.max(1, uv));
+      return env.uvThreadpoolSize === undefined
+         ? 4
+         : libuvThreads(env.uvThreadpoolSize);
    }
    if (uv !== undefined && uv >= 2) return uv;
    const go = integerOf(env.gomaxprocs);
