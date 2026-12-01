@@ -19,6 +19,7 @@
     "perf:mixed": "bun perf/run.ts mixed",
     "perf:all": "bun perf/run.ts all",
     "perf:baseline": "bun perf/run.ts all --preset medium --duration 60 --warmup-rounds 3",
+    "perf:destination": "bun perf/destination_sweep.ts",
     "perf:gen-package": "bun perf/gen-package.ts",
     "perf:report": "bun perf/report.ts",
     "typecheck:perf": "tsc --noEmit -p perf"

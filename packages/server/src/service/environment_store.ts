@@ -77,6 +77,7 @@ import { storageBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
+import { destinationSessionsReady } from "./destination_sessions";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -1150,6 +1151,9 @@ export class EnvironmentStore
             `Environment store successfully initialized in ${formatDuration(initializationDuration)}`,
          );
          this.logUnconfiguredNotice(declaredEnvironments);
+         // Every environment's destinations are registered now: one check
+         // of their sessions against the native pool, not one per load.
+         destinationSessionsReady();
          this.emitReadinessLine();
       } catch (error) {
          markNotReady();

@@ -63,6 +63,7 @@
     "extensionFetchPolicy": "on-demand",
     "memoryLimit": null,
     "threads": null,
+    "sessionsPerDestination": null,
     "tempDirectory": null
   },
   "ducklake": {

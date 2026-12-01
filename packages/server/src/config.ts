@@ -275,6 +275,14 @@ export const getDuckDBThreads = (): string | undefined => {
 };
 
 /**
+ * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` as given; undefined for the
+ * derived default, which destination_sessions.ts computes from the native
+ * pool. See docs/configuration.md.
+ */
+export const getDuckDBSessionsPerDestination = (): number | undefined =>
+   settings.get("duckdb.sessionsPerDestination");
+
+/**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
  * (`PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, e.g. `16MB`); unset issues
  * nothing on attach. Write memory scales with table WIDTH and sits outside
