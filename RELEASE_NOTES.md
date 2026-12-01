@@ -11,7 +11,27 @@ Curated release notes for `@malloy-publisher/sdk`, `@malloy-publisher/app`, `@ma
 
 The `Release (NPM + Docker)` workflow (`.github/workflows/release.yml`) creates GitHub releases automatically with a standard header (NPM/Docker links) plus an auto-generated "What's Changed" PR list via `gh release create --generate-notes`. That auto list is sufficient for routine patch releases.
 
-For releases that warrant narrative — redesigns, breaking changes, migration steps — write a `## [Unreleased]` section below, in the PR that changes the behaviour. **The release workflow does almost all of the rest**: `prepare` restamps every `[Unreleased]` heading with the release's version on the `release/v<version>` branch it publishes from, in the same commit as the version bump, and `gh-release` appends those sections to the release page alongside the generated PR list. Nothing to paste, and nothing to remember while writing.
+For releases that warrant narrative — redesigns, breaking changes, migration steps — write a `## [Unreleased] — boundManifestDigest says which manifest is bound, and a refused bind never reads as landed
+
+**[feature] `boundManifestDigest`: the sha256 of the bound manifest's bytes.** It is reported next to `boundManifestUri` in these places:
+
+- a package's or version's entry in `GET /api/v0/status`;
+- `GET …/packages/{pkg}/status`;
+- the package resource, while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on;
+- `ManifestBinding.digest` in the v1 spec.
+
+It is null whenever the URI is. Some hosts write every build of a version to one manifest location, rewriting it in place; for them, the URI alone cannot tell two builds apart. **To confirm that a bind it sent landed** (a `PUT …/versions/{v}/manifest` whose response it did not get, say), a host checks that `manifestBindingStatus` is `bound` AND that `boundManifestDigest` equals the sha256 of the bytes it wrote. This is additive: existing fields are unchanged.
+
+**[fix] A refused manifest bind restores the build it served before, and never reads as landing.** A bind that fails after it has moved the models is refused and undone. This applies to a version's `PUT …/manifest` and to a `PATCH` of an unversioned package's `manifestLocation`. Before this release, two things went wrong:
+
+- The undo fetched the previous manifest's location again. When a host had rewritten that location with the refused build, the package ended up serving the refused build.
+- On an unversioned package, `/status` read `loading: false` and `bound`, with the refused build's tables serving, for a moment before the undo began.
+
+Now the undo binds the manifest the package had bound, from memory. The bind and its undo run as one load, and the binding state reported throughout is the one from before the bind. A refused bind ends serving the previous build, with the previous digest. It never reads as `bound` with the new manifest's digest, and while it is not `loading` it reads as it did before.
+
+`manifestBindingStatus` was already reported `bound` only once queries serve from the new binding, since #2177. `boundManifestDigest` follows the same rule.
+
+## [Unreleased]` section below, in the PR that changes the behaviour. **The release workflow does almost all of the rest**: `prepare` restamps every `[Unreleased]` heading with the release's version on the `release/v<version>` branch it publishes from, in the same commit as the version bump, and `gh-release` appends those sections to the release page alongside the generated PR list. Nothing to paste, and nothing to remember while writing.
 
 One step is a human's: someone has to open `release/v<version>` as a PR into `main` and merge it. `main` requires a pull request, so the release cannot land it itself, and the job summary prints the link. Until it merges the headings on `main` still read `[Unreleased]` and the next release would ship them twice, so the `Release sync` check (`release-sync.yml`) fails on `main` and on every pull request until it does. Whoever cuts the release owns that PR; the `publisher-release` skill makes it a step.
 
