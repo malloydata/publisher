@@ -208,8 +208,20 @@ describe("check mode", () => {
       });
       expect(code).toBe(1);
       const lines = findingsOnly(stdout);
+      // The annotation names the file with / on every platform; GitHub reads
+      // it on any runner (githubAnnotation).
+      const file = path
+         .join(broken, "a.malloy")
+         .split(path.sep)
+         .join("/")
+         .replace(/:/g, "%3A")
+         .replace(/,/g, "%2C");
+      // The finding line itself keeps the platform's separators.
       expect(lines).toContainEqual(
-         `::error file=${path.join(broken, "a.malloy").replace(/:/g, "%3A").replace(/,/g, "%2C")},line=3,col=1,title=Malloy check%3A ${ENV}/broken::unexpected '}' (syntax-error)`,
+         `${path.join(broken, "a.malloy")}:3:1: error: unexpected '}' (syntax-error) [${ENV}/broken]`,
+      );
+      expect(lines).toContainEqual(
+         `::error file=${file},line=3,col=1,title=Malloy check%3A ${ENV}/broken::unexpected '}' (syntax-error)`,
       );
    });
 

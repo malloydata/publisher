@@ -16,6 +16,12 @@
  *   to: a column whose collation was altered is unbound at the next bind
  *   (`collation_changed`), not refused on the next answer.
  *
+ * - A database table's column read through a query-shaped base's own
+ *   pipeline, which has no path from the entry point, is judged by the
+ *   contract of the stored upstream it passes through, when the table's
+ *   entry records its build read that upstream (`builtFrom`)
+ *   ({@link elsewhereCollations}).
+ *
  * What was not recorded is unknown and refuses: the answer is then not
  * kept, and the query answers live.
  */
@@ -34,15 +40,16 @@ import {
 } from "../domain/collation";
 import type { ColumnContract } from "../domain/column_contract";
 import { collationReaderOf } from "./collation";
-import { placeTable, sqlProjects, TABLE_TYPES } from "./collation/bigquery";
-import { fieldPathsIn } from "./gate_paths";
-import { holdColumn, stringPaths } from "./collation/string_paths";
-import { entryGates } from "./gate_reads";
-import type { GateReads, ProbedTable } from "./gate_reads_types";
+import { placeTable, TABLE_TYPES } from "./collation/bigquery";
+import { fieldPathsIn } from "../reads/gate_paths";
+import { holdColumn, stringPaths } from "../reads/string_paths";
+import { entryGates } from "../reads/gate_reads";
+import type { GateReads, ProbedTable } from "../reads/gate_reads_types";
 import {
    type ConnectionCapability,
    fieldKey,
    type FieldCapability,
+   irProjects,
    irSql,
    type RecordedBigQuery,
    type StringCapabilities,
@@ -128,9 +135,9 @@ function connectionOf(entry: Entry): ConnectionCapability | undefined {
  * connection's bind recorded, by `admission_lookup.ts`'s `bigquerySource`
  * rules: unknown for a `COLLATE` in its text, a table the record did not
  * read, a view or author SQL over a project holding a collated column (or
- * one not read). A table is judged by its own dataset's read when the bind
- * read every dataset that way (`per_dataset`), else by the project-wide
- * reads first.
+ * one not read), or author SQL whose result a dry run said is collated. A
+ * table is judged by its own dataset's read when the bind read every
+ * dataset that way (`per_dataset`), else by the project-wide reads first.
  */
 function bigqueryLookup(entry: Entry):
    | { known: false }
@@ -155,12 +162,14 @@ function bigqueryLookup(entry: Entry):
       return true;
    };
    if (tables === undefined) {
-      const projects = new Set([
-         ...catalog.projects,
-         ...sqlProjects(
-            irSql([entry.struct, entry.prepared.pipeline]).join("\n"),
-         ),
-      ]);
+      // The query's author SQL, as the bind's dry run answered for it, and
+      // the rest of its SQL text, the caller's own included.
+      const named = irProjects(
+         [entry.struct, entry.prepared.pipeline],
+         catalog.sqlReads,
+      );
+      if (named === "collated") return unknown;
+      const projects = new Set([...catalog.projects, ...named]);
       return clean(projects)
          ? { known: true, collated: new Map(), catalog }
          : unknown;
@@ -262,7 +271,11 @@ export async function lookupSourceRefusal(args: {
          return `a comparison under a ${fallback} default collation`;
       }
    }
-   const paths = stringPaths(entry.struct, reads.entryPaths);
+   const paths = stringPaths(
+      entry.struct,
+      reads.entryPaths,
+      reads.byteExactEntryPaths,
+   );
    if (paths === undefined) return "an unreadable gate path";
    for (const path of paths) {
       const collation = fieldOf(entry, path)?.collation ?? "unknown";
@@ -365,6 +378,125 @@ function storedSide(
    return storedBinary(contract);
 }
 
+/** The name the entry's model declares the source with ID `sourceID` under. */
+function modelSourceNamed(entry: Entry, sourceID: string): string | undefined {
+   const contents = (
+      entry.modelDef as unknown as {
+         contents?: Record<string, { sourceID?: unknown }>;
+      }
+   ).contents;
+   for (const [name, def] of Object.entries(contents ?? {})) {
+      if (def?.sourceID === sourceID) return name;
+   }
+   return undefined;
+}
+
+/**
+ * The collations the columns a result reads through a query-shaped base's
+ * own pipeline (`GateReads.elsewhereColumns`) compare under, each from the
+ * contract of the stored upstream it passes through, as an entry path's is
+ * from its source's recorded field: each one a plain read (no expression, no
+ * join) of a column of a database table on the source's own connection,
+ * whose contract lists it, and which every table read that holds the column
+ * records its build read (its entry's `builtFrom`). That build ran in the
+ * same warehouse over that table, so the copy holds the upstream's column,
+ * and the bind holds both tables to their contracts. With each, the
+ * collation the upstream source's field compares under live, as the bind
+ * read it (a source re-collated since the builds differs here), and the
+ * collations the tables read hold it under, for the comparison to judge as
+ * one. Why not, for anything else: a read from elsewhere that lists no
+ * column (a composite member's, a join's, a gate's), an expression or a
+ * join, an upstream not resolved or not bound, another connection, or a
+ * record missing (no `builtFrom`, no contract, the column not in it, the
+ * upstream's live field unread).
+ */
+function elsewhereCollations(
+   tables: readonly ProbedTable[],
+   entry: Entry,
+   reads: GateReads,
+   snapshot: Snapshot | undefined,
+   held: ReadonlyMap<string, ReadonlySet<string | null>>,
+): string[] | string {
+   const listed = reads.elsewhereColumns ?? [];
+   if (listed.length === 0) return "a scope from elsewhere";
+   const out: string[] = [];
+   for (const c of listed) {
+      if (c.plain !== true) return "a computed or joined column from elsewhere";
+      if (c.upstream === undefined) {
+         return "a column from elsewhere with no stored upstream";
+      }
+      const upstream = snapshot?.bindings.find(
+         (b) =>
+            b.tier === "database" &&
+            (b.sourceIDs ?? []).includes(c.upstream!) &&
+            !snapshot.withdrawn?.has(b.virtualHandle),
+      );
+      if (upstream === undefined) {
+         return "a column from elsewhere whose upstream is not bound";
+      }
+      if (upstream.destinationName !== entry.connectionName) {
+         return "a column from elsewhere on another connection";
+      }
+      const contract = snapshot?.contracts?.get(upstream.virtualHandle);
+      const names = new Set(c.held ?? c.names);
+      const recorded = (contract?.columns ?? []).filter((col) =>
+         names.has(col.name),
+      );
+      if (recorded.length === 0) {
+         return "a column from elsewhere its upstream's contract does not record";
+      }
+      const holders = tables.filter((t) =>
+         (contractOf(t, snapshot)?.columns ?? []).some((col) =>
+            c.names.includes(col.name),
+         ),
+      );
+      if (holders.length === 0) {
+         return "a column from elsewhere no stored table holds";
+      }
+      for (const t of holders) {
+         const builtFrom =
+            t.virtualHandle === undefined
+               ? undefined
+               : snapshot?.entries[t.virtualHandle]?.builtFrom;
+         if (
+            !(builtFrom ?? []).some(
+               (b) => b.sourceEntityId === upstream.virtualHandle,
+            )
+         ) {
+            return "a column from elsewhere in a table not recorded as built over its upstream";
+         }
+      }
+      // What live compares it under now: the upstream source's field as the
+      // bind read it, as an entry path is judged. The stored contracts say
+      // what the tables hold; a source re-collated since their builds is
+      // caught only here.
+      // By the entry model's own source the column resolved to (its
+      // sourceID), never the binding's name, which may name another source.
+      const upstreamName = modelSourceNamed(entry, c.upstream);
+      if (upstreamName === undefined) {
+         return "a column from elsewhere whose upstream the model does not name";
+      }
+      const fields = entry.capabilities?.sources.get(upstreamName)?.fields;
+      const live = [...names].flatMap((n) => {
+         const f = fields?.get(fieldKey([n]));
+         return f?.identity === undefined
+            ? []
+            : [postgresColumnCollation(f.identity, f.collation)];
+      });
+      if (live.length === 0) {
+         return "a column from elsewhere whose upstream's live collation is unread";
+      }
+      out.push(...live);
+      for (const col of recorded) {
+         if (col.collation !== null) out.push(col.collation);
+      }
+      for (const n of c.names) {
+         for (const id of held.get(n) ?? []) if (id !== null) out.push(id);
+      }
+   }
+   return out;
+}
+
 /**
  * Database tables in a per-column dialect, against their source, looked up
  * (`databaseCollationRefusal`'s rules): each compared source path and each
@@ -377,7 +509,9 @@ function databaseRefusal(
    snapshot: Snapshot | undefined,
 ): string | undefined {
    if (reads === undefined || reads.unresolved) return "gate reads unread";
-   if (!reads.entryPathsComplete) return "a scope from elsewhere";
+   if (!reads.entryPathsComplete && !reads.elsewhereColumns?.length) {
+      return "a scope from elsewhere";
+   }
    if (entry.entryName === undefined) return "no named entry point";
    const source = connectionOf(entry);
    if (source?.defaultIdentity === undefined) {
@@ -400,6 +534,10 @@ function databaseRefusal(
       if (!contract) return "a table with no contract";
       for (const c of contract.columns) holdColumn(held, c.name, c.collation);
    }
+   const elsewhere = reads.entryPathsComplete
+      ? []
+      : elsewhereCollations(tables, entry, reads, snapshot, held);
+   if (typeof elsewhere === "string") return elsewhere;
    const live = new Set((reads.livePaths ?? []).map((p) => p.join("\u0000")));
    const kept = reads.entryPaths
       .map((path, i) => ({ path, names: reads.columns[i] ?? [] }))
@@ -410,9 +548,10 @@ function databaseRefusal(
    const paths = stringPaths(
       entry.struct,
       kept.map((k) => k.path),
+      reads.byteExactEntryPaths,
    );
    if (paths === undefined) return "an unreadable gate path";
-   const compared = new Set<string>();
+   const compared = new Set<string>(elsewhere);
    for (const path of paths) {
       const field = fieldOf(entry, path);
       if (field?.identity === undefined) return `\`${path.join(".")}\` unread`;
@@ -439,7 +578,7 @@ function databaseRefusal(
          }
       }
    }
-   if (storedStrings > 0 && paths.length === 0) {
+   if (storedStrings > 0 && paths.length === 0 && elsewhere.length === 0) {
       return "a stored string column with no compared source path";
    }
    return compared.size <= 1 ? undefined : "a column under another collation";

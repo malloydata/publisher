@@ -107,7 +107,7 @@ describe("environment connection list persistence", () => {
       } as never);
       expect(await connectionNames(first)).toEqual(["drop_me", "keep_me"]);
 
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("keep_me")],
       } as never);
@@ -123,7 +123,7 @@ describe("environment connection list persistence", () => {
          name: ENV,
          connections: [pg("a")],
       } as never);
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("a", 6543), pg("b")],
       } as never);
@@ -140,7 +140,7 @@ describe("environment connection list persistence", () => {
          name: ENV,
          connections: [pg("a"), pg("b")],
       } as never);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["a", "b"]);
@@ -229,7 +229,7 @@ describe("environment connection list persistence", () => {
       // One connection edit must not make that partial list the desired
       // state, or the next PATCH prunes every row it lacks.
       await new ConnectionService(first).addConnection(ENV, "c", pg("c"));
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
       expect(await storedConnectionNames(first)).toEqual(["a", "b", "c"]);
 
       const second = await restart();
@@ -250,7 +250,7 @@ describe("environment connection list persistence", () => {
       await new ConnectionService(first).updateConnection(ENV, "a", {
          postgresConnection: { port: 6543 },
       } as never);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
       expect(await storedConnectionNames(first)).toEqual(["a", "b"]);
 
       const second = await restart();
@@ -265,7 +265,7 @@ describe("environment connection list persistence", () => {
       } as never);
       await first.getEnvironment(parseEnvironmentName(ENV), true);
       await new ConnectionService(first).addConnection(ENV, "c", pg("c"));
-      await first.updateEnvironment({
+      await first.updateEnvironment(ENV, {
          name: ENV,
          connections: [pg("a")],
       } as never);
@@ -283,7 +283,7 @@ describe("environment connection list persistence", () => {
       } as never);
       await new ConnectionService(first).deleteConnection(ENV, "b");
       expect(await storedConnectionNames(first)).toEqual(["a"]);
-      await first.updateEnvironment({ name: ENV, readme: "hi" } as never);
+      await first.updateEnvironment(ENV, { name: ENV, readme: "hi" } as never);
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["a"]);
@@ -332,7 +332,7 @@ describe("environment connection list persistence", () => {
 
       try {
          armed = true;
-         await first.updateEnvironment({
+         await first.updateEnvironment(ENV, {
             name: ENV,
             connections: [pg("a")],
          } as never);
@@ -364,7 +364,7 @@ describe("environment connection list persistence", () => {
          Promise.reject(new Error("disk full"));
       try {
          const failure = await first
-            .updateEnvironment({
+            .updateEnvironment(ENV, {
                name: ENV,
                connections: [pg("a"), pg("b")],
             } as never)

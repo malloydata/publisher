@@ -1,0 +1,346 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "orders_by_cast",
+        "tier": "storage"
+      },
+      {
+        "name": "orders_by_int",
+        "tier": "storage"
+      }
+    ],
+    "verdicts": [
+      "orders_by_cast:serves",
+      "orders_by_int:serves",
+      "customers_shipped:live:refused",
+      "orders_by_amount:live:refused"
+    ],
+    "warnings": [
+      {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"customers_shipped\" is not built, so the source is served live: inline= names `shipped`, which joins `orders_in` with arguments (`s`), and the build checks the uniqueness of its key on `orders_in` as declared, at its default arguments, so the check could pass while the rows the join reads repeat a key; the join answers live. Remove the arguments to inline it.",
+        "subject": "customers_shipped"
+      },
+      {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
+        "subject": "orders_by_amount"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "n"
+          },
+          {
+            "classifications": [],
+            "path": "shipped.region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "shipped.region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "f40a10b6b867cdb7",
+          "kind": "reduce",
+          "measures": [
+            "n"
+          ],
+          "source": "customers_shipped",
+          "stages": 1
+        },
+        "source": "customers_shipped"
+      },
+      "equalToLive": true,
+      "malloy": "run: customers_shipped -> { group_by: shipped.region; aggregate: n }",
+      "path": {
+        "considered": [],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "shipped.region"
+          ],
+          "measures": [
+            "n"
+          ],
+          "sourceName": "customers_shipped"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "a join with arguments, live",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "customers.segment"
+          },
+          {
+            "classifications": [],
+            "path": "n"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "customers.segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "2bd49d5c0ffccf14",
+          "kind": "reduce",
+          "measures": [
+            "n"
+          ],
+          "source": "orders_by_amount",
+          "stages": 1
+        },
+        "source": "orders_by_amount"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_by_amount -> { group_by: customers.segment; aggregate: n }",
+      "path": {
+        "considered": [],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_by_cast",
+            "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8"
+          },
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_by_int",
+            "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "customers.segment"
+          ],
+          "measures": [
+            "n"
+          ],
+          "sourceName": "orders_by_amount"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "a key compared across types, live",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "customers.segment"
+          },
+          {
+            "classifications": [],
+            "path": "n"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "customers.segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "b0f6ecdd29600b1c",
+          "kind": "reduce",
+          "measures": [
+            "n"
+          ],
+          "source": "orders_by_int",
+          "stages": 1
+        },
+        "source": "orders_by_int"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_by_int -> { group_by: customers.segment; aggregate: n }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_by_cast",
+            "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "customers.segment"
+          ],
+          "measures": [
+            "n"
+          ],
+          "sourceName": "orders_by_int"
+        },
+        "servedBy": {
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe",
+          "tableSql": "sha256:75fffb21b6c9da97",
+          "tier": "storage",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "an integer key against a bigint, served",
+      "servedBy": "materialized",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "customers.segment"
+          },
+          {
+            "classifications": [],
+            "path": "n"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "customers.segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "9486bb0f5e127ff6",
+          "kind": "reduce",
+          "measures": [
+            "n"
+          ],
+          "source": "orders_by_cast",
+          "stages": 1
+        },
+        "source": "orders_by_cast"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_by_cast -> { group_by: customers.segment; aggregate: n }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8"
+          }
+        ],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_by_int",
+            "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "customers.segment"
+          ],
+          "measures": [
+            "n"
+          ],
+          "sourceName": "orders_by_cast"
+        },
+        "servedBy": {
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8",
+          "tableSql": "sha256:b7d61adb194e61e0",
+          "tier": "storage",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "a key compared to a cast dimension, served",
+      "servedBy": "materialized",
+      "servedFrom": "storage",
+      "switch": "on"
+    }
+  ]
+}

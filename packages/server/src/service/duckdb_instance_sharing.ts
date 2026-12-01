@@ -32,9 +32,18 @@
  *
  * Load-pool workers are worker threads that fetch schemas through the main
  * thread's connections (package_load_pool.ts), so they never open these files.
+ *
+ * Sharing never crosses an isolation scope ({@link DuckDBIsolationScope}): the
+ * environment, package, destination root or session a connection was built
+ * for, with its name and kind. db-duckdb's share key leaves the connection
+ * name out and isolates owners only because each sets its own working
+ * directory; the scope makes that isolation Publisher's own, so it holds if
+ * either assumption changes.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { AsyncLocalStorage } from "async_hooks";
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { getDuckDBThreads } from "../config";
@@ -60,6 +69,7 @@ interface NormalizedDuckDBConfig {
 
 /** What this module reads and wraps on a `DuckDBConnection`. */
 interface DuckDBConnectionInternals {
+   name: string;
    normalized: NormalizedDuckDBConfig;
    connection: { run(sql: string): Promise<unknown> } | null;
    shareKey: string;
@@ -81,6 +91,47 @@ type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];
 interface OpenFile {
    instanceKey: string;
    activeDB: ActiveDB;
+   /** The isolation scope of the connections on it ({@link scopeKeyOf}). */
+   scope: string;
+}
+
+/**
+ * What a DuckDB connection Publisher builds belongs to. Two connections share
+ * an instance only when their scopes, and their connection names, are equal.
+ */
+export interface DuckDBIsolationScope {
+   /** What owns the connection. */
+   owner: "environment" | "destination" | "package" | "session";
+   /**
+    * The owner's root: the environment, destination or package directory as
+    * configured (not resolved through symlinks, so two packages reached
+    * through one directory stay two sandboxes), or a session's own directory.
+    */
+   root: string;
+   /** The connection's kind: its configured type, or `sandbox`, `session`. */
+   kind: string;
+}
+
+/** The scope a construction inside {@link withDuckDBIsolationScope} takes. */
+const constructionScope = new AsyncLocalStorage<DuckDBIsolationScope>();
+/** Each connection's scope key, taken when it first opens. */
+const connectionScopes = new WeakMap<object, string>();
+/** The scope key each instance was opened for. */
+const instanceScopes = new WeakMap<ActiveDB, string>();
+/** The scope key of a connection built outside any scope. */
+const UNSCOPED = "unscoped";
+let privateInstances = 0;
+
+/**
+ * Run `construct` so every DuckDB connection it builds, synchronously or in
+ * any async continuation of it, opens in `scope`. A connection opens in its
+ * constructor, so the scope must surround the construction itself.
+ */
+export function withDuckDBIsolationScope<T>(
+   scope: DuckDBIsolationScope,
+   construct: () => T,
+): T {
+   return constructionScope.run(scope, construct);
 }
 
 const openFiles = new Map<string, OpenFile>();
@@ -91,17 +142,28 @@ const openFiles = new Map<string, OpenFile>();
  */
 const pendingOpens = new Map<string, Promise<void>>();
 /**
- * The databases Publisher ATTACHed on each instance, by the connection name
- * that attached them. ATTACHed catalogs (and the secrets they use) belong to
+ * The databases Publisher ATTACHed on each instance, by the connection that
+ * attached them ({@link attachmentOwner}). ATTACHed catalogs (and the secrets they use) belong to
  * the instance, not to a session, so a later generation of the same connection
  * on the same instance must replace what an earlier one attached (see
  * {@link recordedAttachments}).
  */
 const attachmentsOn = new WeakMap<ActiveDB, Map<string, AttachmentRecord>>();
-/** The attach run in progress per instance and connection name. */
+/** The attach run in progress per instance and connection. */
 const attachRuns = new WeakMap<ActiveDB, Map<string, Promise<unknown>>>();
-/** Connection names that have recorded an attachment on any instance. */
-const namesWithAttachments = new Set<string>();
+/**
+ * Per connection ({@link attachmentOwner}), how many open instances hold a
+ * record of attachments it made. An instance's entries are dropped when it
+ * closes ({@link dropAliases}), so this stays bounded by what is open.
+ */
+const ownersWithAttachments = new Map<string, number>();
+
+/** Count `owner` up (`by` 1) or down (`by` -1) in {@link ownersWithAttachments}. */
+function countAttachmentOwner(owner: string, by: 1 | -1): void {
+   const count = (ownersWithAttachments.get(owner) ?? 0) + by;
+   if (count > 0) ownersWithAttachments.set(owner, count);
+   else ownersWithAttachments.delete(owner);
+}
 let installed = false;
 
 /** How long a close waits for its connection's open before closing anyway. */
@@ -115,6 +177,22 @@ let closeWaitMs = CLOSE_WAIT_MS;
  */
 const LOCKED_REOPEN_WAIT_MS = 45_000;
 let lockedReopenWaitMs = LOCKED_REOPEN_WAIT_MS;
+
+/**
+ * Raised instead of opening a DuckDB database file an instance opened for
+ * another environment, package or connection holds: the two would share its
+ * tables, attached catalogs and secrets.
+ */
+export class DuckDBFileScopeConflictError extends Error {
+   constructor(file: string) {
+      super(
+         `DuckDB database file "${file}" is already open for another ` +
+            `environment, package or connection. Two connections never ` +
+            `share a database file; give each its own directory and name.`,
+      );
+      this.name = "DuckDBFileScopeConflictError";
+   }
+}
 
 /**
  * Raised instead of opening a second instance of a file an open instance holds
@@ -359,8 +437,11 @@ export function installDuckDBInstanceSharing(): void {
    };
 
    proto.init = function (this: DuckDBConnectionInternals): Promise<void> {
+      const scope = scopeKeyOf(this);
       const normalized = this.normalized;
-      const init = initThenPreload;
+      const init = function (this: DuckDBConnectionInternals): Promise<void> {
+         return initThenPreload.call(this).then(() => recordScope(this, scope));
+      };
       // Shareable mode opens a private in-memory primary and ATTACHes the file
       // lazily, releasing it on idle; it holds no instance of the file.
       if (normalized.effectiveShareable) return init.call(this);
@@ -371,6 +452,10 @@ export function installDuckDBInstanceSharing(): void {
          // connection needs the same pin as a file's.
          const cached = DuckDBConnection.activeDBs[this.shareKey];
          if (!cached) return init.call(this);
+         if (!scopeMatches(cached, scope)) {
+            openPrivately(this);
+            return init.call(this);
+         }
          return pinnedWhile(cached, () => init.call(this)).then(() => {});
       }
 
@@ -391,6 +476,13 @@ export function installDuckDBInstanceSharing(): void {
          // never pins a closed instance or refuses a fresh open.
          openFiles.delete(file);
          open = undefined;
+      }
+      if (open && open.scope !== scope) {
+         // Never aliased across scopes, and never a second instance of one
+         // file: another environment, package or connection reaches this
+         // file (through a symlink, or a path differing only in case).
+         this.setupError = new DuckDBFileScopeConflictError(file);
+         return Promise.resolve();
       }
       if (open && open.instanceKey !== instanceKey) {
          if (differsOnlyInLockedSetup(open.instanceKey, instanceKey)) {
@@ -413,6 +505,8 @@ export function installDuckDBInstanceSharing(): void {
          return Promise.resolve();
       }
       if (open) {
+         const cached = DuckDBConnection.activeDBs[this.shareKey];
+         if (cached && !scopeMatches(cached, scope)) openPrivately(this);
          // Malloy's init reads activeDBs synchronously, before its first
          // await, so this alias is seen and the open instance is reused.
          DuckDBConnection.activeDBs[this.shareKey] ??= open.activeDB;
@@ -425,7 +519,7 @@ export function installDuckDBInstanceSharing(): void {
          if (!live) return;
          const activeDB = DuckDBConnection.activeDBs[this.shareKey];
          if (activeDB && !this.setupError) {
-            openFiles.set(file, { instanceKey, activeDB });
+            openFiles.set(file, { instanceKey, activeDB, scope });
          }
       });
       if (!open) {
@@ -508,6 +602,78 @@ function pinnedWhile(
 }
 
 /**
+ * The isolation scope key of `connection`, taken from the construction scope
+ * ({@link withDuckDBIsolationScope}) on its first open, which its constructor
+ * runs, and kept for its later reopens. A scoped connection's share key also
+ * names its scope, so connections in different scopes look up different
+ * instances even when db-duckdb's share keys collide.
+ */
+function scopeKeyOf(connection: DuckDBConnectionInternals): string {
+   const known = connectionScopes.get(connection);
+   if (known !== undefined) return known;
+   const scope = constructionScope.getStore();
+   const key =
+      scope === undefined
+         ? UNSCOPED
+         : JSON.stringify([
+              scope.owner,
+              scope.root,
+              connection.name ?? "",
+              scope.kind,
+           ]);
+   connectionScopes.set(connection, key);
+   if (scope !== undefined) {
+      const digest = createHash("sha256").update(key).digest("hex");
+      connection.shareKey = `${connection.shareKey}:scope:${digest}`;
+   }
+   return key;
+}
+
+/**
+ * Whether a connection in `scope` may join `activeDB`: the instance was opened
+ * for the same scope. One whose open has not yet recorded its scope was found
+ * under the joining connection's own share key, which names the scope.
+ */
+function scopeMatches(activeDB: ActiveDB, scope: string): boolean {
+   const recorded = instanceScopes.get(activeDB);
+   return recorded === undefined || recorded === scope;
+}
+
+/** Record the scope of the instance `connection` opened, if it opened one. */
+function recordScope(
+   connection: DuckDBConnectionInternals,
+   scope: string,
+): void {
+   const activeDB = DuckDBConnection.activeDBs[connection.shareKey];
+   if (activeDB && !connection.setupError && !instanceScopes.has(activeDB)) {
+      instanceScopes.set(activeDB, scope);
+   }
+}
+
+/**
+ * Point `connection` at an instance of its own: the one cached under its share
+ * key was opened for another scope.
+ */
+function openPrivately(connection: DuckDBConnectionInternals): void {
+   logger.warn(
+      "A DuckDB share key matched an instance opened for another environment, package or connection; opening a private instance",
+   );
+   connection.shareKey = `${connection.shareKey}:private:${++privateInstances}`;
+}
+
+/**
+ * Whose attachment records `connectionName` on `connection`'s instance are:
+ * its isolation scope, which names the connection, or the name alone for a
+ * connection built outside any scope.
+ */
+function attachmentOwner(connection: unknown, connectionName: string): string {
+   const scope = connectionScopes.get(connection as object);
+   return scope === undefined || scope === UNSCOPED
+      ? `${UNSCOPED}:${connectionName}`
+      : scope;
+}
+
+/**
  * Forget an instance the last sharer closed: drop every alias to it, or a
  * later connection would reuse a closed instance.
  */
@@ -518,6 +684,11 @@ function dropAliases(activeDB: ActiveDB): void {
    for (const [file, open] of openFiles) {
       if (open.activeDB === activeDB) openFiles.delete(file);
    }
+   // Its attachments closed with it.
+   for (const [owner, record] of attachmentsOn.get(activeDB) ?? []) {
+      if (record.databases.size > 0) countAttachmentOwner(owner, -1);
+   }
+   attachmentsOn.delete(activeDB);
 }
 
 /** Close an instance nothing holds any more, and forget it. */
@@ -612,15 +783,23 @@ export function recordedAttachments(
 ): AttachmentRecord | undefined {
    const activeDB = activeDBOf(connection);
    if (!activeDB) return undefined;
-   return attachmentsOn.get(activeDB)?.get(connectionName);
+   return attachmentsOn
+      .get(activeDB)
+      ?.get(attachmentOwner(connection, connectionName));
 }
 
 /**
- * Whether any generation of `connectionName` has ATTACHed a database in this
- * process, so a generation that declares none still has some to detach.
+ * Whether any generation of `connectionName`, in `connection`'s isolation
+ * scope, has ATTACHed a database in this process, so a generation that
+ * declares none still has some to detach.
  */
-export function mayHoldAttachments(connectionName: string): boolean {
-   return namesWithAttachments.has(connectionName);
+export function mayHoldAttachments(
+   connection: unknown,
+   connectionName: string,
+): boolean {
+   return ownersWithAttachments.has(
+      attachmentOwner(connection, connectionName),
+   );
 }
 
 /** Record what `connectionName` has ATTACHed on its instance. */
@@ -636,11 +815,14 @@ export function recordAttachments(
       byConnection = new Map();
       attachmentsOn.set(activeDB, byConnection);
    }
-   byConnection.set(connectionName, {
+   const owner = attachmentOwner(connection, connectionName);
+   const held = (byConnection.get(owner)?.databases.size ?? 0) > 0;
+   const holds = record.databases.size > 0;
+   byConnection.set(owner, {
       generation: record.generation,
       databases: new Map(record.databases),
    });
-   if (record.databases.size > 0) namesWithAttachments.add(connectionName);
+   if (holds !== held) countAttachmentOwner(owner, holds ? 1 : -1);
 }
 
 /**
@@ -662,14 +844,27 @@ export function serializeAttachRun<T>(
       runs = new Map();
       attachRuns.set(activeDB, runs);
    }
-   const before = runs.get(connectionName) ?? Promise.resolve();
+   const owner = attachmentOwner(connection, connectionName);
+   const before = runs.get(owner) ?? Promise.resolve();
    const run = before.then(attach, attach);
    const settled = run.catch(() => {});
-   runs.set(connectionName, settled);
+   runs.set(owner, settled);
    void settled.then(() => {
-      if (runs.get(connectionName) === settled) runs.delete(connectionName);
+      if (runs.get(owner) === settled) runs.delete(owner);
    });
    return run;
+}
+
+/** Test seam: the isolation scope key `connection` opened in. */
+export function duckDBIsolationScopeKeyForTesting(
+   connection: unknown,
+): string | undefined {
+   return connectionScopes.get(connection as object);
+}
+
+/** Test seam: how many connections hold attachment records on open instances. */
+export function attachmentOwnerCountForTesting(): number {
+   return ownersWithAttachments.size;
 }
 
 /** Test seam: the files this process holds open through shared instances. */

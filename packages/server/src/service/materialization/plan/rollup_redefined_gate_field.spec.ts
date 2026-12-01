@@ -92,7 +92,7 @@ describe("a rollup over an inherited row filter, at plan", () => {
 }
 `,
             );
-            expect(notBuilt(c, "k")).toContain("row-level gate");
+            expect(notBuilt(c, "k")).toContain("`#(access_filter)` gate");
             expect(rollupPlanned(c)).toBe(false);
          });
       }

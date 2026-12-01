@@ -86,8 +86,12 @@ interface Memo {
 }
 
 /**
- * A read a simulation could not make, by its error's code: the caller (the
- * environment) logs it; the fact or key it would have given stays unknown.
+ * What a simulation could not do, or predicts a run would refuse, by step and
+ * code: the caller (the environment) logs it ({@link simulationNoteMessage}).
+ * A read step (`describe`, `collations`, `key_check`, `stats`) leaves the fact
+ * or key it would have given unknown; a table step (`render`, `pair_leaf`,
+ * `upstream_not_built`) leaves the table out of the prediction, so its source
+ * is predicted answered live.
  */
 export interface SimulationNote {
    step:
@@ -96,9 +100,29 @@ export interface SimulationNote {
       | "render"
       | "key_check"
       | "stats"
-      | "pair_leaf";
+      | "pair_leaf"
+      | "upstream_not_built";
    sourceName: string;
    code: string;
+   /**
+    * With `pair_leaf` and `upstream_not_built`: the upstream the table is
+    * left out for.
+    */
+   upstreamName?: string;
+}
+
+/** The log line of a simulation note, said as what its step means. */
+export function simulationNoteMessage(note: SimulationNote): string {
+   switch (note.step) {
+      case "render":
+         return "Simulated materialization could not render a table's build SQL; the table is not predicted, and its source is predicted answered live";
+      case "pair_leaf":
+         return "Simulated materialization predicts a run would refuse a table: a pair table it builds over is predicted to fail its leaf key check, so the table is not predicted and its source is predicted answered live";
+      case "upstream_not_built":
+         return "Simulated materialization predicts a run would refuse a table: a stored upstream it builds over is not predicted built, so the table is not predicted and its source is predicted answered live";
+      default:
+         return "Simulated materialization could not make a read; what it would have given stays unknown";
+   }
 }
 
 /** Where a simulation's notes go. */
@@ -131,6 +155,11 @@ type Bounded<T> = { value: T } | { timedOut: true; started: boolean };
  */
 export class ReadBudget {
    private readonly deadline: number;
+   /**
+    * What each read came to: `read`, it answered; `failed`, it threw;
+    * `timedOut`, it ran out of time; `budgetSpent`, it never started.
+    */
+   readonly tally = { read: 0, failed: 0, timedOut: 0, budgetSpent: 0 };
 
    constructor(
       totalMs: number,
@@ -143,7 +172,10 @@ export class ReadBudget {
       read: (signal: AbortSignal) => Promise<T>,
    ): Promise<Bounded<T>> {
       const remaining = this.deadline - Date.now();
-      if (remaining <= 0) return { timedOut: true, started: false };
+      if (remaining <= 0) {
+         this.tally.budgetSpent++;
+         return { timedOut: true, started: false };
+      }
       const left = Math.min(this.perReadMs, remaining);
       // Cut short by the budget's remainder, a timeout says nothing about the
       // read itself: it counts as not started, so the next save asks again.
@@ -161,7 +193,13 @@ export class ReadBudget {
       // A read that loses the race may still fail: nobody is waiting on it.
       answer.catch(() => undefined);
       try {
-         return await Promise.race([answer, timeout]);
+         const bounded = await Promise.race([answer, timeout]);
+         if ("timedOut" in bounded) this.tally.timedOut++;
+         else this.tally.read++;
+         return bounded;
+      } catch (err) {
+         this.tally.failed++;
+         throw err;
       } finally {
          clearTimeout(timer);
       }

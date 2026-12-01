@@ -378,9 +378,11 @@ export { customers }`,
       }
    });
 
-   it("declared: `~` against a date literal on an exported source returns the compiler's message, and a hidden or missing source still gets the same 404", async () => {
-      // Malloy throws a plain Error for this (not a MalloyError with
-      // problems), so it used to fall through to the boundary's 404.
+   it("declared: a `~` type mismatch on an exported source returns the compiler's message, and a hidden or missing source still gets the same 404", async () => {
+      // Through Malloy 0.0.438 `d ~ @2025` threw a plain Error (not a
+      // MalloyError with problems), which used to fall through to the
+      // boundary's 404. 0.0.439 compiles it as a range test, so the exported
+      // source is checked with `d ~ 2025`, an ordinary type mismatch.
       writeManifest();
       writeLayeredModels();
       const index = path.join(tempDir, "index.malloy");
@@ -399,12 +401,12 @@ export { customers, dated }`,
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
          const model = pkg.getModel("index.malloy")!;
          const filter = (name: string, col: string) =>
-            `run: ${name} -> { where: ${col} ~ @2025 aggregate: n is count() }`;
+            `run: ${name} -> { where: ${col} ~ 2025 aggregate: n is count() }`;
 
          const exported = await problemsOrRefusal(model, filter("dated", "d"));
          expect(exported).toBeInstanceOf(QueryCompileError);
          expect(exported.message).toContain(
-            "mysterious error in range computation",
+            "'~' cannot compare date to number",
          );
          expect((exported as QueryCompileError).problems.length).toBe(1);
 

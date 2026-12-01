@@ -25,13 +25,18 @@ Open http://localhost:4000 to explore the bundled example packages. `storefront`
 `governed-analytics`, and `html-data-app` are cloned from GitHub on first launch — expect a short wait
 before `operationalState` reports `serving`. No credentials required.
 
+`npx` runs Publisher on your Node, which must be Node.js 24 or newer. On an older one the server
+prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>` and exits before binding a port
+([startup signals](configuration.md#startup-signals)). The Docker image runs Publisher under Bun, so
+the Node floor does not apply to it.
+
 Run one first launch at a time: two `npx` first runs installing concurrently can race in the shared
 npx cache and corrupt the install. If the command stops working after an interrupted or doubled-up
 first run, delete the cache under `~/.npm/_npx` and run it again.
 
 ### A file appears in the directory you run from
 
-On startup the server writes a `.mcp.json` into its **working** directory (not `--server_root`) so an AI
+On startup the server writes a `.mcp.json` into its **working** directory (not `--root`) so an AI
 agent started there connects with no manual setup. It only ever creates, never edits, and it skips
 several cases including git working trees and the home directory; see
 [configuration.md](configuration.md#the-mcpjson-the-server-writes) for the rules.
@@ -56,10 +61,10 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
   and especially noticeable on the first run when sample packages need to be cloned from GitHub. Wait
   for `serving`.
 - **`draining`** — graceful shutdown in progress: the server is waiting for in-flight requests to
-  finish before closing. Controlled by `SHUTDOWN_DRAIN_DURATION_SECONDS` and
-  `SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS` (see [configuration.md](configuration.md)).
+  finish before closing. Controlled by `PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS` and
+  `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS` (see [configuration.md](configuration.md)).
 - **`throttled`** — the memory governor has hit its back-pressure limit and is rejecting new package
-  loads and queries to stay under `PUBLISHER_MAX_MEMORY_BYTES`. Already-loaded packages remain
+  loads and queries to stay under `PUBLISHER_MEMORY_MAX_BYTES`. Already-loaded packages remain
   serviceable; the control plane should treat the worker as unhealthy for new load until memory
   drops. Only reported when the memory governor is enabled (see
   [configuration.md](configuration.md#operational-tuning-oom-guards)).
@@ -122,7 +127,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - name: Load and compile every package
         run: npx --yes @malloy-publisher/server@latest --check --config ./publisher.config.json
 ```
@@ -186,8 +191,8 @@ docker run -d \
 
 If you don't have a config yet, copy
 [`packages/server/publisher.config.example.duckdb.json`](../packages/server/publisher.config.example.duckdb.json)
-as a starting point — it loads the same three DuckDB example packages the server ships with
-(no credentials needed).
+as a starting point — it loads the three DuckDB example packages the server ships with, plus
+`clinical-records`, from GitHub (no credentials needed).
 
 ### Pre-built image
 

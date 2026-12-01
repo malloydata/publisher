@@ -1,0 +1,171 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "orders_day",
+        "tier": "storage"
+      }
+    ],
+    "verdicts": [
+      "orders_day:serves",
+      "orders_day_filtered:live:refused"
+    ],
+    "warnings": [
+      {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"orders_day_filtered\" is not built, so the source is served live: inline= names `d`, whose condition has a term that is not an equality between a field of `d` and a field of this source (reading `d.day_orders`), so its uniqueness cannot be checked; the join answers live. Move a filter on the joined source into a `where:` of its own, or reference the join instead of inlining it.",
+        "subject": "orders_day_filtered"
+      }
+    ]
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "d.day_orders"
+          },
+          {
+            "classifications": [],
+            "path": "n"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "d.day_orders"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "e68bff9b59080166",
+          "kind": "reduce",
+          "measures": [
+            "n"
+          ],
+          "source": "orders_day",
+          "stages": 1
+        },
+        "source": "orders_day"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_day -> { group_by: d.day_orders; aggregate: n }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "d.day_orders"
+          ],
+          "measures": [
+            "n"
+          ],
+          "sourceName": "orders_day"
+        },
+        "servedBy": {
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+          "tableSql": "sha256:5641a09054ad3d33",
+          "tier": "storage",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "a joined dimension, served",
+      "servedBy": "materialized",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "d.day_orders"
+          },
+          {
+            "classifications": [],
+            "path": "n"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "d.day_orders"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "2ce5348e6319fdc6",
+          "kind": "reduce",
+          "measures": [
+            "n"
+          ],
+          "source": "orders_day_filtered",
+          "stages": 1
+        },
+        "source": "orders_day_filtered"
+      },
+      "equalToLive": true,
+      "malloy": "run: orders_day_filtered -> { group_by: d.day_orders; aggregate: n }",
+      "path": {
+        "considered": [],
+        "notConsidered": [
+          {
+            "built": true,
+            "kind": "materialized",
+            "origin": "materialize",
+            "relationship": "sibling",
+            "sourceName": "orders_day",
+            "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
+          }
+        ],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "d.day_orders"
+          ],
+          "measures": [
+            "n"
+          ],
+          "sourceName": "orders_day_filtered"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "a refused shape, live",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    }
+  ]
+}

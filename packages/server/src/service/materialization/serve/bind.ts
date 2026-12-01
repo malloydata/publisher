@@ -46,6 +46,7 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import {
+   isZonedTimestamp,
    spelledNativeType,
    storedColumnsOfOutput,
    storedMalloyType,
@@ -86,42 +87,6 @@ const NOT_IN_PLAN =
    "the source is not in the package build plan, so it was never examined (a `#@ persist` on a non-query-shaped source is dropped)";
 
 /**
- * A manifest entry named after a source that has left the plan, read under
- * each `#@ persist` source that holds its address (temporary; deleted once
- * every cell has replanned). An extension that only inherits `#@ persist`
- * used to be planned at its base's address, and a manifest written then may
- * name the extension: the base's table is the same table, so the entry is
- * read as the base's. Only a name no plan source carries is renamed, only to
- * a `#@ persist` source the plan holds at the entry's address. Every such
- * holder is offered, smallest name first: the entry is bound under each one
- * the plan admits (declined only when none is); every other entry is
- * offered as it is.
- */
-function renamedLeftPlanEntries(
-   plan: BuildPlan | null,
-): (entry: ManifestEntry) => ManifestEntry[] {
-   if (!plan) return (entry) => [entry];
-   const sources = Object.values(plan.sources ?? {});
-   const names = new Set(sources.map((s) => s.name));
-   const holders = new Map<string, Set<string>>();
-   for (const s of sources) {
-      if (s.origin !== "persist" || !s.name || !s.sourceEntityId) continue;
-      const held = holders.get(s.sourceEntityId) ?? new Set<string>();
-      held.add(s.name);
-      holders.set(s.sourceEntityId, held);
-   }
-   return (entry) => {
-      if (!entry.sourceName || names.has(entry.sourceName)) return [entry];
-      const held = [...(holders.get(entry.sourceEntityId) ?? [])].sort(
-         (a, b) => (a < b ? -1 : a > b ? 1 : 0),
-      );
-      return held.length === 0
-         ? [entry]
-         : held.map((holder) => ({ ...entry, sourceName: holder }));
-   };
-}
-
-/**
  * The `storage=` bindings a manifest's entries make for this package.
  *
  * A binding is kept for its ELIGIBLE sources only: two models may declare
@@ -153,12 +118,6 @@ export function bindStorageEntries(args: {
    /** Entries built from another definition of their source, by source name. */
    otherDefinition: string[];
    declined: StorageBindDecline[];
-   /**
-    * Entries bound under a `#@ persist` holder of their address because the
-    * source each names has left the plan ({@link renamedLeftPlanEntries}),
-    * for the facade's counter.
-    */
-   renamed: number;
 } {
    const { plan, eligibility } = args;
    const sourceIDsFor = planSourceIds(plan?.sources ?? {});
@@ -167,77 +126,21 @@ export function bindStorageEntries(args: {
    // another definition (another version's, an earlier edit's, an older
    // release's), so it is declined and that source serves live.
    const own: Record<string, ManifestEntry> = {};
-   const rename = renamedLeftPlanEntries(plan);
    const eligible = new Set(eligibility?.eligible ?? []);
    const planned = (entry: ManifestEntry) =>
       !plan ||
       !entry.sourceName ||
       sourceIDsFor(entry.sourceName, entry.sourceEntityId).length > 0;
-   const admitted = (entry: ManifestEntry) =>
-      eligibility === undefined ||
-      !entry.sourceName ||
-      sourceIDsFor(entry.sourceName, entry.sourceEntityId).some((id) =>
-         eligible.has(id),
-      );
-   // A renamed entry's other holders the plan admits, by the address and the
-   // holder it was bound under: each is bound too, so none serves live.
-   const alsoHeld = new Map<string, string[]>();
-   let renamed = 0;
-   for (const [key, written] of Object.entries(args.entries)) {
-      const offered = rename(written);
-      const entry =
-         offered.find((e) => planned(e) && admitted(e)) ??
-         offered.find(planned) ??
-         offered[0];
-      if (planned(entry)) {
-         own[key] = entry;
-         if (entry.sourceName !== written.sourceName) renamed++;
-         const others = offered
-            .filter(
-               (e) =>
-                  e !== entry &&
-                  e.sourceName !== written.sourceName &&
-                  planned(e) &&
-                  admitted(e),
-            )
-            .map((e) => e.sourceName as string);
-         if (others.length > 0) {
-            alsoHeld.set(
-               JSON.stringify([entry.sourceEntityId, entry.sourceName]),
-               others,
-            );
-         }
-      } else if (entry.sourceName) {
-         otherDefinition.push(entry.sourceName);
-      }
+   for (const [key, entry] of Object.entries(args.entries)) {
+      if (planned(entry)) own[key] = entry;
+      else if (entry.sourceName) otherDefinition.push(entry.sourceName);
    }
-   const bound = deriveServeBindings(
+   const derived = deriveServeBindings(
       own,
       groupAliasesByName(Object.values(plan?.sources ?? {})),
       args.destinationSchema,
       sourceIDsFor,
    );
-   const derived = bound.flatMap((binding) => {
-      const others =
-         alsoHeld.get(
-            JSON.stringify([binding.virtualHandle, binding.sourceName]),
-         ) ?? [];
-      const extra = others
-         .filter(
-            (name) =>
-               !bound.some(
-                  (b) =>
-                     b.virtualHandle === binding.virtualHandle &&
-                     b.sourceName === name,
-               ),
-         )
-         .map((name) => ({
-            ...binding,
-            sourceName: name,
-            sourceIDs: sourceIDsFor(name, binding.virtualHandle),
-         }));
-      return [binding, ...extra];
-   });
    const keptTables = keptTableAddresses(
       eligibility?.gateKept,
       (id) => plan?.sources?.[id]?.sourceEntityId,
@@ -313,7 +216,7 @@ export function bindStorageEntries(args: {
          ? { ...binding, holdsOnlyUngatedRows: true }
          : binding,
    );
-   return { bindings: marked, otherDefinition, declined, renamed };
+   return { bindings: marked, otherDefinition, declined };
 }
 
 /**
@@ -529,7 +432,7 @@ export function deriveDatabaseServeBindings(args: {
          : // What its build captured, else what its compiled output derives
            // (a table built before the capture).
            entry.schema?.length
-           ? entry.schema
+           ? withNestedNative(entry.schema, entry.nativeSchema, source.dialect)
            : args.persistSchema?.(sourceID);
       if (!schema?.length) continue;
       // Built on another connection than the plan names (a manifest from
@@ -583,9 +486,6 @@ export function deriveDatabaseServeBindings(args: {
    return bindings;
 }
 
-/** A captured zoned timestamp's spelling (`storedColumnsOfOutput`). */
-const ZONED_TIMESTAMP = /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i;
-
 /**
  * A database `#(materialize)` table's columns: the plan's, typed as Malloy
  * declares them (a truncation's `DATE`, which the warehouse may hold as a
@@ -603,9 +503,31 @@ function plannedWithCaptured(
    return [
       ...planned,
       ...(captured ?? []).filter(
-         (c) => !named.has(c.name) && ZONED_TIMESTAMP.test(c.type.trim()),
+         (c) => !named.has(c.name) && isZonedTimestamp(c.type),
       ),
    ];
+}
+
+/**
+ * A v1 table's captured columns, with each nested (list or record) column
+ * its catalog names that the capture lacks, spelled from its native type
+ * (`spelledNativeType`): a BigQuery table built while its capture left
+ * nests out still holds its `ARRAY<…>` and `STRUCT<…>` columns. A column
+ * whose native type has no nested spelling stays out.
+ */
+function withNestedNative(
+   captured: StoredColumn[],
+   nativeSchema: readonly { name: string; type: string }[] | undefined,
+   dialect: string | undefined,
+): StoredColumn[] {
+   if (!nativeSchema?.length || !dialect) return captured;
+   const named = new Set(captured.map((c) => c.name.toLowerCase()));
+   const nested = (capturedOfNative(nativeSchema, dialect) ?? []).filter(
+      (c) =>
+         !named.has(c.name.toLowerCase()) &&
+         (/\]\s*$/.test(c.type) || /^\s*STRUCT\s*\(/i.test(c.type)),
+   );
+   return nested.length === 0 ? captured : [...captured, ...nested];
 }
 
 /**
@@ -693,8 +615,6 @@ export function persistStoredColumnsOf(
 export interface UnreadTable {
    sourceEntityId: string;
    reason: UnreadReason;
-   /** The driver's message, secrets redacted: for the log alone. */
-   detail?: string;
 }
 
 /**
@@ -780,7 +700,6 @@ export function applyObservedColumns(args: {
          unread.push({
             sourceEntityId: id,
             reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
          });
          left.add(id);
          continue;
@@ -951,7 +870,6 @@ export function holdStorageToContracts(args: {
          unread.push({
             sourceEntityId: id,
             reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
          });
          left.add(id);
          continue;

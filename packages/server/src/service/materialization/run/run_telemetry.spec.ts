@@ -21,7 +21,7 @@ import {
 } from "../../../test_helpers/metrics_harness";
 import type { BuildInstruction, ManifestEntry } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
-import { BilledReadNotCapturedError } from "./passthrough/bigquery";
+import { BilledReadNotCapturedError } from "./billed_read_error";
 import {
    buildKindOf,
    buildKindsByAddress,
@@ -229,6 +229,7 @@ describe("run telemetry through the build loop", () => {
          "run-1",
          opts.mode ?? "orchestrated",
          "pkg",
+         { environmentName: "analytics", version: "1.2.0" },
       );
       const result = await withRunTelemetry(telemetry, () =>
          (
@@ -315,6 +316,8 @@ describe("run telemetry through the build loop", () => {
          meta: {
             runId: "run-1",
             packageName: "pkg",
+            environmentName: "analytics",
+            version: "1.2.0",
             sourceEntityId: "a1aaaaaaaaaaaaaa",
             sourceName: "s1",
             kind: "persist",
@@ -326,6 +329,30 @@ describe("run telemetry through the build loop", () => {
             // An auto-run made the name.
             physicalTable: "s1_v1",
          },
+      });
+      expect(finished[0].meta).not.toHaveProperty("destinationName");
+   });
+
+   it("logs a reported zero as bytesRead 0, and a storage build's destination name", async () => {
+      const build = sinon
+         .stub()
+         .callsFake(
+            async ({ instruction: i }: { instruction: BuildInstruction }) =>
+               entryFor(i.sourceEntityId, {
+                  queryCostBytes: 0,
+                  rowCount: 0,
+                  storageDestinationName: "lake",
+               }),
+         );
+      await runLoop(build, { mode: "orchestrated" });
+
+      const [finished] = captured.logs.filter(
+         (l) => l.message === "materialization.build.finished",
+      );
+      expect(finished.meta).toMatchObject({
+         bytesRead: 0,
+         rows: 0,
+         destinationName: "lake",
       });
    });
 
@@ -586,7 +613,13 @@ describe("run events", () => {
 
    it("logs run.started and run.finished with the spec's fields and levels", () => {
       const startedAt = Date.now() - 1200;
-      const run = new RunTelemetry("run-9", "orchestrated", "pkg", startedAt);
+      const run = new RunTelemetry(
+         "run-9",
+         "orchestrated",
+         "pkg",
+         {},
+         startedAt,
+      );
       run.started("orchestrator", 3);
       run.tally.built = 2;
       run.tally.failed = 1;
@@ -649,7 +682,7 @@ describe("a runtime timeout in a run's logs (N-09)", () => {
 
    it("carries the runtime's text beside its bare code", () => {
       expect(timedOut().code).toBe(23);
-      const run = new RunTelemetry("run-t", "auto", "pkg", Date.now());
+      const run = new RunTelemetry("run-t", "auto", "pkg");
       run.finished("failed", new Error("wrapped", { cause: timedOut() }));
       reportSourceFailed(
          {
@@ -676,7 +709,7 @@ describe("a runtime timeout in a run's logs (N-09)", () => {
    });
 
    it("carries no text for any other error", () => {
-      const run = new RunTelemetry("run-u", "auto", "pkg", Date.now());
+      const run = new RunTelemetry("run-u", "auto", "pkg");
       run.finished(
          "failed",
          Object.assign(new Error("SELECT 'x' failed"), { code: "XX000" }),

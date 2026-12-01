@@ -53,6 +53,9 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
+import { withMetrics } from "../telemetry";
+import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
+import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
 import type {
@@ -60,6 +63,7 @@ import type {
    PackageScope,
 } from "../service/package_manifest";
 import type { PackageRetrievalSettings } from "../service/package_retrieval_settings";
+import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type {
    CompileServedCopyRequest,
@@ -84,6 +88,7 @@ import type {
    SchemaForTablesResponse,
    SerializedModel,
    WorkerLogMessage,
+   WorkflowsRead,
    WorkerToMainMessage,
 } from "./protocol";
 import {
@@ -190,6 +195,13 @@ interface JobContext {
    upstreamSchemas?: UpstreamSchemaReader;
    /** See {@link LoadPackageJob.targetContainers}. */
    targetContainers?: TargetContainerReader;
+   /** A load's package, which its unreturned plan findings name. */
+   packageName?: string;
+   /**
+    * A load's plan findings the worker sent as it collected them: handed on
+    * when the job fails or times out, since its plan never comes back.
+    */
+   planFindings?: PlanDiagnostic[];
 }
 
 /**
@@ -306,6 +318,8 @@ export interface LoadPackageJob {
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
    withEntities?: boolean;
+   /** See {@link LoadPackageRequest.readWorkflows}. */
+   readWorkflows?: { bundledSkillNames: readonly string[] };
    /**
     * Background work (a connection edit's build-plan re-derivation): stays on
     * this thread's queue behind every foreground job, so a publish or reload
@@ -361,8 +375,10 @@ export interface LoadPackageOutcome {
       deprecatedManifestKeys?: DeprecatedManifestKey[];
       /** See {@link LoadPackageResult.packageMetadata.retrieval}. */
       retrieval?: PackageRetrievalSettings;
-      /** See {@link LoadPackageResult.packageMetadata.agents}. */
-      agents?: unknown;
+      /** See {@link LoadPackageResult.packageMetadata.manifestFindings}. */
+      manifestFindings?: ApiPackageWarning[];
+      /** See {@link LoadPackageResult.packageMetadata.workflowsRead}. */
+      workflowsRead?: WorkflowsRead;
    };
    replacementMatchedExisting?: boolean;
    models: Array<
@@ -378,6 +394,8 @@ export interface LoadPackageOutcome {
    buildPlan?: LoadPackageResult["buildPlan"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
+   /** See {@link LoadPackageResult.sourceContentSha}. */
+   sourceContentSha?: string;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -677,6 +695,7 @@ export class PackageLoadPool {
             qj.reject(err);
          },
          kind: "load",
+         packageName: qj.request.packageName,
          timeout,
          ...(qj.refreshRequestedAt !== undefined
             ? { refreshRequestedAt: qj.refreshRequestedAt }
@@ -697,6 +716,9 @@ export class PackageLoadPool {
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
          withEntities: qj.request.withEntities,
+         ...(qj.request.readWorkflows
+            ? { readWorkflows: qj.request.readWorkflows }
+            : {}),
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
          ...(qj.request.refreshSchemas
             ? { refreshTimestamp: nextRefreshTimestamp() }
@@ -748,7 +770,19 @@ export class PackageLoadPool {
       // The exit handler fails any residual jobs and redispatches.
    }
 
+   /**
+    * A new worker, always made outside any `withoutMetrics` scope
+    * ({@link withMetrics}): a spawn reached from a simulated build's reload
+    * would otherwise leave the worker, on Node, delivering every later
+    * message, and so serving every later job and RPC, unmetered, and its
+    * exit's respawn would spread that to the next.
+    */
    private spawnWorker(): PoolWorker {
+      return withMetrics(() => this.spawnWorkerMetered());
+   }
+
+   /** {@link spawnWorker}'s work. */
+   private spawnWorkerMetered(): PoolWorker {
       this.nextWorkerId += 1;
       const id = this.nextWorkerId;
       logger.info(
@@ -896,6 +930,13 @@ export class PackageLoadPool {
          case "log":
             handleWorkerLog(msg);
             return;
+         case "plan-findings": {
+            const ctx = this.jobs.get(msg.jobId);
+            if (ctx?.kind === "load") {
+               (ctx.planFindings ??= []).push(...msg.diagnostics);
+            }
+            return;
+         }
          case "unhandled-rejection":
             recordUnhandledRejection(
                { message: msg.message, stack: msg.stack },
@@ -920,6 +961,7 @@ export class PackageLoadPool {
       pw.inFlight.delete(msg.requestId);
       if (ctx.databaseBusy) {
          // The compile drained; its result is incomplete, so the load is the 503.
+         handOnPlanFindings(ctx);
          ctx.reject(ctx.databaseBusy);
          this.tryDispatch();
          return;
@@ -949,6 +991,7 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
+      handOnPlanFindings(ctx);
       // A compile the busy answers broke is still the 503.
       ctx.reject(ctx.databaseBusy ?? deserializeError(msg.error));
       this.tryDispatch();
@@ -998,6 +1041,7 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
+      handOnPlanFindings(ctx);
       ctx.reject(ctx.databaseBusy ?? error);
    }
 
@@ -1676,6 +1720,16 @@ function connectionGeneration(conn: object): number {
  * the OpenTelemetry log pipeline (see WorkerLogMessage), naming the package
  * the job loads.
  */
+/**
+ * A failed load's plan findings, which no plan will bring back, to whoever
+ * logs them (`unreturned_plan_findings.ts`).
+ */
+function handOnPlanFindings(ctx: JobContext): void {
+   if (ctx.planFindings && ctx.packageName !== undefined) {
+      reportUnreturnedPlanFindings(ctx.planFindings, ctx.packageName);
+   }
+}
+
 export function handleWorkerLog(msg: WorkerLogMessage): void {
    // As one entry rather than `log(level, message, meta)`, which reads a `%`
    // in the message as a format directive and then drops the meta.
@@ -1701,6 +1755,9 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       timings: result.timings,
       buildPlan: result.buildPlan,
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
+      ...(result.sourceContentSha !== undefined
+         ? { sourceContentSha: result.sourceContentSha }
+         : {}),
    };
 }
 
@@ -1743,7 +1800,7 @@ export function getPackageLoadPool(): PackageLoadPool {
       singleton = new PackageLoadPool(n);
       logger.info(
          `Malloy package-load worker pool enabled (size=${n}). ` +
-            `Override with PACKAGE_LOAD_WORKERS=N (N >= 1).`,
+            `Override with PUBLISHER_PACKAGE_LOAD_WORKERS=N (N >= 1).`,
       );
    }
    return singleton;

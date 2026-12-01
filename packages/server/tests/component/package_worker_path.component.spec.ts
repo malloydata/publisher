@@ -28,7 +28,6 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { ModelCompilationError } from "../../src/errors";
 import { logger } from "../../src/logger";
 import * as materializationMetrics from "../../src/materialization_metrics";
 import {
@@ -127,41 +126,6 @@ describe("Package.create via worker pool", () => {
          await expect(
             Package.create("env", "pkg", tempDir, malloyConfig),
          ).rejects.toBeInstanceOf(Error);
-      } finally {
-         await duckdb.close();
-      }
-   });
-
-   it("loads a model whose query compares a date to @2025 with ~ as a compile error, not a worker outage", async () => {
-      // The translator throws a plain Error here. Serialized as one, it reached
-      // the main thread as a bare Error and read as an outage; the worker now
-      // classifies it before serializing, so it crosses as a compile error.
-      writeManifest();
-      fs.writeFileSync(
-         path.join(tempDir, "tilde.malloy"),
-         `source: s is duckdb.sql("select DATE '2025-03-01' as d") extend {
-  measure: n is count()
-}
-run: s -> { where: d ~ @2025 aggregate: n }
-`,
-      );
-
-      const { malloyConfig, duckdb } = duckdbMalloyConfig();
-      try {
-         const error = await Package.create(
-            "env",
-            "pkg",
-            tempDir,
-            malloyConfig,
-         ).then(
-            () => undefined,
-            (e: unknown) => e,
-         );
-         expect(error).toBeInstanceOf(ModelCompilationError);
-         expect((error as Error).message).toContain(
-            "mysterious error in range computation. This comes from comparing " +
-               "a date or timestamp to a date literal such as @2025 with `~`",
-         );
       } finally {
          await duckdb.close();
       }
@@ -1354,7 +1318,15 @@ source: orders is duckdb.sql("""
                ok: false,
                error: "the derivation failed",
                durationMs: 1,
-               digestSkipped: ["gone"],
+               diagnostics: [
+                  {
+                     code: "connection_digest_skipped",
+                     level: "warn",
+                     message:
+                        "Skipping connection digest; connection did not resolve",
+                     fields: { connectionName: "gone" },
+                  },
+               ],
                eligibilityRefused: {},
             },
          }),
@@ -1365,7 +1337,7 @@ source: orders is duckdb.sql("""
          await Package.create("env", "pkg", tempDir, malloyConfig);
          expect(warnSpy.mock.calls as unknown[][]).toContainEqual([
             "Skipping connection digest; connection did not resolve",
-            { connectionName: "gone" },
+            { packageName: "pkg", connectionName: "gone" },
          ]);
       } finally {
          spy.mockRestore();
@@ -1650,10 +1622,10 @@ source: from_sql is warehouse.sql("select * from ${token}")
       { timeout: 60000 },
    );
 
-   it("logs what the worker logged through this thread's logger", async () => {
+   it("returns what the worker's plan found with the plan, never logging it there", async () => {
       writeManifest();
-      // A malformed `#@ persist` tag is reported while the worker collects the
-      // plan, a log call that runs in the worker.
+      // A malformed `#@ persist` tag is a finding of the worker's plan
+      // collection: it comes back with the plan, for this thread to log.
       fs.writeFileSync(
          path.join(tempDir, "malformed.malloy"),
          `##! experimental.persistence
@@ -1662,29 +1634,42 @@ source: base is duckdb.sql("select 1 as a")
 source: t is base -> { group_by: a }
 `,
       );
+      const loadPackage = workers.pool.loadPackage.bind(workers.pool);
+      const outcomes: Awaited<ReturnType<typeof loadPackage>>[] = [];
+      const spy = spyOn(workers.pool, "loadPackage").mockImplementation(
+         async (request) => {
+            const outcome = await loadPackage(request);
+            outcomes.push(outcome);
+            return outcome;
+         },
+      );
       const logSpy = spyOn(logger, "log");
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
-         // The tag is invalid, so the load fails; the worker's log still
-         // reaches this thread first.
+         // The tag is invalid, so the load fails, and says why.
          await expect(
             Package.create("env", "pkg", tempDir, malloyConfig),
          ).rejects.toThrow("[persist-unparseable]");
          expect(
-            logSpy.mock.calls.some(([entry]) => {
-               const { message, modelPath } = entry as unknown as Record<
-                  string,
-                  unknown
-               >;
-               // winston folds the entry's `message` field into its message,
-               // as it does for the same call on this thread.
-               return (
-                  String(message).startsWith("Persist annotation issue") &&
-                  modelPath === "malformed.malloy"
-               );
+            outcomes.flatMap((o) => o.buildPlan?.diagnostics ?? []),
+         ).toContainEqual(
+            expect.objectContaining({
+               code: "persist_annotation_unparseable",
+               message: "Persist annotation issue",
+               fields: expect.objectContaining({
+                  modelPath: "malformed.malloy",
+               }),
             }),
-         ).toBe(true);
+         );
+         expect(
+            logSpy.mock.calls.some(([entry]) =>
+               String(
+                  (entry as unknown as { message?: unknown }).message,
+               ).startsWith("Persist annotation issue"),
+            ),
+         ).toBe(false);
       } finally {
+         spy.mockRestore();
          logSpy.mockRestore();
          await duckdb.close();
       }

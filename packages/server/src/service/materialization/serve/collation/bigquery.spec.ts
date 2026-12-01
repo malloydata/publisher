@@ -29,8 +29,8 @@ import { describe, expect, it } from "bun:test";
 import { BigQueryCatalog } from "./bigquery";
 import { bigqueryBuildCompareBinary } from "./bigquery_build";
 import { catalogIO } from "./catalog_io";
-import type { GateReads } from "../gate_reads_types";
-import { resultReadsOfQuery } from "../result_reads";
+import type { GateReads } from "../../reads/gate_reads_types";
+import { resultReadsOfQuery } from "../../reads/result_reads";
 import { lookupSourceRefusal, lookupStoredRefusal } from "../admission_lookup";
 import { makeSnapshot } from "../../domain/binding";
 import { bigqueryUnreadMayRead } from "../../domain/collation";
@@ -49,6 +49,25 @@ import {
    readStringCapabilities,
    recordStringCapabilities,
 } from "../source_capability";
+import type { DryRunFallbackTold } from "../source_capability";
+import recordedDryRuns from "../../../../test_helpers/bigquery_dry_run_fixtures.json";
+
+/** A dry-run job the stub's client answers with: its metadata, or its error. */
+type DryRunJob =
+   | { metadata: unknown }
+   | {
+        error: {
+           code: number;
+           message: string;
+           errors?: { reason?: string }[];
+        };
+     };
+
+/** The recorded dry runs (`test_helpers/bigquery_dry_run_fixtures.json`). */
+const DRY_RUNS = recordedDryRuns.jobs as unknown as Record<
+   string,
+   DryRunJob & { sql: string }
+>;
 
 /** What the stub's catalog answers. */
 interface Catalog {
@@ -63,9 +82,20 @@ interface Catalog {
     * `fail`, refused for want of a permission (a 403 whose reason is
     * `accessDenied`, as BigQuery answers a dataset-scoped account);
     * `fail_bare`, an "Access Denied" naming no reason; `rate_limited`, a 403
-    * whose reason is `rateLimitExceeded`.
+    * whose reason is `rateLimitExceeded`; `not_found`, a 404, as BigQuery
+    * answers a project that does not exist.
     */
-   projects?: Record<string, string[] | "fail" | "fail_bare" | "rate_limited">;
+   projects?: Record<
+      string,
+      string[] | "fail" | "fail_bare" | "rate_limited" | "not_found"
+   >;
+   /**
+    * The dry-run job the client answers each SQL with (a recorded job's
+    * metadata, or its error); absent, the client runs no dry run.
+    */
+   dryRun?: (sql: string) => DryRunJob | undefined;
+   /** The connection's setup SQL. */
+   setupSQL?: string;
    /** Tables (`dataset.table`) a project-wide read does not see. */
    unseen?: string[];
    /** Tables (`dataset.table`) a dataset's own read does not see. */
@@ -97,17 +127,40 @@ function stubBigQuery(catalog: Catalog): {
    connection: Connection;
    sent: string[];
    regions: string[];
+   dryRuns: string[];
 } {
    const connection = new BigQueryConnection({
       name: "bq",
       projectId: "proj",
       billingProjectId: "proj",
       ...(catalog.location ? { location: catalog.location } : {}),
+      ...(catalog.setupSQL ? { setupSQL: catalog.setupSQL } : {}),
    });
    const sent: string[] = [];
    const regions: string[] = [];
+   const dryRuns: string[] = [];
    const stub = connection as unknown as Record<string, unknown>;
    stub.bigQuery = {
+      ...(catalog.dryRun
+         ? {
+              createQueryJob: async (options: {
+                 query: string;
+                 dryRun?: boolean;
+              }) => {
+                 if (options.dryRun !== true) throw new Error("not a dry run");
+                 dryRuns.push(options.query);
+                 const job = catalog.dryRun?.(options.query);
+                 if (job === undefined) throw new Error("no recorded job");
+                 if ("error" in job) {
+                    throw Object.assign(new Error(job.error.message), {
+                       code: job.error.code,
+                       errors: job.error.errors,
+                    });
+                 }
+                 return [{ metadata: job.metadata }];
+              },
+           }
+         : {}),
       getDatasets: async () => {
          if (catalog.listed === undefined) throw new Error("no credentials");
          return [
@@ -155,6 +208,12 @@ function stubBigQuery(catalog: Catalog): {
             });
          }
          if (collated === "fail_bare") throw new Error("Access Denied");
+         if (collated === "not_found") {
+            throw Object.assign(new Error(`Not found: Project ${project}`), {
+               code: 404,
+               errors: [{ reason: "notFound" }],
+            });
+         }
          if (collated === "rate_limited") {
             throw Object.assign(new Error("Exceeded rate limits"), {
                code: 403,
@@ -219,7 +278,12 @@ function stubBigQuery(catalog: Catalog): {
       const { rows } = await answer(sql);
       return { rows, totalRows: rows.length };
    };
-   return { connection: connection as unknown as Connection, sent, regions };
+   return {
+      connection: connection as unknown as Connection,
+      sent,
+      regions,
+      dryRuns,
+   };
 }
 
 const MODEL = `##! experimental { sql_functions }
@@ -1481,5 +1545,405 @@ describe("a BigQuery build's unproved read, as its column contract records it", 
          compare: "none",
          unread: true,
       });
+   });
+});
+
+/**
+ * An `.sql()` source's projects, from a dry run of its SQL: the tables
+ * BigQuery says the SQL references replace every dotted name its text holds,
+ * which a filter's literal or a struct path names falsely. The recorded jobs
+ * are real dry runs (`test_helpers/bigquery_dry_run_fixtures.json`) of SQL
+ * shaped like these models' over the same public tables; the stub answers
+ * the model's SQL with the job recorded for its shape.
+ */
+describe("an .sql() source's projects, from a dry run", () => {
+   const GA4 = "bigquery-public-data.ga4_obfuscated_sample_ecommerce";
+   /**
+    * A UNION of several `%{}` embeds, one of a source whose filter holds a
+    * dotted literal, and a GA4 struct path (`device.web_info.browser`), as
+    * an events model writes them; joined to the filtered source too.
+    */
+   const EVENTS_MODEL = `
+source: ev_31 is bq.table('${GA4}.events_20210131')
+source: ev_30 is bq.table('${GA4}.events_20210130')
+source: hosts is bq.table('${GA4}.events_20210129') extend {
+  where: region != 'privaterelay.appleid.com'
+}
+source: events is bq.sql("""
+  SELECT region, device.web_info.browser AS browser FROM (%{ ev_31 -> { select: * } })
+  UNION ALL SELECT region, device.web_info.browser FROM (%{ ev_30 -> { select: * } })
+  UNION ALL SELECT region, device.web_info.browser FROM (%{ hosts -> { select: * } })
+""") extend {
+  join_one: h is hosts on h.region = region
+}
+source: two_projects is bq.sql("""${DRY_RUNS.twoProjects.sql}""")
+source: through_view is bq.sql("""${DRY_RUNS.view.sql}""")
+source: authorized is bq.sql("""${DRY_RUNS.authorizedView.sql}""")
+`;
+   /**
+    * The projects the events SQL's text names falsely do not exist: read,
+    * each answers live.
+    */
+   const FALSE_PROJECTS = {
+      device: "not_found",
+      privaterelay: "not_found",
+   } as const;
+   const events = (job: DryRunJob | undefined) => (sql: string) =>
+      sql.includes("ga4_obfuscated_sample_ecommerce") ? job : undefined;
+
+   async function lookup(
+      catalog: Catalog,
+      query: string,
+      model = EVENTS_MODEL,
+   ): Promise<{
+      why: string | undefined;
+      sent: string[];
+      dryRuns: string[];
+      fellBack: DryRunFallbackTold[];
+   }> {
+      const { connection, sent, dryRuns } = stubBigQuery(catalog);
+      const runtime = new SingleConnectionRuntime({ connection });
+      const materializer = runtime.loadModel(model);
+      const fellBack: DryRunFallbackTold[] = [];
+      recordStringCapabilities(
+         runtime,
+         await readStringCapabilities({
+            modelDef: (await materializer.getModel())._modelDef,
+            load: (q) => materializer.loadQuery(q),
+            connection: async () => connection,
+            onDryRunFallback: (f) => fellBack.push(f),
+         }),
+      );
+      const why = await lookupSourceRefusal({
+         authorRunnable: materializer.loadQuery(query),
+         reads: STRING_READS,
+      });
+      return { why, sent, dryRuns, fellBack };
+   }
+
+   async function build(catalog: Catalog, name: string) {
+      const { connection, sent, dryRuns } = stubBigQuery(catalog);
+      const model = new SingleConnectionRuntime({ connection }).loadModel(
+         EVENTS_MODEL,
+      );
+      const { sql } = await model
+         .loadQuery(`run: ${name} -> { select: * }`)
+         .getPreparedResult();
+      const def = (
+         (await model.getModel()) as unknown as {
+            _modelDef: { contents: Record<string, unknown> };
+         }
+      )._modelDef.contents[name];
+      const told: string[] = [];
+      const binary = await bigqueryBuildCompareBinary({
+         connection,
+         source: { connectionName: "bq", _sourceDef: def } as never,
+         sql,
+         onUnread: (u) => told.push(u.reason),
+      });
+      return { binary, sent, dryRuns, told };
+   }
+
+   const GROUP = "run: events -> { group_by: region }";
+   /**
+    * Every project a region read in `sent` read: the bind reads every
+    * source of the model, so each test asserts the projects of its own.
+    */
+   const readProjects = (sent: string[]) =>
+      [
+         ...new Set(
+            sent.flatMap((q) =>
+               [...q.matchAll(/`([^`]+)`\.`region-/g)].map((m) => m[1]),
+            ),
+         ),
+      ].sort();
+
+   it("reads the projects the recorded dry run references, so the events source reads known and binary, and its string queries are admitted", async () => {
+      const { why, sent, dryRuns } = await lookup(
+         {
+            location: "US",
+            projects: FALSE_PROJECTS,
+            dryRun: events(DRY_RUNS.customer),
+         },
+         GROUP,
+      );
+      expect(why).toBeUndefined();
+      expect(dryRuns.length).toBeGreaterThan(0);
+      expect(readProjects(sent)).toContain("bigquery-public-data");
+      expect(readProjects(sent)).not.toContain("device");
+      expect(readProjects(sent)).not.toContain("privaterelay");
+   });
+
+   it("records the events build's strings byte-exact from the same dry run", async () => {
+      const ok = await build(
+         {
+            location: "US",
+            projects: FALSE_PROJECTS,
+            dryRun: events(DRY_RUNS.customer),
+         },
+         "events",
+      );
+      expect(ok.binary).toBe(true);
+      expect(ok.dryRuns).toHaveLength(1);
+      expect(readProjects(ok.sent)).toEqual(["bigquery-public-data", "proj"]);
+   });
+
+   it("still answers live when a project the dry run references holds a collated column", async () => {
+      const { why } = await lookup(
+         {
+            location: "US",
+            projects: { ...FALSE_PROJECTS, "bigquery-public-data": ["ds"] },
+            dryRun: events(DRY_RUNS.customer),
+         },
+         GROUP,
+      );
+      expect(why).toBe(LIVE);
+   });
+
+   it("with no dry run, reads the text's projects: the struct path's false project answers live", async () => {
+      const { why, sent } = await lookup(
+         { location: "US", projects: FALSE_PROJECTS },
+         GROUP,
+      );
+      expect(why).toBe(LIVE);
+      // The literal, in the embedded SQL and in the joined source's filter,
+      // names no project; only the struct path does.
+      expect(readProjects(sent)).toContain("device");
+      expect(readProjects(sent)).not.toContain("privaterelay");
+   });
+
+   /** A dry run that cannot say all the SQL reads: read by its text. */
+   const FALLBACKS: {
+      name: string;
+      catalog: Partial<Catalog>;
+      reason: DryRunFallbackTold["reason"];
+   }[] = [
+      {
+         name: "50 or more referenced tables (BigQuery's list may be incomplete)",
+         catalog: { dryRun: events(DRY_RUNS.fiftyOneTables) },
+         reason: "too_many_tables",
+      },
+      {
+         name: "a referenced routine (its body may read another project)",
+         catalog: { dryRun: events(DRY_RUNS.routine) },
+         reason: "routines",
+      },
+      {
+         name: "a dry run that fails",
+         catalog: { dryRun: events(DRY_RUNS.notFound) },
+         reason: "dry_run_failed",
+      },
+      {
+         name: "a script, with no referenced tables",
+         catalog: { dryRun: events(DRY_RUNS.script) },
+         reason: "not_select",
+      },
+      {
+         name: "no query statistics",
+         catalog: {
+            dryRun: events({ metadata: { status: { state: "DONE" } } }),
+         },
+         reason: "no_statistics",
+      },
+      {
+         name: "setup SQL on the connection (no dry run is sent)",
+         catalog: {
+            dryRun: events(DRY_RUNS.customer),
+            setupSQL: "SET @@query_label = 'a:b'",
+         },
+         reason: "setup_sql",
+      },
+   ];
+   for (const f of FALLBACKS) {
+      it(`reads the text's projects after ${f.name}`, async () => {
+         const catalog: Catalog = {
+            location: "US",
+            projects: FALSE_PROJECTS,
+            ...f.catalog,
+         };
+         const looked = await lookup(catalog, GROUP);
+         expect(looked.why).toBe(LIVE);
+         expect(readProjects(looked.sent)).toContain("device");
+         // Told once for the source, with the reason and no project.
+         expect(
+            looked.fellBack.filter((t) => t.sourceName === "events"),
+         ).toEqual([
+            { connectionName: "bq", sourceName: "events", reason: f.reason },
+         ]);
+         const built = await build(catalog, "events");
+         expect(built.binary).toBe(false);
+         expect(built.told).toEqual(["project_unread"]);
+         if (f.catalog.setupSQL) {
+            expect([...looked.dryRuns, ...built.dryRuns]).toEqual([]);
+         } else {
+            expect(looked.dryRuns.length).toBeGreaterThan(0);
+            expect(built.dryRuns).toHaveLength(1);
+         }
+      });
+   }
+
+   it("dry-runs at most 8 SQL texts at once, and tells each source past the bound it reads by its text", async () => {
+      let inFlight = 0;
+      let most = 0;
+      const sources = Array.from(
+         { length: 105 },
+         (_, i) =>
+            `source: s${i} is bq.sql("SELECT region FROM \`bigquery-public-data.samples.t${i}\`")`,
+      );
+      const { connection } = stubBigQuery({ location: "US" });
+      (
+         connection as unknown as { bigQuery: Record<string, unknown> }
+      ).bigQuery.createQueryJob = async () => {
+         inFlight += 1;
+         most = Math.max(most, inFlight);
+         await new Promise((r) => setTimeout(r, 1));
+         inFlight -= 1;
+         return [DRY_RUNS.twoProjects];
+      };
+      const materializer = new SingleConnectionRuntime({
+         connection,
+      }).loadModel(sources.join("\n"));
+      const fellBack: DryRunFallbackTold[] = [];
+      await readStringCapabilities({
+         modelDef: (await materializer.getModel())._modelDef,
+         load: (q) => materializer.loadQuery(q),
+         connection: async () => connection,
+         onDryRunFallback: (f) => fellBack.push(f),
+      });
+      expect(most).toBeGreaterThan(1);
+      expect(most).toBeLessThanOrEqual(8);
+      expect(fellBack).toHaveLength(5);
+      expect(new Set(fellBack.map((f) => f.reason))).toEqual(
+         new Set(["past_limit"]),
+      );
+   });
+
+   it("reads no project a literal in the caller's own filter names", async () => {
+      const { why, sent } = await lookup(
+         {
+            location: "US",
+            projects: { ...FALSE_PROJECTS, "caller-literal": "not_found" },
+            dryRun: events(DRY_RUNS.customer),
+         },
+         "run: events -> { where: region = 'caller-literal.ds.t'; group_by: region }",
+      );
+      expect(why).toBeUndefined();
+      expect(readProjects(sent)).not.toContain("caller-literal");
+   });
+
+   it("reads a second project in a table position, and none named only in a comment or a literal", async () => {
+      const job = (sql: string) =>
+         sql.includes("patents-public-data.patents.publications")
+            ? DRY_RUNS.twoProjects
+            : undefined;
+      const missing = { "other-proj": "not_found" } as const;
+      const QUERY = "run: two_projects -> { group_by: region }";
+      const clean = await lookup(
+         { location: "US", projects: missing, dryRun: job },
+         QUERY,
+      );
+      expect(clean.why).toBeUndefined();
+      expect(readProjects(clean.sent)).toContain("patents-public-data");
+      expect(readProjects(clean.sent)).not.toContain("other-proj");
+      const collated = await lookup(
+         {
+            location: "US",
+            projects: { ...missing, "patents-public-data": ["patents"] },
+            dryRun: job,
+         },
+         QUERY,
+      );
+      expect(collated.why).toBe(LIVE);
+      // With no dry run the text is read, outside its comment and literal.
+      const text = await lookup({ location: "US", projects: missing }, QUERY);
+      expect(text.why).toBeUndefined();
+      expect(readProjects(text.sent)).toContain("patents-public-data");
+      expect(readProjects(text.sent)).not.toContain("other-proj");
+   });
+
+   /** `job` (a recorded one), its result field `field` under `collation`. */
+   const collating = (job: DryRunJob, field: string, collation: string) => {
+      const copy = structuredClone(job) as {
+         metadata: {
+            statistics: {
+               query: { schema: { fields: { name: string }[] } };
+            };
+         };
+      };
+      for (const f of copy.metadata.statistics.query.schema.fields) {
+         if (f.name === field) Object.assign(f, { collation });
+      }
+      return copy as DryRunJob;
+   };
+   const answering = (marker: string, job: DryRunJob) => (sql: string) =>
+      sql.includes(marker) ? job : undefined;
+   const VIEW = "run: through_view -> { group_by: region }";
+   const AUTHORIZED = "run: authorized -> { group_by: region }";
+
+   it("reads the project of the base table a view reads (recorded: the view is not listed, its table is)", async () => {
+      const job = answering("compatibility_view", DRY_RUNS.view);
+      const ok = await lookup({ location: "US", dryRun: job }, VIEW);
+      expect(ok.why).toBeUndefined();
+      expect(readProjects(ok.sent)).toContain("bigquery-public-data");
+      const collated = await lookup(
+         {
+            location: "US",
+            projects: { "bigquery-public-data": ["covid19_open_data"] },
+            dryRun: job,
+         },
+         VIEW,
+      );
+      expect(collated.why).toBe(LIVE);
+   });
+
+   /**
+    * An authorized view, whose base tables the caller cannot read: the
+    * recorded dry run lists neither the view nor its base project, only the
+    * other table the SQL reads. The list is then partial and taken as whole,
+    * as main's text scan missed a view's own project: what protects the
+    * answer is the result schema, which carries the view's collation.
+    */
+   it("protects an authorized view by its result schema, not by the list", async () => {
+      const recorded = answering("amended_tokens", DRY_RUNS.authorizedView);
+      const unlisted = await lookup(
+         {
+            location: "US",
+            // Not listed, so never read: a collated column there is missed
+            // by the list alone.
+            projects: { "cw3-squid-data": ["tokens"] },
+            dryRun: recorded,
+         },
+         AUTHORIZED,
+      );
+      expect(unlisted.why).toBeUndefined();
+      expect(readProjects(unlisted.sent)).not.toContain("cw3-squid-data");
+      const guarded = answering(
+         "amended_tokens",
+         collating(DRY_RUNS.authorizedView, "symbol", "und:ci"),
+      );
+      expect(
+         (await lookup({ location: "US", dryRun: guarded }, AUTHORIZED)).why,
+      ).toBe(LIVE);
+      const built = await build(
+         { location: "US", dryRun: guarded },
+         "authorized",
+      );
+      expect(built.binary).toBe(false);
+      expect(built.told).toEqual(["collate_in_sql"]);
+   });
+
+   it("answers live when the dry run reports a collated result field, whatever the projects hold", async () => {
+      const job = answering(
+         "compatibility_view",
+         collating(DRY_RUNS.view, "combined_key", "und:ci"),
+      );
+      const looked = await lookup({ location: "US", dryRun: job }, VIEW);
+      expect(looked.why).toBe(LIVE);
+      const built = await build(
+         { location: "US", dryRun: job },
+         "through_view",
+      );
+      expect(built.binary).toBe(false);
+      expect(built.told).toEqual(["collate_in_sql"]);
    });
 });

@@ -42,12 +42,7 @@ import { setEventLoopYieldBudgetMsForTesting } from "../../src/service/event_loo
 import { scopeFactsOf } from "../../src/service/materialization/serve/scope_facts";
 
 type ServeVerdict = components["schemas"]["ServeVerdict"];
-type PackageWarning = {
-   model?: string;
-   subject?: string;
-   code?: string;
-   reason?: string;
-};
+type PackageWarning = components["schemas"]["PackageWarning"];
 
 const DATA = {
    "accounts.csv":
@@ -211,9 +206,9 @@ function verdict(
 function servedCopyWarnings(
    fixture: LoadedFixture | undefined,
 ): PackageWarning[] {
-   return (
-      (fixture?.pkg.getPackageMetadata().warnings ?? []) as PackageWarning[]
-   ).filter((w) => w.code === "served-copy-not-served");
+   return (fixture?.pkg.getPackageMetadata().warnings ?? []).filter(
+      (w) => w.code === "served-copy-not-served",
+   );
 }
 
 /** Where an answer came from, and its rows as text. */
@@ -259,7 +254,8 @@ function expectAgreement(
       for (const { model, reasons } of v.notServedIn ?? []) {
          expect(reasons.length).toBeGreaterThan(0);
          for (const reason of reasons) {
-            if (reason === "not_rerooted") continue;
+            if (reason === "not_rerooted" || reason === "through_base")
+               continue;
             expect([
                v.sourceName,
                model,
@@ -524,7 +520,7 @@ describe("verdicts read the moment a bind's commit returns", () => {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
-      const database = mz.boundDatabaseEntries();
+      const database = mz.boundTables().boundDatabaseEntries();
       if (!database) throw new Error("no database tables bound");
       const model = pkg.getModel("m.malloy");
       if (!model) throw new Error("no model");
@@ -610,8 +606,10 @@ describe("verdicts read the moment a bind's commit returns", () => {
             if (!published) {
                published = true;
                (
-                  mz as unknown as { publish(models?: "installed"): void }
-               ).publish("installed");
+                  mz as unknown as {
+                     binding: { publish(models?: "installed"): void };
+                  }
+               ).binding.publish("installed");
             }
             const recording = record(snapshot);
             recordings.push(recording);
@@ -621,7 +619,8 @@ describe("verdicts read the moment a bind's commit returns", () => {
       const previous = setEventLoopYieldBudgetMsForTesting(0);
       try {
          await mz.bindCompiled({ storage: stored as never });
-         await (mz as unknown as { commitChain: Promise<void> }).commitChain;
+         await (mz as unknown as { binding: { commitChain: Promise<void> } })
+            .binding.commitChain;
          const deadline = Date.now() + 60_000;
          while (recordings.length < 2 && Date.now() < deadline) {
             await Bun.sleep(10);
@@ -700,7 +699,7 @@ describe("a rebind whose served copy ends up off", () => {
       const pkg = s.fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const mz = pkg.materialization();
-      const database = mz.boundDatabaseEntries() ?? {};
+      const database = mz.boundTables().boundDatabaseEntries() ?? {};
       const stored = s.fixture!.stored;
       await mz.bindCompiled({ database: {} });
       await mz.bindCompiled({ storage: {} });
@@ -734,7 +733,7 @@ describe("a freshness window that lapses is a commit: the served copy compiles a
          (e) => e.name === "acc_db",
       );
       if (!entry) throw new Error("acc_db is not planned");
-      const database = mz.boundDatabaseEntries() ?? {};
+      const database = mz.boundTables().boundDatabaseEntries() ?? {};
       // The model's served copy, whose compile a spec may watch or fail.
       const copy = (model as unknown as { servedCopy: object }).servedCopy as {
          compileWithFallbacks(...args: unknown[]): Promise<unknown>;

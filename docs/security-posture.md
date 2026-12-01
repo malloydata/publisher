@@ -51,9 +51,10 @@ stands in front of Publisher and does all of the following:
      metadata and writes none. The table read's `include=collations` adds only the
      columns' types and collations, and is allowed or blocked with the table read itself;
    - the MCP `search_database_schema` tool given a `tableName`, which returns the same stats for
-     that table (exact DuckLake and BigQuery row counts and bytes, Postgres and Snowflake catalog
-     figures; never a counted DuckDB or MotherDuck one), the model's gates aside, as the stats
-     route does;
+     that table (BigQuery's exact row counts and bytes, DuckLake's from its catalog, exact unless a
+     `rowCountBand` marks an estimate, Postgres and Snowflake catalog figures, DuckDB's row-group
+     estimate for a DuckDB or MotherDuck table; never a counted one), the model's gates aside, as
+     the stats route does;
    - `/compile` at `file` or `package` scope, and the MCP `compile_model` tool at the same scopes;
    - the `x-publisher-bypass-authorize` header;
    - the operator write routes: creating, updating or deleting an environment or package, writing a
@@ -93,7 +94,7 @@ stands in front of Publisher and does all of the following:
    the [access record](access-record.md) names the caller.
 
 **Headers a gateway must strip.** `x-publisher-bypass-authorize` is the one request header that
-changes what Publisher enforces: carrying the value of `PUBLISHER_BYPASS_AUTHORIZE_SECRET`, it skips
+changes what Publisher enforces: carrying the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, it skips
 `#(authorize)` and `#(access_filter)` on a query or a compile check. Remove it from every inbound
 request at the gateway, so only an internal service behind the gateway (an indexer) can set it. The
 `/api/v1` spec states the same rule in its overview rather than as a parameter or a security scheme,
@@ -122,8 +123,36 @@ Concretely:
 - **Package content is first-party code.** A package's models, notebooks, and `public/` files are
   treated as code the operator chose to run, the same way you would treat your own web app
   deployed on your own origin. Publisher does not scan, sandbox, or vet them.
-  Package-authored skill and agent text is served unauthenticated over MCP and REST too, bounded
-  by the realpath rule (nothing that resolves outside the package) and the per-file size caps.
+  A package's workflow instructions and skills are served without authentication too. Every file
+  of a skill in a declared skill set is listed and served over REST and MCP (`get_skill_set`,
+  `get_workflow`, `get_skill`, the `…/skill-sets`, `…/workflows` and `…/skills` routes), not only its text: Markdown inline, any
+  other text file on request, a binary file as its size and a message. The exceptions are what the
+  skill's `.skillignore` matches, dotfiles and dot-folders, `node_modules/` and `__pycache__/` (no
+  pattern brings those back), `.malloy` and `.malloynb` files, and, withheld because an agent
+  computer reads them with authority, a `SKILL.md` below a skill's root and `CLAUDE.md`,
+  `CLAUDE.local.md`, `AGENTS.md` and `publisher.json` anywhere in a skill. A file under `assets/`
+  is served like any other, so an asset is as readable as the skill's Markdown; a link, a `..`
+  name or a case collision under `assets/` sets the whole skill aside instead. `.skillignore`
+  curates what is served and hides nothing from someone with the package, so keep a secret out of
+  a skill directory. The caps in the [Budgets](agent-skills/authoring-skills.md#budgets) table bound it, as do
+  the realpath rule at load (nothing that resolves outside the package is listed) and a re-check of each listed file
+  on every read. A read opens the file once without following a link, refuses anything that is not
+  a regular file within the cap, reads at most its size plus one byte through that descriptor, and
+  serves it only if it still hashes to its recorded sha256. That hash is also the guard against a
+  parent directory swapped for a link after the load, which a path check on the read would not
+  catch, so a swapped directory serves nothing.
+- **A `SKILL.md` is served as written, so a skill can carry `hooks` or `allowed-tools`.** No route strips
+  frontmatter, so an author's `allowed-tools`, `hooks` or `model` key reaches whoever installs the file
+  unchanged. Publishing is unauthenticated, so on a shared Publisher anyone who can publish a package
+  reaches the people who install its skills. What protects an installing user is the install rule, which
+  the `get_workflow` and `get_skill_set` descriptions and the bundled `malloy-run-workflow` skill state:
+  write only `name` and `description` into the installed file's frontmatter, taken from the entry's
+  fields, then the text after the file's own frontmatter, and name any other key the file carried to the
+  user. An installer that keeps the file's frontmatter gives up the bounded reader's protection (the server's own size-capped, expansion-limited read of the frontmatter, whose `name` and `description` the installer writes instead of parsing the file's own), and the
+  server cannot enforce the rule for it. Publisher itself runs nothing from a definition, but an
+  installer writes a skill's package-authored `scripts/` (and any other listed file) to the user's
+  disk, where the skill tells the agent to run it: the install copies the bytes unread, so the user
+  is trusting the package author, and the sha256 only proves the file arrived as listed.
 - **A package's Malloy reads only its own package's files.** The same realpath rule bounds every
   file the compiler reads for a package's models (an `import`, a `.malloynb`, a data-styles
   file) on every compile: the load and its worker, a reload, `/compile` and MCP `compile_model`
@@ -173,8 +202,8 @@ Concretely:
   gets the same refusal, and a target outside the package that does not exist is refused exactly
   like one that does. Every lookup Publisher makes through a path a package author controls uses this
   walk: model and notebook reads, the package listing and its data probe, `publisher.json`,
-  the content hash, the retrieval prompt files, package skills and agent skills and their
-  assets, the report write path, and the files of an HTML data app. When the walk stops at a
+  the content hash, the retrieval prompt files, workflow instructions and skill sets and
+  their files, the report write path, and the files of an HTML data app. When the walk stops at a
   missing directory, only that point and the next name are opened, never the rest of the
   spelled path, so a directory appearing there afterwards cannot carry the open out. (A symlink
   appearing there, or at a component already checked, between the check and the open still
@@ -259,7 +288,7 @@ Concretely:
   real, and they are the right place to put data policy. They are not end-user authentication:
   a given is whatever the caller sends.
   One request-level exception, and it is load-bearing: `x-publisher-bypass-authorize` carrying
-  the value of `PUBLISHER_BYPASS_AUTHORIZE_SECRET` skips gate evaluation on BOTH routes outright —
+  the value of `PUBLISHER_AUTHORIZE_BYPASS_SECRET` skips gate evaluation on BOTH routes outright —
   the `#(authorize)` lock as well as the `#(access_filter)` filter — for trusted data-management
   callers (indexers). With that variable unset the bypass is refused, so
   the default is closed; a deployment that configures the secret removes the header from every
@@ -333,6 +362,22 @@ a source that should not answer schema questions to outsiders wants a lock as we
   metadata schema as a destination, or a data path that overlaps the destination's. That check is
   not exhaustive (a DuckDB connection attaching the destination in its `setupSQL` is not caught),
   so treat it as a backstop, not the control. The destination's own credentials are the control.
+
+- **No stored table is built over a gate reached through a join.** A build goes past only the
+  gates it keeps on every read: the entry point's own proven row filter, or an `#(authorize)` lock
+  on its own `extend`/`->` chain (declared on it, or inherited from a source it extends or derives
+  from), and, for a `#(rollup)`, its base's own gates over grain dimensions and locks that read no
+  row field. No materialization mechanism (`#@ persist`, `#(materialize)`, a persisted view or named
+  query, a `#(rollup)`, on either tier) builds a table over any other `#(access_filter)` or
+  `#(authorize)` gate it can reach, and a gate reached only through a join is always one of those
+  others: the source is refused and answered live. This is deliberate, although a live query on the joining
+  source does not apply the joined source's gate (a gate follows the entry point's `extend` and
+  `->` chain, never a join). The table would hold the joined source's rows at rest, where readers
+  outside Publisher's governed path can reach them (a storage destination's files, another package,
+  a data app). It would keep the rows an old gate admitted until its next build, however the gate
+  changed in between. And `#(carries)` and classification would have to treat it as exposing the
+  joined source's fields. See
+  [materialization.md](materialization.md#a-gate-reached-through-a-join-is-never-frozen).
 
 - **Inlined rows are not files.** A DuckLake catalog that records a `data_inlining_row_limit` above 0
   keeps a small table as rows in its catalog database, where a read-only view or storage secret
@@ -435,7 +480,7 @@ them and lists each one's connections. That is deliberate (an agent with no prio
 to start somewhere) and it is correct on a deployment serving one tenant. It is a tenant
 directory on a deployment serving several. The transport defaults now make MCP harder to reach
 (loopback bind, no cross-origin by default), but neither narrows what a caller who does reach it
-can enumerate, and `MCP_HOST=0.0.0.0` is exactly the setting an operator reaches for to use MCP
+can enumerate, and `PUBLISHER_MCP_HOST=0.0.0.0` is exactly the setting an operator reaches for to use MCP
 remotely. Publisher has no tenant model to scope these tools against, so until it has one the
 control is a deployment constraint rather than code: a worker reachable by more than one tenant
 must not expose MCP. The REST surface has no equivalent: every route is addressed under a
@@ -454,7 +499,7 @@ of two policies, chosen by what the instance legitimately needs
 | An environment `duckdb` connection with `attachedDatabases`               | Its own setupSQL, attaches and secrets, then an allowlist (the environment directory and the URL scheme of each attached bucket), external access off, and the lock |
 | A `ducklake` connection, and a storage destination served from one        | Its catalog ATTACH and scoped secret, then an allowlist of exactly its data path, external access off, and the lock          |
 | A `motherduck` connection                                                 | Locked after open, like the networked readers                                                                                |
-| A build, load or copy session                                             | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
+| A build session, or an admin table load                                   | Its own attaches, then the allowlist and external access off; not configuration-locked, and no caller or author SQL runs in DuckDB on it |
 
 Under every policy: no file outside the allowlist (`..` and symlinks included), no ambient `AWS_*`
 credentials (httpfs's env-seeded settings are blanked and its global S3 fallback is off), no
@@ -513,7 +558,7 @@ What it does not cover, so a multi-tenant deployment still has to:
   not govern. Egress policy is the control.
 - **The host's credential chain.** An instance whose own setup resolves the host's identity
   (`provider: credential_chain`) can resolve it again; the allowlist still bounds what it can read
-  with it. `S3_CREDENTIAL_CHAIN_POLICY` restricts which connections may use the chain at all.
+  with it. `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` restricts which connections may use the chain at all.
 - **Relative reads in the sandbox** resolve against the process working directory for DuckDB's
   permission check, so the package's top-level names are allowed there too, unless the working
   directory already holds that name. A sandbox may therefore create, but never overwrite or read

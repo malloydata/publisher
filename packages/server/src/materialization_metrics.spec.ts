@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { readFileSync } from "fs";
+import { readdirSync, readFileSync } from "fs";
 import * as path from "path";
 
 import {
@@ -27,16 +27,15 @@ import {
    recordBuildPlanComputeDuration,
    recordBuildPlanComputeFailed,
    recordBuildReadBytes,
-   recordDuplicateTargetSkipped,
    recordIncrementalStep,
    recordContractCapture,
    recordIncompatibleDetected,
    recordKeyCheck,
-   recordBindRenamedEntries,
    recordManifestBindDegraded,
    recordQueryRoute,
    recordQueryRouteDuration,
    recordScheduledFire,
+   recordSchedulerFireSkipped,
    recordSharedAddressInstructions,
    recordUpstreamReadUnchecked,
    recordStoredColumnTypeMismatch,
@@ -53,13 +52,39 @@ import {
    recordSourceBound,
    recordServedCopyOutcome,
    recordSourceDeclined,
+   ANNOTATION_FINDING_CODES,
+   closedLabel,
+   COMPILE_PLACES,
+   PIN_EXCLUSION_REASONS,
+   READ_RETRY_OUTCOMES,
+   REBIND_TRIGGERS,
+   recordPinExcluded,
+   recordPlanFinding,
+   recordPlanOmissions,
+   recordReadRetry,
+   recordRebind,
+   recordServedCopyCompile,
+   recordServeVerdictsDuration,
+   recordSimulationReads,
+   recordTableReads,
+   SIMULATION_READ_OUTCOMES,
+   TABLE_READ_OUTCOMES,
+   TABLE_READ_TRIGGERS,
+   MISMATCH_DECLARED_TYPES,
    ROUTE_LEGS,
    ROUTE_OUTCOMES,
    ROUTE_REASONS,
    BIND_SCOPES,
    BIND_OUTCOMES,
+   SERVED_COPY_OUTCOMES,
    resetMaterializationTelemetryForTesting,
 } from "./materialization_metrics";
+import { INCOMPATIBLE_CODES } from "./service/materialization/domain/column_contract";
+import {
+   INCREMENTAL_NO_MERGE_KEY_CODE,
+   INCREMENTAL_SHARED_ADDRESS_CODE,
+} from "./service/materialization/plan/incremental_policy";
+import { GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE } from "./service/materialization/plan/gate_join_freshness";
 import {
    SOURCE_DECLINE_REASONS,
    servedCopyOutcomes,
@@ -69,6 +94,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
+import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
    let harness: MetricsHarness;
@@ -273,7 +299,10 @@ describe("materialization_metrics", () => {
          await harness.collectAttributes(
             "publisher_materialization_incremental_step_total",
          ),
-      ).toEqual([{ step: "seed", reason: "no_boundary" }, { step: "delta" }]);
+      ).toEqual([
+         { step: "seed", reason: "no_boundary" },
+         { step: "delta", reason: "none" },
+      ]);
    });
 
    it("labels an annotation finding by outcome in the warning suffixes' words", async () => {
@@ -317,22 +346,27 @@ describe("materialization_metrics", () => {
    it("counts a served-copy source by the outcome resolved for it", async () => {
       recordServedCopyOutcome("partial", "inline_join_kept");
       recordServedCopyOutcome("declined", "column_types");
-      const bind = (labels: Record<string, string>) =>
-         harness.collectCounter("publisher_served_copy_bind_total", labels);
+      const outcomes = (labels: Record<string, string>) =>
+         harness.collectCounter("publisher_served_copy_outcome_total", labels);
       expect(
-         await bind({
-            scope: "source",
-            outcome: "partial",
-            reason: "inline_join_kept",
-         }),
+         await outcomes({ outcome: "partial", reason: "inline_join_kept" }),
       ).toBe(1);
       expect(
-         await bind({
-            scope: "source",
-            outcome: "declined",
-            reason: "column_types",
-         }),
+         await outcomes({ outcome: "declined", reason: "column_types" }),
       ).toBe(1);
+      // Its own metric, in its own unit: never on the bind's.
+      expect(
+         await harness.collectCounter("publisher_served_copy_bind_total"),
+      ).toBe(0);
+      expect(
+         Object.keys(
+            (
+               await harness.collectAttributes(
+                  "publisher_served_copy_outcome_total",
+               )
+            )[0],
+         ).sort(),
+      ).toEqual(["outcome", "reason"]);
    });
 
    it("counts serving's binds by scope, outcome and reason", async () => {
@@ -341,7 +375,6 @@ describe("materialization_metrics", () => {
       recordSourceBound();
       recordSourceBound();
       recordSourceDeclined("build_plan_unavailable");
-      recordServedCopyOutcome("declined", "classification_not_kept");
       const bind = (labels: Record<string, string>) =>
          harness.collectCounter("publisher_served_copy_bind_total", labels);
       expect(
@@ -358,13 +391,6 @@ describe("materialization_metrics", () => {
             scope: "source",
             outcome: "declined",
             reason: "build_plan_unavailable",
-         }),
-      ).toBe(1);
-      expect(
-         await bind({
-            scope: "source",
-            outcome: "declined",
-            reason: "classification_not_kept",
          }),
       ).toBe(1);
    });
@@ -442,12 +468,10 @@ const EMISSIONS: Record<string, () => void> = {
    publisher_materialization_connection_digest_skipped_total: () =>
       recordConnectionDigestSkipped(),
    publisher_served_copy_bind_total: () => recordSourceBound(),
+   publisher_served_copy_outcome_total: () =>
+      recordServedCopyOutcome("partial", "inline_join_kept"),
    publisher_materialization_manifest_bind_degraded_total: () =>
       recordManifestBindDegraded(),
-   publisher_materialization_bind_renamed_entries_total: () =>
-      recordBindRenamedEntries(1),
-   publisher_materialization_duplicate_target_skipped_total: () =>
-      recordDuplicateTargetSkipped(),
    publisher_materialization_shared_address_instructions_total: () =>
       recordSharedAddressInstructions(),
    publisher_materialization_table_collision_total: () =>
@@ -458,6 +482,8 @@ const EMISSIONS: Record<string, () => void> = {
       recordDropTables("success", "database", "reclaim"),
    publisher_materialization_scheduled_fires_total: () =>
       recordScheduledFire("fired"),
+   publisher_materialization_scheduler_fires_skipped_total: () =>
+      recordSchedulerFireSkipped(),
    publisher_query_route_total: () =>
       recordQueryRoute("rollup", "used", "NONE"),
    publisher_query_route_duration_ms: () => recordQueryRouteDuration(1, "live"),
@@ -480,6 +506,24 @@ const EMISSIONS: Record<string, () => void> = {
       recordChainedStorageBuild("parent_reuse"),
    publisher_materialization_upstream_read_unchecked_total: () =>
       recordUpstreamReadUnchecked("chained"),
+   publisher_materialization_rebind_total: () =>
+      recordRebind("lapse", "success"),
+   publisher_materialization_table_read_total: () =>
+      recordTableReads("bind", "database", [{ columns: [] }]),
+   publisher_materialization_read_retry_total: () =>
+      recordReadRetry("storage", "scheduled"),
+   publisher_materialization_plan_omitted_total: () =>
+      recordPlanOmissions([{ reason: "projection_failed" }]),
+   publisher_materialization_plan_findings_total: () =>
+      recordPlanFinding("connection_unresolved"),
+   publisher_materialization_serve_verdicts_duration_ms: () =>
+      recordServeVerdictsDuration(3, "computed"),
+   publisher_served_copy_compile_duration_ms: () =>
+      recordServedCopyCompile("served", "worker", "compiled", 12),
+   publisher_materialization_pin_excluded_total: () =>
+      recordPinExcluded("stale"),
+   publisher_materialization_simulation_reads_total: () =>
+      recordSimulationReads("timed_out", 2),
 };
 
 /** Every instrument name `materialization_metrics.ts` passes to a lazy constructor. */
@@ -560,7 +604,12 @@ describe("the routing and bind label vocabularies", () => {
          "served",
          "live",
       ]);
-      expect([...ROUTE_OUTCOMES]).toEqual(["used", "skipped", "fallback"]);
+      expect([...ROUTE_OUTCOMES]).toEqual([
+         "used",
+         "skipped",
+         "fallback",
+         "denied",
+      ]);
       expect([...ROUTE_REASONS]).toEqual([
          "NONE",
          "NOT_BUILT",
@@ -586,9 +635,9 @@ describe("the routing and bind label vocabularies", () => {
          "failure",
          "timeout",
          "bound",
-         "partial",
          "declined",
       ]);
+      expect([...SERVED_COPY_OUTCOMES]).toEqual(["partial", "declined"]);
       expect(["none", ...SOURCE_DECLINE_REASONS]).toEqual([
          "none",
          "build_plan_unavailable",
@@ -600,6 +649,7 @@ describe("the routing and bind label vocabularies", () => {
          "column_types",
          "no_declaration",
          "definition_not_parsed",
+         "refinement_left_as_written",
          "pair_join_not_found",
          "pair_not_compiled",
          "fields_not_carried",
@@ -611,6 +661,296 @@ describe("the routing and bind label vocabularies", () => {
          "sql_embed_cross_connection",
          "sql_embed_bare",
       ]);
+   });
+});
+
+// The three labels filled from a value the code does not type closed: each
+// a const list, anything else counted `other`, so the series stay bounded.
+describe("labels filled from runtime values", () => {
+   let harness: MetricsHarness;
+
+   beforeEach(async () => {
+      harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+   });
+
+   afterEach(async () => {
+      resetMaterializationTelemetryForTesting();
+      await harness.shutdown();
+   });
+
+   it("keeps a listed value and counts any other as other", () => {
+      const list = ["a", "b"] as const;
+      expect(closedLabel(list, "a")).toBe("a");
+      expect(closedLabel(list, "c")).toBe("other");
+      expect(closedLabel(list, "")).toBe("other");
+   });
+
+   it("lists exactly the annotation finding codes their producers write, wherever they are written", () => {
+      // Every code-shaped literal in the server's source, in any directory,
+      // is either a code the metric lists or one of the other warnings',
+      // each named below with why the metric never sees it. A code written
+      // in a file no glob anticipated cannot reach the metric unlisted.
+      const { literals } = codeSites();
+      const counted = new Set<string>(ANNOTATION_FINDING_CODES);
+      const unclassified = [...literals.keys()].filter(
+         (c) => !counted.has(c) && !(c in OTHER_WARNING_CODES),
+      );
+      expect(unclassified).toEqual([]);
+      // A code is counted or set aside, never both.
+      expect(
+         ANNOTATION_FINDING_CODES.filter((c) => c in OTHER_WARNING_CODES),
+      ).toEqual([]);
+      // Each listed code is written somewhere, as a literal or by a pinned
+      // template, and so is each code set aside: neither list goes stale.
+      const produced = new Set([...literals.keys(), ...templatedCodes()]);
+      expect(ANNOTATION_FINDING_CODES.filter((c) => !produced.has(c))).toEqual(
+         [],
+      );
+      expect(
+         Object.keys(OTHER_WARNING_CODES).filter((c) => !produced.has(c)),
+      ).toEqual([]);
+   });
+
+   it("builds a code from a template or a concatenation only where pinned, each to a listed code", () => {
+      const { templates } = codeSites();
+      expect(templates.sort()).toEqual(Object.keys(TEMPLATED).sort());
+      // The pinned templates sit in readRouteTag, and expand to the codes
+      // above only while every caller reads the `#@` route.
+      const callers = [...sourceFiles()].flatMap(([file, text]) =>
+         [
+            ...text.matchAll(
+               /(?<!function )\breadRouteTag\(\s*[^,]+,\s*([^,)]+)/g,
+            ),
+         ].map((m) => `${file}: ${m[1].trim()}`),
+      );
+      expect(callers.length).toBeGreaterThan(0);
+      for (const caller of callers) expect(caller).toEndWith(': "@"');
+      for (const code of templatedCodes()) {
+         expect(ANNOTATION_FINDING_CODES as readonly string[]).toContain(code);
+      }
+   });
+
+   it("sets aside exactly the shared-address advisory, which a load does not count", () => {
+      // Package.annotationFindingWarnings keeps only the no-merge_key
+      // advisory of the incremental ones (annotation_findings_codes.spec.ts
+      // proves it): the shared-address one is about the source's SQL, not
+      // its annotation. It is the one code a producer of counted findings
+      // writes that the metric does not list; a second would need its own
+      // reason here.
+      const setAside = Object.entries(OTHER_WARNING_CODES)
+         .filter(([, why]) => why === SET_ASIDE)
+         .map(([c]) => c);
+      expect(setAside).toEqual([INCREMENTAL_SHARED_ADDRESS_CODE]);
+      expect(ANNOTATION_FINDING_CODES as readonly string[]).not.toContain(
+         INCREMENTAL_SHARED_ADDRESS_CODE,
+      );
+      expect(ANNOTATION_FINDING_CODES as readonly string[]).toContain(
+         INCREMENTAL_NO_MERGE_KEY_CODE,
+      );
+      // One other code a counted producer writes is not a finding at all:
+      // the planner's gate-join freshness warning, which the package lists
+      // beside its findings, never through annotationFindingWarnings. Every
+      // other code set aside is written outside the counted producers (the
+      // annotation readers and the planners).
+      const planWarnings = Object.entries(OTHER_WARNING_CODES)
+         .filter(([, why]) => why === PLAN_WARNING)
+         .map(([c]) => c);
+      expect(planWarnings).toEqual([GATE_FIELD_THROUGH_JOIN_NO_FRESHNESS_CODE]);
+      const { literals } = codeSites();
+      for (const [code, why] of Object.entries(OTHER_WARNING_CODES)) {
+         if (why === SET_ASIDE || why === PLAN_WARNING) continue;
+         for (const file of literals.get(code) ?? []) {
+            expect([code, COUNTED_PRODUCER.test(file)]).toEqual([code, false]);
+         }
+      }
+   });
+
+   it("lists each value once, and never other itself", () => {
+      for (const list of [
+         ANNOTATION_FINDING_CODES,
+         INCOMPATIBLE_CODES,
+         MISMATCH_DECLARED_TYPES,
+      ] as readonly (readonly string[])[]) {
+         expect(new Set(list).size).toBe(list.length);
+         expect(list).not.toContain("other");
+      }
+   });
+
+   it("counts an annotation finding's unlisted code as other", async () => {
+      recordAnnotationFindings([
+         { code: "persist-unknown-key", severity: "error" },
+         { code: "a-code-from-a-future-release", severity: "warn" },
+      ]);
+      expect(
+         await harness.collectAttributes("publisher_annotation_findings_total"),
+      ).toEqual(
+         expect.arrayContaining([
+            { code: "persist-unknown-key", outcome: "invalid" },
+            { code: "other", outcome: "not_built" },
+         ]),
+      );
+   });
+
+   it("counts an incompatibility's unlisted code as other", async () => {
+      for (const code of INCOMPATIBLE_CODES) {
+         recordIncompatibleDetected("bind", code);
+      }
+      recordIncompatibleDetected("run", "not_a_code");
+      const codes = (
+         await harness.collectAttributes(
+            "publisher_materialization_incompatible_detected_total",
+         )
+      ).map((p) => p.code);
+      expect(codes.sort()).toEqual([...INCOMPATIBLE_CODES, "other"].sort());
+   });
+
+   it("counts a mismatch's unlisted declared type as other", async () => {
+      recordStoredColumnTypeMismatch("serve", "timestamptz");
+      recordStoredColumnTypeMismatch("build", "cast_failed");
+      recordStoredColumnTypeMismatch("serve", "json");
+      expect(
+         (
+            await harness.collectAttributes(
+               "publisher_storage_column_type_mismatch_total",
+            )
+         )
+            .map((p) => p.declared)
+            .sort(),
+      ).toEqual(["cast_failed", "other", "timestamptz"]);
+   });
+});
+
+// The operator signals added with the plan findings: each label a closed
+// list, each recorder counting what it is given and nothing for nothing.
+describe("the rebind, read, retry, plan, verdict, compile, pin and simulation signals", () => {
+   let harness: MetricsHarness;
+
+   beforeEach(async () => {
+      harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+   });
+
+   afterEach(async () => {
+      resetMaterializationTelemetryForTesting();
+      await harness.shutdown();
+   });
+
+   it("names each new label's values", () => {
+      expect([...REBIND_TRIGGERS]).toEqual([
+         "store",
+         "lapse",
+         "capability",
+         "catalog",
+         "retry",
+      ]);
+      expect([...TABLE_READ_TRIGGERS]).toEqual(["bind", "run", "retry"]);
+      expect([...TABLE_READ_OUTCOMES]).toEqual(["read", "unread", "timed_out"]);
+      expect([...READ_RETRY_OUTCOMES]).toEqual([
+         "scheduled",
+         "recovered",
+         "exhausted",
+      ]);
+      expect([...COMPILE_PLACES]).toEqual(["worker", "inline"]);
+      expect([...PIN_EXCLUSION_REASONS]).toEqual(["stale"]);
+      expect([...SIMULATION_READ_OUTCOMES]).toEqual([
+         "read",
+         "failed",
+         "timed_out",
+         "budget_spent",
+      ]);
+   });
+
+   it("counts rebinds by trigger and outcome", async () => {
+      recordRebind("store", "success");
+      recordRebind("catalog", "failure");
+      expect(
+         await harness.collectAttributes(
+            "publisher_materialization_rebind_total",
+         ),
+      ).toEqual(
+         expect.arrayContaining([
+            { trigger: "store", outcome: "success" },
+            { trigger: "catalog", outcome: "failure" },
+         ]),
+      );
+   });
+
+   it("counts each table a read answered: read, unread, or timed out", async () => {
+      recordTableReads("retry", "storage", [
+         { columns: [] },
+         { unread: "timed_out" },
+         { unread: "not_found" },
+         { unread: "connection_failed" },
+      ]);
+      const read = (outcome: string) =>
+         harness.collectCounter("publisher_materialization_table_read_total", {
+            trigger: "retry",
+            tier: "storage",
+            outcome,
+         });
+      expect(await read("read")).toBe(1);
+      expect(await read("timed_out")).toBe(1);
+      expect(await read("unread")).toBe(2);
+   });
+
+   it("counts retries by tier and outcome", async () => {
+      recordReadRetry("database", "scheduled");
+      recordReadRetry("database", "exhausted");
+      expect(
+         await harness.collectCounter(
+            "publisher_materialization_read_retry_total",
+            { tier: "database", outcome: "exhausted" },
+         ),
+      ).toBe(1);
+   });
+
+   it("counts plan omissions by their reason, an unknown one as other", async () => {
+      recordPlanOmissions([
+         { reason: "unkeyable" },
+         { reason: "unkeyable" },
+         { reason: "a_reason_from_a_later_release" },
+      ]);
+      const omitted = (reason: string) =>
+         harness.collectCounter(
+            "publisher_materialization_plan_omitted_total",
+            { reason },
+         );
+      expect(await omitted("unkeyable")).toBe(2);
+      expect(await omitted("other")).toBe(1);
+   });
+
+   it("times serve verdicts and served-copy compiles by their labels", async () => {
+      recordServeVerdictsDuration(7, "failed");
+      recordServedCopyCompile("rollup", "inline", "failed", 40);
+      expect(
+         await harness.collectHistogram(
+            "publisher_materialization_serve_verdicts_duration_ms",
+            { outcome: "failed" },
+         ),
+      ).toMatchObject({ count: 1, sum: 7 });
+      expect(
+         await harness.collectHistogram(
+            "publisher_served_copy_compile_duration_ms",
+            { leg: "rollup", where: "inline", outcome: "failed" },
+         ),
+      ).toMatchObject({ count: 1, sum: 40 });
+   });
+
+   it("counts a simulation's reads, nothing for none, and nothing with metrics suppressed", async () => {
+      recordSimulationReads("read", 0);
+      await withoutMetrics(async () => recordSimulationReads("failed", 5));
+      recordSimulationReads("budget_spent", 3);
+      expect(
+         await harness.collectAttributes(
+            "publisher_materialization_simulation_reads_total",
+         ),
+      ).toEqual([{ outcome: "budget_spent" }]);
+      expect(
+         await harness.collectCounter(
+            "publisher_materialization_simulation_reads_total",
+         ),
+      ).toBe(3);
    });
 });
 
@@ -676,3 +1016,163 @@ describe("one served-copy outcome per source per compile", () => {
       ]);
    });
 });
+
+// The annotation finding codes against the source that writes them: a code
+// is `<family>-<words>`, written as a string literal or, where pinned, built
+// by a template.
+const CODE_FAMILY =
+   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated)";
+
+/** The producers of the findings the metric counts: the readers and the planners. */
+const COUNTED_PRODUCER =
+   /^service\/(?:annotation_reader|annotation_near_miss)\.ts$|^service\/materialization\/plan\//;
+
+const SET_ASIDE =
+   "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
+const DEPRECATION = "a deprecation lint on the package's warnings";
+const SERVE_VERDICT =
+   "a serve verdict's warning, about a table, not an annotation";
+const RUN_CHECK = "an incremental build's check, found by a run";
+const BOUND = "a warning on what is bound, found by a build or a bind";
+const PLAN_WARNING =
+   "a planner's package warning, listed beside the findings, not one of them";
+
+/**
+ * The codes a producer writes that the annotation-findings metric never
+ * sees, each with why. Every other code-shaped literal is listed in
+ * ANNOTATION_FINDING_CODES.
+ */
+const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
+   "persist-incremental-shared-address": SET_ASIDE,
+   "deprecated-filter-annotation": DEPRECATION,
+   "deprecated-malloynb-notebook": DEPRECATION,
+   "materialization-unreachable": SERVE_VERDICT,
+   "materialization-destination-missing": SERVE_VERDICT,
+   "materialization-connection-cannot-hold-table": SERVE_VERDICT,
+   "materialization-contract-missing": SERVE_VERDICT,
+   "materialization-table-incompatible": SERVE_VERDICT,
+   "materialization-summary": "the summary line `check` prints, not a warning",
+   "persist-incremental-late-rows": RUN_CHECK,
+   "persist-incremental-merge-key-not-unique": RUN_CHECK,
+   "persist-incremental-check-failed": RUN_CHECK,
+   "materialize-extension-generation-unproven": RUN_CHECK,
+   "persist-reads-current-time": BOUND,
+   "rollup-join-one-key-repeated": BOUND,
+   "gate-field-through-join-no-freshness": PLAN_WARNING,
+};
+
+/**
+ * The codes built by a template, by `<file>: <template>`, and what each
+ * writes. Both sit in readRouteTag, whose every caller reads the `#@` route
+ * (checked where they are), so each writes its `persist-` code alone.
+ */
+const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
+   'service/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
+      ["persist-retired-key"],
+   "service/annotation_reader.ts: `${codeRouteOf(route)}-unknown-key`": [
+      "persist-unknown-key",
+   ],
+};
+
+/** The words after a listed code's family, for a template outside the producers. */
+function knownSuffixes(): string {
+   return [
+      ...new Set(
+         ANNOTATION_FINDING_CODES.map((c) =>
+            c.replace(new RegExp(`^${CODE_FAMILY}-`), ""),
+         ),
+      ),
+   ].join("|");
+}
+
+function templatedCodes(): string[] {
+   return Object.values(TEMPLATED).flat();
+}
+
+/**
+ * The server's source, by its path under src/, comment lines and trailing
+ * comments dropped: every non-spec file but the generated API types, the
+ * test helpers and the metrics module, whose list is what is checked.
+ */
+function sourceFiles(): Map<string, string> {
+   const out = new Map<string, string>();
+   const files = readdirSync(__dirname, { recursive: true }) as string[];
+   for (const file of files.map((f) => f.split(path.sep).join("/")).sort()) {
+      if (
+         !file.endsWith(".ts") ||
+         file.endsWith(".spec.ts") ||
+         file.endsWith(".d.ts") ||
+         file.startsWith("test_helpers/") ||
+         file === "api.ts" ||
+         file === "materialization_metrics.ts"
+      ) {
+         continue;
+      }
+      const text = readFileSync(path.join(__dirname, file), "utf8")
+         .split("\n")
+         .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+         .map((line) => line.replace(/\s\/\/\s.*$/, ""))
+         .join("\n");
+      out.set(file, text);
+   }
+   return out;
+}
+
+/**
+ * Every code-shaped literal and the files that write it, and every site
+ * that builds one by a template or a concatenation (`<file>: <text>`).
+ */
+function codeSites(): {
+   literals: Map<string, string[]>;
+   templates: string[];
+} {
+   const literal = new RegExp(`"(${CODE_FAMILY}-[a-z-]*[a-z])"`, "g");
+   // In a counted producer, any `code: "<words>-<words>"`, whatever its
+   // first word: a finding with a new prefix is still a finding.
+   const codeField = /\bcode:\s*"([a-z][a-z0-9]*(?:-[a-z0-9]+)+)"/g;
+   // And any `<NAME>_CODE = "<words>-<words>"` constant there.
+   const codeConstant = /_CODE\s*=\s*"([a-z][a-z0-9-]+)"/g;
+   // A template or a concatenation that fills in part of a code: a word
+   // joined by a hyphen to a filled-in part, whatever the words are.
+   const builtTail = /\$\{\}(?:-[a-z0-9]+)+`$/;
+   const builtHead = /^`[a-z][a-z0-9]*(?:-[a-z0-9]+)*-\$\{\}/;
+   const builtHeadFamily = new RegExp(`^\`${CODE_FAMILY}-`);
+   const concatenated = /"[a-z][a-z0-9]*-"\s*\+|\+\s*"(?:-[a-z0-9]+)+"/g;
+   const familyConcatenated = new RegExp(
+      `"${CODE_FAMILY}-"\\s*\\+|\\+\\s*"-(?:${knownSuffixes()})"`,
+      "g",
+   );
+   const literals = new Map<string, string[]>();
+   const templates = new Set<string>();
+   const add = (code: string, file: string) => {
+      const files = literals.get(code) ?? [];
+      if (!files.includes(file)) literals.set(code, [...files, file]);
+   };
+   for (const [file, text] of sourceFiles()) {
+      const counted = COUNTED_PRODUCER.test(file);
+      for (const m of text.matchAll(literal)) add(m[1], file);
+      if (counted) {
+         for (const m of text.matchAll(codeField)) add(m[1], file);
+         for (const m of text.matchAll(codeConstant)) add(m[1], file);
+      }
+      for (const [template] of text.matchAll(/`(?:[^`\\]|\\.)*`/g)) {
+         if (!template.includes("${")) continue;
+         const shape = template.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "${}");
+         // A code is lowercase words and hyphens, whatever fills it in.
+         if (!/^`[a-z0-9${}-]+`$/.test(shape)) continue;
+         // Every code-shaped template in a counted producer; elsewhere one
+         // in a code family's spelling.
+         const built = counted
+            ? builtHead.test(shape) || builtTail.test(shape)
+            : builtHeadFamily.test(shape) ||
+              new RegExp(`-(?:${knownSuffixes()})\`$`).test(shape);
+         if (built) templates.add(`${file}: ${template}`);
+      }
+      for (const [joined] of text.matchAll(
+         counted ? concatenated : familyConcatenated,
+      )) {
+         templates.add(`${file}: ${joined}`);
+      }
+   }
+   return { literals, templates: [...templates] };
+}

@@ -163,7 +163,7 @@ describe("free_parameter's advice: a query source over a bound invocation", () =
          .sort();
       expect(names).toEqual(["s_mat", "s_per"]);
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       for (const [i, q] of queries.entries()) {
          const after = await ask(q);

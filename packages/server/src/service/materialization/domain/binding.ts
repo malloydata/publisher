@@ -338,6 +338,20 @@ function readable(state: Freshness): boolean {
 }
 
 /**
+ * Pin `snapshot` for a compile that never reads its tables (a preview of a
+ * served copy declared from the plan): no window has passed, so every
+ * binding is read.
+ */
+export function pinDeclared(snapshot: Snapshot): Pinned {
+   return pin(snapshot, new Date(0));
+}
+
+/** Nothing bound, pinned at `asOf` (the epoch when none is given). */
+export function pinNothing(asOf: Date = new Date(0)): Pinned {
+   return pin(EMPTY_SNAPSHOT, asOf);
+}
+
+/**
  * Pin `snapshot` at `asOf`: the one place freshness is evaluated for a query.
  * Evaluated lazily and once each.
  */

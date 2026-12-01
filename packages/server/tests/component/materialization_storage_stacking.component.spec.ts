@@ -1268,7 +1268,7 @@ source: mid is parent extend {
             )?.error ??
             "";
          expect(whyNot("d_incl")).toContain(
-            "it reads the source warehouse (raw) through 'd_raw'",
+            "it reads 'raw' from the warehouse through 'd_raw'",
          );
          for (const name of ["d_incl", "deals2"]) {
             expect(whyNot(name)).toContain(
@@ -1505,7 +1505,7 @@ source: monthly_live is raw -> {
             const refusal = await monthlyRefusal();
             expect(refusal?.reason).toBe("upstream_table_unusable");
             expect(refusal?.message).toContain(
-               "it groups or compares 'cat', which its upstream's table records as compared unlike live",
+               "it groups or compares 'cat', which the table of its upstream 'daily' records as compared unlike byte order",
             );
          }
 
@@ -1625,7 +1625,7 @@ source: monthly is daily -> { group_by: cat; aggregate: grand is total.sum() }
             // The warehouse table and the source reaching it, never framed
             // as a string comparison the destination cannot reproduce.
             expect(refusal?.message).toContain(
-               "it reads the source warehouse (regions) through 'daily_regional'",
+               "it reads 'regions' from the warehouse through 'daily_regional'",
             );
             expect(refusal?.message).not.toContain("byte-exact");
          };

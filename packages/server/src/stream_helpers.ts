@@ -41,6 +41,14 @@ export interface StreamBudget {
    maxBytes: number;
 }
 
+/** A row the driver yielded as `undefined`: it returned rows it cannot read. */
+export class UnreadableRowError extends Error {
+   constructor() {
+      super("the driver returned a row it could not read");
+      this.name = "UnreadableRowError";
+   }
+}
+
 /**
  * Drain `runSQLStream` into a `MalloyQueryData`, aborting the driver the
  * moment either cap is breached and throwing `PayloadTooLargeError`.
@@ -75,6 +83,10 @@ export async function streamSqlWithBudget(
          ...runSQLOptions,
          abortSignal: composedSignal,
       })) {
+         // A driver that hands back a row it could not read (Malloy's Postgres
+         // driver, for a statement whose rows have no `row` column) yields
+         // undefined; it is refused by name rather than failing the byte count.
+         if (row === undefined) throw new UnreadableRowError();
          rows.push(row);
          if (maxBytes > 0) {
             // Duplicates the final stringify per row; the early abort on
@@ -85,14 +97,14 @@ export async function streamSqlWithBudget(
             );
             if (byteTotal > maxBytes) {
                recordQueryCapExceeded("bytes", "connection_sql");
-               overflowMessage = `Query response exceeded ${maxBytes} bytes (had at least ${byteTotal}). Refine the query (project fewer columns, add a LIMIT, or filter wide values) or raise PUBLISHER_MAX_RESPONSE_BYTES.`;
+               overflowMessage = `Query response exceeded ${maxBytes} bytes (had at least ${byteTotal}). Refine the query (project fewer columns, add a LIMIT, or filter wide values) or raise PUBLISHER_QUERY_MAX_RESPONSE_BYTES.`;
                capAc.abort();
                break;
             }
          }
          if (maxRows > 0 && rows.length > maxRows) {
             recordQueryCapExceeded("rows", "connection_sql");
-            overflowMessage = `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`;
+            overflowMessage = `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`;
             capAc.abort();
             break;
          }

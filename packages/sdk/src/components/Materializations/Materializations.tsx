@@ -15,7 +15,7 @@ import {
 } from "../../hooks/useQueryWithApiError";
 import { reporting } from "../../telemetry/consoleEvents";
 import { parseResourceUri } from "../../utils/formatting";
-import { ApiErrorDisplay } from "../ApiErrorDisplay";
+import { ApiErrorDisplay, RefreshFailedAlert } from "../ApiErrorDisplay";
 import { Loading } from "../Loading";
 import { PackageSection } from "../PackageSection";
 import { useServer } from "../ServerProvider";
@@ -265,19 +265,21 @@ export default function Materializations({
       stopMaterialization.isPending ||
       deleteMaterialization.isPending;
 
-   const buildPlan: BuildPlanState = buildPlanQuery.isError
-      ? { status: "unavailable" }
-      : !buildPlanQuery.isSuccess
-        ? { status: "loading" }
-        : !buildPlanQuery.data.inline
-          ? { status: "ready", plan: buildPlanQuery.data.plan }
-          : packageQuery.isSuccess
-            ? // `buildPlan` is deprecated on the package response; it is read
-              // only from a server old enough to lack the route.
-              { status: "ready", plan: currentPackage?.buildPlan ?? null }
-            : packageQuery.isError
-              ? { status: "unavailable" }
-              : { status: "loading" };
+   // Read off what each query holds, not its last attempt: a refetch that
+   // fails (a schedule edit invalidates the package) keeps the plan it had.
+   const buildPlan: BuildPlanState = buildPlanQuery.data
+      ? !buildPlanQuery.data.inline
+         ? { status: "ready", plan: buildPlanQuery.data.plan }
+         : packageQuery.data
+           ? // `buildPlan` is deprecated on the package response; it is read
+             // only from a server old enough to lack the route.
+             { status: "ready", plan: currentPackage?.buildPlan ?? null }
+           : packageQuery.isLoadingError
+             ? { status: "unavailable" }
+             : { status: "loading" }
+      : buildPlanQuery.isLoadingError
+        ? { status: "unavailable" }
+        : { status: "loading" };
 
    const schedule = currentPackage?.materialization?.schedule ?? null;
    const scope =
@@ -309,7 +311,7 @@ export default function Materializations({
       <>
          <PackageSection
             title="Materializations"
-            count={listQuery.isSuccess ? materializations.length : undefined}
+            count={listQuery.data ? materializations.length : undefined}
             action={
                mutable && (
                   <Stack direction="row" spacing={1} alignItems="center">
@@ -352,7 +354,7 @@ export default function Materializations({
                )
             }
          >
-            {packageQuery.isSuccess && (
+            {packageQuery.data && (
                <Typography
                   variant="body2"
                   color="text.secondary"
@@ -361,16 +363,26 @@ export default function Materializations({
                   {summary}
                </Typography>
             )}
-            {listQuery.isError && (
+            {/* A failed poll keeps the list it had: the statuses in it may be
+                stale, so it says so rather than swapping it for an error. */}
+            {listQuery.isLoadingError && (
                <ApiErrorDisplay
                   error={listQuery.error}
                   context={`${environmentName} > ${packageName} > Materializations`}
                />
             )}
-            {!listQuery.isSuccess && !listQuery.isError && (
+            {listQuery.isRefetchError && (
+               <RefreshFailedAlert
+                  what="the materializations"
+                  error={listQuery.error}
+                  consequence="Their statuses may be out of date."
+                  mb={1.5}
+               />
+            )}
+            {!listQuery.data && !listQuery.isLoadingError && (
                <Loading text="Loading materializations..." />
             )}
-            {listQuery.isSuccess && (
+            {listQuery.data && (
                <MaterializationRunsList
                   materializations={materializations}
                   mutable={mutable}

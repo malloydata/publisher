@@ -120,6 +120,7 @@ import { routeOfNote } from "../../annotation_reader";
 import { experimentalFlagKeys } from "../../motly";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import {
+   argumentsOtherThanDefaults,
    fieldNameReads,
    sourceDelta,
    type SourceDelta,
@@ -145,8 +146,8 @@ import {
 } from "../../governance/ir/prepared_query";
 import { servedPackageFiles } from "../text/package_files";
 import { compiledTextsOf } from "../../../utils";
-import { fieldPathsIn } from "./gate_paths";
-import { entryGates, gateIdentifiers } from "./gate_reads";
+import { fieldPathsIn } from "../reads/gate_paths";
+import { entryGates, gateIdentifiers } from "../reads/gate_reads";
 import {
    emitMeasureExpr,
    generateRollupBuildFile,
@@ -189,6 +190,7 @@ import { type ColumnCast, storedTypedSource } from "./stored_typed_source";
 import { alteredColumnsDetail } from "./view_variants";
 import {
    canonicalStoredSchema,
+   isZonedTimestamp,
    nativeTypeLookup,
    storedColumnReadPlan,
    storedTypeServesAs,
@@ -216,6 +218,8 @@ import type { MaterializedTableCatalog } from "./query_path";
 import { queryShapeOf } from "./query_path";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { reportQueryWalk } from "./query_walks";
+
+import { reportedVariantCompile } from "./compile_timing";
 
 type VirtualMap = Map<string, Map<string, string>>;
 
@@ -642,24 +646,31 @@ export class RollupVariantServe {
       // Each rollup's own decline, by its synthesized source name: the path
       // report gives each rollup its own reason.
       const members = new Map<string, LegDecline>();
-      // An extension that adds more than fields declines its base's rollups
-      //; its own joins' rollups are still tried.
+      // An extension that adds more than fields, or a source that invokes
+      // the rolled-up one with other arguments, declines its base's rollups;
+      // its own joins' rollups are still tried.
       let ownPlans = plans;
       let extension: RollupQuery["extension"];
-      if (target?.extension) {
-         const verdict = statics.extension;
-         if (verdict && "decline" in verdict) {
-            first = verdict.decline;
-            ownPlans = [];
-            for (const plan of plans) {
-               members.set(plan.rollupSourceName, verdict.decline);
-            }
-         } else {
-            extension = {
-               baseDef: target.extension.baseDef,
-               ...(verdict ? { delta: verdict.delta } : {}),
-            };
-         }
+      const verdict = target?.extension ? statics.extension : undefined;
+      const declined =
+         verdict && "decline" in verdict
+            ? verdict.decline
+            : plans.length > 0
+              ? boundArgumentsDecline(
+                   [struct, ...chainBelow(modelDef, sourceID, plans[0])],
+                   SourceMap.of(modelDef).node(plans[0].baseSourceID)?.def,
+                   plans[0].baseSourceName,
+                )
+              : undefined;
+      if (declined) {
+         first = declined;
+         ownPlans = [];
+         for (const plan of plans) members.set(plan.rollupSourceName, declined);
+      } else if (target?.extension) {
+         extension = {
+            baseDef: target.extension.baseDef,
+            ...(verdict && "delta" in verdict ? { delta: verdict.delta } : {}),
+         };
       }
       // The views the query reads by name: the one its text runs,
       // and each it nests, carried onto the variant as the author wrote them,
@@ -780,22 +791,12 @@ export class RollupVariantServe {
       const own = byBase.get(sourceID);
       if (own && own.length > 0) return { plans: own };
       const map = SourceMap.of(this.host.modelDef());
-      let node = map.node(sourceID);
-      for (let hops = 0; node && hops < 64; hops++) {
-         const base = node.base;
-         if (
-            !base ||
-            (base.hop !== "extends" && base.hop !== "rename") ||
-            base.sourceID === undefined
-         ) {
-            return undefined;
-         }
-         const plans = byBase.get(base.sourceID);
-         const baseNode = map.node(base.sourceID);
+      for (const baseID of map.refinementChain(sourceID).slice(1)) {
+         const plans = byBase.get(baseID);
+         const baseNode = map.node(baseID);
          if (plans && plans.length > 0 && baseNode) {
             return { plans, extension: { baseDef: baseNode.def } };
          }
-         node = baseNode;
       }
       return undefined;
    }
@@ -823,6 +824,7 @@ export class RollupVariantServe {
             ? new Set(joins.map((j) => j.name))
             : filter.joins,
          primaryKeyOf(map.node(sourceID)?.def),
+         (id) => map.node(id)?.def,
       );
       if (memo) {
          memo.joinBranches ??= new Map();
@@ -2001,7 +2003,9 @@ export class RollupVariantServe {
             // materializer.
             const cacheScope = `rollup\u0000${scope}\u0000${key}`;
             const unreadDetail = this.unreadDetailOf(plan, table);
-            return this.compile(plan, use, table).then((v) => ({
+            return reportedVariantCompile("rollup", () =>
+               this.compile(plan, use, table),
+            ).then((v) => ({
                ...v,
                cacheScope,
                ...(unreadDetail ? { unreadDetail } : {}),
@@ -2663,6 +2667,70 @@ function pipelineSignature(pipeline: unknown): string {
 }
 
 /**
+ * The definitions of the sources from `sourceID` down to, not including,
+ * `plan`'s base, along the extend and rename hops its rollups are read
+ * through (`rollupTarget`).
+ */
+function chainBelow(
+   modelDef: unknown,
+   sourceID: string,
+   plan: RollupVariantPlan,
+): unknown[] {
+   const map = SourceMap.of(modelDef);
+   const chain = map.refinementChain(sourceID);
+   const at = chain.indexOf(plan.baseSourceID);
+   return (at < 0 ? chain : chain.slice(0, at)).map((id) => map.node(id)?.def);
+}
+
+/** A name as a decline message shows it, in backticks. */
+function quotedName(name: string): string {
+   return "`" + name + "`";
+}
+
+/**
+ * Why a query on a source cannot read the rollups of `baseDef`, the source
+ * they aggregate, because the source, or any source between it and the base
+ * (`structs`, the query's own first), invokes the base with other arguments
+ * (`segs(k is 'q')`, `source: segq is segs(k is 'q') extend { … }`, or an
+ * extension or rename of `segq` at any depth), or undefined. The rollups were built over the base as declared: at its own
+ * parameters' defaults, or, for a base that extends an invocation, the
+ * arguments it binds. Any other argument reads other rows, as a `where:`
+ * does (`checkExtension`), so `GRAIN_TOO_COARSE`. The rule `inline=` and
+ * the join branch apply (`argumentsOtherThanDefaults`).
+ */
+export function boundArgumentsDecline(
+   structs: readonly unknown[],
+   baseDef: unknown,
+   baseName: string,
+): LegDecline | undefined {
+   const base = baseDef as
+      | { parameters?: object; arguments?: object }
+      | undefined;
+   const atRows = { parameters: { ...base?.parameters, ...base?.arguments } };
+   const bound = [
+      ...new Set(
+         structs.flatMap((struct) =>
+            argumentsOtherThanDefaults(
+               (struct as { arguments?: unknown } | undefined)?.arguments,
+               atRows,
+            ),
+         ),
+      ),
+   ];
+   if (bound.length === 0) return undefined;
+   const params = bound.map(quotedName).join(", ");
+   return new LegDecline(
+      "rollup_grain_too_coarse",
+      `the query's source invokes \`${baseName}\` with arguments (${params}), ` +
+         `and its rollup was built over \`${baseName}\` as declared, at its ` +
+         "default arguments, so its rows are not the rows the query reads; " +
+         "the query answers live. Query the source without the arguments to " +
+         "read its rollup",
+      { shapeCheck: true },
+   );
+}
+
+/**
  * What an extension adds over the base its rollups aggregate, or a
  * {@link LegDecline} when that is more than fields: a `where:` of its own
  * (its rows are not the base's, `GRAIN_TOO_COARSE`), or a `timezone:` of its
@@ -3090,9 +3158,7 @@ function storedRollupReads(
          if (
             column.kind === "dimension" &&
             field?.type === "timestamptz" &&
-            /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i.test(
-               storedColumn.type.trim(),
-            )
+            isZonedTimestamp(storedColumn.type)
          ) {
             column = { ...column, timestamptz: true };
          }

@@ -11,6 +11,8 @@
 import { describe, expect, it } from "bun:test";
 import { BINARY_COLLATION } from "./domain/collation";
 import { compatible, parseContract } from "./domain/column_contract";
+import type { ManifestEntry } from "./domain/types";
+import { storageContract } from "./run/column_contract_capture";
 import {
    predictedCollations,
    predictedObservedColumns,
@@ -223,5 +225,109 @@ describe("a contract over reads that did not answer", () => {
       expect(contract.columns.find((c) => c.name === "region")?.gateExact).toBe(
          true,
       );
+   });
+});
+
+/**
+ * A `storage=` build stacked on stored tables keeps a column's warehouse
+ * type (so its gate can be read as exact) only where every table it read
+ * records that column gate-exact (`gateExactThrough`,
+ * domain/column_contract.ts). The real capture and the simulated contract
+ * both apply it to their stacked-on input, so a simulated stacked table
+ * reports a gate kept exactly where the real build would.
+ */
+describe("a simulated storage= table stacked on a stored parent", () => {
+   const columns = predictStoredColumns({
+      tier: "storage",
+      dialect: "postgres",
+      fields: [
+         { name: "region", type: "string" },
+         { name: "amount", type: "number", numberType: "float" },
+      ],
+      declared: new Map([
+         ["region", "string"],
+         ["amount", "number"],
+      ]),
+   });
+   const collations = predictedCollations({
+      tier: "storage",
+      columns,
+      live: new Map([["region", "binary"]]),
+   });
+   const upstreamTypes = new Map([
+      ["region", { dialect: "postgres", nativeType: "text" }],
+      ["amount", { dialect: "postgres", nativeType: "double precision" }],
+   ]);
+   // The parent's own contract: `region` copied exactly, `amount` not.
+   const parent = simulatedContract({
+      tier: "storage",
+      sourceDialect: "postgres",
+      columns,
+      collations,
+      live: new Map([["region", "binary"]]),
+      upstreamTypes,
+      typesGuessed: new Set(["amount"]),
+      producer: "test",
+   });
+   const gateExact = (c: {
+      columns: { name: string; gateExact?: boolean }[];
+   }) => Object.fromEntries(c.columns.map((col) => [col.name, col.gateExact]));
+
+   it("records the parent's inexact column not gate-exact when built for real", async () => {
+      const real = await storageContract({
+         table: "child",
+         schema: columns.map((c) => ({ name: c.name, type: c.nativeType })),
+         collations,
+         stackedOn: [
+            {
+               sourceEntityId: "parent",
+               contract: parent,
+            } as unknown as ManifestEntry,
+         ],
+         upstreamTypes,
+      });
+      expect(gateExact(parent)).toEqual({ region: true, amount: false });
+      expect(gateExact(real)).toEqual({ region: true, amount: false });
+   });
+
+   it("records it not gate-exact when simulated, as the real build does", () => {
+      const simulated = simulatedContract({
+         tier: "storage",
+         sourceDialect: "postgres",
+         columns,
+         collations,
+         live: new Map([["region", "binary"]]),
+         upstreamTypes,
+         stackedOn: [parent],
+         producer: "test",
+      });
+      expect(gateExact(simulated)).toEqual({ region: true, amount: false });
+   });
+
+   it("keeps no upstream type when a table it stacks on has no contract", () => {
+      const simulated = simulatedContract({
+         tier: "storage",
+         sourceDialect: "postgres",
+         columns,
+         collations,
+         live: new Map([["region", "binary"]]),
+         upstreamTypes,
+         stackedOn: [parent, undefined],
+         producer: "test",
+      });
+      expect(gateExact(simulated).amount).toBe(false);
+   });
+
+   it("keeps every upstream type when it stacks on nothing", () => {
+      const simulated = simulatedContract({
+         tier: "storage",
+         sourceDialect: "postgres",
+         columns,
+         collations,
+         live: new Map([["region", "binary"]]),
+         upstreamTypes,
+         producer: "test",
+      });
+      expect(gateExact(simulated)).toEqual({ region: true, amount: true });
    });
 });

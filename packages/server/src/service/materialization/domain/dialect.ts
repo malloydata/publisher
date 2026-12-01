@@ -211,6 +211,15 @@ export interface Capabilities {
       | { malloy: readonly string[]; native: readonly string[] }
       | undefined;
    /**
+    * The key types its `GROUP BY` is not yet proven to group as its `=`
+    * compares them, so an inlined join_one keyed on one is refused: its
+    * uniqueness check could be finer than the join and pass a fan-out. A
+    * Malloy type, or a native type pattern. Undefined: none.
+    */
+   unprovenKeyGrouping:
+      | { malloy: readonly string[]; native: RegExp; what: string }
+      | undefined;
+   /**
     * Its native type names (as its catalog spells them, compared whole,
     * trimmed and case-blind) that are an IEEE 754 binary64 whose comparisons are
     * DuckDB's: NaN equal to itself and above every other value. A
@@ -265,6 +274,7 @@ const NONE: Capabilities = Object.freeze({
    stringCollation: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
+   unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
 });
@@ -338,6 +348,10 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       relationProbe: true,
       tableOwnership: true,
       needsQualifiedTable: true,
+      // A BigQuery table holds an ARRAY or STRUCT column natively, and a
+      // Malloy nest is stored as one (not as JSON, as on Postgres or
+      // Snowflake), so Malloy reads it back as the list or record it built.
+      nestedColumns: true,
       castsToIntegerType: true,
       onlyBigIntegerType: "INT64",
       leafBudget: 120,
@@ -361,6 +375,16 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       tableOwnership: true,
       castsToIntegerType: true,
       leafBudget: 120,
+      // `TIMESTAMP_TZ` `=` compares the UTC instant; whether GROUP BY puts
+      // one instant written at two offsets in one group is unproven. Lift
+      // this entry only once the nightly warehouse conformance run
+      // (pending) proves it: its Snowflake case writes one instant at two
+      // offsets in a joined source, and the build must fail.
+      unprovenKeyGrouping: {
+         malloy: ["timestamptz"],
+         native: /^TIMESTAMP_?TZ\b/i,
+         what: "a timestamp with time zone on Snowflake",
+      },
       // Every Snowflake float type is a double; its catalog names each
       // `FLOAT`.
       binary64Types: [

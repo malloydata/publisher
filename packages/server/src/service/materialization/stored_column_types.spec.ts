@@ -12,6 +12,7 @@ import {
    bigIntegerReads,
    ducklakeStoresAsDouble,
    holdsDucklakeDouble,
+   isZonedTimestamp,
    storedColumnReadPlan,
    castToDeclaredTypes,
    liveKeepsBigIntegers,
@@ -27,6 +28,8 @@ import {
    storedColumnsOfOutput,
    storedColumnTypeMismatches,
    storageBuildCasts,
+   spelledNativeType,
+   storedMalloyType,
    storedTypeServesAs,
 } from "./stored_column_types";
 import {
@@ -810,5 +813,83 @@ describe("storedColumnsOfOutput: a bigint read back from a table", () => {
          { name: "b", type: "BIGINT" },
          { name: "c", type: "DOUBLE" },
       ]);
+   });
+});
+
+describe("spelledNativeType of a catalog's nested type", () => {
+   it("spells BigQuery's ARRAY and STRUCT as a capture spells the same columns", () => {
+      const cases: [string, string][] = [
+         ["ARRAY<STRING>", "VARCHAR[]"],
+         ["ARRAY<INT64>", "BIGINT[]"],
+         [
+            "STRUCT<first_trip TIMESTAMP, last_trip TIMESTAMP>",
+            'STRUCT("first_trip" TIMESTAMP, "last_trip" TIMESTAMP)',
+         ],
+         [
+            "ARRAY<STRUCT<a STRING, `b c` NUMERIC(10, 2), d DATE>>",
+            'STRUCT("a" VARCHAR, "b c" DOUBLE, "d" DATE)[]',
+         ],
+         [
+            "STRUCT<s STRUCT<x BOOL>, l ARRAY<FLOAT64>>",
+            'STRUCT("s" STRUCT("x" BOOLEAN), "l" DOUBLE[])',
+         ],
+      ];
+      for (const [native, spelled] of cases) {
+         expect(spelledNativeType(native, "standardsql")).toBe(spelled);
+      }
+      // Read back as the Malloy type live declares.
+      expect(storedMalloyType("VARCHAR[]")).toBe("string[]");
+   });
+
+   it("spells none for a part with no spelling, or a type that does not parse", () => {
+      for (const native of [
+         "ARRAY<GEOGRAPHY>",
+         "STRUCT<a STRING, b BYTES>",
+         "STRUCT<a DATETIME>",
+         "ARRAY<JSON>",
+         "STRUCT<>",
+         "STRUCT<a>",
+         "ARRAY<STRING",
+         "STRUCT<a STRING>>",
+      ]) {
+         expect(spelledNativeType(native, "standardsql")).toBeUndefined();
+      }
+   });
+
+   it("spells none where a table holds no nests natively", () => {
+      expect(spelledNativeType("ARRAY<STRING>", "postgres")).toBeUndefined();
+      expect(spelledNativeType("text[]", "postgres")).toBeUndefined();
+      expect(spelledNativeType("ARRAY", "snowflake")).toBeUndefined();
+      expect(spelledNativeType("OBJECT", "snowflake")).toBeUndefined();
+      // DuckDB's catalog names its own spelling, which a capture reads
+      // through Malloy's schema reader instead.
+      expect(spelledNativeType("VARCHAR[]", "duckdb")).toBeUndefined();
+   });
+});
+
+describe("isZonedTimestamp", () => {
+   it("reads a zoned timestamp spelled either way, case and padding aside", () => {
+      for (const type of [
+         "TIMESTAMP WITH TIME ZONE",
+         "timestamptz",
+         " TimestampTZ ",
+         "timestamp with time zone",
+      ]) {
+         expect(isZonedTimestamp(type)).toBe(true);
+      }
+   });
+
+   it("reads no other type, and no nested one, as zoned", () => {
+      for (const type of [
+         "TIMESTAMP",
+         "TIMESTAMP_NS",
+         "TIMESTAMP WITHOUT TIME ZONE",
+         "TIMESTAMP  WITH TIME ZONE",
+         "STRUCT(t TIMESTAMPTZ)",
+         "TIMESTAMPTZ[]",
+         "VARCHAR",
+      ]) {
+         expect(isZonedTimestamp(type)).toBe(false);
+      }
    });
 });

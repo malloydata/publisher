@@ -39,10 +39,10 @@ describe("servingApiEnabled and adminApiEnabled", () => {
       const child = Bun.spawn(["bun", SERVER_ENTRY], {
          env: {
             ...process.env,
-            SERVER_ROOT: root,
+            PUBLISHER_ROOT: root,
             PUBLISHER_PORT: String(ports.main),
-            MCP_PORT: String(ports.mcp),
-            PUBLISHER_NO_MCP_CONFIG: "true",
+            PUBLISHER_MCP_PORT: String(ports.mcp),
+            PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
             ...env,
          },
          stdout: "pipe",

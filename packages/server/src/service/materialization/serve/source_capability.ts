@@ -24,7 +24,15 @@
  *   most `MAX_DATASET_READS` datasets, each dataset's own
  *   `INFORMATION_SCHEMA` instead, which a dataset's READER may read, as a
  *   `storage=` build reads it. Author SQL, which may read any dataset, and a
- *   view are proved only project-wide.
+ *   view are proved only project-wide. Author SQL is dry-run once per bind,
+ *   and the projects of the tables it references are read in place of every
+ *   project its text names; when the dry run cannot say, the text's projects
+ *   are read (`irProjects`). The list names a view's base tables, not the
+ *   view, and it omits an authorized view and its base tables when the
+ *   caller cannot read them, so it can be partial while it looks whole. A
+ *   view's own columns carry no collation the catalog reads (the text scan
+ *   missed the same), so what covers a view is the dry run's result schema:
+ *   a result field under a collation reads the source unknown.
  *
  * A field past the join bound, one Malloy cannot select alone (a measure),
  * and anything a read failed on is absent, which a lookup reads as unknown:
@@ -56,6 +64,8 @@ import { collationReaderOf } from "./collation";
 import type { BigQueryBuildUnread, CapabilityRound } from "../domain/collation";
 import {
    BigQueryCatalog,
+   type DryRunFallback,
+   type DryRunReads,
    MAX_DATASET_READS,
    type PlacedTable,
    placeTable,
@@ -117,6 +127,12 @@ export interface RecordedBigQuery {
         >
       | undefined
    >;
+   /**
+    * What a dry run said each source's author SQL reads, by its text
+    * (`irProjects`); SQL absent was not dry-run or could not be answered
+    * for, and is read by its text.
+    */
+   readonly sqlReads?: ReadonlyMap<string, DryRunReads>;
 }
 
 /** How one connection compares strings, apart from any one column. */
@@ -287,6 +303,18 @@ export type CapabilityUnread = BigQueryBuildUnread & {
    readonly connectionName: string;
 };
 
+/**
+ * Why a bind read a BigQuery source's SQL text in place of a dry run's
+ * answer: a bounded reason, never a project (the text's projects are
+ * candidates, not reads). `past_limit`: the bind dry-ran
+ * {@link MAX_DRY_RUNS} other SQL texts on the connection first.
+ */
+export interface DryRunFallbackTold {
+   readonly connectionName: string;
+   readonly sourceName: string;
+   readonly reason: DryRunFallback | "past_limit";
+}
+
 /** What failed in one {@link CapabilityReadRound}, by connection. */
 interface CapabilityReadFailures {
    readonly connection: string;
@@ -421,6 +449,11 @@ interface CapabilityReadArgs {
    readonly givens?: Record<string, unknown>;
    /** Told each BigQuery catalog read that failed or saw too little. */
    readonly onUnread?: (unread: CapabilityUnread) => void;
+   /**
+    * Told, once per BigQuery source whose author SQL a dry run could not
+    * answer for, why its SQL text is read instead.
+    */
+   readonly onDryRunFallback?: (fallback: DryRunFallbackTold) => void;
    /** `MAX_DATASET_READS`, which a spec lowers. */
    readonly datasetReadLimit?: number;
 }
@@ -474,7 +507,7 @@ async function readWithin(
                io,
                dialect,
                name,
-               named.filter(([, s]) => s.connection === name).map(([, s]) => s),
+               named.filter(([, s]) => s.connection === name),
                args,
             ),
          );
@@ -502,8 +535,11 @@ async function connectionCapability(
    io: CatalogIO,
    dialect: string,
    name: string,
-   structs: readonly SourceShape[],
-   args: Pick<CapabilityReadArgs, "onUnread" | "datasetReadLimit">,
+   sources: readonly (readonly [string, SourceShape])[],
+   args: Pick<
+      CapabilityReadArgs,
+      "onUnread" | "onDryRunFallback" | "datasetReadLimit"
+   >,
 ): Promise<ConnectionCapability> {
    const reader = collationReaderOf(dialect);
    if (reader?.scope === "column") {
@@ -544,13 +580,28 @@ async function connectionCapability(
             // A listener's failure is not the read's.
          }
       };
+      const fellBack = (
+         sourceName: string,
+         reason: DryRunFallbackTold["reason"],
+      ) => {
+         try {
+            args.onDryRunFallback?.({
+               connectionName: name,
+               sourceName,
+               reason,
+            });
+         } catch {
+            // A listener's failure is not the read's.
+         }
+      };
       return {
          dialect,
          catalog: await recordBigQuery(
             io,
             name,
-            structs,
+            sources,
             tell,
+            fellBack,
             args.datasetReadLimit ?? MAX_DATASET_READS,
          ).catch(() => {
             tell({ reason: "read_failed" });
@@ -571,9 +622,8 @@ async function connectionCapability(
  * (`selectStr` and its segments' `sql`), table paths (`tablePath`), and raw
  * SQL expressions (`genericSQLExpr`'s `src`) and string and regex literals:
  * what the query's compiled SQL holds apart from its identifiers, which a
- * query's own check scans for a `COLLATE` and for the projects it may read.
- * Field names, paths and annotations are not SQL, so a field path such as
- * `params.tags` names no project.
+ * query's own check scans for a `COLLATE`. Field names, paths and
+ * annotations are not SQL. The projects it may read are {@link irProjects}'.
  */
 export function irSql(node: unknown, out: string[] = [], depth = 0): string[] {
    if (depth > 200) return out;
@@ -606,6 +656,120 @@ export function irSql(node: unknown, out: string[] = [], depth = 0): string[] {
 }
 
 /**
+ * The projects the SQL in `node`, a compiled source or query, may read a
+ * table of, or `collated` when a dry run says the result of its author SQL
+ * holds a string under a collation. Author SQL (`selectStr`) a dry run
+ * answered for (`answered`, by its text) reads the projects of the tables it
+ * references, in place of every project its text names; the rest of its
+ * SQL, author SQL with no answer, table paths and raw SQL expressions, is
+ * read by {@link sqlProjects}, piece by piece, outside its literals and
+ * comments. A string or regex literal Malloy compiled names no table, so it
+ * names no project (`irSql` still scans it for a `COLLATE`). Field names,
+ * paths and annotations are not SQL, so a field path such as `params.tags`
+ * names no project.
+ */
+export function irProjects(
+   node: unknown,
+   answered?: ReadonlyMap<string, DryRunReads>,
+): ReadonlySet<string> | "collated" {
+   const out = new Set<string>();
+   let collated = false;
+   const scan = (text: string) => {
+      for (const p of sqlProjects(text)) out.add(p);
+   };
+   const walk = (n: unknown, depth: number): void => {
+      if (depth > 200 || collated) return;
+      if (Array.isArray(n)) {
+         for (const x of n) walk(x, depth + 1);
+         return;
+      }
+      if (n === null || typeof n !== "object") return;
+      const record = n as Record<string, unknown>;
+      // Its author SQL as a whole, which a dry run answered for: what its
+      // segments hold is in it.
+      let whole = false;
+      if (typeof record.selectStr === "string") {
+         const reads = answered?.get(record.selectStr);
+         if (reads !== undefined && "collated" in reads) {
+            collated = true;
+            return;
+         }
+         if (reads !== undefined) {
+            for (const p of reads.projects) out.add(p);
+            whole = true;
+         } else {
+            scan(record.selectStr);
+         }
+      }
+      if (typeof record.tablePath === "string") scan(record.tablePath);
+      if (
+         typeof record.sql === "string" &&
+         Object.keys(record).every((k) => k === "sql")
+      ) {
+         scan(record.sql);
+      }
+      if (record.node === "genericSQLExpr" && Array.isArray(record.src)) {
+         for (const t of record.src) if (typeof t === "string") scan(t);
+      }
+      for (const [k, v] of Object.entries(record)) {
+         if (whole && (k === "selectStr" || k === "selectSegments")) continue;
+         walk(v, depth + 1);
+      }
+   };
+   walk(node, 0);
+   return collated ? "collated" : out;
+}
+
+/**
+ * The author SQL (`selectStr`) in `node` a dry run answers for: each one not
+ * inside another's segments, whose own answer covers it.
+ */
+function irSelects(node: unknown, out = new Set<string>(), depth = 0) {
+   if (depth > 200) return out;
+   if (Array.isArray(node)) {
+      for (const n of node) irSelects(n, out, depth + 1);
+   } else if (node !== null && typeof node === "object") {
+      const record = node as Record<string, unknown>;
+      if (typeof record.selectStr === "string") out.add(record.selectStr);
+      for (const [k, v] of Object.entries(record)) {
+         if (typeof record.selectStr === "string" && k === "selectSegments") {
+            continue;
+         }
+         irSelects(v, out, depth + 1);
+      }
+   }
+   return out;
+}
+
+/**
+ * Most distinct author SQL texts one bind dry-runs per connection; past it,
+ * a source's SQL text is read (`past_limit`), which over-reads.
+ */
+const MAX_DRY_RUNS = 100;
+
+/**
+ * Most dry runs one bind has in flight per connection: each is a
+ * `jobs.insert`, and a burst at boot can meet the API's rate limit, which
+ * fails the dry run (`dry_run_failed`) and reads the SQL's text instead.
+ */
+const DRY_RUN_CONCURRENCY = 8;
+
+/** `fn` over `items`, at most `limit` at a time. */
+async function eachLimited<T>(
+   items: readonly T[],
+   limit: number,
+   fn: (item: T) => Promise<void>,
+): Promise<void> {
+   let next = 0;
+   const worker = async () => {
+      while (next < items.length) await fn(items[next++]);
+   };
+   await Promise.all(
+      Array.from({ length: Math.min(limit, items.length) }, worker),
+   );
+}
+
+/**
  * What `catalog` reads for every table `structs` read, through every join:
  * the project-wide region reads, or, when those are refused the caller and
  * the tables are all placed in at most `datasetReadLimit` datasets, each
@@ -616,23 +780,54 @@ export function irSql(node: unknown, out: string[] = [], depth = 0): string[] {
 async function recordBigQuery(
    io: CatalogIO,
    name: string,
-   structs: readonly SourceShape[],
+   sources: readonly (readonly [string, SourceShape])[],
    tell: (unread: BigQueryBuildUnread) => void,
+   fellBack: (sourceName: string, reason: DryRunFallbackTold["reason"]) => void,
    datasetReadLimit: number,
 ): Promise<RecordedBigQuery> {
+   const structs = sources.map(([, s]) => s);
    const catalog = new BigQueryCatalog(new Map(), io, name);
    const { job } = catalog;
    // The projects an unplaced read (author SQL) may read.
    const unplaced = new Set<string>();
    const placed: PlacedTable[] = [];
+   // Each source's author SQL, dry-run once: the projects it references
+   // replace those its text names (`irProjects`). The dry run checks the
+   // SQL as `selectStr` inlines it; a persisted `%{}` upstream is read live
+   // from its manifest table instead, which the text scan never saw either.
+   // A CTAS keeps each column's collation, so the result-schema guard still
+   // sees a collated upstream column.
+   const unplacedSources = sources
+      .filter(([, s]) => queryTableReads(s, [{}]) === undefined)
+      .map(([sourceName, s]) => ({ sourceName, selects: [...irSelects(s)] }));
+   const selects = [
+      ...new Set(unplacedSources.flatMap((s) => s.selects)),
+   ].slice(0, MAX_DRY_RUNS);
+   const sqlReads = new Map<string, DryRunReads>();
+   const fallbacks = new Map<string, DryRunFallbackTold["reason"]>();
+   await eachLimited(selects, DRY_RUN_CONCURRENCY, async (sql) => {
+      const reads = await catalog.sqlReads(sql);
+      if (typeof reads === "string") fallbacks.set(sql, reads);
+      else sqlReads.set(sql, reads);
+   });
+   for (const { sourceName, selects: own } of unplacedSources) {
+      const why = own
+         .map((sql) =>
+            sqlReads.has(sql)
+               ? undefined
+               : (fallbacks.get(sql) ?? "past_limit"),
+         )
+         .find((r) => r !== undefined);
+      if (why !== undefined) fellBack(sourceName, why);
+   }
    for (const struct of structs) {
       // One stage with no join usage recorded reads every join it reaches.
       const tables = queryTableReads(struct, [{}]);
       if (tables === undefined) {
          for (const p of job.projects) unplaced.add(p);
-         for (const p of sqlProjects(irSql(struct).join("\n"))) {
-            unplaced.add(p);
-         }
+         // Collated author SQL is unknown at every lookup: no project to read.
+         const named = irProjects(struct, sqlReads);
+         if (named !== "collated") for (const p of named) unplaced.add(p);
          continue;
       }
       for (const t of tables) {
@@ -721,6 +916,7 @@ async function recordBigQuery(
          collated,
          types: "per_dataset",
          datasets,
+         sqlReads,
       };
    }
    tellUnread(collated.keys());
@@ -735,7 +931,7 @@ async function recordBigQuery(
       if (types !== "no_region" && !inCollated) continue;
       await readDataset(t);
    }
-   return { projects: job.projects, collated, types, datasets };
+   return { projects: job.projects, collated, types, datasets, sqlReads };
 }
 
 /** One source's string fields on Postgres, each judged and identified. */
