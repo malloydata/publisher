@@ -189,16 +189,34 @@ source: orders_public is orders extend { measure: n is count() }
       const root = environmentStore.serverRootPath;
       const files: Record<string, string> = {};
       const walk = (dir: string) => {
-         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+         // Other specs in this process create and remove their own folders
+         // under the shared server root; one that vanishes mid-walk is not
+         // a write by the dry run.
+         let entries: fs.Dirent[];
+         try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+         } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+            throw err;
+         }
+         for (const entry of entries) {
             const full = path.join(dir, entry.name);
             const rel = path.relative(root, full);
             if (rel.startsWith("publisher.db")) continue;
             if (entry.isDirectory()) walk(full);
-            else if (entry.isSymbolicLink()) files[rel] = fs.readlinkSync(full);
-            else if (entry.isFile()) {
-               files[rel] = createHash("sha256")
-                  .update(fs.readFileSync(full))
-                  .digest("hex");
+            else {
+               try {
+                  if (entry.isSymbolicLink())
+                     files[rel] = fs.readlinkSync(full);
+                  else if (entry.isFile()) {
+                     files[rel] = createHash("sha256")
+                        .update(fs.readFileSync(full))
+                        .digest("hex");
+                  }
+               } catch (err) {
+                  if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+                     throw err;
+               }
             }
          }
       };
