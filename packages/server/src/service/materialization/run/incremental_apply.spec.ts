@@ -286,7 +286,7 @@ describe("probeSelect", () => {
       // `row.row`, so an unwrapped `SELECT max(x) AS m` comes back as
       // [undefined]. See the comment on probeSelect.
       expect(probeSelect("postgres", "SELECT max(a) AS m FROM t")).toBe(
-         `SELECT row_to_json(__p) AS "row" FROM (SELECT max(a) AS m FROM t) AS __p`,
+         `SELECT row_to_json(__p.*) AS "row" FROM (SELECT max(a) AS m FROM t) AS __p`,
       );
       expect(probeSelect("standardsql", "SELECT max(a) AS m FROM t")).toBe(
          "SELECT max(a) AS m FROM t",

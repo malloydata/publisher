@@ -1071,11 +1071,12 @@ export class MaterializationService {
    private runBuild(
       ...args: Parameters<RunCollaborators["runBuild"]>
    ): Promise<void> {
-      const [id, , packageName, opts] = args;
+      const [id, environmentName, packageName, opts] = args;
       const telemetry = new RunTelemetry(
          id,
          opts.buildInstructions !== undefined ? "orchestrated" : "auto",
          packageName,
+         { environmentName, version: opts.version },
       );
       // Every source event of the run, however deep, belongs to this run.
       return withRunTelemetry(telemetry, () =>
