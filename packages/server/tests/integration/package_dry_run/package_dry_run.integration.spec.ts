@@ -14,7 +14,7 @@ import {
    PUBLISHER_DATA_DIR,
 } from "../../../src/constants";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -290,7 +290,10 @@ source: orders_public is orders extend { measure: n is count() }
 
    it("summarizes each materialized item as the publish would leave it, writing nothing", async () => {
       const MZ_ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20), (3, 'A', 5)) AS t(id, category, amount)""")`;
-      const location = writePackage("summary", {
+      // Unique, so the walk of the whole server root matches no path another
+      // suite owns (several write a summary.malloy under publisher_data).
+      const name = `dry-run-summary-${randomUUID().slice(0, 8)}`;
+      const location = writePackage(name, {
          "model.malloy": `##! experimental { persistence composite_sources }
 source: raw is ${MZ_ROWS}
 
@@ -307,19 +310,19 @@ source: totals is raw extend {
 `,
       });
       const before = await settledSnapshot();
-      const namedBefore = await entriesNaming("summary");
-      const { status, json } = await post("summary", location, true);
+      const namedBefore = await entriesNaming(name);
+      const { status, json } = await post(name, location, true);
       // Time for any write the dry run left in the background to land.
       await Bun.sleep(1_000);
       const after = await snapshot();
-      const namedAfter = await entriesNaming("summary");
+      const namedAfter = await entriesNaming(name);
       expect(status).toBe(200);
       // Nothing written: no file in the environment's storage or the
       // location, no publisher.db row, and nothing naming the package
       // anywhere else under the server root.
       expect(after).toEqual(before);
       expect([...namedAfter].filter((p) => !namedBefore.has(p))).toEqual([]);
-      expect(await listed()).not.toContain("summary");
+      expect(await listed()).not.toContain(name);
 
       type Item = {
          name: string;
