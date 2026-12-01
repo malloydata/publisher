@@ -12,7 +12,9 @@ import {
    spyOn,
 } from "bun:test";
 import express from "express";
+import { readFileSync } from "fs";
 import { Server } from "http";
+import { join } from "path";
 import request from "supertest";
 import { markUnrecoverable, type UnrecoverableSource } from "./liveness";
 import { logger } from "./logger";
@@ -431,4 +433,19 @@ describe("liveness when a DuckDB instance cannot be recovered", () => {
          { status: "UP" },
       ]);
    });
+});
+
+describe("the shipped container healthchecks", () => {
+   // One container serves one deployment, so a connection it cannot recover is worth a restart.
+   it.each(["Dockerfile", "docker-compose.example.yml"])(
+      "%s probes the strict liveness form",
+      (file) => {
+         const text = readFileSync(
+            join(import.meta.dir, "../../..", file),
+            "utf8",
+         );
+         expect(text).toContain("/health/liveness?strict=true");
+         expect(text).not.toMatch(/\/health\/liveness(?!\?strict=true)/);
+      },
+   );
 });

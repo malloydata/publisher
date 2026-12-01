@@ -420,11 +420,12 @@ EXPOSE 4000 4040
 # "starting", not "unhealthy". The port follows PUBLISHER_PORT; a `--port`
 # passed by overriding CMD is not seen here, so set PUBLISHER_PORT instead, or
 # override the check.
+# Liveness is the strict form: a container serves one deployment, so a DuckDB
+# connection it cannot recover is worth a restart (docs/deployment.md).
 # Docker and Compose act on this; Kubernetes ignores it and uses its own probes,
-# whose livenessProbe should hit /health/liveness (503 once a DuckDB instance
-# cannot be recovered).
+# where a pod shared by many tenants keeps the plain liveness probe.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/health/liveness" >/dev/null \
+    CMD curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/health/liveness?strict=true" >/dev/null \
         && curl -fsS "http://127.0.0.1:${PUBLISHER_PORT:-4000}/api/v0/status" \
         | grep -Eq '"operationalState":"(serving|throttled)"' || exit 1
 

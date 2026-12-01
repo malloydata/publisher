@@ -102,54 +102,86 @@ entry's environment and package (the causes stay on `/status`), while anything i
 where plain `/health/readiness` stays `200` once the server is ready
 ([readiness probes](configuration.md#readiness-probes)).
 
-### Restarting after an unrecoverable DuckDB error
+### Recovering from a fatal DuckDB error
 
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces it
-in-process: the failing statement errors (a `400`, like any query error), and every other statement in flight
-on that instance is interrupted, so a long query does not hold the replacement, and answers a transient `503`
-(`reason: DUCKDB_INSTANCE_REPLACING`, retry it). The next lookup gets a fresh instance. A lookup on a file
-whose dead instance is still closing waits up to 45 seconds for it and usually succeeds; past that wait the
-lookup is refused with a transient `503` (`reason: DUCKDB_INSTANCE_REPLACING`, `Retry-After: 5`), which a
-router reruns on another replica. A sibling request that already holds the connection when its instance dies (never
-the statement that killed it, which keeps its own error), a table or SQL-source read, and a package load answer
-the same `503` (a load, instead of a compile error), and so does a DuckLake catalog lost from its locked instance,
-however Publisher finds it. A load whose own read killed the instance keeps its compile error, and a reload
-refused this way keeps serving the models compiled before it. A lookup refused while Malloy compiles an inline
-`duckdb.table()` or `duckdb.sql()` surfaces as a translator error, a `400`, as every lookup refusal did before.
-When Publisher cannot replace an instance, `GET /health/liveness` answers
-`503 {"status":"DOWN","reason":"DUCKDB_INSTANCE_UNRECOVERABLE"}` and a restart is the fix:
+in-process:
 
-- more than four abandoned instances;
-- a file-backed instance that had to be abandoned because it cannot be freed: it attached a catalog (DuckLake,
-  Postgres, BigQuery, Snowflake, any `ATTACH` in `setupSQL`), or a connection failed to disconnect. DuckDB 1.5.5
-  never frees an instance that died in a statement on a DuckLake it attached, and closing one with a transaction
-  open aborts the process (a DuckLake's always, a Postgres's once its server connection has died); Publisher cannot
-  tell which statement touched a catalog, and treats every catalog the same, so it abandons every such death. A
-  plain `duckdb` file with no catalog recovers in-process even with a transaction open. Only `duckdb` connections
-  are file-backed; an abandoned `ducklake` or MotherDuck instance is replaced on the next lookup and counts toward
-  the first item. Until the restart, queries on that connection answer `503` with
-  `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30`, so a router reruns them on another replica;
-- a dead file instance still draining after two full lookup waits, because a call on it ignored the interrupt (an
-  extension blocked on the network, say). Until the restart, queries on that connection answer `503` with
-  `reason: DUCKDB_INSTANCE_UNRECOVERABLE`;
-- the `publisher.db` store failing to reopen twice, or failing to close its invalidated instance or a replacement that did not open. Until the restart its statements answer the same `503`.
+- The statement that crashed it answers `400` with `reason: CONNECTION_CRASHED_BY_QUERY`, DuckDB's error in the
+  message. Resending it unchanged crashes the instance again, so do not retry it, here or on another replica. A
+  lookup whose own step crashed it (an `ATTACH` in `attachedDatabases`, say) answers the same, and is not rerun on
+  a fresh instance. A raw SQL statement keeps its generalized `500`.
+- Every other statement in flight on that instance is interrupted, so a long query does not hold the
+  replacement, and answers a transient `503` (`reason: CONNECTION_REPLACING`, `Retry-After: 5`), which a router
+  reruns on another replica.
+- The next lookup gets a fresh instance. A lookup on a file whose dead instance is still closing waits up to 45
+  seconds for it and usually succeeds; past that wait it answers the same transient `503`.
 
-See [readiness probes](configuration.md#readiness-probes).
+A sibling request that already holds the connection when its instance dies, a table or SQL-source read, and a
+package load answer that `503` too (a load, instead of a compile error), and so does a DuckLake catalog lost from
+its locked instance, however Publisher finds it. A load whose own read crashed the instance keeps its compile
+error, and a reload refused this way keeps serving the models compiled before it. A lookup refused while Malloy
+compiles an inline `duckdb.table()` or `duckdb.sql()` surfaces as a translator error, a `400`, as every lookup
+refusal did before.
 
-Point a Kubernetes `livenessProbe` at it, so the orchestrator restarts the pod:
+#### A connection Publisher cannot recover
+
+Some dead instances cannot be freed, so Publisher keeps them (abandons them) for the life of the process:
+
+- one that attached a catalog: DuckLake, Postgres, BigQuery, Snowflake, any `ATTACH` in `setupSQL`, or a
+  MotherDuck open. DuckDB 1.5.5 never frees an instance that died in a statement on a DuckLake it attached, and
+  closing one with a transaction open aborts the process (a DuckLake's always, a Postgres's once its server
+  connection has died). Publisher cannot tell which statement touched a catalog, so it abandons every such death;
+- one whose handle failed to disconnect, or whose own close failed.
+
+A plain `duckdb` file with no catalog recovers in-process, even with a transaction open. An abandoned instance
+costs its connection, never the process:
+
+- A file-backed `duckdb` connection whose instance was abandoned is down: its file is never opened twice.
+- A file whose dead instance is still draining after two full lookup waits (a call on it ignored the interrupt,
+  an extension blocked on the network, say) is down the same way.
+- An in-memory connection (`ducklake`, MotherDuck) whose instance was abandoned is replaced on the next lookup,
+  while the process holds no more than four abandoned instances. Past that cap, one whose instance dies is held
+  down. Editing its config makes it a different connection, which opens fresh.
+
+A connection that is down answers `503` with `reason: CONNECTION_UNRECOVERABLE` and no `Retry-After` until the
+server restarts or is redeployed, so a router reruns its queries on another replica. The server's other
+connections keep serving.
+
+Two consequences follow. A file `duckdb` connection with any `ATTACH` is one fatal query from down on a server.
+And the cap is process-wide and counts every abandon, a file's included: past it, any in-memory catalog
+connection whose instance dies stays down.
+
+Only Publisher's own database takes the whole process down: when `publisher.db` fails to reopen twice, or fails
+to close its invalidated instance or a replacement that did not open, its requests answer `503` with
+`reason: STORE_UNRECOVERABLE` and `Retry-After: 30`.
+
+#### Which liveness probe
+
+| Probe | Fails on |
+| --- | --- |
+| `GET /health/liveness` | the store only: `503 {"status":"DOWN","reason":"STORE_UNRECOVERABLE"}`. |
+| `GET /health/liveness?strict=true` | the store, and any connection that is down: `503 {"status":"DOWN","reason":"CONNECTION_UNRECOVERABLE"}` (the store's reason when both are). |
+
+A restart brings a down connection back, and costs everything else the server is serving. Where one server is
+shared by many tenants or connections, keep the plain probe: a restart costs every tenant, and the router steers
+around the one connection that is down. Where a server serves one deployment (Docker, Compose, one Publisher per
+customer), use the strict probe, so the orchestrator restarts it:
 
 ```yaml
 livenessProbe:
   httpGet:
-    path: /health/liveness
+    path: /health/liveness?strict=true
     port: 4000
 ```
 
-The Docker image's `HEALTHCHECK` and the Compose example already require it, but Docker and Compose only mark
+`strict` takes `true` or `false` only; any other value answers `400`, which a probe reads as a failure. See
+[readiness probes](configuration.md#readiness-probes).
+
+The Docker image's `HEALTHCHECK` and the Compose example use the strict probe, but Docker and Compose only mark
 the container unhealthy: plain Docker and `restart: unless-stopped` do not restart it. Kubernetes does, and so
-do an autoheal sidecar and Swarm. A local or `npx` server has no orchestrator: it logs
-`duckdb_instance_invalidated` and, once liveness is `DOWN`, `duckdb_instance_unrecoverable`, and you restart
-it by hand.
+do an autoheal sidecar and Swarm. A local or `npx` server has no orchestrator: once it logs
+`duckdb_connection_unrecoverable`, restart it by hand to bring that connection back.
 
 The log codes, each at `error`, name the instance by a number that two lines share when they are one instance,
 and never carry a DuckDB message:
@@ -158,7 +190,8 @@ and never carry a DuckDB message:
 | --- | --- |
 | `duckdb_instance_invalidated` | A fatal error invalidated a shared instance (`fatalType`: `INTERNAL` or `FATAL`). |
 | `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog` (it attached a catalog or opened as one), `failed_disconnect` or `failed_close`. |
-| `duckdb_instance_unrecoverable` | Liveness now fails, with its `source`: `abandoned_cap` (past four abandoned instances), `file_instance` (a file's instance was abandoned), `drain_overdue` (a dead file instance still draining after two lookup waits) or `store` (`publisher.db` could not be reopened or closed), and the `instance` that tipped it where one is known. |
+| `duckdb_instance_unrecoverable` | A probe now fails, once per `source`: `abandoned_cap` (past four abandoned instances), `file_instance` (a file's instance was abandoned), `drain_overdue` (a dead file instance still draining after two lookup waits) or `store` (`publisher.db` could not be reopened or closed). Its `scope` says which probe: `connection` fails `?strict=true` only, `process` fails both. It names the `instance` that tipped it where one is known. |
+| `duckdb_connection_unrecoverable` | A connection is down until a restart, once per lost instance: its `source`, and the `owner`, `root`, `connection` and `kind` that say which connection to fix. |
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 | `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). A cleanup that failed while reopening is not retried: the store is already unrecoverable. |
 
@@ -275,7 +308,7 @@ registry, so an existing deployment pinned to one keeps working; don't use them 
 
 A ready-to-use Compose file lives at
 [`docker-compose.example.yml`](../docker-compose.example.yml) — it runs the pre-built image with both
-ports mapped, a healthcheck that needs `/health/liveness` to answer `200` and `/api/v0/status` to
+ports mapped, a healthcheck that needs `/health/liveness?strict=true` to answer `200` and `/api/v0/status` to
 report `serving` or `throttled`, and a named volume for `publisher_data/` so
 first-boot package clones survive restarts. To use it:
 

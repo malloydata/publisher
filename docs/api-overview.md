@@ -118,21 +118,27 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   and no row limit cut them. BigQuery returns one results page of about 10 MB and the connector does
   not read the rest, so an answer larger than that is refused rather than served short. Retrying fails
   the same way; select fewer columns, aggregate, or return fewer rows.
-- **503 with `reason: DUCKDB_INSTANCE_REPLACING` and `Retry-After: 5`:** a fatal DuckDB error invalidated the connection's
+- **503 with `reason: CONNECTION_REPLACING` and `Retry-After: 5`:** a fatal DuckDB error invalidated the connection's
   instance and it is being replaced, so the query never ran, or it was in flight when the instance died.
   Retry shortly: the next lookup gets a fresh instance. It is a 503 because the fault is this server's own,
   so a router reruns the query on another replica. A DuckLake catalog lost from its locked instance answers
   the same way, and so do the table and SQL-source routes and a package load.
-- **503 with `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30`:** the connection's invalidated
-  DuckDB instance could not be closed safely, so it is not reopened in this process. A router reruns the query on
-  another replica; retrying here fails the same way until the server restarts, and `/health/liveness`
-  answers `503`.
+- **503 with `reason: CONNECTION_UNRECOVERABLE` and no `Retry-After`:** the connection's invalidated DuckDB
+  instance could not be closed safely, so this server does not reopen that connection until it restarts or is
+  redeployed. Its other connections are unaffected. A router reruns the query on another replica; retrying here
+  fails the same way. `/health/liveness?strict=true` answers `503`; plain `/health/liveness` does not.
+- **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)
+  could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
+  retry after that.
+- **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance; the
+  message quotes DuckDB's error. Do not resend it unchanged, here or on another replica: each run takes a
+  connection down. Report it to the operator with the request.
 
 For `CONNECTION_FAILED` and `CONNECTION_AUTH_FAILED` the body carries a fixed message, because the
 driver's text can name a host or a user; it is in the server log.
 
 An MCP tool's error carries the same `reason` beside its `error` and `suggestions`, so an agent or
-harness can branch on `RESULT_TRUNCATED`, `CONNECTION_FAILED` or `DUCKDB_INSTANCE_REPLACING` from `execute_query` as a REST client
+harness can branch on `RESULT_TRUNCATED`, `CONNECTION_FAILED` or `CONNECTION_REPLACING` from `execute_query` as a REST client
 does from the status.
 
 A gate's refusal is a **403 with `reason: ACCESS_DENIED`**: supply the givens the gate reads.
