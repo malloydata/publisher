@@ -19,10 +19,13 @@
  * Through a real package (plan, build, bind, the served copy's compile, the
  * router), on DuckDB with a DuckDB `lake` destination: `#@ persist` and
  * `#(materialize)`, `storage=` and the database tier, through a direct import
- * and a transitive one, under gated entry points, all served, equal to live.
- * A namesake the entry model declares itself, a source with its own gate
- * reached transitively, a failed `#(authorize)`, a column whose collation
- * changed after the build and a stale table still answer as live does.
+ * and a transitive one, under gated entry points, and through a query stage
+ * (`s is q -> { … }`), all served, equal to live. A join one source over the
+ * stored source cannot keep across connections is left out of that source
+ * alone: the others over it are served. A namesake the entry model declares
+ * itself, a source with its own gate reached transitively, a failed
+ * `#(authorize)`, the left-out join, a column whose collation changed after
+ * the build and a stale table still answer as live does.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -39,6 +42,7 @@ import {
 
 const DATA = {
    "deals.csv": "deal_id,region,amt\n1,a,10\n2,b,20\n3,a,30\n",
+   "regions.csv": "rid,label\na,Alpha\nb,Beta\n",
 };
 
 // Every stored shape, in the file only `mid.malloy` and `direct.malloy`
@@ -82,6 +86,16 @@ source: qg_db is duckdb.table('deals.csv') -> {
   group_by: region
   aggregate: n is count()
 }
+#@ persist name="qq_lake" storage="${LAKE}"
+source: qq_lake is duckdb.table('deals.csv') -> {
+  group_by: region
+  aggregate: n is count()
+}
+#@ persist name="qq_db"
+source: qq_db is duckdb.table('deals.csv') -> {
+  group_by: region
+  aggregate: n is count()
+}
 #(materialize) name="m_t_db"
 source: m_t_db is duckdb.table('deals.csv') extend {
   dimension: big is amt > 15
@@ -98,6 +112,16 @@ source: v_m_t_db is m_t_db extend { dimension: x is 1 }
 source: v_qf_db is qf_db extend { dimension: twice is n * 2 }
 source: v_qg_lake is qg_lake extend { dimension: twice is n * 2 }
 source: v_qg_db is qg_db extend { dimension: twice is n * 2 }
+// A join the copy cannot keep across connections (\`regions.csv\` stays on
+// the warehouse, \`q_lake\` moves to the lake): left out of this source alone.
+source: x_q_lake is q_lake extend {
+  join_one: r is duckdb.table('regions.csv') on region = r.rid
+}
+// The only sources over \`qq_*\` are query stages.
+source: s_qq_lake is qq_lake -> { group_by: region; aggregate: t is n.sum() }
+source: s_qq_db is qq_db -> { group_by: region; aggregate: t is n.sum() } extend {
+  dimension: z is 1
+}
 `;
 
 // Imports `mid.malloy` only: every stored source is an import of an import.
@@ -161,6 +185,14 @@ const SERVED: Record<string, Case> = {
    "transitive, table-backed #(materialize), database": inTop(
       "run: v_m_t_db -> { group_by: big; aggregate: c is count(); order_by: big }",
    ),
+   "transitive, a sibling whose join is left out across connections, its own fields":
+      inTop(`run: x_q_lake ${BY_REGION}`),
+   "transitive, a query stage over a storage= table": inTop(
+      "run: s_qq_lake -> { group_by: region; aggregate: x is t.sum(); order_by: region }",
+   ),
+   "transitive, a query stage over a database table, extended": inTop(
+      "run: s_qq_db -> { group_by: region, z; aggregate: x is t.sum(); order_by: region }",
+   ),
    "transitive, extended again in the entry model": inTop(
       "run: w_q_lake -> { group_by: region, thrice; aggregate: c is count(); order_by: region }",
    ),
@@ -215,6 +247,11 @@ const DECLINED: Record<string, Case> = {
       { REGION: "a" },
    ),
    [REFUSED]: inTop(`run: a_q_lake ${BY_REGION}`, { ROLE: "viewer" }),
+   // The join the copy left out: declined for this query only, while the
+   // other sources over `q_lake` (above) are served.
+   "transitive, a join left out across connections": inTop(
+      "run: x_q_lake -> { group_by: r.label; aggregate: total is n.sum(); order_by: label }",
+   ),
 };
 
 // A scope a case-insensitive collation would widen: no stored region is `A`.
@@ -289,6 +326,8 @@ describe("a stored query-shaped source reached through an import of an import", 
          "qf_db",
          "qg_db",
          "qg_lake",
+         "qq_db",
+         "qq_lake",
       ]);
       expect(fixture?.unnamedVerdicts).toEqual([]);
    });
