@@ -192,6 +192,63 @@ describe("rewrite-malloy-versions", () => {
     ]);
   });
 
+  it("renames nothing when a patch's new name is already taken", () => {
+    // A re-ported patch already sits at the new name: overwriting it with
+    // the old one would lose it.
+    const reported = "patches/@malloydata%2Frender@0.0.450.patch";
+    const dir = repo(ROOT, [PATCH, OTHER_PATCH, reported]);
+    const { code, stderr } = run(dir, "0.0.450", "0.0.340");
+    expect(code).toBe(1);
+    expect(stderr).toContain(reported);
+    expect(stderr).toContain("already exists");
+    expect(read(dir, "package.json")).toBe(ROOT);
+    expect(read(dir, "packages/sdk/package.json")).toBe(SDK);
+    expect(read(dir, PATCH)).toBe(`diff for ${PATCH}\n`);
+    expect(read(dir, reported)).toBe(`diff for ${reported}\n`);
+  });
+
+  it("keys an explorer patch by the explorer's exact version", () => {
+    const explorerPatch =
+      "patches/@malloydata%2Fmalloy-explorer@0.0.338-dev260215172810.patch";
+    const root = ROOT.replace(
+      `"left-pad@1.0.0"`,
+      `"@malloydata/malloy-explorer@0.0.338-dev260215172810": "${explorerPatch}",\n    "left-pad@1.0.0"`,
+    );
+    const dir = repo(root, [PATCH, explorerPatch, OTHER_PATCH]);
+    const { code, stderr } = run(dir, "0.0.450", "0.0.340");
+    expect(code).toBe(0);
+    expect(JSON.parse(read(dir, "package.json")).patchedDependencies).toEqual({
+      "@malloydata/render@0.0.450":
+        "patches/@malloydata%2Frender@0.0.450.patch",
+      "@malloydata/malloy-explorer@0.0.340":
+        "patches/@malloydata%2Fmalloy-explorer@0.0.340.patch",
+      "left-pad@1.0.0": OTHER_PATCH,
+    });
+    expect(stderr).toContain("@malloydata/malloy-explorer@0.0.340");
+
+    // A range is no key: refuse, changing nothing.
+    const ranged = repo(root, [PATCH, explorerPatch, OTHER_PATCH]);
+    const refused = run(ranged, "0.0.450", "^0.0.340");
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("not one");
+    expect(read(ranged, "package.json")).toBe(root);
+    expect(existsSync(path.join(ranged, explorerPatch))).toBe(true);
+  });
+
+  it("says the key moved when the patch file's name has no version", () => {
+    const unversioned = "patches/render-fix.patch";
+    const root = ROOT.replace(PATCH, unversioned);
+    const dir = repo(root, [unversioned, OTHER_PATCH]);
+    const { code, stderr } = run(dir, "0.0.450", "0.0.340");
+    expect(code).toBe(0);
+    expect(JSON.parse(read(dir, "package.json")).patchedDependencies).toEqual({
+      "@malloydata/render@0.0.450": unversioned,
+      "left-pad@1.0.0": OTHER_PATCH,
+    });
+    expect(stderr).toContain("moved from key @malloydata/render@0.0.441");
+    expect(stderr).not.toContain("renamed");
+  });
+
   it("refuses a missing or malformed version", () => {
     const dir = repo();
     expect(run(dir, "0.0.450").code).toBe(1);

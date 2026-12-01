@@ -246,6 +246,34 @@ source: orders_public is orders extend { measure: n is count() }
       return { files, rows };
    };
    /**
+    * Every path under the whole server root, file, folder or link, whose
+    * relative path names `name`: the "nowhere else" check the scoped
+    * snapshot cannot make. Other suites add and remove files there too, so
+    * the caller compares only paths that name its own package.
+    */
+   const entriesNaming = async (name: string) => {
+      const { environmentStore } = await bootMainServer();
+      const root = environmentStore.serverRootPath;
+      const found = new Set<string>();
+      const walk = (dir: string) => {
+         let entries: fs.Dirent[];
+         try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+         } catch (err) {
+            if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+            throw err;
+         }
+         for (const entry of entries) {
+            const full = path.join(dir, entry.name);
+            const rel = path.relative(root, full);
+            if (rel.includes(name)) found.add(rel);
+            if (entry.isDirectory()) walk(full);
+         }
+      };
+      walk(root);
+      return found;
+   };
+   /**
     * A snapshot once nothing else is writing: an earlier publish indexes its
     * catalog in the background, so wait for two equal reads in a row.
     */
@@ -279,14 +307,18 @@ source: totals is raw extend {
 `,
       });
       const before = await settledSnapshot();
+      const namedBefore = await entriesNaming("summary");
       const { status, json } = await post("summary", location, true);
       // Time for any write the dry run left in the background to land.
       await Bun.sleep(1_000);
       const after = await snapshot();
+      const namedAfter = await entriesNaming("summary");
       expect(status).toBe(200);
       // Nothing written: no file in the environment's storage or the
-      // location, no publisher.db row.
+      // location, no publisher.db row, and nothing naming the package
+      // anywhere else under the server root.
       expect(after).toEqual(before);
+      expect([...namedAfter].filter((p) => !namedBefore.has(p))).toEqual([]);
       expect(await listed()).not.toContain("summary");
 
       type Item = {

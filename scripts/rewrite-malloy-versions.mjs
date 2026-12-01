@@ -14,7 +14,10 @@
  * a patch on an @malloydata package is carried to the new version instead: the
  * key and the patch file are renamed to it, and the script warns that the
  * patch has to be checked against the new release, and re-ported if it no
- * longer applies, or dropped if the fix is now upstream.
+ * longer applies, or dropped if the fix is now upstream. A patch on the
+ * explorer is carried to EXPLORER_SPEC, which must then be an exact version.
+ * The script refuses, changing nothing, when a patch file is missing or its
+ * new name is already taken.
  *
  * Usage (from the repository root):
  *   node scripts/rewrite-malloy-versions.mjs <NEW_VERSION> <EXPLORER_SPEC>
@@ -34,7 +37,8 @@ if (!newVersion || !explorerSpec || process.argv.length !== 4) {
   );
   process.exit(1);
 }
-if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(newVersion)) {
+const EXACT_VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+if (!EXACT_VERSION.test(newVersion)) {
   console.error(`Not a version: "${newVersion}".`);
   process.exit(1);
 }
@@ -59,33 +63,67 @@ function rewriteSpecs(text) {
 const warnings = [];
 /** Patch files to rename, applied only once every file has been scanned. */
 const renames = [];
-const missing = [];
+/** Why the script must stop; when any is recorded, nothing is written. */
+const problems = [];
 
 /**
- * Carry each @malloydata patch to the new version: rename the key, queue the
+ * The exact version a patch on `pkg` moves to: NEW_VERSION, or for the
+ * explorer, EXPLORER_SPEC when that is an exact version. Null, with the
+ * problem recorded, when the explorer's spec is a range.
+ */
+function patchVersionFor(pkg) {
+  if (pkg !== "@malloydata/malloy-explorer") return newVersion;
+  if (EXACT_VERSION.test(explorerSpec)) return explorerSpec;
+  problems.push(
+    `The patch on ${pkg} has to be keyed by an exact version, and ` +
+      `EXPLORER_SPEC "${explorerSpec}" is not one. Pass an exact version, ` +
+      "or move the patch by hand.",
+  );
+  return null;
+}
+
+/**
+ * Carry each @malloydata patch to its new version: rename the key, queue the
  * patch file's rename, and queue a warning that it must be checked. A patch
- * file that does not exist is recorded instead, and then nothing is written.
+ * file that does not exist, or a rename onto a file that already exists, is
+ * recorded as a problem instead, and then nothing is written.
  */
 function carryPatches(block) {
   return block.replace(
     /"(@malloydata\/[^"@]+)@([^"]+)"(\s*:\s*)"([^"]*)"/g,
     (all, pkg, oldVersion, sep, patchPath) => {
-      if (oldVersion === newVersion) return all;
-      const newPatchPath = patchPath.split(oldVersion).join(newVersion);
-      if (newPatchPath !== patchPath) {
+      const target = patchVersionFor(pkg);
+      if (target === null || oldVersion === target) return all;
+      const newPatchPath = patchPath.split(oldVersion).join(target);
+      const renamed = newPatchPath !== patchPath;
+      if (renamed) {
         if (!fs.existsSync(patchPath)) {
-          missing.push(`${pkg}@${oldVersion}, ${patchPath},`);
+          problems.push(
+            `The patch for ${pkg}@${oldVersion}, ${patchPath}, does not exist.`,
+          );
+        } else if (
+          fs.existsSync(newPatchPath) ||
+          renames.some(([, to]) => to === newPatchPath)
+        ) {
+          problems.push(
+            `The patch for ${pkg}@${oldVersion} would be renamed to ` +
+              `${newPatchPath}, which already exists. Remove whichever of ` +
+              "the two is stale, then run the upgrade again.",
+          );
         }
         renames.push([patchPath, newPatchPath]);
       }
+      const moved = renamed
+        ? `was renamed from ${oldVersion} to ${target} (${newPatchPath})`
+        : `moved from key ${pkg}@${oldVersion} to ${pkg}@${target} ` +
+          `(its file, ${patchPath}, keeps its name)`;
       warnings.push(
-        `WARNING: the patch on ${pkg} was renamed from ${oldVersion} to ` +
-          `${newVersion} (${newPatchPath}) but not re-ported. Check it ` +
-          `against ${pkg}@${newVersion}: re-port it if \`bun install\` ` +
+        `WARNING: the patch on ${pkg} ${moved} but was not re-ported. Check ` +
+          `it against ${pkg}@${target}: re-port it if \`bun install\` ` +
           "fails to apply it, drop it if the fix is now upstream, and " +
           "confirm the behavior it fixes either way.",
       );
-      return `"${pkg}@${newVersion}"${sep}"${newPatchPath}"`;
+      return `"${pkg}@${target}"${sep}"${newPatchPath}"`;
     },
   );
 }
@@ -109,15 +147,13 @@ if (fs.existsSync("packages")) {
     if (fs.existsSync(file)) files.push(file);
   }
 }
-// Every rewrite and rename is worked out before any is applied, so a missing
-// patch file stops the script with nothing written or renamed.
+// Every rewrite and rename is worked out before any is applied, so a problem
+// with any patch stops the script with nothing written or renamed.
 const updates = files
   .map((file) => [file, rewrite(file)])
   .filter(([, updated]) => updated !== null);
-if (missing.length > 0) {
-  for (const patch of missing) {
-    console.error(`The patch for ${patch} does not exist.`);
-  }
+if (problems.length > 0) {
+  for (const problem of problems) console.error(problem);
   console.error("Nothing was changed.");
   process.exit(1);
 }
