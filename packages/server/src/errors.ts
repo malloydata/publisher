@@ -125,8 +125,8 @@ export type ErrorReason =
    // 503: this server cannot reopen the connection until it restarts; other
    // connections, and other replicas, are unaffected.
    | "CONNECTION_UNRECOVERABLE"
-   // 503: this server's own database (publisher.db) cannot be reopened; the
-   // server restarts, and a retry after that succeeds.
+   // 503: this server's own database (publisher.db) cannot be reopened;
+   // liveness fails, so a supervised server restarts and a retry then succeeds.
    | "STORE_UNRECOVERABLE"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
@@ -1029,7 +1029,7 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
 
 /**
  * The publisher.db store's instance could not be reopened after a fatal error:
- * the whole process is down, and `/health/liveness` restarts it. A subclass so
+ * the whole process is down, and `/health/liveness` fails. A subclass so
  * the store's refusal still reads as a DuckDB refusal wherever a load or a
  * reload asks.
  */
@@ -3051,7 +3051,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "resource",
    },
-   // The whole process is down, and the liveness probe restarts it.
+   // The whole process is down: liveness fails, so a supervised server restarts.
    store_unrecoverable: {
       ...CONNECTION,
       status: 503,
