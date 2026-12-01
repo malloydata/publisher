@@ -402,12 +402,18 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
          const proto = Object.getPrototypeOf(pkg.materialization()) as {
             markManifestBound(uri: string, digest?: string): void;
          };
-         const failing = spyOn(
-            proto,
-            "markManifestBound",
-         ).mockImplementationOnce(() => {
-            throw new Error("a failure after the bind moved the models");
-         });
+         // Its load's own bind of the new manifest fails, and so does the
+         // setManifest's, which is then refused.
+         let failures = 2;
+         const real = proto.markManifestBound;
+         const failing = spyOn(proto, "markManifestBound").mockImplementation(
+            function (this: unknown, uri: string, digest?: string) {
+               if (failures-- > 0) {
+                  throw new Error("a failure after the bind moved the models");
+               }
+               return real.call(this, uri, digest);
+            },
+         );
          const outcome = await env
             .getVersionService()!
             .setManifest("pkg", "1.0.0", manifest)
