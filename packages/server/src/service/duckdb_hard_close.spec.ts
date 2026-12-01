@@ -28,7 +28,7 @@ import {
    onDuckDBInstanceDead,
    ownDuckDBConnection,
    resetDuckDBDeathForTests,
-   transactionEffect,
+   attachesCatalog,
 } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 
@@ -352,8 +352,7 @@ async function retire(connection: DuckDBConnection): Promise<void> {
 
 /**
  * Retire `retired` idle, then kill its plain instance from a sibling: whether
- * the death held the retired handle and disconnected it, which it does only
- * when the handle's transaction flag was set as it detached.
+ * the retired handle had disconnected by the time the dead instance closed.
  */
 async function heldAtDeath(
    dir: string,
@@ -365,6 +364,7 @@ async function heldAtDeath(
    await retired.close();
    failOn(sibling, INTERNAL_ERROR);
    await expect(sibling.runSQL("SELECT 2")).rejects.toThrow(/^INTERNAL Error:/);
+   expect(isDeadDuckDBInstance(activeDB)).toBe(true);
    expect(await deadInstanceClosed(activeDB)).toBe("closed");
    const held = probe.disconnects > 0;
    hardCloseWhenIdle(retired);
@@ -373,13 +373,12 @@ async function heldAtDeath(
 }
 
 /**
- * A connection opened on `dir`'s instance and dropped, with `transaction` left
- * open on its handle if asked. `collected()` returns once the wrapper has been
- * garbage-collected, which is what empties the record's WeakRef.
+ * A connection opened on `dir`'s instance and dropped. `collected()` returns
+ * once the wrapper has been garbage-collected, which is what empties the
+ * record's WeakRef.
  */
-async function orphanIn(dir: string, transaction: boolean) {
+async function orphanIn(dir: string) {
    const connection = await openIn(dir);
-   if (transaction) await connection.runSQL("BEGIN");
    const probe = failOn(connection, "", () => false);
    const wrapper = new WeakRef(connection);
    return {
@@ -947,12 +946,12 @@ describe("DuckDB instance death", () => {
          const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
             sql.includes("SELECT 2"),
          );
-         // A stream whose BEGIN is in flight until the test settles it.
+         // A stream in flight until the test settles it.
          let fail!: (error: Error) => void;
          const gate = new Promise<never>((_, reject) => (fail = reject));
          handleOf(streaming).stream = () => gate;
          const reading = (async () => {
-            for await (const row of streaming.runSQLStream("BEGIN")) {
+            for await (const row of streaming.runSQLStream("SELECT 1")) {
                void row;
             }
          })().catch((error: unknown) => error);
@@ -975,8 +974,9 @@ describe("DuckDB instance death", () => {
          // The death abandons the catalog instance, so neither handle disconnects.
          expect(failingProbe.disconnects).toBe(0);
          expect(streamingProbe.disconnects).toBe(0);
-         // No real transaction was ever opened, so the test can free it.
+         // No real invalidation happened, so the test can free them.
          streamingProbe.disconnect();
+         failingProbe.disconnect();
       });
    });
 
@@ -990,7 +990,7 @@ describe("DuckDB instance death", () => {
             const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
                sql.includes("SELECT 2"),
             );
-            // The next handle the instance hands out is the stream wrapper's, opened inside its first read; its BEGIN is in flight until the test fails it.
+            // The next handle the instance hands out is the stream wrapper's, opened inside its first read; its statement is in flight until the test fails it.
             let fail!: (error: Error) => void;
             let reached!: () => void;
             const gate = new Promise<never>((_, reject) => (fail = reject));
@@ -1010,14 +1010,14 @@ describe("DuckDB instance death", () => {
             };
             const streaming = connectionIn(dir);
             const reading = (async () => {
-               for await (const row of streaming.runSQLStream("BEGIN")) {
+               for await (const row of streaming.runSQLStream("SELECT 1")) {
                   void row;
                }
             })().catch((error: unknown) => error);
             await started;
             const streamingProbe = failOn(streaming, "", () => false);
 
-            // The death closes the stream's wrapper, which nulls its handle and has the release forget it, before any row.
+            // The death closes the stream's wrapper, which nulls its handle, before any row.
             await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
                /^INTERNAL Error:/,
             );
@@ -1042,15 +1042,16 @@ describe("DuckDB instance death", () => {
             ]);
             expect(failingProbe.disconnects).toBe(0);
             expect(streamingProbe.disconnects).toBe(0);
-            // No real transaction was ever opened, so the test can free it.
+            // No real invalidation happened, so the test can free them.
             streamingProbe.disconnect();
+            failingProbe.disconnect();
          });
       } finally {
          error.mockRestore();
       }
    });
 
-   it("a stream on a wrapper that had no handle when it started and opens a transaction without a row is held with the instance when a sibling's death closes it before it completes", async () => {
+   it("a stream on a wrapper that had no handle when it started, and that ends without a row after a sibling's death closes it, is held with the instance", async () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await inTempDir(async (dir) => {
@@ -1060,7 +1061,7 @@ describe("DuckDB instance death", () => {
             const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
                sql.includes("SELECT 2"),
             );
-            // The next handle the instance hands out is the stream wrapper's, opened inside its first read; its BEGIN answers no rows once the test lets it.
+            // The next handle the instance hands out is the stream wrapper's, opened inside its first read; its statement answers no rows once the test lets it.
             let finish!: () => void;
             let reached!: () => void;
             const gate = new Promise<unknown>(
@@ -1068,7 +1069,7 @@ describe("DuckDB instance death", () => {
                   (finish = () =>
                      resolve({
                         async *yieldRowObjectJson() {
-                           // No chunk: BEGIN returns no rows.
+                           // No chunk: the statement returns no rows.
                         },
                      })),
             );
@@ -1088,7 +1089,9 @@ describe("DuckDB instance death", () => {
             };
             const streaming = connectionIn(dir);
             const reading = (async () => {
-               for await (const row of streaming.runSQLStream("BEGIN")) {
+               for await (const row of streaming.runSQLStream(
+                  "SELECT 1 WHERE false",
+               )) {
                   void row;
                }
             })();
@@ -1119,8 +1122,9 @@ describe("DuckDB instance death", () => {
             ]);
             expect(failingProbe.disconnects).toBe(0);
             expect(streamingProbe.disconnects).toBe(0);
-            // No real transaction was ever opened, so the test can free it.
+            // No real invalidation happened, so the test can free them.
             streamingProbe.disconnect();
+            failingProbe.disconnect();
          });
       } finally {
          error.mockRestore();
@@ -1148,34 +1152,6 @@ describe("DuckDB instance death", () => {
          expect(((await reading) as Error).message).toMatch(/^INTERNAL Error:/);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
-      });
-   });
-
-   it("DuckDB's own answer to a ROLLBACK with nothing open clears the transaction flag", async () => {
-      await inTempDir(async (dir) => {
-         const retired = await openIn(dir);
-         // A BEGIN whose outcome the wrapper cannot tell: it may hold a transaction.
-         failOn(retired, "Binder Error: refused", (sql) => sql === "BEGIN");
-         await expect(retired.runSQL("BEGIN")).rejects.toThrow(/Binder/);
-         // The real DuckDB's words, which the pinned pattern must match.
-         await expect(retired.runSQL("ROLLBACK")).rejects.toThrow(
-            "TransactionContext Error: cannot rollback - no transaction is active",
-         );
-         expect(await heldAtDeath(dir, retired)).toBe(false);
-      });
-   });
-
-   it("a failed COMMIT whose message only quotes the no-transaction phrase leaves the transaction flag set", async () => {
-      await inTempDir(async (dir) => {
-         const retired = await openIn(dir);
-         failOn(
-            retired,
-            "Binder Error: column no transaction is active does not exist",
-            (sql) => sql === "BEGIN" || sql === "COMMIT",
-         );
-         await expect(retired.runSQL("BEGIN")).rejects.toThrow(/Binder/);
-         await expect(retired.runSQL("COMMIT")).rejects.toThrow(/Binder/);
-         expect(await heldAtDeath(dir, retired)).toBe(true);
       });
    });
 
@@ -1219,11 +1195,9 @@ describe("DuckDB instance death", () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await inTempDir(async (dir) => {
-            // A transaction possibly open on a catalog.
             const catalog = await openIn(dir);
             const catalogDB = activeDBOf(catalog);
             await catalog.runSQL("ATTACH ':memory:' AS x");
-            await catalog.runSQL("BEGIN");
             const catalogProbe = failOn(catalog, INTERNAL_ERROR, (sql) =>
                sql.includes("SELECT 2"),
             );
@@ -1315,7 +1289,7 @@ describe("DuckDB instance death", () => {
       });
    });
 
-   it("a dead instance that attached a catalog, where a handle failed inside BEGIN…COMMIT, is abandoned", async () => {
+   it("a dead instance that attached a catalog is abandoned with every holder: an idle sibling at once, a call in flight once it drains", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const queued = await openIn(dir);
@@ -1323,7 +1297,7 @@ describe("DuckDB instance death", () => {
          const activeDB = activeDBOf(failing);
          await failing.runSQL("ATTACH ':memory:' AS x");
          const failingProbe = failOn(failing, INTERNAL_ERROR, (sql) =>
-            sql.includes("COMMIT"),
+            sql.includes("SELECT 2"),
          );
          const siblingProbe = failOn(sibling, "", () => false);
          const queuedProbe = failOn(queued, "", () => false);
@@ -1335,9 +1309,9 @@ describe("DuckDB instance death", () => {
          const inFlight = queued.runSQL("SELECT 5");
          await held.started;
 
-         await expect(
-            failing.runSQL("BEGIN; SELECT 1; COMMIT"),
-         ).rejects.toThrow(/^INTERNAL Error:/);
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
 
          // The death closed every wrapper: the failing one and the idle sibling hold off, the queued one waits to drain.
@@ -1356,7 +1330,7 @@ describe("DuckDB instance death", () => {
                queuedProbe.disconnects +
                siblingProbe.disconnects,
          ).toBe(0);
-         // No real transaction was ever opened, so the test can free them.
+         // No real invalidation happened, so the test can free them.
          for (const probe of [failingProbe, queuedProbe, siblingProbe]) {
             probe.disconnect();
          }
@@ -1399,65 +1373,7 @@ describe("DuckDB instance death", () => {
       });
    });
 
-   it("a successful BEGIN…COMMIT script leaves no transaction", async () => {
-      await inTempDir(async (dir) => {
-         const retired = await openIn(dir);
-         await retired.runSQL("BEGIN; SELECT 1; COMMIT");
-         expect(await heldAtDeath(dir, retired)).toBe(false);
-      });
-   });
-
-   it('CASE … END and a quoted "begin" column are not transaction verbs', async () => {
-      const none = { effect: "none", opened: false, attaches: false } as const;
-      expect(
-         transactionEffect(
-            'SELECT 1 AS "begin"; SELECT CASE WHEN true THEN 1 END AS n',
-         ),
-      ).toEqual(none);
-      expect(transactionEffect("SELECT CASE WHEN true THEN 1 END")).toEqual(
-         none,
-      );
-      expect(transactionEffect("-- tag\nBEGIN TRANSACTION")).toEqual({
-         effect: "opens",
-         opened: true,
-         attaches: false,
-      });
-      expect(transactionEffect("BEGIN; SELECT 1; COMMIT")).toEqual({
-         effect: "closes",
-         opened: true,
-         attaches: false,
-      });
-      expect(transactionEffect("start transaction;rollback")).toEqual({
-         effect: "closes",
-         opened: true,
-         attaches: false,
-      });
-      expect(transactionEffect("END")).toEqual({
-         effect: "closes",
-         opened: false,
-         attaches: false,
-      });
-
-      await inTempDir(async (dir) => {
-         const connection = await openIn(dir);
-         await connection.runSQL(
-            'SELECT 1 AS "begin"; SELECT CASE WHEN true THEN 1 END AS n',
-         );
-         const probe = failOn(connection, INTERNAL_ERROR);
-         await expect(connection.runSQL("SELECT 2")).rejects.toThrow();
-         await retire(connection);
-         expect(hardCloseOutcome(connection)).toBe("disconnected");
-         expect(probe.disconnects).toBe(1);
-      });
-   });
-
    it("an ATTACH is read from a statement's leading verb, and from nothing else", () => {
-      const attaches = {
-         effect: "none",
-         opened: false,
-         attaches: true,
-      } as const;
-      const none = { effect: "none", opened: false, attaches: false } as const;
       for (const sql of [
          "ATTACH ':memory:' AS x",
          "-- tag\n/* c */ attach ':memory:' AS x",
@@ -1465,15 +1381,11 @@ describe("DuckDB instance death", () => {
          "ATTACH OR REPLACE 'ducklake:f' AS x (DATA_PATH 'd')",
          "ATTACH IF NOT EXISTS 'f.db' AS x",
          "ATTACH DATABASE 'f.db' AS x;",
+         "BEGIN; ATTACH ':memory:' AS x",
+         "/* a /* b */ c */ ATTACH ':memory:' AS x",
       ]) {
-         expect(transactionEffect(sql)).toEqual(attaches);
+         expect(attachesCatalog(sql)).toBe(true);
       }
-      // An ATTACH after a transaction verb reports both.
-      expect(transactionEffect("BEGIN; ATTACH ':memory:' AS x")).toEqual({
-         effect: "opens",
-         opened: true,
-         attaches: true,
-      });
       for (const sql of [
          "SELECT 'attach x'",
          "SELECT 'a; ATTACH b'; SELECT 1",
@@ -1481,12 +1393,13 @@ describe("DuckDB instance death", () => {
          "SELECT 1 -- ATTACH x\n; SELECT 2",
          "DETACH x",
          "CALL postgres_attach('dbname=x')",
+         'SELECT 1 AS "attach"; SELECT CASE WHEN true THEN 1 END AS n',
       ]) {
-         expect(transactionEffect(sql)).toEqual(none);
+         expect(attachesCatalog(sql)).toBe(false);
       }
    });
 
-   it('a single statement without a transaction verb or ";" is never lexed', async () => {
+   it('a single statement without ATTACH or ";" is never lexed', async () => {
       await inTempDir(async (dir) => {
          const connection = await openIn(dir);
          const lexer = spyOn(lockdown, "tokenizeDuckDBSQL");
@@ -1499,12 +1412,13 @@ describe("DuckDB instance death", () => {
             )) {
                void row;
             }
-            expect(lexer).not.toHaveBeenCalled();
             await connection.runSQL("BEGIN");
             await connection.runSQL("COMMIT");
-            expect(lexer).toHaveBeenCalledTimes(2);
+            expect(lexer).not.toHaveBeenCalled();
+            await connection.runSQL("ATTACH ':memory:' AS lexed");
+            expect(lexer).toHaveBeenCalledTimes(1);
             await connection.runSQL("SELECT 1; SELECT 2");
-            expect(lexer).toHaveBeenCalledTimes(3);
+            expect(lexer).toHaveBeenCalledTimes(2);
          } finally {
             lexer.mockRestore();
          }
@@ -1535,14 +1449,12 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
    it("bounds the work on caller SQL that is a long run of comments", () => {
       const comments = "/**/".repeat(200_000);
       const started = performance.now();
-      expect(transactionEffect(`${comments}SELECT 1`)).toEqual({
-         effect: "none",
-         opened: false,
-         attaches: false,
-      });
+      expect(attachesCatalog(`${comments}SELECT 1`)).toBe(false);
       expect(performance.now() - started).toBeLessThan(500);
       // Block comments nest, as DuckDB's do.
-      expect(transactionEffect("/* a /* b */ c */ BEGIN").effect).toBe("opens");
+      expect(attachesCatalog("/* a /* b */ c */ ATTACH ':memory:' AS x")).toBe(
+         true,
+      );
       expect(lockdown.firstDuckDBWord("-- x\n /* y */ Select 1")).toBe(
          "select",
       );
@@ -1555,7 +1467,6 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          const retired = await openIn(dir);
          const sibling = await openIn(dir);
          await retired.runSQL("ATTACH ':memory:' AS x");
-         await retired.runSQL("BEGIN");
          const probe = failOn(retired, "", () => false);
          const held = holdStatement(retired, () => {
             throw new Error(INVALIDATED_ERROR);
@@ -1573,7 +1484,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          await expect(sibling.runSQL("SELECT 2")).rejects.toThrow();
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
 
-         // The sibling drains first, while the retired handle still holds a transaction.
+         // The sibling drains first, while the retired handle's call is still in flight.
          await settle();
          expect(hardCloseOutcome(sibling)).toBe("abandoned");
 
@@ -1582,28 +1493,15 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          expect(hardCloseOutcome(retired)).toBe("abandoned");
          expect(probe.disconnects).toBe(0);
          expect(abandonedDuckDBInstanceCount()).toBe(1);
-         // The real transaction here is on a healthy instance, so it can go.
+         // No real invalidation happened, so the handle can go.
          probe.disconnect();
       });
    });
 
-   it("a handle retired idle with no transaction is not held at death, and still disconnects after", async () => {
+   it("a handle retired idle is held at its instance's death: the dead instance closes only after that handle disconnects", async () => {
       await inTempDir(async (dir) => {
-         const idle = await openIn(dir);
-         const failing = await openIn(dir);
-         const activeDB = activeDBOf(failing);
-         const probe = failOn(idle, "", () => false);
-         await idle.close();
-
-         failOn(failing, INTERNAL_ERROR);
-         await expect(failing.runSQL("SELECT 2")).rejects.toThrow();
-         await retire(failing);
-         // The instance closes without waiting for the idle handle.
-         await deadInstanceClosed(activeDB);
-
-         hardCloseWhenIdle(idle);
-         expect(hardCloseOutcome(idle)).toBe("disconnected");
-         expect(probe.disconnects).toBe(1);
+         const retired = await openIn(dir);
+         expect(await heldAtDeath(dir, retired)).toBe(true);
       });
    });
 
@@ -1635,11 +1533,11 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       });
    });
 
-   it("an orphaned handle with no transaction is disconnected at death", async () => {
+   it("an orphaned handle is disconnected at death", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const activeDB = activeDBOf(failing);
-         const orphan = await orphanIn(dir, false);
+         const orphan = await orphanIn(dir);
          const failingProbe = failOn(failing, INTERNAL_ERROR);
          await orphan.collected();
          const closes = countCloses(activeDB);
@@ -1664,7 +1562,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          await failing.runSQL("ATTACH ':memory:' AS x");
-         const orphan = await orphanIn(dir, false);
+         const orphan = await orphanIn(dir);
          const failingProbe = failOn(failing, INTERNAL_ERROR);
          await orphan.collected();
 
@@ -1861,7 +1759,6 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          ).rejects.toThrow();
          await (failing as unknown as { connecting: Promise<void> }).connecting;
          const activeDB = activeDBOf(failing);
-         await failing.runSQL("BEGIN");
          const probe = failOn(failing, INTERNAL_ERROR, (sql) =>
             sql.includes("SELECT 2"),
          );
@@ -1881,7 +1778,6 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
             fs.mkdirSync(own);
             const failing = await openIn(own);
             const activeDB = activeDBOf(failing);
-            await failing.runSQL("BEGIN");
             const probe = failOn(failing, INTERNAL_ERROR, (sql) =>
                sql.includes("ATTACH"),
             );
@@ -1901,7 +1797,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       });
    });
 
-   it("a BEGIN or an ATTACH in the last part of a streamed Malloy text is counted", async () => {
+   it("an ATTACH in the last part of a streamed Malloy text is counted", async () => {
       const streamed = async (connection: DuckDBConnection, last: string) => {
          for await (const row of connection.runSQLStream(
             `SELECT 1 AS a\n-- hack: split on this\n${last}`,
@@ -1910,14 +1806,8 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          }
       };
       await inTempDir(async (dir) => {
-         // The BEGIN is the streamed part, past a first part that does not start with it.
-         const begun = await openIn(dir);
-         await streamed(begun, "BEGIN");
-         expect(await heldAtDeath(dir, begun)).toBe(true);
-
-         // The ATTACH is the streamed part.
-         fs.mkdirSync(path.join(dir, "attached"));
-         const attached = await openIn(path.join(dir, "attached"));
+         // The ATTACH is the streamed part, past a first part that does not start with it.
+         const attached = await openIn(dir);
          const attachedDB = activeDBOf(attached);
          await streamed(attached, "ATTACH ':memory:' AS y");
          const attachedProbe = failOn(attached, INTERNAL_ERROR, (sql) =>

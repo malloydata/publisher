@@ -1261,7 +1261,6 @@ describe("a DuckDB instance that died of a fatal error", () => {
       const other = open({ databasePath: path.join(dir, "kept.duckdb") });
       expect((await other.runSQL("SELECT 1 AS n")).rows).toEqual([{ n: 1 }]);
       await a.runSQL("ATTACH ':memory:' AS x");
-      await a.runSQL("BEGIN");
       await kill(a);
       try {
          expect(await deadInstanceClosed(dead)).toBe("abandoned");
