@@ -209,6 +209,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -280,6 +281,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `n`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",

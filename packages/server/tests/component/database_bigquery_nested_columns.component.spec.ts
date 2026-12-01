@@ -26,6 +26,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { BigQueryConnection } from "@malloydata/db-bigquery";
+import { bigqueryDryRunStandIn } from "../../src/test_helpers/bigquery_dry_run_stand_in";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../src/service/access_record";
@@ -54,6 +55,11 @@ function standInBigQuery(
    Object.assign((connection as unknown as { bigQuery: object }).bigQuery, {
       getDatasets: async () => [[{ metadata: { location: "US" } }]],
       dataset: () => ({ getMetadata: async () => [{}] }),
+      // The source's SQL reads the stored table's dataset neighbour, which
+      // its own dataset's catalog lists as an uncollated base table.
+      createQueryJob: bigqueryDryRunStandIn([
+         { project: "stand-in", dataset: "scratch", table: TABLE },
+      ]),
    });
    Object.assign(connection, {
       getSQLBlockSchema: async () => ({

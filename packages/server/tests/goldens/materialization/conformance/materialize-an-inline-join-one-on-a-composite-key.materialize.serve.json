@@ -293,6 +293,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_count_semantics",
             "detail": "The query aggregates at the grain of a join whose fields this table stores inline (a measure of the joined source, or an aggregate such as j.x.sum() or j.count()), which only the join computes, so it is answered live.",
             "kind": "materialized",
             "origin": "materialize",

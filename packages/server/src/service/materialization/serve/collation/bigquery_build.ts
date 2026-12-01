@@ -4,54 +4,74 @@
 /**
  * The build side of BigQuery collation: whether a `storage=` build's
  * warehouse SQL reads only strings compared byte-exact, from the catalog
- * reads of the tables it reads. Read once per build, never on a query's path.
+ * reads of the tables it reads, or, for author SQL, column by column from a
+ * dry run of the build's SQL. Read once per build, never on a query's path.
  */
 
 import type { Connection, PersistSource } from "@malloydata/malloy";
-import type { BigQueryBuildUnread } from "../../domain/collation";
+import {
+   BINARY_COLLATION,
+   type BigQueryBuildUnread,
+   stringsUnknownReason,
+} from "../../domain/collation";
 import { sourceReads } from "../../../governance/ir/source_reads";
 import { type CatalogIO, catalogIO } from "./catalog_io";
 import {
    BigQueryCatalog,
+   columnKey,
    MAX_DATASET_READS,
    type PlacedTable,
    placeTable,
-   sqlProjects,
+   type ResultCollations,
    TABLE_TYPES,
    withJobContext,
 } from "./bigquery";
 
 /**
  * Whether a `storage=` build's warehouse SQL on BigQuery reads only strings
- * compared byte-exact: `sql`, the build of `source`, reading the tables its
- * definition reads, judged from the catalog ({@link bigqueryCollatedPaths}),
- * complete or not at all. The project-wide region views are read first
- * (which needs the project's `bigquery.tables.list`); when they are refused
- * the caller (a dataset-scoped account), or read whole but prove nothing
- * of the tables (more collated datasets than one read proves, or a table the
- * project-wide read does not list), and every
- * table is known up front, each dataset those tables are in is read in its
- * own `INFORMATION_SCHEMA` instead, which a dataset's READER may read, up to
- * {@link MAX_DATASET_READS} of them. Author SQL, which may read any dataset,
- * is proved only project-wide: in each project a dry run of `sql` says it
- * references, or, when the dry run cannot say (`BigQueryCatalog.sqlReads`),
- * each project its text may name. False whenever a
- * read fails or is incomplete: the build's column contract then records its
- * strings compared `none`, which fails closed. Each such false tells
- * `onUnread` why and where ({@link BigQueryBuildUnread}), since a contract
- * recorded `none` refuses every `storage=` table built over it that compares
- * those strings.
+ * compared byte-exact: `sql`, the build of `source`. A source whose tables
+ * are known up front is judged from the catalog of the tables its
+ * definition reads ({@link bigqueryCollatedPaths}), complete or not at all,
+ * as one answer for every column. The project-wide region views are read
+ * first (which needs the project's `bigquery.tables.list`); when they are
+ * refused the caller (a dataset-scoped account), or read whole but prove
+ * nothing of the tables (more collated datasets than one read proves, or a
+ * table the project-wide read does not list), each dataset those tables are
+ * in is read in its own `INFORMATION_SCHEMA` instead, which a dataset's
+ * READER may read, up to {@link MAX_DATASET_READS} of them.
+ *
+ * Author SQL, which may read any table, is judged column by column
+ * ({@link bigqueryBuildColumns}): the map answers, for each of `columns`
+ * (`sql`'s output columns), true when it compares byte-exact, false when a
+ * read settled that it does not, and leaves out a column it could not judge.
+ *
+ * Each false, and each column left out, tells `onUnread` why and where
+ * ({@link BigQueryBuildUnread}): the build's column contract then records
+ * the strings compared `none`, which fails closed and refuses every
+ * `storage=` table built over it that compares them.
  */
 export async function bigqueryBuildCompareBinary(args: {
    connection: Connection;
    source: PersistSource;
    sql: string;
+   /** `sql`'s string output columns, which author SQL is judged by. */
+   columns?: readonly string[];
    /** Told why, when a read failed or saw too little (the caller logs it). */
    onUnread?: (unread: BigQueryBuildUnread) => void;
    /** {@link MAX_DATASET_READS}, which a spec lowers. */
    datasetReadLimit?: number;
-}): Promise<boolean> {
+}): Promise<boolean | ReadonlyMap<string, boolean>> {
    const io = catalogIO(args.connection);
+   const tables = sourceReads(args.source);
+   if (tables === undefined) {
+      return bigqueryBuildColumns({
+         io,
+         connectionName: args.source.connectionName,
+         sql: args.sql,
+         columns: args.columns ?? [],
+         onUnread: args.onUnread,
+      });
+   }
    let read: Awaited<ReturnType<typeof bigqueryCollatedPaths>>;
    try {
       read = await bigqueryCollatedPaths({
@@ -59,7 +79,7 @@ export async function bigqueryBuildCompareBinary(args: {
          io,
          connectionName: args.source.connectionName,
          sql: args.sql,
-         tables: sourceReads(args.source),
+         tables,
          datasetReadLimit: args.datasetReadLimit ?? MAX_DATASET_READS,
       });
    } catch {
@@ -70,6 +90,57 @@ export async function bigqueryBuildCompareBinary(args: {
       return false;
    }
    return read.collated.size === 0;
+}
+
+/**
+ * How each of `columns`, output columns of author SQL `sql`, compares, from
+ * one dry run of `sql` (`BigQueryCatalog.resultCollations`): true when the
+ * connection's canary passed, the result schema names no collation for it,
+ * and every table the dry run references holds no collated column; false
+ * when the schema names a collation for it, or a referenced table holds a
+ * collated column (settled: a rebuild reads the same); left out when the
+ * dry run could not say (it failed, a script, setup SQL, too many tables, a
+ * routine, a column not in the schema, a referenced table's catalog unread).
+ * A `COLLATE` in `sql` needs no blanket refusal here: the dry run resolves
+ * it into the result schema.
+ */
+async function bigqueryBuildColumns(args: {
+   io: CatalogIO;
+   connectionName: string | undefined;
+   sql: string;
+   columns: readonly string[];
+   onUnread?: (unread: BigQueryBuildUnread) => void;
+}): Promise<ReadonlyMap<string, boolean>> {
+   const { io, columns } = args;
+   let read: ResultCollations;
+   try {
+      read = await new BigQueryCatalog(
+         new Map(),
+         io,
+         args.connectionName,
+      ).resultCollations(
+         args.sql,
+         columns.map((c) => [c]),
+      );
+   } catch {
+      args.onUnread?.(withJobContext({ reason: "read_failed" }, io));
+      return new Map();
+   }
+   const out = new Map<string, boolean>();
+   const settled = read.gap === "referenced_table_collated";
+   for (const c of columns) {
+      const identity = read.identities.get(columnKey([c]));
+      if (identity !== undefined) out.set(c, identity === BINARY_COLLATION);
+      else if (settled) out.set(c, false);
+   }
+   if (read.gap !== undefined) {
+      args.onUnread?.(
+         withJobContext({ reason: stringsUnknownReason(read.gap) }, io),
+      );
+   } else if ([...out.values()].some((binary) => !binary)) {
+      args.onUnread?.(withJobContext({ reason: "collate_in_sql" }, io));
+   }
+   return out;
 }
 
 /** The collated column paths read, or unknown with what did not read. */
@@ -91,7 +162,7 @@ async function bigqueryCollatedPaths(args: {
    io: CatalogIO;
    connectionName: string | undefined;
    sql: string;
-   tables: ReturnType<typeof sourceReads>;
+   tables: NonNullable<ReturnType<typeof sourceReads>>;
    datasetReadLimit: number;
 }): Promise<CollatedPaths> {
    // The catalog, once made: an unread whose project's project-wide read
@@ -119,7 +190,7 @@ async function bigqueryCollatedPaths(args: {
          return unknown({ reason: "no_job_project" });
       }
       const placed: PlacedTable[] = [];
-      for (const t of tables ?? []) {
+      for (const t of tables) {
          // A table on another connection is not this query's to place.
          if (
             connectionName !== undefined &&
@@ -149,22 +220,6 @@ async function bigqueryCollatedPaths(args: {
          }
          return undefined;
       };
-      if (tables === undefined) {
-         // The projects a dry run says the SQL references replace those its
-         // text names, which a literal or a struct path can name falsely.
-         const reads = await cat.sqlReads(sql);
-         if (typeof reads !== "string" && "collated" in reads) {
-            return unknown({ reason: "collate_in_sql" });
-         }
-         const projects = new Set([
-            ...job.projects,
-            ...(typeof reads === "string" ? sqlProjects(sql) : reads.projects),
-         ]);
-         const why = await unclean(projects);
-         return why
-            ? unknown(why)
-            : { known: true, collated: new Map(), catalog: cat };
-      }
       // Every table known and the project-wide region views refused the
       // caller (a dataset-scoped account): each dataset's own catalog,
       // which a dataset's READER may read.

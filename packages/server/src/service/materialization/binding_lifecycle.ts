@@ -35,6 +35,7 @@ import {
    CapabilityReadRound,
    type CapabilityUnread,
    type DryRunFallbackTold,
+   recordedStringCapabilities,
    refreshStringCapabilities,
    stringCapabilitiesOf,
 } from "./serve/source_capability";
@@ -43,7 +44,7 @@ import {
    type UpstreamStringCapability,
 } from "./domain/string_reads";
 import { stringCapabilityKeyParts } from "./domain/compiled_build_plan";
-import type { Collation } from "./domain/collation";
+import { type Collation, stringsUnknownReason } from "./domain/collation";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { stopsReadAt } from "./domain/freshness";
@@ -2322,6 +2323,84 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /**
+    * A warning per bound `storage=` table whose strings compare unknown
+    * (`stored-strings-compare-unknown`): from its contract, with why from
+    * the bind's read of its source's strings where it left them unknown.
+    */
+   storedStringsCompareUnknownWarnings(): ApiPackageWarning[] {
+      const plan = this.plan.servingPlan() ?? this.plan.buildPlan;
+      const sources = Object.values(plan?.sources ?? {});
+      const tables: Parameters<
+         typeof warnings.storedStringsCompareUnknownWarnings
+      >[0][number][] = [];
+      for (const b of this.storageBindings) {
+         const contract = parseContract(
+            this.storageEntries[b.virtualHandle]?.contract,
+         );
+         const source = sources.find(
+            (s) => s.sourceEntityId === b.virtualHandle,
+         );
+         if (!contract || !source || source.preaggregate) continue;
+         const model = source.modelPath
+            ? this.owner.models().get(source.modelPath)
+            : undefined;
+         // The source in its model's own namespace, by the sourceIDs the
+         // table stores: its declaration and what the bind read of it.
+         const declared = Object.entries(
+            ((
+               model?.getModelDef() as
+                  | {
+                       contents?: Record<
+                          string,
+                          { sourceID?: unknown; primaryKey?: unknown }
+                       >;
+                    }
+                  | undefined
+            )?.contents ?? {}) as Record<
+               string,
+               { sourceID?: unknown; primaryKey?: unknown }
+            >,
+         ).find(([, d]) =>
+            (b.sourceIDs ?? []).includes(String(d?.sourceID ?? "")),
+         );
+         const [modelName, def] = declared ?? [undefined, undefined];
+         const read =
+            modelName === undefined
+               ? undefined
+               : recordedStringCapabilities(
+                    model?.stringCapabilityRuntime(),
+                 )?.sources.get(modelName);
+         const gap = read?.gap;
+         // The top-level columns the dry run named a collation for.
+         const collated = [...(read?.fields ?? [])].flatMap(([key, f]) =>
+            !key.includes("\u0000") && f.identity?.startsWith("bigquery:")
+               ? [key]
+               : [],
+         );
+         tables.push({
+            sourceEntityId: b.virtualHandle,
+            sourceName: source.name,
+            ...(source.modelPath ? { modelPath: source.modelPath } : {}),
+            destinationName: b.destinationName ?? "",
+            contract,
+            ...(typeof def?.primaryKey === "string"
+               ? { primaryKey: def.primaryKey }
+               : {}),
+            ...(collated.length > 0 ? { collated } : {}),
+            ...(gap !== undefined
+               ? {
+                    gap:
+                       gap === "past_limit" || gap === "probe_failed"
+                          ? "dry_run_incomplete"
+                          : stringsUnknownReason(gap),
+                 }
+               : {}),
+         });
+      }
+      return warnings.storedStringsCompareUnknownWarnings(tables);
+   }
+
+   /**
     * A warning per bound table the bind could not read, while it is unread
     * (`database-table-unread`; `storage-table-unread` for a `storage=` one).
     */
@@ -2398,12 +2477,12 @@ function logStringCapabilityUnread(unread: CapabilityUnread): void {
 }
 
 /**
- * The one line a bind logs for each BigQuery source whose author SQL a dry
- * run could not answer for: its SQL text is read for the projects it may
- * read instead, which can name a project that is not one (a struct path)
- * and leave its strings unproved. A failed dry run (a rate limit, a missing
- * `bigquery.jobs.create`) is a warning; the rest, which a rebind reads the
- * same, are info. Names the source and a bounded reason, never a project.
+ * The one line a bind logs for each BigQuery source whose string fields a
+ * dry run could not all judge: a query that compares one it left unjudged
+ * answers live. A failed dry run (a rate limit, a missing
+ * `bigquery.jobs.create`) and a failed canary are warnings; the rest, which
+ * a rebind reads the same, are info. Names the source and a bounded reason,
+ * never a project.
  */
 function logDryRunFallback(fallback: DryRunFallbackTold): void {
    const fields = {
@@ -2412,9 +2491,15 @@ function logDryRunFallback(fallback: DryRunFallbackTold): void {
       reason: fallback.reason,
    };
    const message =
-      "BigQuery dry run did not list what a source's SQL reads; its SQL text is read for the projects it may read instead";
-   if (fallback.reason === "dry_run_failed") logger.warn(message, fields);
-   else logger.info(message, fields);
+      "BigQuery dry run could not judge every string field of a source; a query comparing one it did not judge answers live";
+   if (
+      fallback.reason === "dry_run_failed" ||
+      fallback.reason === "canary_failed"
+   ) {
+      logger.warn(message, fields);
+   } else {
+      logger.info(message, fields);
+   }
 }
 
 /** {@link refreshStringCapabilities}, logging each unproved BigQuery read. */
