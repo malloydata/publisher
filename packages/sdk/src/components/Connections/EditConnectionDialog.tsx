@@ -26,6 +26,8 @@ import {
    attachedDatabaseConnectionFieldName,
    attributesFieldName,
    connectionFieldsByType,
+   editFieldNotRequired,
+   isSqlServerServicePrincipal,
    typedConnectionConfig,
    gcsAttachedDatabaseFields,
    getAttachedDatabaseFields,
@@ -435,8 +437,10 @@ export default function EditConnectionDialog({
             // fields, so an edit carries them over from the stored connection.
             // Left out, the update would leave `authentication` unset (a SQL
             // login), which the server refuses for a service principal.
-            const servicePrincipal =
-               existingConfig.authentication === "azure-service-principal";
+            const servicePrincipal = isSqlServerServicePrincipal(
+               type,
+               existingConfig,
+            );
             if (servicePrincipal) {
                for (const field of ["authentication", "tenantId", "clientId"]) {
                   if (existingConfig[field] && !connectionConfig[field]) {
@@ -1043,7 +1047,15 @@ export default function EditConnectionDialog({
                               required={
                                  field.required &&
                                  !isPasswordField &&
-                                 !existingValue
+                                 !existingValue &&
+                                 // A service principal has no user to give.
+                                 !editFieldNotRequired(
+                                    type,
+                                    field.name,
+                                    connection?.[
+                                       attributesFieldName[type] ?? ""
+                                    ],
+                                 )
                               }
                               select={!!field.selectOptions}
                               defaultValue={
