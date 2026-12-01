@@ -92,7 +92,7 @@ describe("a manifest bind a transient error stopped", () => {
       setTransientRetryPolicyForTesting({
          firstDelayMs: 50,
          maxDelayMs: 100,
-         maxAttempts: 3,
+         windowMs: 300,
       });
       rootDir = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-bind-"));
       const envPath = path.join(rootDir, "env");
@@ -154,10 +154,14 @@ describe("a manifest bind a transient error stopped", () => {
    });
 
    it("serves on as before, and binds it again in the background", async () => {
-      failures = 2;
+      // Fails until the database "answers" again, so what it serves while
+      // failing is read before any retry can bind.
+      failures = Number.POSITIVE_INFINITY;
       await bind();
       expect(status()).toBe("bind_failed");
       expect(await total(pkg)).toBe(1);
+      await eventually("a retry ran", async () => reload.mock.calls.length > 1);
+      failures = 0;
       await eventually(
          "the retried bind binds",
          async () => status() === "bound",
@@ -166,7 +170,7 @@ describe("a manifest bind a transient error stopped", () => {
       expect(problems()).toEqual([]);
    });
 
-   it("is reported transient, still serving, once its attempts run out", async () => {
+   it("is reported transient, still serving, once its retry window passes", async () => {
       failures = 100;
       await bind();
       await eventually(
@@ -179,7 +183,7 @@ describe("a manifest bind a transient error stopped", () => {
             package: "pkg",
             stale: true,
             transient: true,
-            attempts: 3,
+            attempts: expect.any(Number),
             lastError: "sorry, too many clients already",
          }),
       ]);

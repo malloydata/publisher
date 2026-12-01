@@ -10,21 +10,26 @@
  * {@link TransientRetryPolicy.maxDelayMs}, with jitter so the packages one
  * outage stopped do not all come back at the same instant.
  *
- * Bounded, so a misconfiguration that reads as transient (a wrong port is
- * `ECONNREFUSED`) stops being retried and is reported with the attempts it
- * took and its last error.
+ * Retried until {@link TransientRetryPolicy.windowMs} has passed since the
+ * first failure (5 minutes: long enough for a Postgres restart or a
+ * failover), then given up, so a misconfiguration that reads as transient
+ * (a wrong port is `ECONNREFUSED`) stops being retried and is reported with
+ * the attempts it took and its last error.
  */
 export interface TransientRetryPolicy {
-   /** Attempts in all, the first included. */
-   maxAttempts: number;
    firstDelayMs: number;
    maxDelayMs: number;
+   /** How long after the first failure a failure is final. */
+   windowMs: number;
+   /** The clock the window is read on. */
+   now: () => number;
 }
 
 const DEFAULT_POLICY: TransientRetryPolicy = {
-   maxAttempts: 5,
    firstDelayMs: 2_000,
    maxDelayMs: 60_000,
+   windowMs: 5 * 60_000,
+   now: () => Date.now(),
 };
 
 /**
@@ -40,7 +45,7 @@ export function transientRetryPolicy(): TransientRetryPolicy {
    return { ...DEFAULT_POLICY, ...override };
 }
 
-/** Visible for tests: shorter waits or fewer attempts; undefined restores. */
+/** Visible for tests: shorter waits, a shorter window, a clock; undefined restores. */
 export function setTransientRetryPolicyForTesting(
    policy: Partial<TransientRetryPolicy> | undefined,
 ): void {
@@ -59,12 +64,14 @@ export function transientRetryDelayMs(attempt: number): number {
 
 /**
  * Where one piece of work a transient error stopped stands: how many
- * attempts failed, the last one's error, and whether the cap is reached
- * (`exhausted`), after which nothing is retried in the background and the
- * failure is reported (`/status` `loadErrors`, `transient: true`).
+ * attempts failed, the last one's error, and whether the retry window has
+ * passed (`exhausted`), after which nothing is retried in the background and
+ * the failure is reported (`/status` `loadErrors`, `transient: true`).
  */
 export interface TransientFailure {
    attempts: number;
+   /** When the first attempt failed, on the policy's clock. */
+   firstFailedAt: number;
    /** The last attempt's error, redacted. */
    lastError: string;
    /** The last attempt's error itself, which a read in the backoff answers. */
@@ -90,19 +97,24 @@ export class TransientRetries {
 
    /**
     * Record that `key`'s latest attempt failed with the transient `error`.
-    * Below the cap, `retry` runs after the backoff (it starts the next
-    * attempt, which reports back here); at the cap, the record is exhausted
-    * and kept until {@link succeeded} or {@link forget}.
+    * Within the retry window, `retry` runs after the backoff (it starts the
+    * next attempt, which reports back here); once the window has passed,
+    * the record is exhausted and kept until {@link succeeded} or
+    * {@link forget}.
     */
    failed(key: string, error: unknown, retry: () => void): TransientFailure {
       const previous = this.entries.get(key);
       if (previous?.timer) clearTimeout(previous.timer);
+      const policy = transientRetryPolicy();
+      const now = policy.now();
       const attempts = (previous?.attempts ?? 0) + 1;
-      const exhausted = attempts >= transientRetryPolicy().maxAttempts;
+      const firstFailedAt = previous?.firstFailedAt ?? now;
+      const exhausted = now - firstFailedAt >= policy.windowMs;
       const entry: TransientFailure & {
          timer?: ReturnType<typeof setTimeout>;
       } = {
          attempts,
+         firstFailedAt,
          lastError: this.redact(
             error instanceof Error ? error.message : String(error),
          ),

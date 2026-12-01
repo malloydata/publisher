@@ -332,7 +332,7 @@ describe.skipIf(!POSTGRES_URL)(
          setTransientRetryPolicyForTesting({
             firstDelayMs: 200,
             maxDelayMs: 400,
-            maxAttempts: 4,
+            windowMs: 1_500,
          });
          restore = installSettings({
             env: { PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0" },
@@ -443,7 +443,7 @@ describe.skipIf(!POSTGRES_URL)(
          expect(problems()).toEqual([]);
       });
 
-      it("reports a rebind the attempts ran out on as transient, still serving", async () => {
+      it("reports a rebind the retry window ran out on as transient, still serving", async () => {
          storeFailures = 100;
          store = { [id]: entries.summary_v2 };
          await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP);
@@ -457,7 +457,7 @@ describe.skipIf(!POSTGRES_URL)(
                package: PKG,
                stale: true,
                transient: true,
-               attempts: 4,
+               attempts: expect.any(Number),
                lastError: "sorry, too many clients already",
             }),
          ]);
@@ -562,7 +562,7 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       setTransientRetryPolicyForTesting({
          firstDelayMs: 300,
          maxDelayMs: 600,
-         maxAttempts: 3,
+         windowMs: 1_500,
       });
       restore = installSettings({
          env: { PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0" },
@@ -580,7 +580,7 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       setTransientRetryPolicyForTesting({
          firstDelayMs: 1_000,
          maxDelayMs: 2_000,
-         maxAttempts: 10,
+         windowMs: 120_000,
       });
       const fixture = await openConfigured("tce_first");
       const hogs = new Hogs(fixture.warehouse.url);
@@ -622,7 +622,7 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
          setTransientRetryPolicyForTesting({
             firstDelayMs: 300,
             maxDelayMs: 600,
-            maxAttempts: 3,
+            windowMs: 1_500,
          });
       }
    }, 120_000);
@@ -651,7 +651,7 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       }
    }, 120_000);
 
-   it("with a wrong port is retried up to the cap, then reported transient with its attempts and last error", async () => {
+   it("with a wrong port is retried until the retry window passes, then reported transient with its attempts and last error", async () => {
       // A port nothing listens on: ECONNREFUSED, which a database
       // restarting gives too.
       const fixture = await openConfigured("tce_badport", { port: 1 });
@@ -668,7 +668,7 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
                environment: "e1",
                package: "pkg",
                transient: true,
-               attempts: 3,
+               attempts: expect.any(Number),
             }),
          ]);
          expect(problems[0].lastError).toContain("ECONNREFUSED");
