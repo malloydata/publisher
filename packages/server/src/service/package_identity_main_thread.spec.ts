@@ -50,6 +50,9 @@ import {
 /** The longest any one task may hold the event loop while a cap-size package loads or reloads, ms: Linux measures 25-42 ms, about 64 ms with every skill's frontmatter at its 256-value cap, and the synchronous walk this replaced ~800 ms. */
 const MAX_BLOCK_MS = 250;
 
+/** 266 empty mappings, just past the value cap: main's share is the same as at the bench's 4 KiB, whose ~10 s worker walk under CI's coverage run let the runner's own pauses land in the probe (317 ms and 1.8 s). */
+const PAST_CAP_SHAPE: Shape = { ...FRONTMATTER_SHAPE, frontmatter: 800 };
+
 describe("loading and reloading a cap-size package", () => {
    let dir: string;
    let duckdb: DuckDBConnection;
@@ -160,16 +163,16 @@ describe("loading and reloading a cap-size package", () => {
       expectBounded(maxBlockMs);
    }, 180_000);
 
-   it("never holds the event loop for long when every set holds the most skills, each with a frontmatter of thousands of empty mappings", async () => {
-      const { pkg, maxBlockMs } = await loadUnderProbe(FRONTMATTER_SHAPE);
+   it("never holds the event loop for long when every set holds the most skills, each with a frontmatter past the reader's value cap", async () => {
+      const { pkg, maxBlockMs } = await loadUnderProbe(PAST_CAP_SHAPE);
 
-      // The frontmatter is past the reader's value cap, so each skill is served with the finding and an empty one, not as a clone of ~1,300 objects.
+      // The frontmatter is past the reader's value cap, so each skill is served with the finding and an empty one.
       const sets = pkg
          .listWorkflows()
          .flatMap((w) => pkg.getWorkflow(w.name)!.skillSets);
       expect(sets).toHaveLength(CAP_SETS);
       expect(sets.reduce((n, set) => n + set.skills.length, 0)).toBe(
-         CAP_SETS * FRONTMATTER_SHAPE.inline,
+         CAP_SETS * PAST_CAP_SHAPE.inline,
       );
       expect(
          pkg
