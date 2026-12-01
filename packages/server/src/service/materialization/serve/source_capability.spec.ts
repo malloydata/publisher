@@ -620,10 +620,11 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
       }
    });
 
-   // A held session takes one of the pool's few slots. Between two of its
-   // statements, a query waiting for a slot gets it, as it did when every
-   // statement took a session of its own.
-   it("gives its session back between statements while a query waits for one", async () => {
+   // A held session takes one of the pool's few slots. A query waiting for
+   // a slot gets it once the session has been held for its slice: when the
+   // slice ends if the session is idle, as here, or at the next statement
+   // boundary after that.
+   it("gives its session to a waiting query once its slice is held, not a second later when idle", async () => {
       const { restore } = installSettings({
          env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
       });
@@ -636,6 +637,7 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          const lends: HeldSessionSource = pooled;
          expect(typeof lends.heldSession).toBe("function");
          const io = heldCatalogIO(pooled as unknown as Connection, true);
+         const opened = Date.now();
          await io.rows("SELECT row_to_json(t) AS row FROM (SELECT 1 AS x) t");
          // The pool's one slot is held: this query waits for it.
          let answeredAt = 0;
@@ -644,12 +646,79 @@ source: b is pg.sql("SELECT id, v FROM cap_sp")`,
          });
          await new Promise((r) => setTimeout(r, 100));
          expect(answeredAt).toBe(0);
-         const boundary = Date.now();
          await io.rows("SELECT row_to_json(t) AS row FROM (SELECT 2 AS x) t");
          await query;
-         // At the statement boundary, not a second later when idle.
-         expect(answeredAt - boundary).toBeLessThan(500);
+         // When the session's quarter-second slice ends (idle by then), plus
+         // a statement; not after the 1 s idle give-back.
+         expect(answeredAt - opened).toBeLessThan(600);
          io.release();
+      } finally {
+         await pooled.close();
+         restore();
+      }
+   });
+
+   // A round that keeps sending statements past its slice, with a query
+   // waiting: the session goes to the query at the first statement boundary
+   // after the slice, not when the round ends.
+   it("gives its session to a waiting query at a statement boundary once its slice is used", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
+      });
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg",
+         connectionString: url!,
+      });
+      try {
+         const io = heldCatalogIO(pooled as unknown as Connection, true);
+         const slow = (i: number) =>
+            `SELECT row_to_json(t) AS row FROM (SELECT ${i} AS x, pg_sleep(0.05) AS s) t`;
+         await io.rows(slow(0));
+         let answeredAt = 0;
+         const query = pooled.runSQL("SELECT 1 AS y").then(() => {
+            answeredAt = Date.now();
+         });
+         // About 0.6 s of statements, back to back: never idle.
+         for (let i = 1; i <= 12; i++) await io.rows(slow(i));
+         const roundEnded = Date.now();
+         await query;
+         io.release();
+         // Answered mid-round, once the quarter-second slice was used up.
+         expect(answeredAt).toBeGreaterThan(0);
+         expect(answeredAt).toBeLessThan(roundEnded);
+      } finally {
+         await pooled.close();
+         restore();
+      }
+   });
+
+   // Two rounds on a pool of one, each the other's waiter (three packages
+   // loading at once on one connection). Handing the session to a waiter
+   // after every statement made each round reopen it for the next one: a
+   // session per statement again, what holding one was for.
+   it("keeps one session per round while two rounds wait on each other", async () => {
+      const { restore } = installSettings({
+         env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
+      });
+      const pooled = new EnvironmentPooledPostgresConnection({
+         name: "pg",
+         connectionString: url!,
+      });
+      try {
+         const { sessions } = await countedPool(pooled);
+         const statements = 20;
+         const round = async (tag: string) => {
+            const io = heldCatalogIO(pooled as unknown as Connection, true);
+            for (let i = 0; i < statements; i++) {
+               await io.rows(
+                  `SELECT row_to_json(t) AS row FROM (SELECT '${tag}${i}' AS x) t`,
+               );
+            }
+            io.release();
+         };
+         await Promise.all([round("a"), round("b")]);
+         // Per round about one, never one per statement (40 before).
+         expect(sessions.count).toBeLessThanOrEqual(4);
       } finally {
          await pooled.close();
          restore();
