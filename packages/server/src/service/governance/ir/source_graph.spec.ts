@@ -342,9 +342,12 @@ source: s is duckdb.table('sp') extend {
       expect(several.keyColumn).toBeUndefined();
       expect(several.baseKey).toBeUndefined();
       expect(several.keySides).toBeUndefined();
+      // Since Malloy 0.0.439 (malloydata/malloy#3251) parentheses only group
+      // and leave no node in the IR, so a parenthesised equality is the same
+      // key as the bare one.
       const paren = await joinOf("(j.n = n)");
-      expect(paren.keyColumn).toBeUndefined();
-      expect(paren.baseKey).toBeUndefined();
+      expect(paren.keyColumn).toBe("n");
+      expect(paren.baseKey).toBe("n");
    });
 
    it("records each component's joined and joining types", async () => {
