@@ -281,7 +281,7 @@ jobs:
             printf '%s\n' "$USAGE" | sed 's/^/[server] /'
             # assertSupportedNodeVersion() runs at server.ts:100, BEFORE
             # parseArgs at :212, so `--help` exits non-zero on a Node below the
-            # server's floor. Today this job pins Node 24 and the floor is 20, so
+            # server's floor. Today this job pins Node 24 and the floor is 24, so
             # it cannot fire — but when the floor rises past the pinned Node the
             # failure looks nothing like its cause, and "cannot confirm --host"
             # would send someone to the wrong file.
