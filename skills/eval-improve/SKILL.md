@@ -208,6 +208,26 @@ Pick the annotation from each query's `shape` (its path report: `groupedBy`,
   source is slow to compute. Not over a base that declares measures, views or
   joins: that table is built and never read (`fields_not_carried`).
 - **`#@ persist` on a view or a named query** when one call dominates.
+  Only there: a source takes `#(materialize)`, never `#@ persist`, and a
+  rollup is always `#(rollup)`, never `#@ preaggregate`.
+
+**Annotations first.** Add annotations to the model as it is. A change to its
+shape (a new, split or extracted source, a restructured join, a field moved)
+is the last resort: propose it with its diff, and make it only when the person
+approves that change by itself, in improve mode too.
+
+**A candidate's speed is a prediction until its table is built and replayed.**
+Before that, say what is known and how: which queries it answers, and the
+time and cost it should save, each marked exact, predicted or not knowable
+here (the `basis` simulate writes on every option). Check a candidate without
+building it: `simulate --candidate` dry-runs the edited package and reads its
+materialization summary. On a local server started with
+`--watch-env <env> --materialize-simulate` over direct warehouse connections,
+also replay the workload against the edited package and pass that replay as
+`simulate --served`: the router's own choice for each query is then exact.
+Without simulation (a hosted server, or a connection through Credible's proxy,
+which simulation does not predict yet), coverage is the grain rule's,
+predicted, and the dry run's verdicts are the server's word on what builds.
 
 `skipped` says why an existing table did not answer: `GRAIN_TOO_COARSE` names
 a field the grain lacks, `MISSING_FIELD` a measure it does not store. Fix that

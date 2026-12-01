@@ -237,7 +237,45 @@ the first cannot: a rollup on a measure that cannot be merged
 The third compares a simulation with a replay of the built candidate: which
 table answered each query, and the time. A wrong coverage prediction, or a
 `table_read_ms` far from the measured one, is what to correct before the next
-simulation.
+simulation. It is the materialization design's `compare` in miniature: a
+prediction set against what the build measured.
+
+### Exact coverage under simulated materialization
+
+Publisher can serve an edited package through the real router over tables it
+never builds (`docs/materialization.md`, "Simulated materialization"). Use it
+to learn exactly which queries a candidate answers before building anything:
+
+```bash
+# a local server over the edited package, with direct warehouse connections
+npx @malloy-publisher/server --watch-env <env> --materialize-simulate
+python3 skills/eval-loop/scripts/eval.py query-replay --set <set> --from perf-01 --label perf-sim
+python3 skills/eval-loop/scripts/eval.py simulate --set <set> --from perf-01 \
+  --candidate <edited-package-dir> --served perf-sim
+```
+
+In that replay each query routed to a table says `mode: simulated` and
+`measuredOn: live`: the rows and time came from the warehouse, because the
+table does not exist. The replay keeps which table would answer (exact) and
+marks its time as not the table's (`table_time: false`); a comparison leaves
+those queries out of faster and slower. `simulate --served` takes coverage
+from it (`coverage_basis: exact`). Speed and build cost stay predicted until
+the table is built.
+
+What it needs: `--watch-env` and `--materialize-simulate` at launch (neither is
+read from `publisher.config.json`), and direct connections. A connection
+through Credible's proxy is not simulated yet, and a hosted server does not
+simulate. Without it, use the grain rule and the dry run (`--candidate`), and
+say the coverage is predicted.
+
+**How each number is known.** Every option in `options.json` carries `basis`:
+each number `exact` (measured in the replay, counted, or read off a simulated
+replay), `predicted` (with a `band` where there is one: the objective's low and
+high, an upper bound on the bytes a build reads) or `not_knowable_locally`
+(freshness, which depends on the host's build times). `options.csv` keeps the
+design's tradeoff columns beside them: queries and runs served, rows, size,
+build cost a day, time saved a day, and whether the model's shape changes
+(`changes_shape`). Show those, with their basis, before proposing a table.
 
 ## 5. Improve, and accept
 
