@@ -474,6 +474,35 @@ describe.skipIf(!POSTGRES_URL)(
          expect(await total()).toBe(7);
          expect(problems()).toEqual([]);
       });
+
+      it("keeps a version's pending retry when another version is published as latest", async () => {
+         storeFailures = 1;
+         store = { [id]: entries.summary_v1 };
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP),
+         ).toBe(true);
+         expect(await total()).toBe(7);
+         // A new latest loads while 1.0.0's retry waits.
+         const source = path.join(storage.root, "sources", "3.0.0");
+         writePackageFiles(
+            source,
+            { "m.malloy": VERSION_MODEL },
+            { manifest: { name: PKG, version: "3.0.0" } },
+         );
+         await env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(source, stagingPath, { recursive: true });
+            },
+            { sourceLocation: source, promotion: "on-publish" },
+         );
+         await env.getPackage(parsePackageName(PKG), false);
+         // 1.0.0's retry still runs, and binds summary_v1.
+         await eventually(
+            "1.0.0's retried rebind binds summary_v1",
+            async () => (await total()) === 42,
+         );
+      });
    },
 );
 
