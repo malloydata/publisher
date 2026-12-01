@@ -261,11 +261,32 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
     sources read is known and they span at most 20 datasets, from each dataset's own
     `` `project.dataset`.INFORMATION_SCHEMA `` instead, which the dataset's READER may read, as
     a `storage=` build does; each table the query reads must itself be seen by a read filtered
-    to it; a view or an `.sql()` source, whose tables are not known, is served only when a
-    project-wide read lists no collated column in its projects), and
-    the query's SQL names no `COLLATE`; a read that is denied or incomplete answers live, and the
-    bind logs one warning naming the connection, project, location, dataset and a bounded
-    reason (`dataset_unread`, `project_unread`, `table_types_unread`, …); on a
+    to it; a view is served only when a project-wide read lists no collated column in its
+    projects), and the query's SQL names no `COLLATE`; a read that is denied or incomplete
+    answers live, and the bind logs one warning naming the connection, project, location,
+    dataset and a bounded reason (`dataset_unread`, `project_unread`, `table_types_unread`, …).
+    An `.sql()` source, or one with a raw SQL expression, whose tables are not known, is judged
+    field by field from a BigQuery dry run (`jobs.insert` with `dryRun`: no rows read, no bytes
+    billed, the `bigquery.jobs.create` a query already needs) of one query selecting each of its
+    string fields, once per bind: a field compares byte-exact only when the dry run's result
+    schema names no collation for it (a `STRUCT` member by its own path, never by the record)
+    and no table the dry run lists as referenced holds a collated column, read in that table's
+    own `` `project.dataset`.INFORMATION_SCHEMA ``. Each connection's dry runs are held to a
+    canary first (`COLLATE('a', 'und:ci')` must come back collated, a plain `'a'` must not).
+    Anything the dry run cannot say leaves the field unknown, which answers live: setup SQL on the
+    connection, a script, 50 or more referenced tables, a persistent function, a failed dry run,
+    a column missing from its result, or a referenced table whose dataset cannot be read. A
+    `COLLATE` in the source's own SQL is read from the dry run; one in the caller's query still
+    answers live. A persisted `%{}` upstream that live reads from its bound database table is
+    judged by that table's contract, which must record every string byte-wise. A `storage=`
+    build over such a source records each string column's `compare` the same way, from a dry
+    run of its build SQL. When a `storage=` table's contract records all its strings, or a
+    string of its source's primary key, compared `none` for a reason that is not a collation,
+    the package carries a `stored-strings-compare-unknown` warning naming the source, its
+    destination, the columns, why (`reason`: `dry_run_failed`, `dry_run_unverified`,
+    `dry_run_incomplete`, `referenced_table_unread`, `referenced_table_collated`, or
+    `contract_unread`) and what to do; a compile-scope `package` dry run lists it too, with a
+    `stringsCompare` fact on the table's summary row; on a
     DuckDB-dialect source when the instance sets no `default_collation`
     and no `COLLATE` appears in the query's SQL or in any table or view the instance holds; on
     Postgres, for `=`, `!=` and `in`, when the column's collation is deterministic (the database

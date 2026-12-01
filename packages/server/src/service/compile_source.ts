@@ -77,6 +77,7 @@ import {
 } from "./materialization";
 
 import { Package } from "./package";
+import type { components } from "../api";
 import {
    carriesArtifactTag,
    isReportEligiblePath,
@@ -1365,7 +1366,20 @@ async function compilePackageDryRun(
    })) {
       collect([problem], (problem as { model?: string }).model);
    }
-   const materializationSummary = dryRunSummary(ctx, outcome);
+   // A stored table of a source the dry run plans whose strings compare
+   // unknown, as the served package's bind holds it: the package warning,
+   // and a fact on the source's summary row.
+   const unknownStrings = storedStringsUnknown(ctx, outcome);
+   for (const warning of unknownStrings) {
+      collect(
+         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
+         warning.model,
+      );
+   }
+   const materializationSummary = withStringsUnknownFacts(
+      dryRunSummary(ctx, outcome),
+      unknownStrings,
+   );
    if (source !== undefined && outcome.replacementMatchedExisting === false) {
       collect(
          [
@@ -1402,6 +1416,69 @@ function dryRunSummary(
    return ctx.pkg
       .materialization()
       .materializationSummary({ plan, persistedViews, refusedRollups });
+}
+
+type ApiPackageWarning = components["schemas"]["PackageWarning"];
+
+/**
+ * The served package's `stored-strings-compare-unknown` warnings for the
+ * sources the dry run's plan names (by name and model): what a build of the
+ * edited package is bound against until it rebuilds those tables.
+ */
+function storedStringsUnknown(
+   ctx: CompileContext,
+   outcome: Awaited<ReturnType<typeof loadPackageInWorker>>,
+): ApiPackageWarning[] {
+   const workerPlan = outcome.buildPlan;
+   if (!workerPlan?.ok) return [];
+   const planned = new Set(
+      Object.values(workerPlan.packagePlan.plan?.sources ?? {}).map(
+         (s) => `${s.modelPath ?? ""}\u0000${s.name}`,
+      ),
+   );
+   return ctx.pkg
+      .materialization()
+      .storedStringsCompareUnknownWarnings()
+      .filter((w) =>
+         planned.has(`${w.model ?? ""}\u0000${w.sourceName ?? ""}`),
+      );
+}
+
+/**
+ * `summary` with a `stringsCompare` fact on the row of each stored table a
+ * `stored-strings-compare-unknown` warning names: `unknown`, and why.
+ */
+export function withStringsUnknownFacts(
+   summary: MaterializationSummary | undefined,
+   unknown: readonly ApiPackageWarning[],
+): MaterializationSummary | undefined {
+   if (!summary || unknown.length === 0) return summary;
+   const why = new Map(
+      unknown.map((w) => [w.sourceEntityId ?? "", w.reason ?? ""]),
+   );
+   return {
+      ...summary,
+      items: summary.items.map((item) => {
+         const reason =
+            item.sourceEntityId !== undefined
+               ? why.get(item.sourceEntityId)
+               : undefined;
+         return reason === undefined
+            ? item
+            : {
+                 ...item,
+                 facts: [
+                    ...(item.facts ?? []),
+                    {
+                       fact: "stringsCompare",
+                       value: `unknown (${reason})`,
+                       basis: "exact",
+                       method: "catalog",
+                    },
+                 ],
+              };
+      }),
+   };
 }
 
 /**

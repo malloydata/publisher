@@ -14,6 +14,7 @@ import {
    type PackageAnnotationFinding,
 } from "../annotation_reader";
 import { rollupLabel } from "./domain/rollup_measures";
+import type { StringsUnknownReason } from "./domain/collation";
 import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";
 import { PACKAGE_MANIFEST_NAME } from "../../constants";
@@ -1175,6 +1176,131 @@ function servedCopyProblemReasonMessage(
             SQL_EMBED_FIX.sql_embed_bare
          );
    }
+}
+
+/**
+ * The code of the warning for a stored table whose string columns, or a key
+ * string column, its contract records compared `none` for a reason that is
+ * not a collation ({@link storedStringsCompareUnknownWarnings}).
+ */
+export const STORED_STRINGS_COMPARE_UNKNOWN_CODE =
+   "stored-strings-compare-unknown";
+
+/**
+ * Why a stored table's strings compare unknown, as the warning's `reason`
+ * carries it: a BigQuery bind's dry-run gap ({@link StringsUnknownReason}),
+ * or `contract_unread` when only the table's build could not read it.
+ */
+export type StoredStringsUnknownReason =
+   | StringsUnknownReason
+   | "contract_unread";
+
+/** What the warning says of each reason: why, and what to do. */
+const STRINGS_UNKNOWN_TEXT: Readonly<
+   Record<StoredStringsUnknownReason, { why: string; fix: string }>
+> = {
+   dry_run_failed: {
+      why: "a BigQuery dry run of its source's SQL failed when it was bound (a rate limit, or the connection's account lacks `bigquery.jobs.create`)",
+      fix: "Let the connection's account run dry-run jobs (`bigquery.jobs.create`); the next bind reads them again.",
+   },
+   dry_run_unverified: {
+      why: "the connection's BigQuery dry runs did not report a known collation (`COLLATE('a', 'und:ci')`) as one, so a column reported under none proves nothing there",
+      fix: "Check the connection's BigQuery client and region; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
+   },
+   dry_run_incomplete: {
+      why: "a BigQuery dry run of its source's SQL could not say all it reads (setup SQL on the connection, a script, 50 or more tables, a persistent function, or a column the dry run does not name)",
+      fix: "Remove the connection's setup SQL, or read fewer tables and no persistent function in the source's SQL; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
+   },
+   referenced_table_unread: {
+      why: "the catalog of a table its source's SQL reads could not be read in that table's own dataset",
+      fix: "Let the connection's account read the `INFORMATION_SCHEMA` of each dataset the source's SQL reads; the next bind reads it again.",
+   },
+   referenced_table_collated: {
+      why: "a table its source's SQL reads holds a collated column",
+      fix: "Remove the collation from the tables the source reads; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
+   },
+   contract_unread: {
+      why: "its build could not read how its source compares them",
+      fix: "Rebuild it once that read can complete.",
+   },
+};
+
+/** Most columns a warning names before it counts the rest. */
+const NAMED_COLUMNS = 5;
+
+/**
+ * One warning per stored (`storage=`) table whose contract records every
+ * string column, or a string column of its source's primary key, compared
+ * `none` for a reason that is not a collation: its build could not read
+ * them (`compareFrom: unread`), or the bind's read of its source left them
+ * unknown (`gap`). A destination compares strings byte for byte, so every
+ * query that groups, filters or orders by them is answered live. A column
+ * known to be collated is never the reason, and never a project name.
+ */
+export function storedStringsCompareUnknownWarnings(
+   tables: readonly {
+      sourceEntityId: string;
+      sourceName: string;
+      modelPath?: string;
+      destinationName: string;
+      contract: {
+         columns: readonly {
+            name: string;
+            collation: string | null;
+            compare: string;
+            compareFrom?: string;
+         }[];
+      };
+      /** The source's primary key column, when it declares one. */
+      primaryKey?: string;
+      /** Why the bind's read of the source left its strings unknown. */
+      gap?: StringsUnknownReason;
+   }[],
+): ApiPackageWarning[] {
+   const out: ApiPackageWarning[] = [];
+   for (const t of tables) {
+      const strings = t.contract.columns.filter((c) => c.collation !== null);
+      if (strings.length === 0) continue;
+      const unknown = strings.filter(
+         (c) =>
+            c.compare === "none" &&
+            (c.compareFrom === "unread" || t.gap !== undefined),
+      );
+      const key = unknown.find((c) => c.name === t.primaryKey);
+      if (unknown.length < strings.length && key === undefined) continue;
+      const reason: StoredStringsUnknownReason = t.gap ?? "contract_unread";
+      const text = STRINGS_UNKNOWN_TEXT[reason];
+      const shown = (
+         unknown.length < strings.length && key ? [key] : unknown
+      ).map((c) => `\`${c.name}\``);
+      const named =
+         shown.length > NAMED_COLUMNS
+            ? `${shown.slice(0, NAMED_COLUMNS).join(", ")} and ${shown.length - NAMED_COLUMNS} more`
+            : shown.join(", ");
+      const which =
+         unknown.length < strings.length
+            ? `its key string column ${named}`
+            : shown.length === 1
+              ? `its string column ${named}`
+              : `its string columns ${named}`;
+      const effect =
+         reason === "contract_unread"
+            ? "Its own queries may still read the table, but a `storage=` table built over it refuses them."
+            : "A storage destination compares strings byte for byte, so every query that groups, filters or orders by them is answered live; queries on its other columns still read the table.";
+      out.push({
+         ...(t.modelPath ? { model: t.modelPath } : {}),
+         subject: t.sourceName,
+         code: STORED_STRINGS_COMPARE_UNKNOWN_CODE,
+         reason,
+         sourceEntityId: t.sourceEntityId,
+         sourceName: t.sourceName,
+         severity: "warn",
+         message:
+            `\`${t.sourceName}\` is stored in \`${t.destinationName}\`, but how its source compares ${which} is not known: ${text.why} (${reason}). ` +
+            `${effect} ${text.fix}`,
+      });
+   }
+   return out;
 }
 
 /** The code of the warning for a bound database table the bind could not read. */

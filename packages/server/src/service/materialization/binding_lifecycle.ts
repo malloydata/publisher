@@ -35,6 +35,7 @@ import {
    CapabilityReadRound,
    type CapabilityUnread,
    type DryRunFallbackTold,
+   recordedStringCapabilities,
    refreshStringCapabilities,
    stringCapabilitiesOf,
 } from "./serve/source_capability";
@@ -43,7 +44,7 @@ import {
    type UpstreamStringCapability,
 } from "./domain/string_reads";
 import { stringCapabilityKeyParts } from "./domain/compiled_build_plan";
-import type { Collation } from "./domain/collation";
+import { type Collation, stringsUnknownReason } from "./domain/collation";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { stopsReadAt } from "./domain/freshness";
@@ -2319,6 +2320,76 @@ export class BindingLifecycle implements BoundTables {
          columns: source.columns ?? [],
          connectionName: source.connectionName,
       };
+   }
+
+   /**
+    * A warning per bound `storage=` table whose strings compare unknown
+    * (`stored-strings-compare-unknown`): from its contract, with why from
+    * the bind's read of its source's strings where it left them unknown.
+    */
+   storedStringsCompareUnknownWarnings(): ApiPackageWarning[] {
+      const plan = this.plan.servingPlan() ?? this.plan.buildPlan;
+      const sources = Object.values(plan?.sources ?? {});
+      const tables: Parameters<
+         typeof warnings.storedStringsCompareUnknownWarnings
+      >[0][number][] = [];
+      for (const b of this.storageBindings) {
+         const contract = parseContract(
+            this.storageEntries[b.virtualHandle]?.contract,
+         );
+         const source = sources.find(
+            (s) => s.sourceEntityId === b.virtualHandle,
+         );
+         if (!contract || !source || source.preaggregate) continue;
+         const model = source.modelPath
+            ? this.owner.models().get(source.modelPath)
+            : undefined;
+         // The source in its model's own namespace, by the sourceIDs the
+         // table stores: its declaration and what the bind read of it.
+         const declared = Object.entries(
+            ((
+               model?.getModelDef() as
+                  | {
+                       contents?: Record<
+                          string,
+                          { sourceID?: unknown; primaryKey?: unknown }
+                       >;
+                    }
+                  | undefined
+            )?.contents ?? {}) as Record<
+               string,
+               { sourceID?: unknown; primaryKey?: unknown }
+            >,
+         ).find(([, d]) =>
+            (b.sourceIDs ?? []).includes(String(d?.sourceID ?? "")),
+         );
+         const [modelName, def] = declared ?? [undefined, undefined];
+         const gap =
+            modelName === undefined
+               ? undefined
+               : recordedStringCapabilities(
+                    model?.stringCapabilityRuntime(),
+                 )?.sources.get(modelName)?.gap;
+         tables.push({
+            sourceEntityId: b.virtualHandle,
+            sourceName: source.name,
+            ...(source.modelPath ? { modelPath: source.modelPath } : {}),
+            destinationName: b.destinationName ?? "",
+            contract,
+            ...(typeof def?.primaryKey === "string"
+               ? { primaryKey: def.primaryKey }
+               : {}),
+            ...(gap !== undefined
+               ? {
+                    gap:
+                       gap === "past_limit" || gap === "probe_failed"
+                          ? "dry_run_incomplete"
+                          : stringsUnknownReason(gap),
+                 }
+               : {}),
+         });
+      }
+      return warnings.storedStringsCompareUnknownWarnings(tables);
    }
 
    /**

@@ -5529,8 +5529,12 @@ components:
             once built) or `builtAt` (when that table was built). Under
             simulated materialization also `storedTypes`, `collation`,
             `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
-            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open
-            string: a client must skip a fact it does not know.
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. On a
+            compile-scope `package` dry run, also `stringsCompare` on a
+            stored table whose strings compare unknown, its value
+            `unknown (<reason>)` with the `stored-strings-compare-unknown`
+            warning's `reason`. An open string: a client must skip a fact it
+            does not know.
         value:
           type: string
         basis:
@@ -7387,6 +7391,22 @@ components:
             unread until the package reads it again; the message names
             the table or rollup and its destination; same fields and
             reasons.
+            `stored-strings-compare-unknown`: a bound `storage=` table
+            records all its string columns, or a string column of its
+            source's primary key, compared `none` for a reason that is not
+            a collation: its build could not read how its source compares
+            them, or the bind's read of its source left them unknown. A
+            destination compares strings byte for byte, so every query
+            that groups, filters or orders by them is answered live (one
+            per table, `model` its source's model, `subject` and
+            `sourceName` the source, `sourceEntityId` the table; `reason`
+            one of `dry_run_failed`, `dry_run_unverified`,
+            `dry_run_incomplete`, `referenced_table_unread`,
+            `referenced_table_collated`, `contract_unread`; the message
+            names the source, its destination, the columns (five, and how
+            many more), why and what to do, never a project; `warn`; see
+            docs/materialization.md). It clears at the next bind that
+            proves them, or the next build that reads them.
             `database-native-type-missing`: a database table is bound
             with no captured warehouse type (its manifest entry's
             `nativeSchema`) for a column whose field Malloy types as a big
@@ -7420,7 +7440,11 @@ components:
             refusal record's `reason` on a `*-not-built` warning; the served copy's reason on
             `served-copy-not-served`; `compile_failed` on
             `model-recompile-failed`; the unread reason on
-            `database-table-unread` and `storage-table-unread`; the kept table's reason on
+            `database-table-unread` and `storage-table-unread`; why the
+            strings compare unknown on `stored-strings-compare-unknown`
+            (`dry_run_failed`, `dry_run_unverified`, `dry_run_incomplete`,
+            `referenced_table_unread`, `referenced_table_collated`,
+            `contract_unread`); the kept table's reason on
             `table-kept`; the serve verdict's reason on a
             `materialization-*` verdict warning; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
@@ -7431,10 +7455,11 @@ components:
           description: >-
             The content address (its manifest key) of the stored table a
             finding is about, so a client routes it without reading the
-            message: set on `database-table-unread` and
-            `storage-table-unread`, where `subject` names the source a
-            query names (a rollup's base) and this names the unread
-            table's own source. Absent on every other finding.
+            message: set on `database-table-unread`,
+            `storage-table-unread` and `stored-strings-compare-unknown`,
+            where `subject` names the source a query names (a rollup's
+            base) and this names the table's own source. Absent on every
+            other finding.
         sourceName:
           type: string
           description: >-
@@ -7442,8 +7467,8 @@ components:
             beside `sourceEntityId`: for a rollup's table, the rollup's
             own source (`<base>__rollup__…`), not the base `subject`
             names. Set on `database-table-unread` and
-            `storage-table-unread` when the build plan knows the table;
-            absent otherwise.
+            `storage-table-unread` when the build plan knows the table,
+            and on `stored-strings-compare-unknown`; absent otherwise.
         severity:
           type: string
           enum:

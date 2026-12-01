@@ -196,6 +196,16 @@ const recorded = new WeakMap<object, StringCapabilities>();
 /** The read {@link refreshStringCapabilities} is making for a runtime, while it runs. */
 const reading = new WeakMap<object, Promise<void>>();
 
+/**
+ * What the last read recorded for `runtime`'s model, without waiting for one
+ * still running: what a package warning reads of the bind.
+ */
+export function recordedStringCapabilities(
+   runtime: object | undefined,
+): StringCapabilities | undefined {
+   return runtime === undefined ? undefined : recorded.get(runtime);
+}
+
 /** Keep `capabilities` for queries compiled by `runtime`. */
 export function recordStringCapabilities(
    runtime: object,
