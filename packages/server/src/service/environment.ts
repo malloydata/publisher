@@ -4058,11 +4058,14 @@ export class Environment {
                // An explicit refresh that found an upstream table changed
                // stops serving the stored tables built from it: the kept
                // model would answer from them as if nothing moved. One it
-               // could not read is not known to be unchanged, so it stops
-               // them too (withdrawChangedUpstreams fails closed).
+               // could not read (most often the database had no session
+               // for the read) keeps serving, and is read again in the
+               // background: withdrawing it would send its queries to the
+               // database that just refused a read.
                const withdrawn = refreshSchemas
                   ? await existingPackage.withdrawChangedUpstreams({
                        hold: true,
+                       keepUnread: true,
                     })
                   : undefined;
                const message = redactPgSecrets(
@@ -4525,9 +4528,11 @@ export class Environment {
                oldPackage !== undefined &&
                this.packages.get(packageName) === oldPackage
             ) {
-               // One it could not read stops serving too, as unread.
+               // One it could not read keeps serving, read again in the
+               // background (see the failed reload above).
                const withdrawn = await oldPackage.withdrawChangedUpstreams({
                   hold: true,
+                  keepUnread: true,
                });
                if (withdrawn.sources.length > 0) {
                   logger.warn(
@@ -4546,6 +4551,16 @@ export class Environment {
                         environmentName: this.environmentName,
                         packageName,
                         sources: withdrawn.unread.sources,
+                     },
+                  );
+               }
+               if ((withdrawn.keptUnread?.sources.length ?? 0) > 0) {
+                  logger.warn(
+                     "A failed publish could not read upstream tables; their stored tables keep serving while they are read again",
+                     {
+                        environmentName: this.environmentName,
+                        packageName,
+                        sources: withdrawn.keptUnread!.sources,
                      },
                   );
                }

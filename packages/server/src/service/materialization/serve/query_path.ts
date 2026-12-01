@@ -203,6 +203,13 @@ export interface QueryPathInput {
     * build manifest's keys). Undefined treats every bound table as fresh.
     */
    freshDatabase?: ReadonlySet<string>;
+   /**
+    * The content addresses withdrawn because an upstream they were built
+    * from could not be read (`Snapshot.withdrawnUnread`): left out of the
+    * fresh sets, but not stale, so named `NOT_SERVED` with code
+    * `upstream_unread`.
+    */
+   withdrawnUnread?: ReadonlySet<string>;
    /** This model's `storage=` bindings, and the fresh subset of them. */
    storage: { all: readonly StorageTable[]; fresh: readonly StorageTable[] };
    rollups: readonly ModelRollup[];
@@ -300,7 +307,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    // Computed once per report.
    const freshStorage = new Set(input.storage.fresh.map((b) => b.tablePath));
    const tables = tablesFor(input, onChain, freshStorage, !!storageDecision);
-   const tally = pathTally();
+   const tally = pathTally(input.withdrawnUnread);
 
    const viewAnswer = viewTableDecision(input, tally, decided, onChain);
    if (viewAnswer) return viewAnswer;
@@ -437,8 +444,12 @@ function originField(t: Pick<TableState, "origin">): {
    return t.origin ? { origin: t.origin } : {};
 }
 
-/** An empty tally: nothing considered, the query answered live. */
-function pathTally(): PathTally {
+/**
+ * An empty tally: nothing considered, the query answered live. A table of
+ * `withdrawnUnread` is out of the fresh sets, so read as `STALE`; it is
+ * named for why it was withdrawn instead.
+ */
+function pathTally(withdrawnUnread?: ReadonlySet<string>): PathTally {
    const considered: ApiCandidate[] = [];
    // Each skipped candidate's tier, which the wire does not carry, so a serve
    // verdict is read for the table that was skipped, not its twin.
@@ -469,6 +480,10 @@ function pathTally(): PathTally {
       code?: string,
    ) => {
       if (!t.tableId) return;
+      if (reason === "STALE" && withdrawnUnread?.has(t.tableId)) {
+         reason = "NOT_SERVED";
+         code = "upstream_unread";
+      }
       const candidate: ApiCandidate = {
          tableId: t.tableId,
          kind: t.kind,

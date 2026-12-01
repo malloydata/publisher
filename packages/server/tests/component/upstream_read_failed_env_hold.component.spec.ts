@@ -3,20 +3,21 @@
 
 /**
  * N-07, the environment's paths: a failed reload (refetching the schemas)
- * and a failed publish keep the previous package serving, and withdraw the
- * stored tables whose upstream they could not read (`upstream_unread`),
- * held across plan derivations. This package keeps no file of its own, so
- * the hold must not be released because of that:
+ * and a failed publish keep the previous package serving. A stored table
+ * whose upstream they could not read keeps serving too (`upstream_unread`):
+ * withdrawing it would send its queries to a database that just failed a
+ * read, and keep them there after it recovered. The read is retried:
  *
- * - a manifest rebind with the read still failing keeps the hold, so a plan
- *   refresh afterwards (a connection edit's, which derives a plan that
- *   would address `side` at its old table) still answers `side` live,
- *   equal to live, never from its last build;
- * - a rebind that recompiles every file while the read still fails keeps
- *   it withdrawn and held, with a verdict that no longer says the model
- *   did not recompile;
- * - once the read succeeds and finds `up_side` unchanged, a rebind serves
- *   it again.
+ * - the failure says which tables could not be read, and that their
+ *   sources keep serving;
+ * - a manifest rebind and a plan refresh (a connection edit's) with the
+ *   read still failing keep `side` serving its stored table;
+ * - once the read succeeds and finds `up_side` unchanged, `side` is no
+ *   longer reported unread, and serves on.
+ *
+ * A read that finds the upstream changed stops serving it: that, and the
+ * background re-read, are covered over a real Postgres in
+ * transient_connection_errors.component.spec.ts.
  *
  * DuckDB, in process: the read's failure is injected on the warehouse
  * connection's `DESCRIBE` of `up_side` alone. The reload is failed by a
@@ -106,21 +107,23 @@ for (const failure of ["reload", "publish"] as const) {
             .serveVerdicts()
             .find((v) => "sourceName" in v && v.sourceName === name);
 
-      /** `side` answers live, equal to `side_live`, never its last build. */
-      const expectSideLive = async () => {
-         const side = await ask(Q("side"));
-         const live = await ask(Q("side_live"));
-         expect(live).toMatchObject({
+      /** `side` answers from its last build, which live no longer matches. */
+      const expectSideStored = async () => {
+         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
+         expect(await ask(Q("side"))).toEqual({
+            kind: "materialized",
+            rows: [
+               { cat: "e", n_text: "1" },
+               { cat: "f", n_text: "1" },
+            ],
+         });
+         expect(await ask(Q("side_live"))).toMatchObject({
             rows: [
                { cat: "e", n_text: "2" },
                { cat: "f", n_text: "1" },
                { cat: "g", n_text: "1" },
             ],
          });
-         expect(side).not.toMatchObject({ kind: "materialized" });
-         expect((side as { rows: unknown }).rows).toEqual(
-            (live as { rows: unknown }).rows,
-         );
       };
 
       const rebind = (ifChanged: boolean) =>
@@ -268,44 +271,41 @@ for (const failure of ["reload", "publish"] as const) {
          expect(served).toBe(pkg);
       });
 
-      it("withdrew side as upstream_unread, answered live", async () => {
-         expect(verdictOf("side")).toMatchObject({
-            verdict: "live",
-            reason: "upstream_unread",
-         });
-         await expectSideLive();
+      it("keeps side serving its stored table over the unread upstream", async () => {
+         await expectSideStored();
+         expect(pkg.keptUnreadSources()).toEqual(["side"]);
+         if (failure === "reload") {
+            const stale = env.getStaleCompileErrors().get(PKG)?.message ?? "";
+            expect(stale).toContain(
+               "Upstream table up_side could not be read (upstream_unread)",
+            );
+            expect(stale).toContain("side keep serving their stored tables");
+         }
       });
 
-      it("keeps side live across a manifest rebind and a plan refresh while the read fails", async () => {
+      it("keeps side serving across a manifest rebind and a plan refresh while the read fails", async () => {
          // The first may recompile; the second binds an unchanged manifest
          // without recompiling, and reads the upstream again.
          await rebind(true);
-         expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
          expect(await rebind(true)).toBe(false);
-         expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
+         expect(pkg.keptUnreadSources()).toEqual(["side"]);
          await refreshPlan();
-         expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
-         await expectSideLive();
+         await expectSideStored();
       });
 
-      it("keeps side live and held once every file compiles again, while the read fails", async () => {
+      it("keeps side serving once every file compiles again, while the read fails", async () => {
          await rebind(false);
-         const side = verdictOf("side");
-         expect(side).toMatchObject({ reason: "upstream_unread" });
-         expect(side?.message).not.toContain("recompile");
+         expect(pkg.keptUnreadSources()).toEqual(["side"]);
          await refreshPlan();
-         expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });
-         await expectSideLive();
+         await expectSideStored();
       });
 
-      it("serves side again at the next rebind once a read finds up_side unchanged", async () => {
+      it("reports side read once a read finds up_side unchanged, and serves it on", async () => {
          fault.on = false;
          await rebind(true);
-         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
-         expect(await ask(Q("side"))).toMatchObject({ kind: "materialized" });
-         // Released: a plan refresh keeps it serving.
+         expect(pkg.keptUnreadSources()).toEqual([]);
          await refreshPlan();
-         expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
+         await expectSideStored();
       });
    });
 }

@@ -838,6 +838,7 @@ export class BindingLifecycle implements BoundTables {
          plan.databaseSourceEligibility,
          plan.asOfBuild,
          plan.withdrawn,
+         plan.withdrawnUnread,
          plan.compilerKeys,
          this.owner.models(),
          this.mode(),
@@ -920,6 +921,7 @@ export class BindingLifecycle implements BoundTables {
          plan.compilerKeys,
          this.servedContracts(bindings, entries),
          this.mode(),
+         plan.withdrawnUnread,
       );
       this.snapshotMemo = { key, snapshot, signature };
       return snapshot;
