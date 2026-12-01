@@ -288,7 +288,12 @@ function registerEnvironmentRoutes(
    app.patch(
       env,
       apiRoute(async (req) => {
-         const environment = await environmentStore.updateEnvironment(req.body);
+         // The environment the URL names, which a gateway authorizes by;
+         // a body naming another is refused (updateEnvironment).
+         const environment = await environmentStore.updateEnvironment(
+            req.params.environmentName,
+            req.body ?? {},
+         );
          return environment.serialize();
       }),
    );

@@ -99,20 +99,6 @@ async function newEnvironment(
       downloaderFor: (_packageName, location) => async (stagingPath) => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
-      ensurePackageRecord: async (packageName, description) => {
-         if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-         await repo.createPackage({
-            environmentId: ENV_ID,
-            name: packageName,
-            description,
-            manifestPath: "",
-         });
-         return true;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    });
    return env;
 }
@@ -289,7 +275,7 @@ describe("re-deriving after a connection edit", () => {
       const derived = await v1.materialization().refreshBuildPlan(async () => ({
          ok: true,
          durationMs: 0,
-         digestSkipped: [],
+         diagnostics: [],
          packagePlan: {
             annotationFindings: [
                {
@@ -534,7 +520,7 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
             ok: false,
             error: "Malloy compile failed",
             durationMs: 0,
-            digestSkipped: [],
+            diagnostics: [],
             eligibilityRefused: {},
          }));
       });

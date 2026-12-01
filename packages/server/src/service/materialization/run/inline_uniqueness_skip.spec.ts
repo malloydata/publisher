@@ -42,6 +42,8 @@ afterEach(async () => {
 const SEED = [
    "CREATE OR REPLACE TABLE regions_src AS SELECT * FROM (VALUES ('east', 'East'), ('west', 'West')) AS t(code, label)",
    "CREATE OR REPLACE TABLE orders_src AS SELECT * FROM (VALUES (1, 'east', 10.0), (2, 'west', 20.0), (3, 'east', 5.0)) AS t(id, region, amount)",
+   "CREATE OR REPLACE TABLE regions2_src AS SELECT * FROM (VALUES ('east', 1, 'East'), ('east', 2, 'East two'), ('west', 1, 'West')) AS t(code, kind, label)",
+   "CREATE OR REPLACE TABLE orders2_src AS SELECT * FROM (VALUES (1, 'east', 1), (2, 'west', 1), (3, 'east', 2)) AS t(id, region, kind)",
 ];
 
 /** `regions` persisted, so `orders`' build reads its table. */
@@ -497,6 +499,65 @@ describe("the inline uniqueness check, skipped only when its table is unchanged"
             },
          }),
       ).toEqual({ good: { joinedAddress: "a", joinedTable: "t" } });
+   });
+
+   /**
+    * `regions` persisted and keyed by two columns (`code`, `kind`): the tuple
+    * check is skipped over its unchanged stored table, and catches a repeated
+    * combination on its next generation.
+    */
+   const COMPOSITE_PERSISTED_JOIN = `##! experimental.persistence
+source: regions_raw is duckdb.table('regions2_src')
+#@ persist name="regions_t"
+source: regions is regions_raw -> { select: code, kind, label }
+#(materialize) storage="lake" name="orders_t" inline=["regions"]
+source: orders is duckdb.table('orders2_src') extend {
+  join_one: regions on
+    region = regions.code
+    and kind = regions.kind
+}
+`;
+
+   describe("the inline uniqueness check of a key of several columns, skipped only when its table is unchanged", () => {
+      it(
+         "skips over an unchanged persisted joined table, and catches a repeated combination on its next generation",
+         async () => {
+            const s = await scenario(COMPOSITE_PERSISTED_JOIN);
+
+            const first = await s.run(["regions", "orders"]);
+            expect(first.failures).toEqual({});
+            expect(outcomes(first.uniquenessChecks)).toEqual([
+               "orders.regions:ran",
+            ]);
+            const [pass] = Object.values(first.uniquenessChecks?.passes ?? {});
+            expect(pass).toMatchObject({
+               joinedAddress: s.addresses.get("regions"),
+            });
+            expect(await s.ordersRows()).toEqual([
+               { id: 1, label: "East" },
+               { id: 2, label: "West" },
+               { id: 3, label: "East two" },
+            ]);
+
+            const second = await s.run(["orders"]);
+            expect(outcomes(second.uniquenessChecks)).toEqual([
+               "orders.regions:skipped",
+            ]);
+
+            // A repeated (code, kind) in the next generation fails `orders`
+            // before it writes, naming the combination.
+            await s.duckdb.runSQL(
+               "INSERT INTO regions2_src VALUES ('east', 1, 'Also east')",
+            );
+            const third = await s.run(["regions", "orders"]);
+            const failed = Object.values(third.failures);
+            expect(failed).toHaveLength(1);
+            expect(failed[0].reason).toContain(
+               "holds a ('code', 'kind') combination more than once (NULLs aside)",
+            );
+         },
+         { timeout: 60000 },
+      );
    });
 });
 

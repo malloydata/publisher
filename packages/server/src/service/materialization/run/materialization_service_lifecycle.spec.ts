@@ -1307,6 +1307,63 @@ describe("runBuild (branch behavior)", () => {
          await contextArgsFor({ reseed: false, forceRefresh: true }),
       ).toMatchObject({ forceRefresh: false });
    });
+
+   // What the package binds now reaches the incremental context: the late
+   // rows, each bound entry's build and, for a standalone run, the parent
+   // builds each was reached over.
+   async function contextFor(ledger?: unknown[]): Promise<{
+      priorLateRows?: unknown;
+      boundEntries?: unknown;
+      boundParentReads?: unknown;
+   }> {
+      const context: Record<string, unknown> = {};
+      const svc = stubEngine({
+         incrementalRunContext: sinon.stub().returns(context),
+      });
+      await svc
+         .runBuild(
+            "mat-1",
+            "my-env",
+            "pkg",
+            {
+               sourceNames: undefined,
+               forceRefresh: false,
+               buildInstructions: undefined,
+               trigger: "on_demand",
+               ...(ledger ? { ledger } : {}),
+            } as unknown as Parameters<typeof svc.runBuild>[3],
+            new AbortController().signal,
+         )
+         // Past the context, the bare one this spec hands the run may fail it.
+         .catch(() => undefined);
+      return context;
+   }
+
+   it("hands the run the bound tables' late rows, entries and parent reads", async () => {
+      const lateRows = new Map([["build-orders", { rows: 1 }]]);
+      const entries = new Map([["build-orders", { builtAt: "2026-11-01" }]]);
+      const parentReads = new Map([
+         ["build-orders", [{ sourceEntityId: "build-parent", builtAt: "p1" }]],
+      ]);
+      setPackage(ctx.environmentStore, {
+         boundTables: () => ({
+            boundLateRows: () => lateRows,
+            boundIncrementalEntries: () => entries,
+            boundParentReads: () => parentReads,
+         }),
+      });
+      const standalone = await contextFor();
+      expect(standalone.priorLateRows).toBe(lateRows);
+      // The run merges each with what its own store holds (none here), so
+      // they arrive as copies.
+      expect(standalone.boundEntries).toEqual(entries);
+      expect(standalone.boundParentReads).toEqual(parentReads);
+      // A caller's ledger says which parent builds were read: the bound
+      // parent reads are not handed over.
+      const led = await contextFor([]);
+      expect(led.boundEntries).toEqual(entries);
+      expect(led.boundParentReads).not.toEqual(parentReads);
+   });
 });
 
 describe("runInBackground (terminal recording)", () => {

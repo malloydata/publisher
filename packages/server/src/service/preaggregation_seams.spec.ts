@@ -29,6 +29,7 @@ import type { Package } from "./package";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { governorOf } from "../test_helpers/governor";
 import { parsePackageName } from "./identity";
+import { rollupEntityIds } from "../test_helpers/rollup_entity_ids";
 
 let rootDir: string;
 let envPath: string;
@@ -276,7 +277,7 @@ source: orders is raw -> { group_by: category; aggregate: amount_sum is amount.s
          const sources = planSources(pkg);
          const authored = sources.find((s) => s.origin === "persist");
          const synthesized = sources.find((s) => s.origin === "rollup");
-         const ids = pkg.materialization().getPreaggregateEntityIds();
+         const ids = rollupEntityIds(pkg);
          expect(ids.size).toBe(1);
          expect(ids.has(synthesized!.sourceEntityId!)).toBe(true);
          expect(ids.has(authored!.sourceEntityId!)).toBe(false);
@@ -460,9 +461,7 @@ export { orders }
 `,
          });
          // One content address for both models' rollups: one table.
-         const rollupIds = [
-            ...pkg.materialization().getPreaggregateEntityIds(),
-         ];
+         const rollupIds = [...rollupEntityIds(pkg)];
          expect(rollupIds).toHaveLength(1);
          // Bound to a table that does not exist, so a routed query's read
          // fails and is retried live, and a live one never touches it.
@@ -510,9 +509,7 @@ source: notes is duckdb.sql("SELECT 1 AS id")
 export { notes }
 `,
          });
-         const rollupIds = [
-            ...pkg.materialization().getPreaggregateEntityIds(),
-         ];
+         const rollupIds = [...rollupEntityIds(pkg)];
          expect(rollupIds).toHaveLength(1);
          await pkg.materialization().bindCompiled({
             database: Object.fromEntries(
@@ -555,7 +552,7 @@ source: orders is duckdb.sql("""
   measure: total is amount.sum()
 }
 `);
-         expect(pkg.materialization().getPreaggregateEntityIds().size).toBe(0);
+         expect(rollupEntityIds(pkg).size).toBe(0);
          expect(
             (pkg.getPackageMetadata().warnings ?? []).map((w) => w.code),
          ).toContain("rollup-not-built");
@@ -613,9 +610,7 @@ source: regions is duckdb.sql("""
   measure: region_count is count()
 }
 `);
-         const rollupIds = [
-            ...pkg.materialization().getPreaggregateEntityIds(),
-         ];
+         const rollupIds = [...rollupEntityIds(pkg)];
          expect(rollupIds).toHaveLength(1);
          // Deliberately a table that does not exist: if the entry ever reaches
          // the author's model this test fails loudly rather than passing on a
@@ -764,7 +759,7 @@ source: orders is duckdb.sql("""
 
 /** Bind every rollup to a table that does not exist, so routing is observable ({@link routedToMissingRollup}). */
 async function bindMissingRollupTables(pkg: Package) {
-   const rollupIds = [...pkg.materialization().getPreaggregateEntityIds()];
+   const rollupIds = [...rollupEntityIds(pkg)];
    expect(rollupIds.length).toBeGreaterThan(0);
    await pkg.materialization().bindCompiled({
       database: Object.fromEntries(

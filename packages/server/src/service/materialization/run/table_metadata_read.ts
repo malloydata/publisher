@@ -18,17 +18,19 @@
  * The columns are the bind's own read ({@link readOneTable}), the one a
  * build's column contract is captured from, so they answer what a build
  * would record. Stats and the default collation are catalog statements of
- * their own (`warehouse_sql.ts`). DuckDB's stats count (`count(*)`), which a
- * caller may decline (`countRows: false`) and which runs under the caller's
- * abort signal; a DuckLake connection's never count, and read its catalog's
- * metadata tables instead (`ducklake_table_stats.ts`). On BigQuery, an
+ * their own (`warehouse_sql.ts`). DuckDB's stats count (`count(*)`, which on
+ * DuckDB's own storage reads row-group counts and delete markers, not
+ * column data), under the caller's abort signal; a caller may decline the
+ * count (`countRows: false`) and is answered DuckDB's row-group estimate,
+ * banded, instead. A DuckLake connection's never count, and read its
+ * catalog's metadata tables (`ducklake_table_stats.ts`). On BigQuery, an
  * account refused a dataset's `INFORMATION_SCHEMA` (scoped to the dataset
  * with data access only) is answered from the table's own `tables.get`
  * (`bigquery_table_get.ts`), with the same identities.
  *
  * Every answer carries `method` and `asOf`; a band appears only on an
  * estimate (Postgres `reltuples`, a DuckLake count whose catalog leaves
- * deletes unaccounted). What a connection cannot answer is said:
+ * deletes unaccounted, DuckDB's row-group estimate). What a connection cannot answer is said:
  * stats as `unsupported` with a reason, collations as
  * `collationUnsupported` (Snowflake has no collation reader). No field holds
  * a row value. A table that is not there throws {@link TableNotFoundError},
@@ -57,12 +59,13 @@ import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
 import { DUCKLAKE } from "../../dialects/ducklake";
 import { readDuckLakeTableStats } from "./ducklake_table_stats";
+import { dialectReadsCollations } from "../domain/column_contract";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import {
    catalogInstant,
    catalogNumber,
    defaultCollationRead,
-   readsCollations,
+   duckdbStorageEstimateRead,
    readsTableMetadata,
    readsThroughDuckDBGate,
    relationKindRead,
@@ -294,16 +297,17 @@ export async function readColumnCollations(
       nativeType: c.nativeType ?? c.type ?? "",
       ...(c.storedAsDouble ? { storedAsDouble: true } : {}),
    }));
-   if (!readsCollations(dialect) || !collations) {
+   if (dialectReadsCollations(dialect) !== true || !collations) {
       return {
          method: "catalog",
          asOf,
          columns: typed,
-         collationUnsupported: !readsCollations(dialect)
-            ? `Collations are not read for ${dialect} connections`
-            : kind === "view"
-              ? "Collations are not read for a view"
-              : "The catalog's collation read failed",
+         collationUnsupported:
+            dialectReadsCollations(dialect) !== true
+               ? `Collations are not read for ${dialect} connections`
+               : kind === "view"
+                 ? "Collations are not read for a view"
+                 : "The catalog's collation read failed",
       };
    }
    return {
@@ -430,10 +434,7 @@ export async function readTableStats(
       );
    }
    if (read.method === "counted" && request.countRows === false) {
-      return unsupported(
-         request,
-         "This connection's row count is counted, which only the stats route does on request",
-      );
+      return duckdbEstimate(request, parts);
    }
    const base = {
       status: "answered" as const,
@@ -473,6 +474,36 @@ export async function readTableStats(
       );
    }
    return { ...base, method: read.method, ...found };
+}
+
+/**
+ * A DuckDB table's stats without a count, for a caller that declines one:
+ * DuckDB's own row-group estimate, never below the live rows
+ * ({@link duckdbStorageEstimateRead}). A table in storage DuckDB does not
+ * keep itself (a catalog an extension attaches) answers unsupported, as
+ * counting it would scan it.
+ */
+async function duckdbEstimate(
+   request: TableMetadataRequest,
+   parts: readonly string[],
+): Promise<TableStats> {
+   const read = duckdbStorageEstimateRead(parts);
+   const found = read.read(
+      await catalogRows(request.connection, read.sql, request.signal),
+   );
+   if (found === "not_found") {
+      return unsupported(
+         request,
+         "This table's rows are not estimated from DuckDB's own storage, and only the stats route counts them, on request",
+      );
+   }
+   return {
+      status: "answered",
+      resource: request.tablePath,
+      asOf: asOfOf(request),
+      method: read.method,
+      ...found,
+   };
 }
 
 /**

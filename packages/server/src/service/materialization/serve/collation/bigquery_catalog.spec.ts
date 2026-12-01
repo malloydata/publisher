@@ -24,7 +24,7 @@ import {
    readStringCapabilities,
    recordStringCapabilities,
 } from "../source_capability";
-import type { GateReads } from "../gate_reads_types";
+import type { GateReads } from "../../reads/gate_reads_types";
 
 const duckdb = new DuckDBConnection("bq-catalog-spec", ":memory:");
 

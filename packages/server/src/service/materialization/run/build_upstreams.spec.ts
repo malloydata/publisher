@@ -646,11 +646,11 @@ describe("current tiers (implied destinations, the source's own connection)", ()
          annotationFields: { storage: "lake" },
       });
       const facts = chainedPlanFacts(
-         persistTables({ tier_up: up, tier_stored: stored }),
-         { duckdb: "dig" },
-         undefined,
-         undefined,
-         (sourceID) =>
+         {
+            tables: persistTables({ tier_up: up, tier_stored: stored }),
+            connectionDigests: { duckdb: "dig" },
+         },
+         (sourceID: string) =>
             sourceID === "tier_up" ? { destination: "lake2" } : undefined,
       );
       // Instructed into lake2 though it declares nothing.
@@ -662,10 +662,10 @@ describe("current tiers (implied destinations, the source's own connection)", ()
    it("reads an instructed destination that is the source's own connection as the warehouse", () => {
       const up = fakeSource({ name: "tier_own", sourceEntityId: "tierown" });
       const facts = chainedPlanFacts(
-         persistTables({ tier_own: up }),
-         { duckdb: "dig" },
-         undefined,
-         undefined,
+         {
+            tables: persistTables({ tier_own: up }),
+            connectionDigests: { duckdb: "dig" },
+         },
          () => ({
             destination: "duckdb",
          }),
@@ -683,12 +683,10 @@ describe("current tiers (implied destinations, the source's own connection)", ()
          sourceEntityId: "splitab",
          annotationFields: { storage: "lake" },
       });
-      const facts = chainedPlanFacts(
-         persistTables({ split_base: base, split_ext: ext }),
-         { duckdb: "dig" },
-         undefined,
-         undefined,
-      );
+      const facts = chainedPlanFacts({
+         tables: persistTables({ split_base: base, split_ext: ext }),
+         connectionDigests: { duckdb: "dig" },
+      });
       expect([...(facts.declaredTiersByAddress?.splitab ?? [])].sort()).toEqual(
          ["lake", null].sort(),
       );

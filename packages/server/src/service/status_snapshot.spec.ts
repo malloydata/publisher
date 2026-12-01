@@ -248,7 +248,7 @@ for (const inline of ["on", "off"]) {
 
          // An install bound to a build manifest.
          const manifest = manifestFile();
-         await alpha.installPackage("d", copyFrom(source("d")), undefined, {
+         await alpha.installPackage("d", copyFrom(source("d")), {
             update: { manifestLocation: manifest },
          });
          await expectSnapshotEqualsFresh("install with a manifest bind");

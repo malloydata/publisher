@@ -1,0 +1,324 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "with_day",
+        "tier": "storage"
+      }
+    ],
+    "verdicts": [
+      "with_day:serves"
+    ],
+    "warnings": []
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "d.day_orders"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "d.day_orders",
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "88e13fb75d28c75b",
+          "kind": "reduce",
+          "measures": [
+            "total"
+          ],
+          "source": "with_day",
+          "stages": 1
+        },
+        "source": "with_day"
+      },
+      "equalToLive": true,
+      "malloy": "run: with_day -> { group_by: region, d.day_orders; aggregate: total }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region",
+            "d.day_orders"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "with_day"
+        },
+        "servedBy": {
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+          "tableSql": "sha256:22cf4ab43ec7b856",
+          "tier": "storage",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "a joined dimension",
+      "servedBy": "materialized",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "amount"
+          },
+          {
+            "classifications": [],
+            "path": "d.day_total"
+          },
+          {
+            "classifications": [],
+            "path": "region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "36b5ce56bd1ce527",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:sum(/(amount,d.day_total))"
+          ],
+          "source": "with_day",
+          "stages": 1
+        },
+        "source": "with_day"
+      },
+      "equalToLive": true,
+      "malloy": "run: with_day -> { group_by: region; aggregate: day_share is sum(amount / d.day_total) }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "amount",
+            "d.day_total"
+          ],
+          "sourceName": "with_day"
+        },
+        "servedBy": {
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+          "tableSql": "sha256:e0e3f7c0a3b4606a",
+          "tier": "storage",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "a row-grain aggregate through the join",
+      "servedBy": "materialized",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "d.day_total"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [],
+          "filteredDimensions": [
+            "d.day_total"
+          ],
+          "filters": [
+            ">(d.day_total,?)"
+          ],
+          "key": "99cdb3e07c17d24e",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:count()",
+            "total"
+          ],
+          "source": "with_day",
+          "stages": 1
+        },
+        "source": "with_day"
+      },
+      "equalToLive": true,
+      "malloy": "run: with_day -> { where: d.day_total > 100; aggregate: total, n is count() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "used",
+            "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [
+            "d.day_total"
+          ],
+          "groupedBy": [],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "with_day"
+        },
+        "servedBy": {
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "materialize",
+          "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+          "tableSql": "sha256:0c7cacf5394a2742",
+          "tier": "storage",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "an order filtered on its day's total",
+      "servedBy": "materialized",
+      "servedFrom": "storage",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "4d5a435de128f9b6",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:count()"
+          ],
+          "source": "with_day",
+          "stages": 1
+        },
+        "source": "with_day"
+      },
+      "equalToLive": true,
+      "malloy": "run: with_day -> { group_by: region; aggregate: day_rows is d.count() }",
+      "path": {
+        "considered": [
+          {
+            "detail": "The query aggregates at the grain of a join whose fields this table stores inline (a measure of the joined source, or an aggregate such as j.x.sum() or j.count()), which only the join computes, so it is answered live.",
+            "kind": "materialized",
+            "origin": "materialize",
+            "outcome": "skipped",
+            "reason": "COUNT_SEMANTICS",
+            "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [],
+          "sourceName": "with_day"
+        },
+        "servedBy": {
+          "kind": "live"
+        },
+        "warnings": []
+      },
+      "query": "an aggregate at the join's own grain",
+      "servedBy": "live",
+      "servedFrom": null,
+      "switch": "on"
+    }
+  ]
+}

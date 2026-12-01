@@ -231,7 +231,7 @@ info:
 
 
     Headers a gateway must strip: `x-publisher-bypass-authorize`. When the deployment sets
-    `PUBLISHER_BYPASS_AUTHORIZE_SECRET`, a request carrying that secret in this header skips gate evaluation on `:query`
+    `PUBLISHER_AUTHORIZE_BYPASS_SECRET`, a request carrying that secret in this header skips gate evaluation on `:query`
     and `:compile`, the `#(authorize)` lock and the `#(access_filter)` filter alike: the one input that turns a gate's
     403 into a 200. With the variable unset the header is refused. It exists for an internal service the deployment
     trusts (an indexer), so the gateway removes it from every inbound request and only that service, behind the
@@ -5309,7 +5309,7 @@ components:
       description: >
         DuckDB database connection configuration: attached foreign databases, and optional setup SQL for anything they
         do not cover (e.g. ATTACH commands for external lakehouses). Setup SQL must be enabled with
-        PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true and is refused under EXTENSION_FETCH_POLICY=local-only. Database files,
+        PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true and is refused under PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only. Database files,
         working directories, filesystem/network policy, extension loading, temp directories, and resource knobs remain
         owned by Publisher.
       properties:
@@ -7179,8 +7179,9 @@ components:
             zones. Absent when `outcome` is `used`."
         code:
           type: string
-          description: "On a `WARNED` skip, the serve verdict's reason (the codes `QueryPathWarning.code` lists). An open set,
-            not an enum. Absent on any other outcome."
+          description: "On a `NOT_SERVED` skip, the serve verdict's reason (the codes `QueryPathWarning.code` lists), or
+            `served_copy` when the served copy declined this query on a `storage=` table only it reads. An open set,
+            not an enum. Absent on any other outcome, and on a `NOT_SERVED` skip whose verdict is not known."
       readOnly: true
 
     QueryPathJoin:
@@ -7500,6 +7501,8 @@ components:
         - MERGE_KEY_SCOPE_UNRESOLVED
         - AUTHORIZE
         - READ_ONLY_DIALECT
+        - BOUND_INVOCATION_UNKEYABLE
+        - ADDRESS_UNRESOLVED
       description: Why the eligibility check refused a persisted source at compile time. A run's build-time refusals add their
         own codes on `SourceFailure.reason`.
 
@@ -7538,8 +7541,12 @@ components:
             move the `where:` onto the persisted source); `GIVEN_WHERE_OVER_UNSTORED_FIELD` (a given-reading `where:`
             of the declaration's own over a field its table does not store, such as one a rollup's grain drops, so it
             cannot be re-applied at read); `MERGE_KEY_SCOPE_UNRESOLVED` (a
-            `merge_key=` whose caller scope cannot be expressed over the stored table's own columns); and
-            `READ_ONLY_DIALECT` (a `database` build on a dialect that cannot create tables). The build-time refusals are on the run's
+            `merge_key=` whose caller scope cannot be expressed over the stored table's own columns);
+            `READ_ONLY_DIALECT` (a `database` build on a dialect that cannot create tables); `BOUND_INVOCATION_UNKEYABLE` (the
+            source extends a bound invocation of a source that reads the parameter it binds, `s(x is 50) extend { … }`,
+            whose build cannot be keyed: write it as a query source over the invocation, `s(x is 50) -> { select: * }
+            extend { … }`); and `ADDRESS_UNRESOLVED` (a run's own refusal of a source of any other shape whose build
+            Malloy could not key, so its content address could not be resolved: it alone is not built). The build-time refusals are on the run's
             `SourceFailure.reason`."
         message:
           type: string
@@ -8280,24 +8287,33 @@ components:
       type: string
       enum:
         - NOT_BUILT
-        - WARNED
+        - NOT_SERVED
+        - OPTED_OUT
         - MISSING_FIELD
-        - CONTRACT
+        - SHAPE_MISMATCH
+        - ROW_LEVEL_GATE
         - GRAIN_TOO_COARSE
         - TIME_ZONE
         - CROSS_CONNECTION
         - COUNT_SEMANTICS
+        - COMPARISON_SEMANTICS
         - STALE
-        - RUN_FAILED
-      description: Why a table could not answer a query. `NOT_BUILT`, it has not been built; `WARNED`, its annotation carries
-        a publish warning and serves live; `MISSING_FIELD`, the query reads a field the table lacks; `CONTRACT`,
-        answering from it would bypass an access control on the queried source; `GRAIN_TOO_COARSE`, a rollup's grain
-        does not cover the query's groups or filters; `TIME_ZONE`, it was built in another time zone than the query's;
-        `CROSS_CONNECTION`, the query needs a join the table's connection cannot reach; `COUNT_SEMANTICS`, a count the
-        table cannot reproduce as the live query computes it; `STALE`, it is past its freshness window; `RUN_FAILED`, it
-        was chosen but reading it failed at run time, and its freshness fallback allowed live. Like every `reason` in
-        this API, a code from a closed list; new codes may be added, so a client treats an unknown one as a skip it
-        cannot explain.
+        - READ_FAILED
+      description: "Why a table could not answer a query. `NOT_BUILT`, it is not bound to this version yet; `NOT_SERVED`,
+        its serve verdict is `live`, so it answers no query (the candidate's `code` names the verdict's reason), or it
+        otherwise serves and the served copy declined this one query on it; `OPTED_OUT`, the queried source opts out
+        of its tables with `#@ -persist`; `MISSING_FIELD`, the query reads a field the table lacks (or otherwise does
+        not compile against it); `SHAPE_MISMATCH`, the query is not the shape a persisted view's or query's stored
+        result answers; `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on the queried source, or an
+        access decision would read a table stored as of its build; `GRAIN_TOO_COARSE`, a rollup's grain does not cover
+        the query's groups or filters; `TIME_ZONE`, it was built in another time zone than the query's;
+        `CROSS_CONNECTION`, the query needs a join the table's connection cannot reach; `COUNT_SEMANTICS`, an aggregate
+        the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, from a rollup, persisted view
+        or persisted query, the caller's filters or the string the result orders or groups by compare a string the
+        table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;
+        `STALE`, it is past its freshness window; `READ_FAILED`, it was chosen but reading it failed at run time and
+        the query was answered live. Like every `reason` in this API, a code from a closed list; new codes may be
+        added, so a client treats an unknown one as a skip it cannot explain."
 
     SlotScope:
       type: string
@@ -8477,6 +8493,8 @@ components:
                 - MERGE_KEY_SCOPE_UNRESOLVED
                 - AUTHORIZE
                 - READ_ONLY_DIALECT
+                - BOUND_INVOCATION_UNKEYABLE
+                - ADDRESS_UNRESOLVED
                 - NOT_DUCKDB_PORTABLE
                 - PUBLIC_SURFACE_UNKNOWN
             callerTableId:

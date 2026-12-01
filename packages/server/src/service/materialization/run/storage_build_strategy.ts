@@ -45,7 +45,7 @@ import {
    recordChainedStorageBuild,
    recordBuildColumnsLeftOut,
    recordEligibilityRefused,
-} from "../../../materialization_metrics";
+} from "./run_telemetry";
 import { errMessage } from "../../../utils";
 import type { ApiConnection } from "../../model";
 import type { QueryMetadata } from "../../query_metadata";
@@ -82,6 +82,7 @@ import {
    stringReadsRefusal,
    stringReadsVerdict,
    unstoredReadRefusal,
+   warehouseReachRefusal,
 } from "../domain/string_reads";
 import type {
    DroppedTable,
@@ -116,7 +117,7 @@ import {
    type StackedIncrementalRefresh,
    type StorageIncrementalRefresh,
 } from "./materialization_build_session";
-import { BilledReadNotCapturedError } from "./passthrough/bigquery";
+import { BilledReadNotCapturedError } from "./billed_read_error";
 import { dropStorageTable } from "./storage_admin";
 import { backupSuffix } from "./build_table_names";
 import {
@@ -139,7 +140,7 @@ import {
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
-import { STORAGE_DIALECT } from "../domain/dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
    type ColumnContract,
    contractDefect,
@@ -746,9 +747,12 @@ function storedParentsReached(
  * or undefined when it may: the destination compares strings byte-exact, so
  * each string the build compares (its plan's `stringReads`) must compare as
  * live does by the contract each upstream's build recorded, which may be
- * this run's own (string_reads.ts). Nothing is probed.
+ * this run's own (string_reads.ts). Nothing is probed. Its words offer a
+ * binary collation as the fix only for an upstream whose dialect reads
+ * collations, from that source's def in `persistSource`'s model.
  */
 function stackCollationRefusal(
+   persistSource: PersistSource,
    stringReads: StringReads | undefined,
    upstreams: readonly {
       sourceIDs: readonly string[];
@@ -760,7 +764,31 @@ function stackCollationRefusal(
       const contract = parseContract(entry?.contract);
       for (const id of sourceIDs) contracts.set(id, contract);
    }
-   return stringReadsRefusal(stringReads, contracts);
+   const map = SourceMap.of(plannedModelDefOf(persistSource));
+   return stringReadsRefusal(
+      stringReads,
+      contracts,
+      (id) =>
+         capabilitiesOf(
+            (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
+         ).stringCollation,
+   );
+}
+
+/**
+ * The words for a build refused by {@link stackCollationRefusal}
+ * (`collation`), after the rule that it is never recomputed from raw: a
+ * string read from no stored upstream as itself, any other as a string the
+ * byte-exact destination cannot compare as live does.
+ */
+function stringReadsRefusalText(
+   stringReads: StringReads | undefined,
+   collation: string,
+): string {
+   return (
+      unstoredReadRefusal(stringReads) ??
+      `the destination compares strings byte-exact: ${collation}`
+   );
 }
 
 /**
@@ -1389,14 +1417,18 @@ export class StorageBuildStrategy
       assertUpstreamVerdictsRead(persistSource, params.stringReads, [
          { sourceIDs: [base.baseSourceID], entry: base.entry },
       ]);
-      const collation = stackCollationRefusal(params.stringReads, [
-         { sourceIDs: [base.baseSourceID], entry: base.entry },
-      ]);
+      const collation = stackCollationRefusal(
+         persistSource,
+         params.stringReads,
+         [{ sourceIDs: [base.baseSourceID], entry: base.entry }],
+      );
       if (collation !== undefined) {
-         throw refused(
-            unstoredReadRefusal(params.stringReads) ??
-               `it compares a string by a collation the destination cannot ` +
-                  `reproduce: ${collation}`,
+         // Ends in what the author can do, so the recompute rule comes first.
+         throw new ChainedShapeNotCarriedError(
+            `'${persistSource.name}' was not built over its base ` +
+               `'${base.baseName}''s table in '${destinationName}': a ` +
+               `downstream is never built by recomputing its upstreams from ` +
+               `raw, and ${stringReadsRefusalText(params.stringReads, collation)}`,
          );
       }
       const text = environment.chainBuildText(
@@ -1509,10 +1541,8 @@ export class StorageBuildStrategy
       if (reached.raw) {
          throw new MaterializationEligibilityError({
             message:
-               `'${persistSource.name}' reads the source warehouse ` +
-               `(${reached.rawLeaves.join(", ")}) through ` +
-               `${reached.rawVia.map((n) => `'${n}'`).join(", ")}, which no ` +
-               `stored table can stand in for`,
+               `'${persistSource.name}' ` +
+               warehouseReachRefusal(reached.rawReaches),
          });
       }
       if (upstreams.length === 0) {
@@ -1596,16 +1626,23 @@ export class StorageBuildStrategy
          options.stringReads,
          readEntries,
       );
-      const collation = stackCollationRefusal(options.stringReads, readEntries);
+      const collation = stackCollationRefusal(
+         persistSource,
+         options.stringReads,
+         readEntries,
+      );
       // No build over the parents gives live's rows: refused, never
       // recomputed from raw.
       if (collation !== undefined) {
+         // The run's wrapper says it is never recomputed from raw.
+         const unstored = unstoredReadRefusal(options.stringReads);
          throw new MaterializationEligibilityError({
             message:
-               `'${persistSource.name}' compares a string over its stored ` +
-               `upstreams (${stops.map((p) => `'${p.name}'`).join(", ")}) ` +
-               `that the destination, byte-exact, would compare otherwise ` +
-               `than its source does: ${collation}`,
+               `'${persistSource.name}' was not built over its stored upstreams ` +
+               `(${stops.map((p) => `'${p.name}'`).join(", ")})` +
+               (unstored === undefined
+                  ? ` in a destination that compares strings byte-exact: ${collation}`
+                  : `: ${unstored}`),
          });
       }
       const byAddress = new Map<string, Record<string, string[] | undefined>>();
@@ -1754,17 +1791,17 @@ export class StorageBuildStrategy
       }
       assertUpstreamContracts(persistSource.name, params.stringReads, judged);
       assertUpstreamVerdictsRead(persistSource, params.stringReads, judged);
-      const collation = stackCollationRefusal(params.stringReads, judged);
+      const collation = stackCollationRefusal(
+         persistSource,
+         params.stringReads,
+         judged,
+      );
       if (collation !== undefined) {
-         const unstored = unstoredReadRefusal(params.stringReads);
          throw new ChainedShapeNotCarriedError(
             `'${persistSource.name}' was not built over its upstreams' ` +
-               `tables in '${destinationName}': ` +
-               (unstored ??
-                  `it compares a string by a collation the destination ` +
-                     `cannot reproduce (${collation})`) +
-               `, and a view or query is never built by recomputing its ` +
-               `upstreams from raw`,
+               `tables in '${destinationName}': a view or query is never ` +
+               `built by recomputing its upstreams from raw, and ` +
+               stringReadsRefusalText(params.stringReads, collation),
          );
       }
       return await withReadFrom(

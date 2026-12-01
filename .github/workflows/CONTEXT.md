@@ -58,7 +58,13 @@ Raise a shard count (the matrix and the `/M` in the same job) when a group's slo
 about ten minutes of tests; the build in front of it is about two more.
 
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
-run against real services in `connection-integration-tests.yml`.
+run against real services in `connection-integration-tests.yml`. That workflow runs as three
+parallel jobs, each with its own services, setup and 15-minute limit, because one job kept hitting
+its limit on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the
+admin catalog specs, and the Postgres-gated materialization specs, each on a Postgres of its own. A
+final `Connection Integration Tests` job passes only when all three passed (or all were skipped, on a
+fork PR). Every spec runs in exactly one job; a new Postgres-gated spec goes in the job whose step it
+fits, and a part that again nears 15 minutes is split the same way.
 
 A nightly failure is reported the way every scheduled run is today, by GitHub's own notification of
 the failed run. Slack reporting for the nightly workflows is tracked separately and will be a step of
@@ -134,6 +140,25 @@ replaced and every merged commit is tested. `push:` triggers are `main` only, so
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever. A docs-only skip needs an always-run gate job first.
+
+The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
+queued ahead and the PR itself, before it merges. So every workflow behind a required check
+(`build.yml`, `app-playwright.yml`) also triggers on `merge_group:`, and a new required check
+needs that trigger too, or the queue waits on it until it times out. A queue run is grouped by
+its run id, like a push to `main`, so it is never cancelled by a PR push.
+
+A queue run that loses a runner fails its required gate, and the queue drops the PR at once, so
+`rerun-preempted.yml` leaves a `merge_group` run alone: there is no group left to retest. The
+author queues the PR again. On the donated runners preemption is routine, so expect this.
+
+`DCO` is a GitHub App that reads a PR's commits and reports nothing on the queue's commit;
+`merge-queue-dco.yml` reports `DCO` there instead, passing only when the queued PR's own `DCO`
+check passed. For the queue to count it, the required `DCO` check's source must be any, not the
+DCO App. That has a cost: the queue runs workflows from its own commit, which carries the queued
+PR's changes, so a PR that edits `merge-queue-dco.yml`, or adds any job named `DCO`, can pass the
+gate for itself. Review of workflow edits is then what guards sign-off, so an edit under
+`.github/workflows/` should need a maintainer's approval (a CODEOWNERS entry with code-owner review
+required).
 
 ### Credible's donated runners
 
