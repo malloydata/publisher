@@ -9,6 +9,7 @@ import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../logger";
 import {
    hardCloseOwnedDuckDBConnections,
+   installDuckDBHardClose,
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
 import {
@@ -25,6 +26,9 @@ import {
 import { emitStatementUsage, meterStatement } from "./statement_usage";
 
 installDuckDBStatementGate();
+// After the gate, as connection.ts installs them, so the hard close wraps the
+// gate. Without it the afterAll below hard-closes nothing.
+installDuckDBHardClose();
 
 /** The fields this split adds to a statement_usage record. */
 const TIMING_KEYS = [

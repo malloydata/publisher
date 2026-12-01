@@ -375,3 +375,96 @@ package directory and the rollup companion model, so they come with the variant 
 
 [performance-profile.md](performance-profile.md) attributes each of these to code, with the tooling
 to reproduce it, and ranks what to change.
+
+## Storage destinations: concurrency
+
+How many dashboard reads a second one Publisher answers from **one** DuckLake storage destination,
+as client concurrency grows. Before the session pool, every read over a destination ran on one DuckDB session, so
+they queued one service time apart however many arrived. A destination now keeps a pool of sessions
+(`PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`, default half the native worker pool), and the native
+worker pool itself (`UV_THREADPOOL_SIZE`, see [deployment.md](deployment.md#the-native-worker-pool))
+is the next ceiling. The sweep measures both knobs.
+
+### Run it
+
+Prerequisites: `bun run build` at the repo root, and Docker (for the throwaway Postgres, and for
+`--cpus`). From `packages/server/k6-tests`:
+
+```bash
+bun run perf:destination --cpus 4 --catalog-latency-ms 2 \
+  --query-concurrency 1,2,4,8,16,32 --duration 30 --warmup-rounds 2
+```
+
+What it does:
+
+- starts a throwaway `postgres:16-alpine` (or uses `--pg-url`), with a warehouse database holding a
+  fact table of `--rows` rows (default 1M) and an empty catalog database;
+- puts a TCP delay proxy (`perf/lib/delay_proxy.ts`, its own process) between the server and the
+  catalog, adding `--catalog-latency-ms` each way, since each statement pays about 25 catalog round
+  trips and a hosted catalog's RTT is what makes them cost;
+- writes a package whose fact source is `#(materialize) storage="lake"`, and a config whose one
+  storage destination `lake` is a DuckLake on that catalog with a local data path;
+- for each configuration, `--sessions` (default `1,default`) × `--uv` (default `unset,16`), boots a
+  server, builds the table once through the materialize API if it is not already served, then for
+  each client concurrency runs a closed loop of six GROUP BY aggregates (about 10 rows each) for
+  `--duration` seconds after `--warmup-rounds` dashboard rounds per client. Every answer must say
+  `servedFrom: storage`; a live answer fails the run.
+
+`--cpus N` runs the server in Docker (`ms2data/malloy-publisher:<server version>`, which is
+`oven/bun:1.4.4-slim` with the production dependencies; this checkout's `dist/` is mounted over the
+image's) with `--cpus=N`, so Bun sizes its native pool from the cgroup, as on a pod. On Linux without
+Docker, `--taskset 0-3` pins the server instead; Bun may still size its pool from every core, so the
+report records the pool the server detected. With neither, the run is "unconstrained".
+
+Each cell reports throughput, p50/p95/p99 latency, the median and p95 of `statement_usage`'s
+`gate_wait_ms` (waiting for a session) and `exec_ms` (running on it, including any wait for a native
+worker) for the destination's serve statements, the most `native_in_flight` seen, and the peak
+catalog backends sampled from `pg_stat_activity` every 100 ms. Results land in
+`results/destination-<timestamp>/` (`runs.csv`, `report.md`, one server log per configuration).
+
+It runs weekly in `nightly.yml` (`destination-scaling`), uploading `runs.csv`. It is not a pull
+request gate: its numbers depend on the runner's shared CPU and disk. A regression check, if one is
+wanted, should compare ratios (pooled ÷ one session at 16 clients), not absolute numbers.
+
+### Result
+
+Apple M-series host (18 CPUs), the server in Docker with `--cpus=4` on the
+`ms2data/malloy-publisher:0.18.9` image with this branch's `dist/`, a 2 ms catalog delay each way,
+1M fact rows, 30 s per cell. Every answer was served from storage; no errors.
+
+| `UV_THREADPOOL_SIZE` | sessions | native pool | clients | stmts/s | p50 ms | p95 ms | gate wait p50 ms | exec p50 ms | max native in flight | peak catalog backends |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| unset | 1 | 4 | 1 | 13.7 | 71 | 87 | 1 | 65 | 0 | 1 |
+| unset | 1 | 4 | 4 | 14.0 | 282 | 318 | 208 | 69 | 0 | 1 |
+| unset | 1 | 4 | 16 | 14.8 | 1074 | 1117 | 1003 | 65 | 0 | 1 |
+| unset | 1 | 4 | 32 | 14.0 | 2268 | 2527 | 2193 | 68 | 0 | 1 |
+| unset | default (2) | 4 | 1 | 12.8 | 76 | 93 | 1 | 69 | 0 | 2 |
+| unset | default (2) | 4 | 4 | 27.2 | 145 | 172 | 68 | 72 | 1 | 2 |
+| unset | default (2) | 4 | 16 | 27.7 | 577 | 627 | 500 | 71 | 1 | 2 |
+| unset | default (2) | 4 | 32 | 27.4 | 1156 | 1283 | 1081 | 72 | 1 | 2 |
+| 16 | 1 | 16 | 1 | 12.7 | 76 | 100 | 2 | 70 | 0 | 1 |
+| 16 | 1 | 16 | 16 | 14.1 | 1128 | 1226 | 1053 | 69 | 0 | 1 |
+| 16 | 1 | 16 | 32 | 13.9 | 2287 | 2615 | 2211 | 70 | 0 | 1 |
+| 16 | default (8) | 16 | 1 | 12.1 | 80 | 101 | 2 | 71 | 0 | 6 |
+| 16 | default (8) | 16 | 4 | 44.7 | 88 | 114 | 2 | 81 | 3 | 6 |
+| 16 | default (8) | 16 | 8 | 72.7 | 105 | 157 | 2 | 99 | 7 | 8 |
+| 16 | default (8) | 16 | 16 | 72.4 | 213 | 291 | 101 | 106 | 7 | 8 |
+| 16 | default (8) | 16 | 32 | 69.1 | 447 | 589 | 326 | 109 | 7 | 8 |
+
+Where each configuration saturates:
+
+- **One session** (the behaviour before the pool) is flat at about 14 statements a second from one
+  client up, whatever `UV_THREADPOOL_SIZE` says: each statement takes about 70 ms on the session,
+  and everything past the first waits for it. Latency grows with the queue (gate wait ≈ latency).
+- **The default without the variable** (a 4-CPU cgroup sizes Bun's pool to 4, so 2 sessions) doubles
+  it, to about 27 a second, and saturates at 2 clients.
+- **The default with `UV_THREADPOOL_SIZE=16`** (8 sessions) reaches about 72 a second, 5× one
+  session, from 8 clients; past that the extra clients queue at the gate again. Execution time rises
+  from 70 to about 105 ms as eight statements share four CPUs.
+- `native_in_flight` is a lower bound (it misses the fetch after each statement), so it reads 7 with 8
+  sessions busy. The catalog held at most 8 backends, as `min(sessions, native pool) + 1` predicts
+  give or take the attach's own.
+
+Full per-cell data (p99, the p95 of the waits) is in the run's `runs.csv`. The numbers depend on
+the host and on Docker Desktop's virtualization; compare ratios between configurations, not
+absolute rates between machines.

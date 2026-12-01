@@ -27,6 +27,23 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[fix] A rebind of the manifest a package already serves, with nothing changed, reads and commits nothing.** `PUT …/versions/{version}/manifest` with the location already bound, holding the same entries, used to read every stored table again and recompile every model's served copy. It now answers at once, with the same response a full bind gives. It binds in full whenever the location, the version or any field of any entry differs, or a storage destination those entries name is configured differently (a `PUT` of the environment that moves it to another catalog, data path or schema), and whenever anything moved since the last bind: another bind or a retry's commit, a reload, a re-derived plan, a table left unread, a table found incompatible, an upstream withdrawn while unread, or a source kept serving over an upstream a refresh could not read. A skipped rebind counts on `publisher_served_copy_bind_total{scope="manifest"}` as outcome `unchanged`. **What to do:** nothing.
 
+## [Unreleased] — reads served from one storage destination run concurrently
+
+**[change] Statements over one DuckLake storage destination now run at the same time, up to a pool of sessions, instead of one after another.** Every package served from a destination shared one DuckDB session for it, and DuckDB runs one statement at a time per session, so a dashboard's stored reads queued: each waited for every read ahead of it, throughput stayed at one statement per service time however many arrived, and the CPU sat idle. A destination now keeps a pool of sessions on its one DuckDB instance (same memory limit, threads, attach and lockdown), and each read goes to the least busy. The sessions join the instance in the background after the first, so the first read waits no longer than before. Answers do not change. Environment connections, including an environment DuckLake connection, keep their one session.
+
+**[new] `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`** (`--duckdb-sessions-per-destination`, file key `duckdb.sessionsPerDestination`): the sessions per destination. The default is half the native worker pool, at least 1, and at most `PUBLISHER_MAX_CONCURRENT_QUERIES` when that is above 0: 8 in the Docker image, 2 on Node, and half the CPUs on Bun without `UV_THREADPOOL_SIZE`. Once its boot load is done, the server warns if the sessions of every destination added up could exceed the native pool, and recommends a lower setting only when that would bring the sum within it; it never warns at 1.
+
+**[change] The Docker image sets `UV_THREADPOOL_SIZE=16`.** Every blocking DuckDB call runs on the runtime's native worker pool, which Bun sizes to the container's CPUs (4 on a 4-CPU pod), so it capped concurrent DuckDB statements process-wide whatever the sessions. It must be set at process start. Unset, Bun uses `GOMAXPROCS` when it is set, else the CPUs (floor 2), and Node (`npx`) uses 4; Publisher reads both by the same rule, and the boot log names the pool it detected. See [deployment.md](docs/deployment.md#the-native-worker-pool).
+
+**Resources to check before rolling out:**
+
+- **Catalog connections.** Each running statement holds a Postgres backend of the destination's catalog, so a destination opens about `min(sessions, native pool) + 1` backends per worker at peak, kept open, idle, for 60 s after a burst. Check the catalog's `max_connections` against workers × destinations × that.
+- **Memory.** Reads that used to queue now run together within one instance's `memory_limit`. Set `PUBLISHER_DUCKDB_MEMORY_LIMIT` before rollout: unset, each instance sizes its own limit from the container, and heavy concurrent reads can get the process OOM-killed.
+- **A destination edit** drains the old sessions while the new ones serve, so up to twice the sessions per destination for that time.
+- **No per-session interrupt.** A statement its caller abandoned (a query timeout) still runs to the end on its session, holding it, as it held the one session before; reads picked onto that session wait behind it. The upstream ask is [malloydata/malloy#3298](https://github.com/malloydata/malloy/issues/3298).
+
+**To restore the old behaviour**, set `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION=1`. To keep the image's previous native pool, set `UV_THREADPOOL_SIZE` to the container's CPU count.
+
 ## [Unreleased] — a database out of sessions no longer takes a package out of service, or sends its stored sources live
 
 **[fix] A transient database error no longer takes a package or a version out of service; it is retried for about five minutes.** A transient error is one of these:
