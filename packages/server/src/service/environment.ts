@@ -3934,9 +3934,27 @@ export class Environment {
    private async bindVersionManifest(
       loaded: Package,
       manifestPath: string | null,
-      options: { refuseOnFailure?: boolean } = {},
+      options: { refuseOnFailure?: boolean; withoutFetch?: boolean } = {},
    ): Promise<void> {
       const packageName = loaded.getPackageName();
+      if (options.withoutFetch && manifestPath) {
+         // Recorded, not fetched (see VersionHost.bindVersionManifest).
+         logger.warn(
+            "Not fetching a version's manifest to undo a refused bind; serving the local store or live, reported bind_failed",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               versionId: loaded.getVersionId(),
+               manifestLocation: manifestPath,
+            },
+         );
+         loaded.updateStoredMetadata({ manifestLocation: manifestPath });
+         await this.trackPackageLoad(packageName, () =>
+            this.bindLocalStoreOrLive(loaded, true),
+         );
+         loaded.materialization().markManifestBindFailed();
+         return;
+      }
       const wasBound =
          loaded.materialization().hasBoundTableNameManifest() ||
          loaded.materialization().hasStorageServeBindings();
@@ -4033,16 +4051,34 @@ export class Environment {
             // again: a host may have rewritten it in place with the very
             // build that was refused.
             const bound = this.boundManifests.get(pkg);
-            await this.bindManifest(
-               pkg,
-               before.boundManifestUri,
-               "always",
+            if (
                bound?.uri === before.boundManifestUri &&
-                  bound.manifest.digest ===
-                     (before.boundManifestDigest ?? undefined)
-                  ? Promise.resolve(bound.manifest)
-                  : undefined,
+               bound.manifest.digest ===
+                  (before.boundManifestDigest ?? undefined)
+            ) {
+               await this.bindManifest(
+                  pkg,
+                  before.boundManifestUri,
+                  "always",
+                  Promise.resolve(bound.manifest),
+               );
+               return;
+            }
+            // Nothing in memory to restore it from: what this server's own
+            // store holds for it, or live, reported bind_failed (so naming
+            // the manifest again binds it), never a fetch that may return
+            // the refused build.
+            logger.warn(
+               "No record of the manifest a refused bind replaced; serving the local store or live, reported bind_failed",
+               {
+                  environmentName: this.environmentName,
+                  packageName: pkg.getPackageName(),
+                  versionId: pkg.getVersionId(),
+                  manifestLocation: before.boundManifestUri,
+               },
             );
+            await this.bindLocalStoreOrLive(pkg, true);
+            pkg.materialization().markManifestBindFailed();
             return;
          }
          await this.bindLocalStoreOrLive(pkg, true);
@@ -5340,11 +5376,6 @@ export class Environment {
          // reporting `unbound` would be permanent drift to a caller that
          // rebinds on anything but `bound`. Entry counts distinguish empty.
          pkg.materialization().markManifestBound(manifestLocation, digest);
-         // What it bound, for a refused bind's restore (restoreBinding).
-         this.boundManifests.set(pkg, {
-            uri: manifestLocation,
-            manifest: { tableNameManifest, storageEntries, digest },
-         });
          this.transientRetries.succeeded(
             transientKey("bind", packageName, pkg.getVersionId()),
          );
@@ -5353,6 +5384,13 @@ export class Environment {
          // Only here, so a manifest that never binds (a mistyped URL) marks
          // nothing.
          await this.markHostOwned(pkg);
+         // What it bound, for a refused bind's restore (restoreBinding).
+         // Last, after every step that can still refuse the bind, so a
+         // refused manifest never stands in for the one before it.
+         this.boundManifests.set(pkg, {
+            uri: manifestLocation,
+            manifest: { tableNameManifest, storageEntries, digest },
+         });
          logger.info("Bound build manifest to package", {
             environmentName: this.environmentName,
             packageName,
