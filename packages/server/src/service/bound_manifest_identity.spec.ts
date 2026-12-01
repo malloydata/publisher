@@ -99,6 +99,35 @@ async function createTables(pkg: Package): Promise<void> {
 const idOf = (pkg: Package) =>
    Object.values(pkg.getBuildPlan()?.sources ?? {})[0]!.sourceEntityId!;
 
+/**
+ * Make the next manifest bind on `pkg` in `env` fail after it moved the
+ * models: `before` the new digest is recorded (at `markManifestBound`), or
+ * `after` it (at the host-owned mark that follows), when only the held
+ * state keeps it from being reported. Returns the restore.
+ */
+function failNextBind(
+   env: Environment,
+   pkg: Package,
+   point: "before" | "after",
+): () => void {
+   const error = () => new Error("a failure after the bind moved the models");
+   const spy =
+      point === "before"
+         ? spyOn(
+              pkg.materialization(),
+              "markManifestBound",
+           ).mockImplementationOnce(() => {
+              throw error();
+           })
+         : spyOn(
+              env as unknown as { markHostOwned(p: Package): Promise<void> },
+              "markHostOwned",
+           ).mockImplementationOnce(async () => {
+              throw error();
+           });
+   return () => spy.mockRestore();
+}
+
 interface Seen {
    status: string;
    digest: string | null | undefined;
@@ -212,14 +241,47 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
          ).toBeNull();
       });
 
-      it("ends a refused PATCH serving the previous build, never bound with the new digest, and loading until it is back", async () => {
-         await fs.writeFile(manifest, build2);
-         const failing = spyOn(
-            pkg.materialization(),
-            "markManifestBound",
-         ).mockImplementationOnce(() => {
-            throw new Error("a failure after the bind moved the models");
+      for (const point of ["before", "after"] as const) {
+         it(`ends a refused PATCH (failing ${point} the new digest is recorded) serving the previous build, never bound with the new digest, and loading until it is back`, async () => {
+            await fs.writeFile(manifest, build2);
+            const restore = failNextBind(env, pkg, point);
+            const { seen, outcome } = await watch(
+               env.updatePackage("pkg", {
+                  name: "pkg",
+                  manifestLocation: manifest,
+               }),
+               reported,
+            );
+            restore();
+            expect(outcome).toBeInstanceOf(Error);
+            // Never the new build, bound.
+            expect(seen.filter((s) => s.digest === sha256(build2))).toEqual([]);
+            // Not loading only while it reports the build it served before.
+            expect(
+               seen.filter(
+                  (s) =>
+                     !s.loading &&
+                     (s.status !== "bound" || s.digest !== sha256(build1)),
+               ),
+            ).toEqual([]);
+            // And it serves that build again, restored from memory: the URI
+            // now holds build 2.
+            expect(reported()).toEqual({
+               status: "bound",
+               digest: sha256(build1),
+               loading: false,
+            });
+            expect(await total(pkg)).toBe(42);
          });
+      }
+
+      it("with no record of the previous build in memory, ends a refused PATCH serving live, reported bind_failed, never the refused build", async () => {
+         await fs.writeFile(manifest, build2);
+         // As if the copy had bound its manifest some other way.
+         (
+            env as unknown as { boundManifests: WeakMap<object, unknown> }
+         ).boundManifests.delete(pkg);
+         const restore = failNextBind(env, pkg, "after");
          const { seen, outcome } = await watch(
             env.updatePackage("pkg", {
                name: "pkg",
@@ -227,26 +289,15 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
             }),
             reported,
          );
-         failing.mockRestore();
+         restore();
          expect(outcome).toBeInstanceOf(Error);
-         // Never the new build, bound.
          expect(seen.filter((s) => s.digest === sha256(build2))).toEqual([]);
-         // Not loading only while it reports the build it served before.
-         expect(
-            seen.filter(
-               (s) =>
-                  !s.loading &&
-                  (s.status !== "bound" || s.digest !== sha256(build1)),
-            ),
-         ).toEqual([]);
-         // And it serves that build again, restored from memory: the URI
-         // now holds build 2.
          expect(reported()).toEqual({
-            status: "bound",
-            digest: sha256(build1),
+            status: "bind_failed",
+            digest: null,
             loading: false,
          });
-         expect(await total(pkg)).toBe(42);
+         expect(await total(pkg)).toBe(1);
       });
    });
 
@@ -317,34 +368,62 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
          );
       });
 
-      it("ends a refused setManifest serving the previous build, never bound with the new digest", async () => {
+      for (const point of ["before", "after"] as const) {
+         it(`ends a refused setManifest (failing ${point} the new digest is recorded) serving the previous build, never bound with the new digest`, async () => {
+            await fs.writeFile(manifest, build2);
+            const restore = failNextBind(env, pkg, point);
+            const { seen, outcome } = await watch(
+               env.getVersionService()!.setManifest("pkg", "1.0.0", manifest),
+               reported,
+            );
+            restore();
+            expect(outcome).toBeInstanceOf(Error);
+            expect(seen.filter((s) => s.digest === sha256(build2))).toEqual([]);
+            expect(
+               seen.filter(
+                  (s) =>
+                     !s.loading &&
+                     (s.status !== "bound" || s.digest !== sha256(build1)),
+               ),
+            ).toEqual([]);
+            expect(reported()).toEqual({
+               status: "bound",
+               digest: sha256(build1),
+               loading: false,
+            });
+            expect(await total(pkg)).toBe(42);
+         });
+      }
+
+      it("a version not loaded when its setManifest is refused serves live, reported bind_failed, never the refused build", async () => {
          await fs.writeFile(manifest, build2);
+         env.getVersionService()!.cache.evict("pkg", "1.0.0");
+         // The copy the setManifest loads fails its bind after moving.
+         const proto = Object.getPrototypeOf(pkg.materialization()) as {
+            markManifestBound(uri: string, digest?: string): void;
+         };
          const failing = spyOn(
-            pkg.materialization(),
+            proto,
             "markManifestBound",
          ).mockImplementationOnce(() => {
             throw new Error("a failure after the bind moved the models");
          });
-         const { seen, outcome } = await watch(
-            env.getVersionService()!.setManifest("pkg", "1.0.0", manifest),
-            reported,
-         );
+         const outcome = await env
+            .getVersionService()!
+            .setManifest("pkg", "1.0.0", manifest)
+            .then(
+               () => undefined,
+               (error: unknown) => error,
+            );
          failing.mockRestore();
          expect(outcome).toBeInstanceOf(Error);
-         expect(seen.filter((s) => s.digest === sha256(build2))).toEqual([]);
-         expect(
-            seen.filter(
-               (s) =>
-                  !s.loading &&
-                  (s.status !== "bound" || s.digest !== sha256(build1)),
-            ),
-         ).toEqual([]);
-         expect(reported()).toEqual({
-            status: "bound",
-            digest: sha256(build1),
-            loading: false,
+         const reloaded = await env.getPackage(parsePackageName("pkg"), false, {
+            versionId: VersionRef.parse("1.0.0"),
          });
-         expect(await total(pkg)).toBe(42);
+         const fields = reloaded.getOperationalFields();
+         expect(fields.boundManifestDigest ?? null).not.toBe(sha256(build2));
+         expect(fields.manifestBindingStatus).toBe("bind_failed");
+         expect(await total(reloaded)).toBe(1);
       });
    });
 });
