@@ -13,9 +13,10 @@
  * where: is_open }` with `is_open` a null test through a string-keyed join.
  *
  * What a stored table cannot answer as its source does still answers live,
- * equal to live: a stage output of a query-shaped source that is not stored
- * (one written differently, one written byte-identically, and one stored but
- * declared in a file the model does not import), a computed `region > 'M'`,
+ * equal to live: a stage output of a query-shaped source over the stored one
+ * that is not stored itself (one with a stage of its own, and one whose query
+ * is byte-identical to a stored source's), a stored base declared in a file
+ * the model does not import, a computed `region > 'M'`,
  * an equality on a column under a case-insensitive collation, a null test
  * through a join whose `on:` compares that column, and `coalesce(x, '')`.
  *
@@ -61,14 +62,11 @@ source: close_ci is warehouse.table('public.closes_ci') -> { select: * }
 #@ persist name="t_deals" storage="lake"
 source: deals_including_deleted is warehouse.table('public.deals') -> { ${STAGE} }
 
-source: twin is warehouse.table('public.deals') -> { ${STAGE} }
-
-source: unstored is warehouse.table('public.deals') -> {
-  group_by: late is region > 'M', is_deleted is deleted, deal_id, nid, region, rci
-}
-
 // Over the stored deals: one stored, its twin and a variant not. What the
-// twin and the variant compute is computed when they are read.
+// twin and the variant compute is computed when they are read, from the
+// stored deals, so the served copy reaches admission for them. (One rooted
+// on the warehouse never does: the served copy cannot join it to a stored
+// table on another connection, so it answers live before any check.)
 #@ persist name="t_relate" storage="lake"
 source: relate is deals_including_deleted -> {
   group_by: deal_id, is_deleted, late_again is region > 'M'
@@ -119,11 +117,6 @@ source: ci_join_null is deals extend { where: fci.close_type is null and late }
 source: coalesced is deals extend {
   where: coalesce(deal_first_close.close_type, '') = 'won' and late
 }
-source: twin_won is twin extend {
-  join_one: deal_first_close on deal_id = deal_first_close.deal_id
-  measure: deal_count is count()
-  where: late and deal_first_close.close_type = 'won'
-}
 source: relate_twin_won is relate_twin extend {
   join_one: deal_first_close on deal_id = deal_first_close.deal_id
   measure: deal_count is count()
@@ -133,11 +126,6 @@ source: relate_variant_won is relate_variant extend {
   join_one: deal_first_close on deal_id = deal_first_close.deal_id
   measure: deal_count is count()
   where: late_again and deal_first_close.close_type = 'won'
-}
-source: unstored_won is unstored extend {
-  join_one: deal_first_close on deal_id = deal_first_close.deal_id
-  measure: deal_count is count()
-  where: late and deal_first_close.close_type = 'won'
 }
 `;
 
@@ -237,18 +225,6 @@ const CASES: Case[] = [
    {
       name: "coalesce(x, '') compared to a literal",
       query: "run: coalesced -> { aggregate: deal_count }",
-      rows: count(2),
-      served: false,
-   },
-   {
-      name: "an unstored query-shaped source with the same stage",
-      query: "run: unstored_won -> { aggregate: deal_count }",
-      rows: count(2),
-      served: false,
-   },
-   {
-      name: "an unstored twin whose query is byte-identical to the stored one",
-      query: "run: twin_won -> { aggregate: deal_count }",
       rows: count(2),
       served: false,
    },
