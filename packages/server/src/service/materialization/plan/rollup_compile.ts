@@ -105,7 +105,11 @@ import {
    type ParentKeyCheck,
    type RollupVariantPlan,
 } from "../domain/table_plans";
-import type { SourceJoin } from "../../governance/ir/source_graph";
+import {
+   argumentsOtherThanDefaults,
+   type SourceJoin,
+} from "../../governance/ir/source_graph";
+import { keyTypeProblem } from "../../governance/ir/key_type";
 import {
    storedBaseCopies,
    storedMaterializeUpstream,
@@ -985,6 +989,11 @@ export interface GrainJoinKeySource {
    connectionName: string | undefined;
    /** Every sourceID it reads (`reachableSourceIDs`), itself included. */
    reads(): Iterable<string>;
+   /**
+    * Its own definition, whose parameters' defaults a check by its name
+    * reads it at (`argumentsOtherThanDefaults`).
+    */
+   declaration: unknown;
    compile: (text: string) => Promise<string>;
 }
 
@@ -1001,6 +1010,12 @@ export interface GrainJoinKeySource {
  *  - keyed on anything but one column of the joined source, or on a source
  *    no model names (an inline `extend`), which a query by name would not
  *    read as the join does;
+ *  - invoking its source with arguments other than its declaration's
+ *    defaults (`argumentsOtherThanDefaults`): a check by the source's name
+ *    reads it at those defaults, not at the join's arguments;
+ *  - keyed on two sides that may not compare in one type
+ *    (`keyTypeProblem`): the check groups the joined column in its own
+ *    type, which proves one row per value of that type only;
  *  - over a source that reads a table the run stores (`stored`), whose rows
  *    the build may have joined at another time than the check reads;
  *  - one whose check does not compile, or reads a given (the compiler
@@ -1041,7 +1056,16 @@ export async function compileGrainJoinKeyChecks(
                  ? "no model names the joined source"
                  : [...source.reads()].some((id) => stored.has(id))
                    ? "the joined source reads a table the run stores"
-                   : undefined;
+                   : argumentsOtherThanDefaults(j.arguments, source.declaration)
+                          .length > 0
+                     ? "the join invokes its source with arguments other than its defaults, and the check reads it by its name"
+                     : j.keySides !== undefined &&
+                         keyTypeProblem(
+                            j.keySides.joined,
+                            j.keySides.joining.type,
+                         ) !== undefined
+                       ? "the join's key sides may not compare in one type, and the check groups the joined column in its own"
+                       : undefined;
          if (why !== undefined || !j?.sourceID || !j.keyColumn || !source) {
             reportPlanDiagnostic(
                "info",

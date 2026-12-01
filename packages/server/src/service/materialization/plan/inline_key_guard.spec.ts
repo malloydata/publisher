@@ -5,6 +5,7 @@ import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { contentsOf } from "../../../test_helpers/materialize_spec_models";
 import { planModelMaterialize } from "./materialize_plan";
+import { singleKeyColumn } from "../domain/table_plans";
 
 /**
  * What `inline=` accepts of a join's keys, beyond its shape
@@ -120,9 +121,9 @@ describe("inline= over a joined source invoked with arguments", () => {
          async () => {
             const { plans, refused } = await planOf(inlining("j", `  ${join}`));
             expect(refused).toEqual([]);
-            expect(plans[0].uniquenessChecks?.map((c) => c.keyColumn)).toEqual([
-               "id",
-            ]);
+            expect(
+               plans[0].uniquenessChecks?.map((c) => singleKeyColumn(c)),
+            ).toEqual(["id"]);
          },
          { timeout: 30000 },
       );
@@ -247,9 +248,9 @@ describe("inline= join_one key types", () => {
          async () => {
             const { plans, refused } = await planOf(inlining("j", `  ${join}`));
             expect(refused).toEqual([]);
-            expect(plans[0].uniquenessChecks?.map((c) => c.keyColumn)).toEqual([
-               key,
-            ]);
+            expect(
+               plans[0].uniquenessChecks?.map((c) => singleKeyColumn(c)),
+            ).toEqual([key]);
          },
          { timeout: 30000 },
       );

@@ -121,6 +121,7 @@ function addKeyCheckInputs(
             connectionName:
                typeof connection === "string" ? connection : undefined,
             reads: () => reachableSourceIDs([node.def], modelDef),
+            declaration: node.def,
             compile,
          });
       }
