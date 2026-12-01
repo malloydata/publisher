@@ -920,7 +920,8 @@ whole read by 30: a statement past either bound is interrupted, the bind stops w
 even for a catalog that does not answer (the session closes behind it once the statement ends), and
 the tables it did not read are unread. A rebind of the manifest already bound, holding the same entries, with nothing
 changed since (no other bind, reload or re-derived plan, no change to the configuration of a storage
-destination its entries name, and no table unread or found incompatible),
+destination its entries name, no table unread or found incompatible, and no source kept serving over
+an upstream a refresh could not read),
 reads nothing and commits nothing. A table whose column has changed since
 the build (an `ALTER TABLE` outside Publisher: a column retyped, even by a widening that loses
 nothing, recollated, or gone) no longer matches its column contract, so it is left out whole as

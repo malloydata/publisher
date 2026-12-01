@@ -5283,7 +5283,7 @@ export class Environment {
          );
          if (
             recompile === "if-changed" &&
-            pkg.materialization().manifestRebindUnchanged(bindKey)
+            pkg.manifestRebindUnchanged(bindKey)
          ) {
             pkg.materialization().markManifestBound(manifestLocation);
             recordManifestBind("unchanged");

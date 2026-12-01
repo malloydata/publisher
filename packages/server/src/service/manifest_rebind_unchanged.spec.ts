@@ -287,6 +287,31 @@ describe("a host's rebind of the manifest a version serves", () => {
       expect(pkg.materialization().bindingState().boundManifestUri).toBe(other);
    });
 
+   it("binds in full, reading the upstream again, while a source is kept serving over an unread upstream", async () => {
+      const id = await publish();
+      const host = writeManifest("host.json", id, "2026-12-01T00:00:00Z");
+      const { pkg, fullBinds } = await boundTo(host);
+      // As a refresh that could not read `summary`'s upstream leaves it
+      // (`Package.withdrawChangedUpstreams`, keepUnread).
+      const internals = pkg as unknown as {
+         setKeptUnread(
+            names: Map<string, string>,
+            hold: boolean,
+            lastError: string | undefined,
+         ): void;
+      };
+      internals.setKeptUnread(new Map([[id, "summary"]]), false, "busy");
+      expect(pkg.keptUnreadSources()).toEqual(["summary"]);
+      const rereads = spyOn(pkg, "rereadWithdrawnUpstreams");
+      try {
+         await versions().setManifest(PKG, "1.0.0", host);
+         expect(fullBinds).toHaveBeenCalledTimes(1);
+         expect(rereads).toHaveBeenCalled();
+      } finally {
+         internals.setKeptUnread(new Map(), false, undefined);
+      }
+   });
+
    it("binds in full when the bound state moved since, then skips again", async () => {
       const id = await publish();
       const host = writeManifest("host.json", id, "2026-12-01T00:00:00Z");
