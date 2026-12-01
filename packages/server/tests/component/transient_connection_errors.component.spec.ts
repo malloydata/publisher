@@ -322,6 +322,11 @@ describe.skipIf(!POSTGRES_URL)(
          });
 
       const problems = () => packageLoadProblems("e1", env);
+      /**
+       * A run's rebind of its own version after its commit: nothing
+       * rewrites its tables, so a transient failure keeps it serving.
+       */
+      const KEEP = { keepServingOnTransient: true };
 
       beforeAll(async () => {
          setTransientRetryPolicyForTesting({
@@ -399,16 +404,16 @@ describe.skipIf(!POSTGRES_URL)(
       it("serves the table the store names", async () => {
          expect(id).toBeString();
          store = { [id]: entries.summary_v1 };
-         expect(await env.rebindVersionFromStore(PKG, "1.0.0", read)).toBe(
-            false,
-         );
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP),
+         ).toBe(false);
          expect(await total()).toBe(42);
       });
 
       it("keeps the version in service through a rebind while the database is full, then serves the table the store names", async () => {
          await hogs.holdAll();
          store = { [id]: entries.summary_v2 };
-         await env.rebindVersionFromStore(PKG, "1.0.0", read);
+         await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP);
          await hogs.release();
          // Still the version in service, not one loaded again after an
          // eviction. The bind could not read summary_v2's columns, so it
@@ -425,9 +430,9 @@ describe.skipIf(!POSTGRES_URL)(
       it("keeps the previous binding when a transient error stops the rebind, and retries it", async () => {
          storeFailures = 2;
          store = { [id]: entries.summary_v1 };
-         expect(await env.rebindVersionFromStore(PKG, "1.0.0", read)).toBe(
-            true,
-         );
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP),
+         ).toBe(true);
          expect(await loaded()).toBe(pkg);
          expect(await total()).toBe(7);
          // Retried in the background: the third read answers.
@@ -441,7 +446,7 @@ describe.skipIf(!POSTGRES_URL)(
       it("reports a rebind the attempts ran out on as transient, still serving", async () => {
          storeFailures = 100;
          store = { [id]: entries.summary_v2 };
-         await env.rebindVersionFromStore(PKG, "1.0.0", read);
+         await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP);
          await eventually(
             "the rebind's attempts run out",
             () => problems().length > 0,
@@ -463,9 +468,9 @@ describe.skipIf(!POSTGRES_URL)(
          expect(await total()).toBe(42);
          // The database answers again: the next rebind clears it.
          storeFailures = 0;
-         expect(await env.rebindVersionFromStore(PKG, "1.0.0", read)).toBe(
-            false,
-         );
+         expect(
+            await env.rebindVersionFromStore(PKG, "1.0.0", read, KEEP),
+         ).toBe(false);
          expect(await total()).toBe(7);
          expect(problems()).toEqual([]);
       });

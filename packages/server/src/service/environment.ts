@@ -3537,21 +3537,25 @@ export class Environment {
     * connections, which that build is using, are released only once the
     * build settles.
     *
-    * Except on a transient failure (the compile workers busy past those
-    * retries, or a transient database error: `transient_database_errors.ts`):
-    * the version keeps serving its previous binding and models, compiled
-    * from its own immutable files, and the rebind is retried in the
-    * background with backoff ({@link TransientRetries}). Taking it out of
-    * service would make its next read load it again against the same
-    * database. After the last attempt it is reported in `/status`
-    * `loadErrors` (`transient: true`), still serving. Returns whether the
-    * rebind failed.
+    * `keepServingOnTransient`, for a caller that knows nothing will rewrite
+    * the version's tables under it (a run's rebind of its own version after
+    * its commit): on a transient failure (the compile workers busy past
+    * those retries, or a transient database error:
+    * `transient_database_errors.ts`) the version keeps serving its previous
+    * binding and models, compiled from its own immutable files, and the
+    * rebind is retried in the background with backoff
+    * ({@link TransientRetries}); after the retry window it is reported in
+    * `/status` `loadErrors` (`transient: true`), still serving. Without it,
+    * a transient failure takes the version out of service like any other:
+    * a rebind before a rebuild of shared tables must never leave a version
+    * reading a table that run rewrites from another definition. Returns
+    * whether the rebind failed.
     */
    public async rebindVersionFromStore(
       packageName: string,
       versionId: string,
       read: (reader: ServingReader) => Promise<Record<string, ManifestEntry>>,
-      options: { onlyIfMoved?: boolean } = {},
+      options: { onlyIfMoved?: boolean; keepServingOnTransient?: boolean } = {},
    ): Promise<boolean> {
       const versions = this.versionService;
       if (!versions) return false;
@@ -3598,6 +3602,7 @@ export class Environment {
                         // and the binding they serve, through a transient
                         // failure, and the rebind is tried again later.
                         if (
+                           options.keepServingOnTransient === true &&
                            pkg.getVersionId() !== undefined &&
                            (workersBusy || isTransientDatabaseError(error))
                         ) {
@@ -3635,6 +3640,7 @@ export class Environment {
                      packageName,
                      versionId,
                      read,
+                     { keepServingOnTransient: true },
                   ),
             );
             logger.warn(
