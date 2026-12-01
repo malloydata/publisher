@@ -5,6 +5,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { describe, expect, it, spyOn } from "bun:test";
 import { execFileSync } from "child_process";
+import { createHash } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -111,6 +112,32 @@ describe("DuckDB hard close", () => {
       // new members for native use, then update the lists in
       // duckdb_hard_close.ts.
       expect(dbDuckDBConnectionMembersMatch()).toBe(true);
+   });
+
+   it("finds db-duckdb's connection source exactly as audited", () => {
+      // The member audit sees names only. The patches here and in
+      // duckdb_instance_sharing.ts also rely on what these files' bodies do and
+      // on their instance fields (closed, connection, connecting, setupError,
+      // normalized, shareKey, activeDBs). After a db-duckdb upgrade, re-audit
+      // those, then update the hashes.
+      const dist = path.dirname(require.resolve("@malloydata/db-duckdb"));
+      const sha = (file: string) =>
+         createHash("sha256")
+            .update(
+               fs
+                  .readFileSync(path.join(dist, file), "utf8")
+                  .replace(/\r\n/g, "\n"),
+            )
+            .digest("hex");
+      expect({
+         connection: sha("duckdb_connection.js"),
+         common: sha("duckdb_common.js"),
+      }).toEqual({
+         connection:
+            "f85490ba60b01827305a8949e2ebd407782e03ee522f7fc5d55f761ce0d26add",
+         common:
+            "077fd86b3cfd2e8b874c704f55ac36e2465d64b9593e21c56d1f3a00246a77f8",
+      });
    });
 
    it.skipIf(threadCount() === undefined)(
