@@ -120,15 +120,15 @@ When Publisher cannot replace an instance, `GET /health/liveness` answers
 `503 {"status":"DOWN","reason":"DUCKDB_INSTANCE_UNRECOVERABLE"}` and a restart is the fix:
 
 - more than four abandoned instances;
-- a file-backed instance that had to be abandoned because it cannot be closed safely: it attached a catalog
-  (DuckLake, Postgres, BigQuery, Snowflake, any `ATTACH` in `setupSQL`) and a transaction may be open on it, or a
-  connection failed to disconnect. Closing it would abort the process, a DuckLake's always and a Postgres's once
-  its server connection has died. A plain `duckdb` file with no catalog recovers in-process even with a
-  transaction open. Only `duckdb` connections are file-backed; an abandoned `ducklake` or MotherDuck instance is
-  replaced on the next lookup and counts toward the first item. Only a materialization swap or incremental apply
-  opens an explicit transaction, so a user's query alone cannot trigger this. Until the restart, queries on that
-  connection answer `503` with `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30`, so a router
-  reruns them on another replica;
+- a file-backed instance that had to be abandoned because it cannot be freed: it attached a catalog (DuckLake,
+  Postgres, BigQuery, Snowflake, any `ATTACH` in `setupSQL`), or a connection failed to disconnect. DuckDB 1.5.5
+  never frees an instance that died in a statement on a DuckLake it attached, and closing one with a transaction
+  open aborts the process (a DuckLake's always, a Postgres's once its server connection has died); Publisher cannot
+  tell which statement touched a catalog, so it abandons every such death. A plain `duckdb` file with no catalog
+  recovers in-process even with a transaction open. Only `duckdb` connections are file-backed; an abandoned
+  `ducklake` or MotherDuck instance is replaced on the next lookup and counts toward the first item. Until the
+  restart, queries on that connection answer `503` with `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and
+  `Retry-After: 30`, so a router reruns them on another replica;
 - a dead file instance still draining after two full lookup waits, because a call on it ignored the interrupt (an
   extension blocked on the network, say). Until the restart, queries on that connection answer `503` with
   `reason: DUCKDB_INSTANCE_UNRECOVERABLE`;
@@ -157,7 +157,7 @@ and never carry a DuckDB message:
 | Code | Meaning |
 | --- | --- |
 | `duckdb_instance_invalidated` | A fatal error invalidated a shared instance (`fatalType`: `INTERNAL` or `FATAL`). |
-| `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog_transaction` (a transaction may be open on a catalog it attached), `failed_disconnect` or `failed_close`. |
+| `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog_transaction` (it attached a catalog, which the statement that killed it or an open transaction may hold), `failed_disconnect` or `failed_close`. |
 | `duckdb_instance_unrecoverable` | Liveness now fails, with its `source`: `abandoned_cap` (past four abandoned instances), `file_instance` (a file's instance was abandoned), `drain_overdue` (a dead file instance still draining after two lookup waits) or `store` (`publisher.db` could not be reopened or closed), and the `instance` that tipped it where one is known. |
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 | `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). A cleanup that failed while reopening is not retried: the store is already unrecoverable. |

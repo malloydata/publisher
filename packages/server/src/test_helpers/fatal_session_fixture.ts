@@ -349,9 +349,9 @@ async function committedIds(
  * A real invalidation of a serving instance, `rounds` times over. Each round
  * looks the connection up again and reads the committed rows, or reports the
  * refusal when it cannot. With `txn` the fatal error lands inside a
- * transaction: a plain file recovers as without one, while an instance that
- * attached a catalog is abandoned and its file stays held, so each later round
- * is a connection of its own.
+ * transaction, which a plain file recovers from as without one. An instance
+ * that attached a catalog is abandoned with or without one and its file stays
+ * held, so each later round is a connection of its own.
  */
 async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    const out: Record<string, unknown>[] = [];

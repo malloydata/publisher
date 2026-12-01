@@ -1414,15 +1414,6 @@ describe("a real DuckDB invalidation, in a child process", () => {
       return { round, abandoned, livenessFault };
    }
 
-   async function recoversOnNextLookup(kind: "duckdb" | "lake") {
-      const { round, abandoned, livenessFault } = await recovered([kind]);
-      expect(round.freshWrapper).toBe(true);
-      expect(round.freshInvalidated).toBe(false);
-      expect(round.rows).toEqual([1, 2, 3]);
-      expect(abandoned).toBe(0);
-      expect(livenessFault).toBe(false);
-   }
-
    // A plain file has no catalog to roll back, so the instance closes and the file reopens with its committed rows, without the uncommitted write.
    async function recoversInTransaction(rounds: number) {
       const args = ["duckdb", "txn", ...(rounds > 1 ? [String(rounds)] : [])];
@@ -1443,26 +1434,34 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(result.livenessFault).toBe(false);
    }
 
-   // The transaction's handle is held for good, and with it the connection's file: the next lookup opens a wrapper that is refused.
-   async function abandonedInTransaction() {
-      const { round, abandoned } = await recovered(["lake", "txn"]);
-      // The ROLLBACK after the fatal error finds the wrapper closed by the death.
-      expect(round.rollback).toContain("temporarily unavailable");
+   // DuckDB never frees an instance that died in a statement on its catalog, so it is held for good, and with it the connection's file: the next lookup opens a wrapper that is refused.
+   async function abandoned(args: string[]) {
+      const { round, abandoned } = await recovered(args);
       expect(round.abandoned).toBe(1);
       expect(round.livenessFault).toBe(true);
       expect(round.freshWrapper).toBe(true);
       expect(round.refusal).toBe("DuckDBInstanceUnrecoverableError");
       expect(abandoned).toBe(1);
+      return round;
    }
 
-   it("a real invalidation is recovered on the next lookup: duckdb", () =>
-      recoversOnNextLookup("duckdb"));
-   it("a real invalidation is recovered on the next lookup: lake", () =>
-      recoversOnNextLookup("lake"));
+   it("a real invalidation is recovered on the next lookup: duckdb", async () => {
+      const { round, abandoned, livenessFault } = await recovered(["duckdb"]);
+      expect(round.freshWrapper).toBe(true);
+      expect(round.freshInvalidated).toBe(false);
+      expect(round.rows).toEqual([1, 2, 3]);
+      expect(abandoned).toBe(0);
+      expect(livenessFault).toBe(false);
+   });
+   it("a real invalidation in a read of an attached catalog is abandoned, not reopened: lake", () =>
+      abandoned(["lake"]));
    it("a real invalidation inside a transaction on a plain file is recovered: duckdb txn", () =>
       recoversInTransaction(1));
-   it("a real invalidation inside a transaction on an attached catalog is abandoned, not aborted: lake txn", () =>
-      abandonedInTransaction());
+   it("a real invalidation inside a transaction on an attached catalog is abandoned, not aborted: lake txn", async () => {
+      const round = await abandoned(["lake", "txn"]);
+      // The ROLLBACK after the fatal error finds the wrapper closed by the death.
+      expect(round.rollback).toContain("temporarily unavailable");
+   });
 
    it("the same bad query five times recovers five times", async () => {
       const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(

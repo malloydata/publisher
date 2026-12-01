@@ -351,6 +351,28 @@ async function retire(connection: DuckDBConnection): Promise<void> {
 }
 
 /**
+ * Retire `retired` idle, then kill its plain instance from a sibling: whether
+ * the death held the retired handle and disconnected it, which it does only
+ * when the handle's transaction flag was set as it detached.
+ */
+async function heldAtDeath(
+   dir: string,
+   retired: DuckDBConnection,
+): Promise<boolean> {
+   const sibling = await openIn(dir);
+   const activeDB = activeDBOf(sibling);
+   const probe = failOn(retired, "", () => false);
+   await retired.close();
+   failOn(sibling, INTERNAL_ERROR);
+   await expect(sibling.runSQL("SELECT 2")).rejects.toThrow(/^INTERNAL Error:/);
+   expect(await deadInstanceClosed(activeDB)).toBe("closed");
+   const held = probe.disconnects > 0;
+   hardCloseWhenIdle(retired);
+   expect(probe.disconnects).toBe(1);
+   return held;
+}
+
+/**
  * A connection opened on `dir`'s instance and dropped, with `transaction` left
  * open on its handle if asked. `collected()` returns once the wrapper has been
  * garbage-collected, which is what empties the record's WeakRef.
@@ -950,15 +972,15 @@ describe("DuckDB instance death", () => {
          expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
          expect(hardCloseOutcome(streaming)).toBe("abandoned");
          expectReplacingFor(refusal, /^INTERRUPT Error:/);
-         // The failing wrapper had no transaction and went at the death; the streaming handle never disconnects.
-         expect(failingProbe.disconnects).toBe(1);
+         // The death abandons the catalog instance, so neither handle disconnects.
+         expect(failingProbe.disconnects).toBe(0);
          expect(streamingProbe.disconnects).toBe(0);
          // No real transaction was ever opened, so the test can free it.
          streamingProbe.disconnect();
       });
    });
 
-   it("a stream on a wrapper that had no handle when it started is refused as retryable and abandons the instance when a sibling's death closes it before the first row", async () => {
+   it("a stream on a wrapper that had no handle when it started is refused as retryable and held with the instance when a sibling's death closes it before the first row", async () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await inTempDir(async (dir) => {
@@ -1018,7 +1040,7 @@ describe("DuckDB instance death", () => {
                   cause: "catalog_transaction",
                },
             ]);
-            expect(failingProbe.disconnects).toBe(1);
+            expect(failingProbe.disconnects).toBe(0);
             expect(streamingProbe.disconnects).toBe(0);
             // No real transaction was ever opened, so the test can free it.
             streamingProbe.disconnect();
@@ -1028,7 +1050,7 @@ describe("DuckDB instance death", () => {
       }
    });
 
-   it("a stream on a wrapper that had no handle when it started and opens a transaction without a row abandons the instance when a sibling's death closes it before it completes", async () => {
+   it("a stream on a wrapper that had no handle when it started and opens a transaction without a row is held with the instance when a sibling's death closes it before it completes", async () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await inTempDir(async (dir) => {
@@ -1095,7 +1117,7 @@ describe("DuckDB instance death", () => {
                   cause: "catalog_transaction",
                },
             ]);
-            expect(failingProbe.disconnects).toBe(1);
+            expect(failingProbe.disconnects).toBe(0);
             expect(streamingProbe.disconnects).toBe(0);
             // No real transaction was ever opened, so the test can free it.
             streamingProbe.disconnect();
@@ -1131,68 +1153,55 @@ describe("DuckDB instance death", () => {
 
    it("DuckDB's own answer to a ROLLBACK with nothing open clears the transaction flag", async () => {
       await inTempDir(async (dir) => {
-         const failing = await openIn(dir);
-         const activeDB = activeDBOf(failing);
-         await failing.runSQL("ATTACH ':memory:' AS x");
+         const retired = await openIn(dir);
          // A BEGIN whose outcome the wrapper cannot tell: it may hold a transaction.
-         failOn(failing, "Binder Error: refused", (sql) => sql === "BEGIN");
-         await expect(failing.runSQL("BEGIN")).rejects.toThrow(/Binder/);
+         failOn(retired, "Binder Error: refused", (sql) => sql === "BEGIN");
+         await expect(retired.runSQL("BEGIN")).rejects.toThrow(/Binder/);
          // The real DuckDB's words, which the pinned pattern must match.
-         await expect(failing.runSQL("ROLLBACK")).rejects.toThrow(
+         await expect(retired.runSQL("ROLLBACK")).rejects.toThrow(
             "TransactionContext Error: cannot rollback - no transaction is active",
          );
-         failOn(failing, INTERNAL_ERROR, (sql) => sql.includes("SELECT 2"));
-         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
-            /^INTERNAL Error:/,
-         );
-         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(await heldAtDeath(dir, retired)).toBe(false);
       });
    });
 
    it("a failed COMMIT whose message only quotes the no-transaction phrase leaves the transaction flag set", async () => {
       await inTempDir(async (dir) => {
-         const failing = await openIn(dir);
-         const activeDB = activeDBOf(failing);
-         await failing.runSQL("ATTACH ':memory:' AS x");
-         const probe = failOn(
-            failing,
+         const retired = await openIn(dir);
+         failOn(
+            retired,
             "Binder Error: column no transaction is active does not exist",
             (sql) => sql === "BEGIN" || sql === "COMMIT",
          );
-         await expect(failing.runSQL("BEGIN")).rejects.toThrow(/Binder/);
-         await expect(failing.runSQL("COMMIT")).rejects.toThrow(/Binder/);
-         failOn(failing, INTERNAL_ERROR, (sql) => sql.includes("SELECT 2"));
-         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
-            /^INTERNAL Error:/,
-         );
-         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
-         expect(probe.disconnects).toBe(0);
-         probe.disconnect();
+         await expect(retired.runSQL("BEGIN")).rejects.toThrow(/Binder/);
+         await expect(retired.runSQL("COMMIT")).rejects.toThrow(/Binder/);
+         expect(await heldAtDeath(dir, retired)).toBe(true);
       });
    });
 
    it("a fatal error never clears the transaction flag, whatever its text says", async () => {
       await inTempDir(async (dir) => {
-         const failing = await openIn(dir);
-         const activeDB = activeDBOf(failing);
-         await failing.runSQL("ATTACH ':memory:' AS x");
-         const probe = failOn(
-            failing,
-            "Binder Error: refused",
-            (sql) => sql === "BEGIN",
-         );
-         await expect(failing.runSQL("BEGIN")).rejects.toThrow(/Binder/);
+         const retired = await openIn(dir);
+         // With invalidation off the instance outlives the FATAL error, so the flag still decides whether the retired handle is held.
+         (
+            retired as unknown as {
+               buildInstanceOptions(): Record<string, string>;
+            }
+         ).buildInstanceOptions = () => ({
+            disable_database_invalidation: "true",
+         });
+         failOn(retired, "Binder Error: refused", (sql) => sql === "BEGIN");
+         await expect(retired.runSQL("BEGIN")).rejects.toThrow(/Binder/);
          failOn(
-            failing,
+            retired,
             "FATAL Error: cannot commit - no transaction is active",
             (sql) => sql === "COMMIT",
          );
-         await expect(failing.runSQL("COMMIT")).rejects.toThrow(
+         await expect(retired.runSQL("COMMIT")).rejects.toThrow(
             /^FATAL Error:/,
          );
-         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
-         expect(probe.disconnects).toBe(0);
-         probe.disconnect();
+         expect(isDeadDuckDBInstance(activeDBOf(retired))).toBe(false);
+         expect(await heldAtDeath(dir, retired)).toBe(true);
       });
    });
 

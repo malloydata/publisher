@@ -144,8 +144,7 @@ let available = false;
 /**
  * Where a connection's hard close stands: skipped (still open, or no handle
  * yet), deferred (waiting for its calls to drain), disconnected, abandoned (its
- * instance died with a transaction possibly open on a catalog, so the handle is
- * kept), or failed.
+ * instance died carrying a catalog, so the handle is kept), or failed.
  */
 export type HardCloseOutcome =
    | "skipped"
@@ -356,7 +355,7 @@ const attachingWrappers = new WeakSet<object>();
 /** Instances that attached a non-native catalog, or open as one; never cleared, since a dead instance cannot say what it held. */
 const carriesCatalog = new WeakSet<DuckDBActiveInstance>();
 
-/** How a dead instance ended: closed, or kept for good because a handle may hold a transaction on a catalog. */
+/** How a dead instance ended: closed, or kept for good because it carries a catalog or its native state is unknown. */
 export type DeadInstanceOutcome = "closed" | "abandoned";
 
 /** A dead instance and the handles on it that are not yet disconnected. */
@@ -459,7 +458,7 @@ export function isInvalidatedDuckDBConnection(connection: Connection): boolean {
 /** Past this many abandoned instances (each a leaked pool and buffers), only a restart frees the process. */
 const MAX_ABANDONED_INSTANCES = 4;
 
-/** Dead instances kept for good because a handle on them may hold a transaction on a catalog. */
+/** Dead instances kept for good: DuckDB never frees one that died in a statement on its catalog, and closing one in an unknown state could leave its file open twice. */
 export function abandonedDuckDBInstanceCount(): number {
    let count = 0;
    for (const dead of pinned.values()) if (dead.abandoned) count++;
@@ -744,17 +743,13 @@ function abandon(dead: DeadInstance, cause: AbandonCause): void {
    }
 }
 
-/** Whether a handle left on a dead instance failed to disconnect, or may hold a transaction on an instance that carries a catalog; once true, it stays true. */
+/** Whether a handle left on a dead instance failed to disconnect, or the instance carries a catalog; once true, it stays true. */
 function mustAbandon(dead: DeadInstance): boolean {
    if (!dead.abandoned) {
-      const catalog = carriesCatalog.has(dead.instance);
-      const handles = [...dead.handles];
-      if (handles.some((candidate) => failedDisconnects.has(candidate))) {
+      if ([...dead.handles].some((handle) => failedDisconnects.has(handle))) {
          abandon(dead, "failed_disconnect");
-      } else if (
-         catalog &&
-         handles.some((candidate) => mayHoldTransaction.get(candidate) === true)
-      ) {
+      } else if (carriesCatalog.has(dead.instance)) {
+         // DuckDB 1.5.5 never frees an instance whose dying statement read its catalog, BEGIN or not, and no text says which statement did.
          abandon(dead, "catalog_transaction");
       }
    }
@@ -969,7 +964,7 @@ export function hardCloseWhenIdle(connection: DuckDBConnection): void {
    const disconnect = () => {
       neverDrained.unregister(token);
       const dead = deadInstanceOf(handle);
-      // TODO(duckdb-2.0): a dispose after a fatal error with a catalog transaction open is clean; delete transaction tracking, the catalog bit, the abandon set and the cap.
+      // TODO(duckdb-2.0): a dispose after a fatal error with a catalog transaction open is clean; once a close after a death in a catalog statement also frees the instance (1.5.5 never does), delete transaction tracking, the catalog bit, the abandon set and the cap.
       if (dead && mustAbandon(dead)) {
          outcomes.set(connection, "abandoned");
          return;
