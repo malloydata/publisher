@@ -332,10 +332,7 @@ jobs:
           PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "1"
         run: |
           cd packages/server
-          bun test --timeout 120000 \
-            ./src/service/ducklake_attach_race.spec.ts \
-            ./src/service/ducklake_attach_race_postgres.spec.ts \
-            ./src/service/storage_destinations.spec.ts
+          bun test --timeout 120000 ./src/service/ducklake_attach_race.spec.ts ./src/service/ducklake_attach_race_postgres.spec.ts ./src/service/storage_destinations.spec.ts
 
       # Each metered statement's statement_usage record, read from a real
       # server's log: one per statement, and bytes_out equal to the bytes of the
