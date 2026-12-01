@@ -61,9 +61,18 @@ describe("the sessions-per-destination default", () => {
 describe("the destination sessions warning", () => {
    let warn: ReturnType<typeof spyOn>;
    let clock = 0;
+   let timers: { run: () => void; ms: number }[] = [];
+   const setTimer = (run: () => void, ms: number) => {
+      const timer = { run, ms };
+      timers.push(timer);
+      return () => {
+         timers = timers.filter((t) => t !== timer);
+      };
+   };
 
    beforeEach(() => {
-      resetDestinationSessionsForTesting({ now: () => clock });
+      timers = [];
+      resetDestinationSessionsForTesting({ now: () => clock, setTimer });
       clock = 0;
       warn = spyOn(logger, "warn").mockImplementation(() => logger);
    });
@@ -137,7 +146,7 @@ describe("the destination sessions warning", () => {
       );
       expect(warnings()[0]).toContain("UV_THREADPOOL_SIZE");
 
-      resetDestinationSessionsForTesting({ now: () => clock });
+      resetDestinationSessionsForTesting({ now: () => clock, setTimer });
       warn.mockClear();
       setDestinationSessionLimitsForTesting({
          sessionsPerDestination: 4,
@@ -169,6 +178,34 @@ describe("the destination sessions warning", () => {
       // A rebuild that does not raise the sum says nothing.
       clock += DESTINATION_SESSIONS_WARN_INTERVAL_MS;
       noteDestinationSessions("/env-5", {}, 1);
+      expect(warnings()).toHaveLength(2);
+   });
+
+   it("logs a sum it held back once the interval ends, unless it fell back within the pool", () => {
+      setDestinationSessionLimitsForTesting({
+         sessionsPerDestination: 4,
+         nativePool: 8,
+      });
+      register(3);
+      destinationSessionsReady();
+      expect(warnings()).toHaveLength(1);
+      // Held back: within the interval of the first warning.
+      register(1, 3);
+      expect(warnings()).toHaveLength(1);
+      expect(timers).toHaveLength(1);
+      expect(timers[0]!.ms).toBe(DESTINATION_SESSIONS_WARN_INTERVAL_MS);
+      clock += DESTINATION_SESSIONS_WARN_INTERVAL_MS;
+      timers.shift()!.run();
+      expect(warnings()).toHaveLength(2);
+      expect(warnings()[1]).toContain("16 DuckDB sessions");
+
+      // Held back again, then the destinations go before the re-check.
+      register(1, 4);
+      expect(timers).toHaveLength(1);
+      // Each environment rebuilt with no destination left.
+      for (let i = 0; i < 5; i++) noteDestinationSessions(`/env-${i}`, {}, 0);
+      clock += DESTINATION_SESSIONS_WARN_INTERVAL_MS;
+      timers.shift()!.run();
       expect(warnings()).toHaveLength(2);
    });
 

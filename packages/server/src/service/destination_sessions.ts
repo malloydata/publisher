@@ -72,6 +72,16 @@ let lastWarnedAt: number | undefined;
 let limitsOverride: DestinationSessionLimits | undefined;
 let now: () => number = Date.now;
 
+function realTimer(run: () => void, ms: number): () => void {
+   const timer = setTimeout(run, ms);
+   timer.unref?.();
+   return () => clearTimeout(timer);
+}
+
+let setTimer: (run: () => void, ms: number) => () => void = realTimer;
+/** The scheduled re-check of a held-back warning, if any. */
+let cancelRecheck: (() => void) | undefined;
+
 function currentLimits(): DestinationSessionLimits {
    return (
       limitsOverride ?? {
@@ -112,6 +122,15 @@ function warnIfOver(): void {
       lastWarnedAt !== undefined &&
       at - lastWarnedAt < DESTINATION_SESSIONS_WARN_INTERVAL_MS
    ) {
+      // Held back: check again once the interval ends, so it is logged then
+      // if the sum is still over.
+      cancelRecheck ??= setTimer(
+         () => {
+            cancelRecheck = undefined;
+            warnIfOver();
+         },
+         lastWarnedAt + DESTINATION_SESSIONS_WARN_INTERVAL_MS - at,
+      );
       return;
    }
    warnedSum = sum;
@@ -173,8 +192,14 @@ export function setDestinationSessionLimitsForTesting(
 
 /** Test seam: forget everything, back to before the boot load. */
 export function resetDestinationSessionsForTesting(
-   options: { now?: () => number } = {},
+   options: {
+      now?: () => number;
+      setTimer?: (run: () => void, ms: number) => () => void;
+   } = {},
 ): void {
+   cancelRecheck?.();
+   cancelRecheck = undefined;
+   setTimer = options.setTimer ?? realTimer;
    registrations.clear();
    ready = false;
    warnedSum = 0;
