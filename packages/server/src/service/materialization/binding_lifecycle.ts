@@ -578,8 +578,34 @@ export class BindingLifecycle implements BoundTables {
    } {
       // While a commit compiles, queries read the snapshot from before it
       // (servedSnapshot): so does the state reported, so `bound` is never
-      // read before queries serve from what was bound.
-      return this.committingFacts?.bindingState ?? this.currentBindingState();
+      // read before queries serve from what was bound. A refused bind and its
+      // restore hold the state from before it ({@link holdBindingState}).
+      return (
+         this.heldBindingState ??
+         this.committingFacts?.bindingState ??
+         this.currentBindingState()
+      );
+   }
+
+   /**
+    * The state {@link bindingState} reports while a bind that may be refused
+    * runs, and the restore after it: the state from before it. A refused
+    * bind is undone; reporting what it applied for a moment, mid-way, would
+    * read to a host as the bind landing.
+    */
+   private heldBindingState:
+      | ReturnType<BindingLifecycle["currentBindingState"]>
+      | undefined;
+
+   /** Report `state` until {@link releaseBindingState}. */
+   holdBindingState(
+      state: ReturnType<BindingLifecycle["currentBindingState"]>,
+   ): void {
+      this.heldBindingState = state;
+   }
+
+   releaseBindingState(): void {
+      this.heldBindingState = undefined;
    }
 
    /** {@link bindingState} as the fields hold it now, mid-commit included. */

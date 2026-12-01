@@ -347,6 +347,16 @@ export class PackageMaterialization {
       return this.binding.bindingState();
    }
 
+   /** See {@link BindingLifecycle.holdBindingState}. */
+   holdBindingState(state: ReturnType<BindingLifecycle["bindingState"]>): void {
+      this.binding.holdBindingState(state);
+   }
+
+   /** See {@link BindingLifecycle.releaseBindingState}. */
+   releaseBindingState(): void {
+      this.binding.releaseBindingState();
+   }
+
    /** See {@link BindingLifecycle.getBuildManifestEntries}. */
    getBuildManifestEntries(): BuildManifest["entries"] | undefined {
       return this.binding.getBuildManifestEntries();
