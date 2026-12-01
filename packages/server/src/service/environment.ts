@@ -3507,15 +3507,14 @@ export class Environment {
                         );
                         return "done";
                      } catch (error) {
-                        // A refused reload (a busy database, a DuckDB instance
-                        // replaced or lost) keeps serving only when it can
-                        // keep the models compiled before
-                        // (keepModelsThroughRefusedReload), so one that throws
-                        // had none to keep: no model compiled, or a file
-                        // changed since. A busy database is not retried here:
-                        // the load already retried its refused reads. An
-                        // instance being replaced is, a few times. Any other
-                        // refusal, or one that outlasts the retries, takes the
+                        // A busy database or a DuckDB refusal reaches here only
+                        // when the reload had no models to keep
+                        // (keepModelsThroughRefusedReload): no model compiled,
+                        // or a file changed since. A busy database is not
+                        // retried here: the load already retried its refused
+                        // reads. Any other 503 (an instance being replaced, a
+                        // failed worker pool) is, a few times. Any other
+                        // error, or a 503 that outlasts the retries, takes the
                         // version out of service, and it loads again on its
                         // next read.
                         if (

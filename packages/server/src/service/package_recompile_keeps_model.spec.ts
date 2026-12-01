@@ -21,6 +21,7 @@ import {
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    DuckLakeCatalogUnavailableError,
+   ServiceUnavailableError,
 } from "../errors";
 import { PackageLoadPool } from "../package_load/package_load_pool";
 import { writePackageFiles } from "../test_helpers/temp_package";
@@ -205,6 +206,23 @@ describe("a reload whose recompile fails for a file that compiled before", () =>
          await expect(pkg.reloadAllModels({})).rejects.toBeInstanceOf(
             DuckDBInstanceReplacingError,
          );
+      });
+
+      it("rethrows any other 503, such as a failed worker pool, so the caller retries it rather than serve stale models", async () => {
+         loads = spyOn(
+            PackageLoadPool.prototype,
+            "loadPackage",
+         ).mockRejectedValue(
+            new ServiceUnavailableError(
+               "Package-load worker pool unavailable: worker exited",
+            ),
+         );
+
+         await expect(pkg.reloadAllModels({})).rejects.toBeInstanceOf(
+            ServiceUnavailableError,
+         );
+         expect(recompileWarnings()).toEqual([]);
+         expect(env.getStaleCompileErrors().get("pkg")).toBeUndefined();
       });
    });
 

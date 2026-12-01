@@ -94,7 +94,7 @@ import {
    BadRequestError,
    BuildPlanRefreshingError,
    DatabaseBusyError,
-   isLoadRefusal,
+   isDuckDBRefusal,
    type LoadRefusal,
    ModelCompilationError,
    PackageManifestError,
@@ -3637,8 +3637,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             }),
          );
       } catch (error) {
+         // Only a busy database or a DuckDB refusal keeps the models; any other 503 (a failed worker pool) is the caller's to retry.
          if (
-            isLoadRefusal(error) &&
+            (error instanceof DatabaseBusyError || isDuckDBRefusal(error)) &&
             (await this.keepModelsThroughRefusedReload(
                error,
                entries,
