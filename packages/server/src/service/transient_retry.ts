@@ -134,13 +134,6 @@ export class TransientRetries {
       this.entries.delete(key);
    }
 
-   /** Forget every key `match` accepts. */
-   forgetWhere(match: (key: string) => boolean): void {
-      for (const key of [...this.entries.keys()]) {
-         if (match(key)) this.forget(key);
-      }
-   }
-
    get(key: string): TransientFailure | undefined {
       return this.entries.get(key);
    }

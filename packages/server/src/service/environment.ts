@@ -6147,9 +6147,10 @@ export class Environment {
    /** Forget any recorded failure for a package, whatever its cause. */
    private clearPackageLoadFailure(packageName: string): void {
       this.configuredPublishRetries.delete(packageName);
-      this.transientRetries.forgetWhere(
-         (key) => parseTransientKey(key).packageName === packageName,
-      );
+      // Only the package's own first load: a version's rebind or bind
+      // retry is that version's, and goes when the version stops serving
+      // (getExhaustedTransientFailures, and the retry's own check).
+      this.transientRetries.forget(transientKey("load", packageName));
       this.transition(packageName, { type: "clearProblems" });
    }
 
