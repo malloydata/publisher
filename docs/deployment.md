@@ -261,7 +261,7 @@ Bun's pool. The server logs what it detected at boot (`Native worker pool: 16
 (UV_THREADPOOL_SIZE=16, GOMAXPROCS=unset, Bun)`).
 
 `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`, the sessions each storage destination serves reads on at
-once, defaults to half this pool, and the server warns when the sessions of every destination added
-up exceed it ([configuration.md](configuration.md#environment-variables--cli-flags)). A statement
+once, defaults to half this pool, and the server warns, once its boot load is done, when the sessions
+of every destination added up could exceed it ([configuration.md](configuration.md#environment-variables--cli-flags)). A statement
 cannot be interrupted on its own session: one its caller abandoned (a timeout) holds that session
 until it finishes ([malloydata/malloy#3298](https://github.com/malloydata/malloy/issues/3298)).

@@ -4,10 +4,13 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../logger";
 import {
+   DESTINATION_SESSIONS_WARN_INTERVAL_MS,
    defaultSessionsPerDestination,
+   destinationSessionsReady,
    forgetDestinationSessions,
    noteDestinationSessions,
    resetDestinationSessionsForTesting,
+   setDestinationSessionLimitsForTesting,
 } from "./destination_sessions";
 import { computeNativePoolSize } from "./statement_timing";
 
@@ -55,12 +58,13 @@ describe("the sessions-per-destination default", () => {
    });
 });
 
-describe("the destination sessions boot warning", () => {
-   const limits = { sessionsPerDestination: 4, nativePool: 8 };
+describe("the destination sessions warning", () => {
    let warn: ReturnType<typeof spyOn>;
+   let clock = 0;
 
    beforeEach(() => {
-      resetDestinationSessionsForTesting();
+      resetDestinationSessionsForTesting({ now: () => clock });
+      clock = 0;
       warn = spyOn(logger, "warn").mockImplementation(() => logger);
    });
    afterEach(() => {
@@ -69,53 +73,119 @@ describe("the destination sessions boot warning", () => {
    });
 
    const warnings = () =>
-      warn.mock.calls.filter((call: unknown[]) =>
-         String(call[0]).startsWith("Storage destinations hold"),
-      );
+      warn.mock.calls
+         .map((call: unknown[]) => String(call[0]))
+         .filter((m: string) => m.startsWith("Storage destinations can open"));
 
-   it("fires on the sum across environments, not per destination", () => {
-      // Two destinations of 4 sessions each fit a pool of 8.
-      noteDestinationSessions("/env-a", {}, 1, limits);
-      noteDestinationSessions("/env-b", {}, 1, limits);
+   /** `n` environments with one DuckLake destination each. */
+   const register = (n: number, from = 0) => {
+      for (let i = from; i < from + n; i++) {
+         noteDestinationSessions(`/env-${i}`, {}, 1);
+      }
+   };
+
+   it("says nothing while environments load, and once when the server is ready", () => {
+      setDestinationSessionLimitsForTesting({
+         sessionsPerDestination: 8,
+         nativePool: 16,
+      });
+      register(20);
       expect(warnings()).toHaveLength(0);
-      // A third, in either environment, does not: 12 > 8.
-      noteDestinationSessions("/env-c", {}, 1, limits);
+      destinationSessionsReady();
       expect(warnings()).toHaveLength(1);
-      expect(String(warnings()[0][0])).toContain("12 DuckDB sessions");
-      expect(String(warnings()[0][0])).toContain("8 native workers");
-      expect(String(warnings()[0][0])).toContain(
-         "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
-      );
-      expect(String(warnings()[0][0])).toContain("UV_THREADPOOL_SIZE");
+      expect(warnings()[0]).toContain("160 DuckDB sessions");
+      expect(warnings()[0]).toContain("16 native workers");
+      // A ceiling: members join as reads arrive.
+      expect(warnings()[0]).toContain("at most");
    });
 
-   it("warns again only when a later destination raises the sum", () => {
-      noteDestinationSessions("/env-a", {}, 3, limits);
+   it("fires on the sum across environments, not per destination", () => {
+      setDestinationSessionLimitsForTesting({
+         sessionsPerDestination: 4,
+         nativePool: 8,
+      });
+      register(2);
+      destinationSessionsReady();
+      expect(warnings()).toHaveLength(0);
+      // A third destination: 12 > 8.
+      register(1, 2);
       expect(warnings()).toHaveLength(1);
-      // The same environment rebuilt with the same destinations: no repeat.
-      noteDestinationSessions("/env-a", {}, 3, limits);
+      expect(warnings()[0]).toContain("12 DuckDB sessions");
+   });
+
+   it("never warns at one session per destination, the behaviour before the pool", () => {
+      setDestinationSessionLimitsForTesting({
+         sessionsPerDestination: 1,
+         nativePool: 16,
+      });
+      register(20);
+      destinationSessionsReady();
+      register(5, 20);
+      expect(warnings()).toHaveLength(0);
+   });
+
+   it("recommends lowering the setting only when that brings the sum within the pool", () => {
+      setDestinationSessionLimitsForTesting({
+         sessionsPerDestination: 4,
+         nativePool: 8,
+      });
+      register(3);
+      destinationSessionsReady();
+      // 3 destinations fit 8 workers at 2 sessions each.
+      expect(warnings()[0]).toContain(
+         "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION to 2",
+      );
+      expect(warnings()[0]).toContain("UV_THREADPOOL_SIZE");
+
+      resetDestinationSessionsForTesting({ now: () => clock });
+      warn.mockClear();
+      setDestinationSessionLimitsForTesting({
+         sessionsPerDestination: 4,
+         nativePool: 8,
+      });
+      register(10);
+      destinationSessionsReady();
+      // 10 destinations exceed 8 workers even at one session each.
+      expect(warnings()[0]).not.toContain(
+         "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION to",
+      );
+      expect(warnings()[0]).toContain("UV_THREADPOOL_SIZE");
+   });
+
+   it("after boot, warns for a destination that raises the sum, at most once per interval", () => {
+      setDestinationSessionLimitsForTesting({
+         sessionsPerDestination: 4,
+         nativePool: 8,
+      });
+      register(3);
+      destinationSessionsReady();
       expect(warnings()).toHaveLength(1);
-      noteDestinationSessions("/env-b", {}, 1, limits);
+      register(1, 3);
+      register(1, 4);
+      expect(warnings()).toHaveLength(1);
+      clock += DESTINATION_SESSIONS_WARN_INTERVAL_MS;
+      register(1, 5);
+      expect(warnings()).toHaveLength(2);
+      // A rebuild that does not raise the sum says nothing.
+      clock += DESTINATION_SESSIONS_WARN_INTERVAL_MS;
+      noteDestinationSessions("/env-5", {}, 1);
       expect(warnings()).toHaveLength(2);
    });
 
    it("replaces an environment's count with its new generation's", () => {
-      const first = {};
-      const second = {};
-      noteDestinationSessions("/env-a", first, 2, limits);
-      noteDestinationSessions("/env-a", second, 2, limits);
-      // The first generation's release must not drop the second's count.
-      forgetDestinationSessions("/env-a", first);
-      noteDestinationSessions("/env-b", {}, 1, limits);
-      expect(warnings()).toHaveLength(1);
-      expect(String(warnings()[0][0])).toContain("12 DuckDB sessions");
-   });
-
-   it("is quiet at one session per destination within the pool", () => {
-      noteDestinationSessions("/env-a", {}, 8, {
-         sessionsPerDestination: 1,
+      setDestinationSessionLimitsForTesting({
+         sessionsPerDestination: 4,
          nativePool: 8,
       });
-      expect(warnings()).toHaveLength(0);
+      const first = {};
+      const second = {};
+      noteDestinationSessions("/env-a", first, 2);
+      noteDestinationSessions("/env-a", second, 2);
+      // The first generation's release must not drop the second's count.
+      forgetDestinationSessions("/env-a", first);
+      noteDestinationSessions("/env-b", {}, 1);
+      destinationSessionsReady();
+      expect(warnings()).toHaveLength(1);
+      expect(warnings()[0]).toContain("12 DuckDB sessions");
    });
 });
