@@ -6,7 +6,6 @@ import "@malloydata/db-bigquery";
 import type { BigQueryConnection } from "@malloydata/db-bigquery";
 import "@malloydata/db-databricks";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { errorCodeOf } from "../error_code";
 import { errMessage } from "../utils";
 import {
    installDuckDBInstanceSharing,
@@ -139,9 +138,8 @@ import {
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import { fatalLogFields } from "./duckdb_fatal";
 import {
-   disownDuckDBConnection,
+   retireEvictedDuckDBConnection,
    hardCloseOwnedDuckDBConnections,
-   hardCloseWhenIdle,
    installDuckDBHardClose,
    invalidatedInstanceOf,
    ownDuckDBConnection,
@@ -1900,17 +1898,6 @@ export function buildEnvironmentMalloyConfig(
                context,
             );
          }
-      } else {
-         logger.info(
-            "Replacing a DuckDB connection whose instance died, or whose open was refused while the dead instance drained",
-            {
-               connection: name,
-               origin,
-               reason,
-               // A draining wrapper bound none: its lookup would name the replacement's.
-               ...(dead && { instance: duckDBInstanceId(connection, dead) }),
-            },
-         );
       }
       if (duckDBCurrent.get(name) === connection) {
          duckDBCache.delete(name);
@@ -1919,20 +1906,14 @@ export function buildEnvironmentMalloyConfig(
       duckLakeAttaches.delete(connection);
       evictedDuckDBs.set(connection, reason);
       // Released here, so the generation's release has nothing left for it.
-      disownDuckDBConnection(malloyConfig, connection);
-      const eviction = closeOnce(connection)
-         .then(() => hardCloseWhenIdle(connection))
-         .catch((error) =>
-            logger.warn("Failed to close an evicted DuckDB connection", {
-               connection: name,
-               reason,
-               instance: instanceId,
-               errorCode: errorCodeOf(error),
-            }),
-         )
-         .then(() => {
-            evictions.delete(eviction);
-         });
+      const eviction = retireEvictedDuckDBConnection(
+         malloyConfig,
+         connection,
+         { connection: name, origin, reason, instance: instanceId },
+         () => closeOnce(connection),
+      ).then(() => {
+         evictions.delete(eviction);
+      });
       evictions.add(eviction);
       duckDBClosing.set(connection, eviction);
       if (instanceKey && !reportedDeadInstances.has(instanceKey)) {

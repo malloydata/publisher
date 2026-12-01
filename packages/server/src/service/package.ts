@@ -110,8 +110,7 @@ import {
 } from "./duckdb_lockdown";
 import {
    closeMalloyConfig,
-   disownDuckDBConnection,
-   hardCloseWhenIdle,
+   retireEvictedDuckDBConnection,
    invalidatedInstanceOf,
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
@@ -176,7 +175,6 @@ import {
    recordCompiledTexts,
 } from "../utils";
 import { packageResource } from "../api_resource";
-import { errorCodeOf } from "../error_code";
 import { isPackageInlineFieldsEnabled } from "../config";
 import type {
    DatabaseSourceEligibility,
@@ -5036,27 +5034,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      const dead = sandbox;
                      sandbox = undefined;
                      const diedInstance = invalidatedInstanceOf(dead)?.instance;
-                     const logged = {
+                     await retireEvictedDuckDBConnection(malloyConfig, dead, {
                         connection: "duckdb",
+                        origin: "package-sandbox",
                         reason: diedInstance ? "invalidated" : "draining",
                         instance: diedInstance
                            ? duckDBInstanceId(dead, diedInstance)
                            : undefined,
-                     };
-                     logger.info(
-                        "Replacing a DuckDB connection whose instance died, or whose open was refused while the dead instance drained",
-                        { ...logged, origin: "package-sandbox" },
-                     );
-                     disownDuckDBConnection(malloyConfig, dead);
-                     await dead
-                        .close()
-                        .catch((error: unknown) =>
-                           logger.warn(
-                              "Failed to close an evicted DuckDB connection",
-                              { ...logged, errorCode: errorCodeOf(error) },
-                           ),
-                        );
-                     hardCloseWhenIdle(dead);
+                     });
                   }
                   // A closed sandbox (a model still holding a released package)
                   // is rebuilt, as Malloy's managed lookup did after its close.

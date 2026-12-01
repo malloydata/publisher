@@ -606,6 +606,7 @@ describe("a package's DuckDB sandbox whose instance died", () => {
             "Failed to close an evicted DuckDB connection",
             {
                connection: "duckdb",
+               origin: "package-sandbox",
                reason: "invalidated",
                instance,
                errorCode: "TypeError",

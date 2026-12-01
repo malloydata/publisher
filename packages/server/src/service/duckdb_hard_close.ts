@@ -843,6 +843,39 @@ export function disownDuckDBConnection(
    ownedBy.get(owner)?.delete(connection);
 }
 
+/**
+ * Retire a wrapper an eviction replaces: log why (a lost DuckLake catalog is
+ * logged by its caller), disown it from `owner`, close it, and hard-close it
+ * once idle. Never rejects.
+ */
+export function retireEvictedDuckDBConnection(
+   owner: object,
+   connection: DuckDBConnection,
+   logged: {
+      connection: string;
+      origin: string;
+      reason: string;
+      instance?: number;
+   },
+   close: () => Promise<void> = () => connection.close(),
+): Promise<void> {
+   if (logged.reason !== "catalog_missing") {
+      logger.info(
+         "Replacing a DuckDB connection whose instance died, or whose open was refused while the dead instance drained",
+         logged,
+      );
+   }
+   disownDuckDBConnection(owner, connection);
+   return close()
+      .then(() => hardCloseWhenIdle(connection))
+      .catch((error: unknown) => {
+         logger.warn("Failed to close an evicted DuckDB connection", {
+            ...logged,
+            errorCode: errorCodeOf(error),
+         });
+      });
+}
+
 /** Whether `connection` was closed (db-duckdb's own flag). */
 export function isDuckDBConnectionClosed(
    connection: DuckDBConnection,
