@@ -115,6 +115,7 @@
     "seroval-plugins": "^1.6.3"
   },
   "patchedDependencies": {
-    "@malloydata/render@0.0.441": "patches/@malloydata%2Frender@0.0.441.patch"
+    "@malloydata/render@0.0.441": "patches/@malloydata%2Frender@0.0.441.patch",
+    "@malloydata/db-publisher@0.0.441": "patches/@malloydata%2Fdb-publisher@0.0.441.patch"
   }
 }

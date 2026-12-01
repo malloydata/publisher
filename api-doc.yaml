@@ -11210,7 +11210,23 @@ components:
             https://org.data.example.com/api/v0/environments/<env>/connections/<name>
         accessToken:
           type: string
-          description: Bearer token for the remote dataplane (user-scoped, short-lived)
+          description: >
+            Bearer token for the remote dataplane (user-scoped, short-lived).
+            Sent as configured and never refreshed. Not allowed together with
+            tokenCommand.
+        tokenCommand:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          description: >
+            A command, as an argv array (never a shell string), that prints a
+            bearer token for the remote dataplane on stdout and exits 0. The
+            server runs it without a shell, caches the token until shortly
+            before its JWT expiry (five minutes for a token that is not a JWT),
+            and runs it again with a fresh token when the remote answers 401.
+            Not allowed together with accessToken.
+          example: ["/usr/local/bin/node", "/opt/tool/cli.js", "token"]
       required:
         - connectionUri
 

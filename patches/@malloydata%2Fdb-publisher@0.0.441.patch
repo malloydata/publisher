@@ -1,0 +1,244 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index cbbade5871752c96259890e2aebbcabb2a90ff98..c59763da601ea01f4a7b08c6d62d90764f942f3f 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1 +1,2 @@
+-export { PublisherConnection } from './publisher_connection';
++export { PublisherConnection, PublisherAuthError } from './publisher_connection';
++export type { PublisherAccessTokenProvider, PublisherConnectionOptions, } from './publisher_connection';
+diff --git a/dist/index.js b/dist/index.js
+index 718915fb9b336ad756803d61621b93aaa98f98c9..e292ff6be3140b6caaa0571d73adc68724c819dc 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -4,9 +4,10 @@
+  * SPDX-License-Identifier: MIT
+  */
+ Object.defineProperty(exports, "__esModule", { value: true });
+-exports.PublisherConnection = void 0;
++exports.PublisherAuthError = exports.PublisherConnection = void 0;
+ var publisher_connection_1 = require("./publisher_connection");
+ Object.defineProperty(exports, "PublisherConnection", { enumerable: true, get: function () { return publisher_connection_1.PublisherConnection; } });
++Object.defineProperty(exports, "PublisherAuthError", { enumerable: true, get: function () { return publisher_connection_1.PublisherAuthError; } });
+ const malloy_1 = require("@malloydata/malloy");
+ const publisher_connection_2 = require("./publisher_connection");
+ (0, malloy_1.registerConnectionType)('publisher', {
+diff --git a/dist/publisher_connection.d.ts b/dist/publisher_connection.d.ts
+index 755b849653d94d547fafbedb1da0f6c1983a7c6b..d727c9b771465186cdffdf0b6301b601defb4f8e 100644
+--- a/dist/publisher_connection.d.ts
++++ b/dist/publisher_connection.d.ts
+@@ -1,9 +1,32 @@
+ import type { MalloyQueryData, PersistSQLResults, PooledConnection, QueryRecord, QueryRunStats, StreamingConnection, SQLSourceDef, SQLSourceRequest, TableSourceDef, RunSQLOptions, TestableConnection } from '@malloydata/malloy';
+ import { BaseConnection } from '@malloydata/malloy/connection';
+ import type { Connection } from './client';
+-interface PublisherConnectionOptions {
++/**
++ * Supplies a bearer token for each request to the remote Publisher.
++ *
++ * The connection calls it before every request and does no caching of its
++ * own, so the provider owns caching. When the remote Publisher answers 401,
++ * the connection calls it once more with `forceRefresh: true` and retries
++ * the request once.
++ */
++export type PublisherAccessTokenProvider = (opts?: {
++    forceRefresh?: boolean;
++}) => Promise<string>;
++export interface PublisherConnectionOptions {
+     connectionUri: string;
+-    accessToken?: string;
++    /**
++     * A fixed token, or a provider called before each request. A fixed token
++     * is sent as is and never refreshed.
++     */
++    accessToken?: string | PublisherAccessTokenProvider;
++}
++/**
++ * The remote Publisher rejected the access token (HTTP 401) even after the
++ * token provider was asked for a fresh one.
++ */
++export declare class PublisherAuthError extends Error {
++    readonly status = 401;
++    constructor(connectionName: string);
+ }
+ export declare class PublisherConnection extends BaseConnection implements Connection, StreamingConnection, TestableConnection, PersistSQLResults {
+     readonly name: string;
+@@ -14,7 +37,14 @@ export declare class PublisherConnection extends BaseConnection implements Conne
+     private connectionData;
+     private accessToken;
+     static create(name: string, options: PublisherConnectionOptions): Promise<PublisherConnection>;
+-    private static getAuthHeaders;
++    private static requestOptions;
++    /**
++     * Runs one request with a bearer token. With a token provider, a 401 asks
++     * the provider for a fresh token and retries once; a second 401 throws
++     * `PublisherAuthError`. A fixed token is sent once, as before.
++     */
++    private static withAuth;
++    private withAuth;
+     private constructor();
+     get dialectName(): string;
+     isPool(): this is PooledConnection;
+@@ -33,4 +63,3 @@ export declare class PublisherConnection extends BaseConnection implements Conne
+     close(): Promise<void>;
+     private extractAndThrowError;
+ }
+-export {};
+diff --git a/dist/publisher_connection.js b/dist/publisher_connection.js
+index c9c0b90c59a885211c7b04b6cbca02bafb82133f..389ba04b473e3eb0788926198e75a709e5ae9741 100644
+--- a/dist/publisher_connection.js
++++ b/dist/publisher_connection.js
+@@ -4,11 +4,29 @@
+  * SPDX-License-Identifier: MIT
+  */
+ Object.defineProperty(exports, "__esModule", { value: true });
+-exports.PublisherConnection = void 0;
++exports.PublisherConnection = exports.PublisherAuthError = void 0;
+ const malloy_1 = require("@malloydata/malloy");
+ const connection_1 = require("@malloydata/malloy/connection");
+ const client_1 = require("./client");
+ const axios_1 = require("axios");
++/**
++ * The remote Publisher rejected the access token (HTTP 401) even after the
++ * token provider was asked for a fresh one.
++ */
++class PublisherAuthError extends Error {
++    constructor(connectionName) {
++        super(`The remote Publisher rejected the access token (401) for connection "${connectionName}", ` +
++            'even after requesting a fresh token. Check that the token provider ' +
++            'returns a valid token for this Publisher.');
++        this.status = 401;
++        this.name = 'PublisherAuthError';
++    }
++}
++exports.PublisherAuthError = PublisherAuthError;
++function isUnauthorized(error) {
++    var _a;
++    return error instanceof axios_1.AxiosError && ((_a = error.response) === null || _a === void 0 ? void 0 : _a.status) === 401;
++}
+ class PublisherConnection extends connection_1.BaseConnection {
+     static async create(name, options) {
+         const url = new URL(options.connectionUri);
+@@ -33,9 +51,7 @@ class PublisherConnection extends connection_1.BaseConnection {
+         });
+         const connectionsApi = new client_1.ConnectionsApi(configuration);
+         const connectionsTestApi = new client_1.ConnectionsTestApi(configuration);
+-        const response = await connectionsApi.getConnection(projectName, name, {
+-            headers: PublisherConnection.getAuthHeaders(options.accessToken),
+-        });
++        const response = await PublisherConnection.withAuth(name, options.accessToken, requestOptions => connectionsApi.getConnection(projectName, name, requestOptions));
+         if (!response || !response.data) {
+             throw new Error(`Failed to get connection: ${name} from project: ${projectName}`);
+         }
+@@ -45,11 +61,45 @@ class PublisherConnection extends connection_1.BaseConnection {
+         await connection.test();
+         return connection;
+     }
+-    static getAuthHeaders(accessToken) {
++    static async requestOptions(accessToken, forceRefresh) {
++        const token = typeof accessToken === 'function'
++            ? await accessToken(forceRefresh ? { forceRefresh } : undefined)
++            : accessToken;
+         return {
+-            ...(accessToken && { Authorization: `Bearer ${accessToken}` }),
++            headers: {
++                ...(token && { Authorization: `Bearer ${token}` }),
++            },
+         };
+     }
++    /**
++     * Runs one request with a bearer token. With a token provider, a 401 asks
++     * the provider for a fresh token and retries once; a second 401 throws
++     * `PublisherAuthError`. A fixed token is sent once, as before.
++     */
++    static async withAuth(connectionName, accessToken, request) {
++        const first = await PublisherConnection.requestOptions(accessToken, false);
++        try {
++            return await request(first);
++        }
++        catch (error) {
++            if (typeof accessToken !== 'function' || !isUnauthorized(error)) {
++                throw error;
++            }
++        }
++        const retry = await PublisherConnection.requestOptions(accessToken, true);
++        try {
++            return await request(retry);
++        }
++        catch (error) {
++            if (isUnauthorized(error)) {
++                throw new PublisherAuthError(connectionName);
++            }
++            throw error;
++        }
++    }
++    withAuth(request) {
++        return PublisherConnection.withAuth(this.name, this.accessToken, request);
++    }
+     constructor(name, projectName, connectionsApi, connectionsTestApi, connectionAttributes, connectionData, accessToken) {
+         super();
+         this.name = name;
+@@ -80,9 +130,7 @@ class PublisherConnection extends connection_1.BaseConnection {
+     async fetchTableSchema(_tableKey, tablePath) {
+         let result = {};
+         try {
+-            const response = await this.connectionsApi.getTable(this.projectName, this.name, tablePath.split('.')[0], tablePath, {
+-                headers: PublisherConnection.getAuthHeaders(this.accessToken),
+-            });
++            const response = await this.withAuth(requestOptions => this.connectionsApi.getTable(this.projectName, this.name, tablePath.split('.')[0], tablePath, requestOptions));
+             result = JSON.parse(response.data.source);
+         }
+         catch (error) {
+@@ -96,9 +144,7 @@ class PublisherConnection extends connection_1.BaseConnection {
+             const request = {
+                 sqlStatement: sqlRef.selectStr,
+             };
+-            const response = await this.connectionsApi.postSqlsource(this.projectName, this.name, request, {
+-                headers: PublisherConnection.getAuthHeaders(this.accessToken),
+-            });
++            const response = await this.withAuth(requestOptions => this.connectionsApi.postSqlsource(this.projectName, this.name, request, requestOptions));
+             result = JSON.parse(response.data.source);
+         }
+         catch (error) {
+@@ -119,9 +165,7 @@ class PublisherConnection extends connection_1.BaseConnection {
+                 sqlStatement: sql,
+                 options: JSON.stringify(options),
+             };
+-            const response = await this.connectionsApi.postQuerydata(this.projectName, this.name, request, {
+-                headers: PublisherConnection.getAuthHeaders(this.accessToken),
+-            });
++            const response = await this.withAuth(requestOptions => this.connectionsApi.postQuerydata(this.projectName, this.name, request, requestOptions));
+             result = JSON.parse(response.data.data);
+         }
+         catch (error) {
+@@ -138,9 +182,7 @@ class PublisherConnection extends connection_1.BaseConnection {
+                 sqlStatement: sqlCommand,
+                 options: JSON.stringify(options),
+             };
+-            const response = await this.connectionsApi.postQuerydata(this.projectName, this.name, request, {
+-                headers: PublisherConnection.getAuthHeaders(this.accessToken),
+-            });
++            const response = await this.withAuth(requestOptions => this.connectionsApi.postQuerydata(this.projectName, this.name, request, requestOptions));
+             const queryData = JSON.parse(response.data.data);
+             for (const row of queryData.rows) {
+                 yield row;
+@@ -153,9 +195,7 @@ class PublisherConnection extends connection_1.BaseConnection {
+     }
+     async test() {
+         try {
+-            await this.connectionsTestApi.testConnectionConfiguration(this.connectionData, {
+-                headers: PublisherConnection.getAuthHeaders(this.accessToken),
+-            });
++            await this.withAuth(requestOptions => this.connectionsTestApi.testConnectionConfiguration(this.connectionData, requestOptions));
+         }
+         catch (error) {
+             this.extractAndThrowError(error, 'Failed to test connection configuration');
+@@ -168,9 +208,7 @@ class PublisherConnection extends connection_1.BaseConnection {
+             const request = {
+                 sqlStatement: sqlCommand,
+             };
+-            const response = await this.connectionsApi.postTemporarytable(this.projectName, this.name, request, {
+-                headers: PublisherConnection.getAuthHeaders(this.accessToken),
+-            });
++            const response = await this.withAuth(requestOptions => this.connectionsApi.postTemporarytable(this.projectName, this.name, request, requestOptions));
+             result = response.data.table;
+         }
+         catch (error) {

@@ -353,18 +353,55 @@ To use it from the server, set `PUBLISHER_ALLOW_PROXY_CONNECTIONS=true` and add 
 ```
 
 - `connectionUri` (**required**) — the full URI of the remote connection.
-- `accessToken` (optional) — Bearer token for the remote dataplane.
+- `accessToken` (optional) — Bearer token for the remote dataplane, sent as
+  configured and never refreshed.
+- `tokenCommand` (optional) — a command that prints a current bearer token.
+  Use it instead of `accessToken`; setting both is a config error.
 
 The remote dataplane owns authentication, access control, and read-only
 enforcement; the proxy itself does not reject writes. A missing `connectionUri`
 fails at startup with an actionable error rather than a generic
 `Unsupported connection type`.
 
-**Known limitation:** the `accessToken` is user-scoped and short-lived. The
-server uses the token as configured and does not refresh it, so a long-running
-`--watch-env` session can outlive the token. Token refresh/expiry is owned by the
-CLI/extension today; re-issue the token and restart if queries start failing
-auth.
+### Refreshing the token with `tokenCommand`
+
+The remote's token is user-scoped and short-lived, and a long `--watch-env`
+session outlives it. A fixed `accessToken` is never refreshed, so once it
+expires every query and every schema listing fails until you paste in a new one
+and restart. `tokenCommand` avoids that: the server asks a command for the token
+instead, for example a CLI you are already signed in with, such as a local
+`cred dev` session's:
+
+```json
+{
+  "name": "analytics",
+  "type": "publisher",
+  "publisherConnection": {
+    "connectionUri": "https://org.data.credibledata.com/api/v0/environments/proj/connections/analytics",
+    "tokenCommand": ["/usr/local/bin/node", "/opt/cred/cred.js", "token"]
+  }
+}
+```
+
+- **It is an argv array, not a shell string.** The first element is the
+  program and the rest are its arguments. The server runs it with no shell, so
+  quoting, pipes and `~` are not expanded; give absolute paths.
+- **The command's contract:** print the token alone on stdout, followed by a
+  newline; write anything else to stderr; exit non-zero when it cannot give a
+  valid token. It must finish within 15 seconds.
+- **When it runs:** on the first request, then again shortly before the token
+  expires. For a JWT the server reads its `exp` (without verifying it) and runs
+  the command a minute before that; any other token is reused for five
+  minutes. Concurrent requests share one run.
+- **On a 401:** the server runs the command for a fresh token and retries the
+  request once. If the remote rejects that token too, the request fails with
+  "The remote Publisher rejected the access token (401)". This covers queries
+  and the schema, table, stats and collation reads alike.
+- **When the command fails**, the error names it (paths shortened to their file
+  name), its exit code and its stderr, and never its stdout. Typically that
+  means signing in again with the tool the command runs.
+- The connection's public view does not return the argv; `withheldFields`
+  lists `publisherConnection.tokenCommand` when it is set.
 
 ## Table collations and stats
 

@@ -262,6 +262,7 @@
   },
   "patchedDependencies": {
     "@malloydata/render@0.0.441": "patches/@malloydata%2Frender@0.0.441.patch",
+    "@malloydata/db-publisher@0.0.441": "patches/@malloydata%2Fdb-publisher@0.0.441.patch",
   },
   "overrides": {
     "@malloydata/malloy-explorer": "0.0.338-dev260215172810",

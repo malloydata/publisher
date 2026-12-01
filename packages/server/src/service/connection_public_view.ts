@@ -42,7 +42,8 @@ const CONNECTION_ATTRIBUTES: PublicShape = {
 // postgres password/connectionString, bigquery serviceAccountKeyJson, snowflake
 // password/privateKey/privateKeyPass, trino password/peakaKey, databricks
 // token/oauthClientSecret, mysql password, sqlserver password/clientSecret, motherduck and
-// publisher accessToken.
+// publisher accessToken. Publisher tokenCommand is omitted too: not a secret,
+// but its argv names local install paths, and withheldFields says it is set.
 const POSTGRES: PublicShape = {
    host: "scalar",
    port: "scalar",
@@ -326,6 +327,12 @@ function flattenWithheld(
    for (const [key, value] of Object.entries(hidden)) {
       const path = prefix ? `${prefix}.${key}` : key;
       if (Array.isArray(value)) {
+         // A withheld list of scalars (a publisher tokenCommand's argv) is
+         // one leaf; a list of objects names each entry's withheld fields.
+         if (value.length > 0 && !value.some(isPlainObject)) {
+            out.push(path);
+            continue;
+         }
          for (const item of value) {
             if (!isPlainObject(item)) continue;
             // `name` is the identity marker hiddenFields carries for matching,
@@ -497,6 +504,12 @@ const EXCLUSIVE_SLOTS: readonly (readonly CredentialSlot[])[] = [
    [
       { selects: ["clientSecret"], fields: ["clientSecret"] },
       { selects: ["password"], fields: ["password"] },
+   ],
+   // Publisher proxy: a fixed token versus a command that fetches one. The
+   // two are refused together, so selecting one must drop the other.
+   [
+      { selects: ["accessToken"], fields: ["accessToken"] },
+      { selects: ["tokenCommand"], fields: ["tokenCommand"] },
    ],
    // Databricks: the driver prefers OAuth over a PAT, so a stale OAuth secret
    // would keep authenticating as the old app. Selected by the secret only,

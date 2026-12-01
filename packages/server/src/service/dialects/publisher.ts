@@ -7,8 +7,13 @@
  * runtime, so it has no static attributes.
  */
 
+import { PublisherAuthError } from "@malloydata/db-publisher";
 import type { Connection } from "@malloydata/malloy";
 import { settings } from "../../settings";
+import {
+   tokenProviderFor,
+   type TokenProvider,
+} from "./publisher_token_command";
 import type {
    ApiConnection,
    ApiSchema,
@@ -62,6 +67,7 @@ function validatePublisherShape(connection: ApiConnection): void {
             `"publisherConnection": { "connectionUri": "https://…/connections/${connection.name}", "accessToken": "<jwt>" } }`,
       );
    }
+   validateTokenSource(connection.name, publisher);
    // Reject a malformed connectionUri at config load: deep in the request
    // path the error can echo the raw value, leaking embedded credentials
    // (`redactUrlCredentials` returns an unparseable URI unchanged). Never
@@ -81,6 +87,50 @@ function validatePublisherShape(connection: ApiConnection): void {
             `Fix: set connectionUri to an absolute https URL like "https://…/connections/${connection.name}".`,
       );
    }
+}
+
+/**
+ * `accessToken` and `tokenCommand` are two ways to give the same bearer token,
+ * so at most one may be set, and `tokenCommand` must be an argv array: it is
+ * run without a shell. Messages never echo either value.
+ */
+function validateTokenSource(
+   name: string | undefined,
+   publisher: NonNullable<ApiConnection["publisherConnection"]>,
+): void {
+   // Typed, but read as unknown: config files are not checked against it.
+   const tokenCommand: unknown = publisher.tokenCommand;
+   if (tokenCommand === undefined) return;
+   if (publisher.accessToken !== undefined) {
+      throw new Error(
+         `Invalid publisher connection '${name}': accessToken and tokenCommand are both set. ` +
+            `Fix: keep tokenCommand, which fetches a fresh token as the old one expires, and remove accessToken.`,
+      );
+   }
+   if (
+      !Array.isArray(tokenCommand) ||
+      tokenCommand.length === 0 ||
+      !tokenCommand.every((arg) => typeof arg === "string") ||
+      tokenCommand[0] === ""
+   ) {
+      throw new Error(
+         `Invalid publisher connection '${name}': tokenCommand must be a non-empty array of strings, ` +
+            `the program first and then its arguments (it is run without a shell). ` +
+            `Fix: "tokenCommand": ["/path/to/program", "token"]`,
+      );
+   }
+}
+
+/**
+ * The bearer token source for `publisher`: a provider when the connection
+ * names a `tokenCommand`, otherwise the configured `accessToken`, if any.
+ */
+export function publisherTokenSource(
+   publisher: NonNullable<ApiConnection["publisherConnection"]>,
+): string | TokenProvider | undefined {
+   return publisher.tokenCommand
+      ? tokenProviderFor(publisher.tokenCommand)
+      : publisher.accessToken;
 }
 
 function buildPublisherEntry(connection: NamedConnection): CoreConnectionEntry {
@@ -141,31 +191,23 @@ async function fetchFromPublisherDataplane<T>(
       );
    }
    const url = `${publisher.connectionUri.replace(/\/+$/, "")}${pathSuffix}`;
-   const headers: Record<string, string> = {};
-   if (publisher.accessToken) {
-      headers["Authorization"] = `Bearer ${publisher.accessToken}`;
-   }
+   const tokenSource = publisherTokenSource(publisher);
 
-   let response: Response;
-   try {
-      response = await fetch(url, {
-         headers,
-         signal: AbortSignal.timeout(PUBLISHER_INTROSPECTION_TIMEOUT_MS),
-      });
-   } catch (error) {
-      // Network-level failure (no HTTP status). Never echo the token-bearing
-      // header.
-      const reason =
-         (error as Error)?.name === "TimeoutError"
-            ? `timed out after ${PUBLISHER_INTROSPECTION_TIMEOUT_MS}ms`
-            : (error as Error).message;
-      throw new Error(
-         `Publisher dataplane request to ${redactUrlCredentials(url)} failed ` +
-            `for connection "${connection.name}": ${reason}`,
-         // Keeps fetch's socket code reachable, so a dataplane that refused
-         // the connection answers 502 CONNECTION_FAILED rather than 500.
-         { cause: error },
-      );
+   let response = await sendToDataplane(
+      connection.name,
+      url,
+      tokenSource,
+      false,
+   );
+   // A provider's token may have expired or been revoked: ask it for a fresh
+   // one and retry once, as the query path does.
+   if (response.status === 401 && typeof tokenSource === "function") {
+      await response.body?.cancel().catch(() => undefined);
+      response = await sendToDataplane(connection.name, url, tokenSource, true);
+      if (response.status === 401) {
+         await response.body?.cancel().catch(() => undefined);
+         throw new PublisherAuthError(connection.name ?? "");
+      }
    }
 
    if (!response.ok) {
@@ -186,6 +228,47 @@ async function fetchFromPublisherDataplane<T>(
          ? await response.json()
          : await boundedJson(response, maxBytes)
    ) as T;
+}
+
+/**
+ * One GET to the remote dataplane, with a bearer token from `tokenSource`
+ * when there is one. A network failure is thrown; an HTTP error status is
+ * returned for the caller to read.
+ */
+async function sendToDataplane(
+   connectionName: string | undefined,
+   url: string,
+   tokenSource: string | TokenProvider | undefined,
+   forceRefresh: boolean,
+): Promise<Response> {
+   const token =
+      typeof tokenSource === "function"
+         ? await tokenSource(forceRefresh ? { forceRefresh } : undefined)
+         : tokenSource;
+   const headers: Record<string, string> = {};
+   if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+   }
+   try {
+      return await fetch(url, {
+         headers,
+         signal: AbortSignal.timeout(PUBLISHER_INTROSPECTION_TIMEOUT_MS),
+      });
+   } catch (error) {
+      // Network-level failure (no HTTP status). Never echo the token-bearing
+      // header.
+      const reason =
+         (error as Error)?.name === "TimeoutError"
+            ? `timed out after ${PUBLISHER_INTROSPECTION_TIMEOUT_MS}ms`
+            : (error as Error).message;
+      throw new Error(
+         `Publisher dataplane request to ${redactUrlCredentials(url)} failed ` +
+            `for connection "${connectionName}": ${reason}`,
+         // Keeps fetch's socket code reachable, so a dataplane that refused
+         // the connection answers 502 CONNECTION_FAILED rather than 500.
+         { cause: error },
+      );
+   }
 }
 
 /** A dataplane request the remote answered with an error status. */

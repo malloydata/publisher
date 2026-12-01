@@ -44,7 +44,9 @@ const KNOWN_SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = {
    DuckdbConnection: ["setupSQL"],
    MotherDuckConnection: ["accessToken"],
    DucklakeConnection: [],
-   PublisherConnection: ["accessToken"],
+   // tokenCommand is not a secret, but its argv names local install paths,
+   // so the view reports only that it is set (withheldFields).
+   PublisherConnection: ["accessToken", "tokenCommand"],
    S3Connection: ["secretAccessKey", "sessionToken"],
    GCSConnection: ["secret"],
    AzureConnection: ["sasUrl", "clientSecret"],
@@ -570,6 +572,26 @@ describe("withheldFields", () => {
       expect(allStrings(view)).not.toContain(SENTINEL);
    });
 
+   it("reports a publisher tokenCommand as set without returning its argv", () => {
+      const view = toPublicConnection({
+         name: "remote",
+         type: "publisher",
+         publisherConnection: {
+            connectionUri:
+               "https://remote.example.com/api/v0/projects/p/connections/remote",
+            tokenCommand: ["/home/someone/bin/node", SENTINEL, "token"],
+         },
+      } as ApiConnection);
+
+      expect(view.publisherConnection).toEqual({
+         connectionUri:
+            "https://remote.example.com/api/v0/projects/p/connections/remote",
+      });
+      expect(view.withheldFields).toEqual(["publisherConnection.tokenCommand"]);
+      expect(allStrings(view)).not.toContain(SENTINEL);
+      expect(allStrings(view)).not.toContain("/home/someone/bin/node");
+   });
+
    it("withholds a SQL Server service principal's client secret and keeps its identity fields", () => {
       const view = toPublicConnection({
          name: "fabric",
@@ -1017,6 +1039,64 @@ describe("mergeConnectionUpdate", () => {
          expect(ms[dropped]).toBeUndefined();
       },
    );
+
+   describe("a publisher proxy's token source", () => {
+      const stored = {
+         name: "remote",
+         type: "publisher",
+         publisherConnection: {
+            connectionUri:
+               "https://remote.example.com/api/v0/projects/p/connections/remote",
+            tokenCommand: ["/usr/bin/tool", "token"],
+         },
+      } as ApiConnection;
+
+      it("keeps the stored tokenCommand on an edit that round-trips the read", () => {
+         const merged = mergeConnectionUpdate(
+            stored,
+            toPublicConnection(stored),
+         );
+         expect(merged.publisherConnection?.tokenCommand).toEqual([
+            "/usr/bin/tool",
+            "token",
+         ]);
+      });
+
+      it("drops the stored tokenCommand when the edit sets an accessToken", () => {
+         const merged = mergeConnectionUpdate(stored, {
+            ...toPublicConnection(stored),
+            publisherConnection: {
+               connectionUri:
+                  "https://remote.example.com/api/v0/projects/p/connections/remote",
+               accessToken: "new-token",
+            },
+         });
+         expect(merged.publisherConnection).toEqual({
+            connectionUri:
+               "https://remote.example.com/api/v0/projects/p/connections/remote",
+            accessToken: "new-token",
+         });
+      });
+
+      it("drops the stored accessToken when the edit sets a tokenCommand", () => {
+         const merged = mergeConnectionUpdate(
+            {
+               ...stored,
+               publisherConnection: {
+                  connectionUri:
+                     "https://remote.example.com/api/v0/projects/p/connections/remote",
+                  accessToken: "OLD-TOKEN",
+               },
+            } as ApiConnection,
+            stored,
+         );
+         expect(merged.publisherConnection?.accessToken).toBeUndefined();
+         expect(merged.publisherConnection?.tokenCommand).toEqual([
+            "/usr/bin/tool",
+            "token",
+         ]);
+      });
+   });
 
    it("keeps the stored SQL Server client secret on an edit that leaves it blank", () => {
       const merged = mergeConnectionUpdate(

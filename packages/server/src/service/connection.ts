@@ -26,8 +26,10 @@ import {
    type PostgresSSLConfig,
 } from "@malloydata/db-postgres";
 // Registers the "publisher" connection type (proxies SQL to a remote Publisher);
-// lookupConnection resolves it through the registry like any other type.
-import "@malloydata/db-publisher";
+// lookupConnection resolves it through the registry like any other type,
+// except one with a tokenCommand, whose token provider a config value cannot
+// carry, so it is built here.
+import { PublisherConnection } from "@malloydata/db-publisher";
 import type { SnowflakeConnection } from "@malloydata/db-snowflake";
 import "@malloydata/db-sqlserver";
 import type { SQLServerConnection } from "@malloydata/db-sqlserver";
@@ -78,6 +80,7 @@ import {
    instanceSecretRenewers,
 } from "./cloud_storage_secret";
 import { connectionDialectOf, type CoreConnectionEntry } from "./dialects";
+import { publisherTokenSource } from "./dialects/publisher";
 import {
    DUCKLAKE,
    isDuckLakeInitRace,
@@ -1621,6 +1624,10 @@ export function buildEnvironmentMalloyConfig(
       string,
       Promise<EnvironmentPooledPostgresConnection>
    >();
+   const publisherConnectionCache = new Map<
+      string,
+      Promise<PublisherConnection>
+   >();
    const proxyEndpoints = new Map<string, ProxyEndpoint>();
    const attachPromises = new WeakMap<Connection, Promise<void>>();
    // One DuckLake ATTACH per connection object, shared by concurrent lookups.
@@ -2046,6 +2053,35 @@ export function buildEnvironmentMalloyConfig(
                return connectionPromise;
             }
 
+            // A `publisher` proxy that fetches its token with a command: the
+            // provider runs it per request (cached), which the registry's
+            // JSON config cannot carry. Without one it takes the registry path.
+            const publisherConfig = metadata?.apiConnection.publisherConnection;
+            if (
+               metadata?.apiConnection.type === "publisher" &&
+               publisherConfig?.tokenCommand
+            ) {
+               let connectionPromise = publisherConnectionCache.get(name!);
+               if (!connectionPromise) {
+                  connectionPromise = PublisherConnection.create(name!, {
+                     connectionUri: publisherConfig.connectionUri,
+                     accessToken: publisherTokenSource(publisherConfig),
+                  });
+                  publisherConnectionCache.set(name!, connectionPromise);
+                  // Evict a rejected build (a failed token command, a remote
+                  // that is down) so a later lookup can retry.
+                  connectionPromise.catch(() => {
+                     if (
+                        publisherConnectionCache.get(name!) ===
+                        connectionPromise
+                     ) {
+                        publisherConnectionCache.delete(name!);
+                     }
+                  });
+               }
+               return connectionPromise;
+            }
+
             // Every Snowflake connection, password or key pair, so each reads
             // its rows the same way (snowflake_connection.ts).
             if (metadata?.apiConnection.type === "snowflake") {
@@ -2210,6 +2246,7 @@ export function buildEnvironmentMalloyConfig(
             ...azureDuckDBCache.values(),
             ...proxyConnectionCache.values(),
             ...postgresConnectionCache.values(),
+            ...publisherConnectionCache.values(),
          ];
          const closeResults = await Promise.allSettled([
             malloyConfig.shutdown("close"),

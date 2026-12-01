@@ -482,6 +482,73 @@ describe("assembleEnvironmentConnections — publisher", () => {
       expect(entry.accessToken).toBeUndefined();
    });
 
+   describe("tokenCommand", () => {
+      const withToken = (
+         publisherConnection: Record<string, unknown>,
+      ): ApiConnection =>
+         ({
+            name: "analytics",
+            type: "publisher",
+            publisherConnection: {
+               connectionUri:
+                  "https://org.data.example.com/api/v0/environments/proj/connections/analytics",
+               ...publisherConnection,
+            },
+         }) as ApiConnection;
+
+      it("assembles with a tokenCommand and leaves it out of the core entry", () => {
+         const { pojo, apiConnections } = assembleEnvironmentConnections([
+            withToken({ tokenCommand: ["/usr/bin/tool", "token"] }),
+         ]);
+         const entry = pojo.connections["analytics"];
+         expect(entry.is).toBe("publisher");
+         expect(entry.accessToken).toBeUndefined();
+         expect(entry.tokenCommand).toBeUndefined();
+         expect(apiConnections[0].publisherConnection?.tokenCommand).toEqual([
+            "/usr/bin/tool",
+            "token",
+         ]);
+      });
+
+      it("rejects accessToken and tokenCommand together, naming both and echoing neither", () => {
+         const conn = withToken({
+            accessToken: "SECRET-JWT",
+            tokenCommand: ["/usr/bin/secret-tool", "token"],
+         });
+         expect(() => assembleEnvironmentConnections([conn])).toThrow(
+            "Invalid publisher connection 'analytics': accessToken and tokenCommand are both set. " +
+               "Fix: keep tokenCommand",
+         );
+         expect(() => assembleEnvironmentConnections([conn])).not.toThrow(
+            /SECRET-JWT|secret-tool/,
+         );
+      });
+
+      for (const [label, tokenCommand] of [
+         ["a shell string", "/usr/bin/tool token"],
+         ["an empty array", []],
+         ["an array holding a non-string", ["/usr/bin/tool", 7]],
+         ["an empty program", ["", "token"]],
+      ] as const) {
+         it(`rejects a tokenCommand that is ${label}`, () => {
+            expect(() =>
+               assembleEnvironmentConnections([withToken({ tokenCommand })]),
+            ).toThrow(
+               "Invalid publisher connection 'analytics': tokenCommand must be a non-empty array of strings",
+            );
+         });
+      }
+
+      it("is refused, like any publisher connection, while proxy connections are disabled", () => {
+         installEnv({});
+         expect(() =>
+            assembleEnvironmentConnections([
+               withToken({ tokenCommand: ["/usr/bin/tool", "token"] }),
+            ]),
+         ).toThrow("Publisher proxy connection 'analytics' is disabled");
+      });
+   });
+
    it("rejects a publisher connection missing connectionUri with an actionable error", () => {
       const conn: ApiConnection = {
          name: "analytics",
