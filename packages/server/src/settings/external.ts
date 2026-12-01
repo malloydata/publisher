@@ -27,9 +27,10 @@ export type ExternalVariable =
    | "PGSSLMINPROTOCOLVERSION"
    // Set by GitHub Actions; check mode then also prints workflow commands.
    | "GITHUB_ACTIONS"
-   // Sizes the native pool DuckDB's blocking calls run on (Bun's and libuv's);
-   // read for statement_usage's `native_pool`.
-   | "UV_THREADPOOL_SIZE";
+   // Size the native pool DuckDB's blocking calls run on (libuv reads the
+   // first; Bun both); read for statement_usage's `native_pool`.
+   | "UV_THREADPOOL_SIZE"
+   | "GOMAXPROCS";
 
 export function externalEnv(name: ExternalVariable): string | undefined {
    return process.env[name];

@@ -53,7 +53,12 @@ const gates = new WeakMap<object, Mutex>();
  * stream is done: a stream's own split-off statements run inside it and must not
  * queue behind it, but work it started without waiting inherits the context.
  */
-const holding = new AsyncLocalStorage<{ connection: object; held: boolean }>();
+const holding = new AsyncLocalStorage<{
+   connection: object;
+   held: boolean;
+   /** A stream's hold, whose pulls already count as native calls in flight. */
+   stream?: boolean;
+}>();
 let installed = false;
 /** Whether the gate patched db-duckdb; false when its internals changed shape. */
 let active = false;
@@ -174,8 +179,12 @@ export function installDuckDBStatementGate(): void {
 
    proto.runDuckDBQuery = function (this: Internals, sql: string) {
       const hold = holding.getStore();
-      if (hold?.held && hold.connection === this)
-         return nativeCall(() => runDuckDBQuery.call(this, sql));
+      if (hold?.held && hold.connection === this) {
+         // A stream's split-off statement runs inside a pull already counted.
+         return hold.stream
+            ? runDuckDBQuery.call(this, sql)
+            : nativeCall(() => runDuckDBQuery.call(this, sql));
+      }
       return exclusive(this, () =>
          nativeCall(() => runDuckDBQuery.call(this, sql)),
       );
@@ -194,7 +203,7 @@ export function installDuckDBStatementGate(): void {
       const release = await acquireUnlessAborted(this, signal);
       // A signal that fired while waiting: end without running the statement.
       if (!release) return;
-      const hold = { connection: this, held: true };
+      const hold = { connection: this, held: true, stream: true };
       try {
          // The abort can win the same tick as the gate.
          if (signal?.aborted) return;
