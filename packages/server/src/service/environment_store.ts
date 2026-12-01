@@ -101,6 +101,7 @@ import {
    isLocalPath,
    PackageSources,
    type PackageSourceClients,
+   gitHubTreeRef,
    parseGitHubUrl,
    resolvePackageLocation,
 } from "./package_sources";
@@ -2802,12 +2803,14 @@ export class EnvironmentStore
             );
          }
 
-         // GitHub locations group by repository, in HTTPS form.
+         // GitHub locations group by repository and ref, in HTTPS form, so
+         // packages at one ref share a clone and different refs do not.
          let locationKey = _package.location;
          if (isGitHubURL(_package.location)) {
             const githubInfo = parseGitHubUrl(_package.location);
             if (githubInfo) {
-               locationKey = `https://github.com/${githubInfo.owner}/${githubInfo.repoName}`;
+               const ref = gitHubTreeRef(_package.location);
+               locationKey = `https://github.com/${githubInfo.owner}/${githubInfo.repoName}${ref ? `/tree/${ref}` : ""}`;
             }
          }
 

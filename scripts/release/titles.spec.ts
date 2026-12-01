@@ -1,0 +1,62 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import { groupOf, levelOf, parseTitle, prNumberOf } from "./titles.mjs";
+
+describe("parseTitle", () => {
+  it("reads a squash-commit subject", () => {
+    expect(parseTitle("fix(server): answer 400, not 502 (#1403)")).toEqual({
+      type: "fix",
+      scope: "server",
+      breaking: false,
+      subject: "answer 400, not 502",
+      pr: 1403,
+    });
+  });
+
+  it("reads a PR title, which has no number yet", () => {
+    expect(parseTitle("feat: SQL Server connections")?.pr).toBeNull();
+  });
+
+  it("reads ! as breaking, with or without a scope", () => {
+    expect(
+      parseTitle("feat(server)!: a PATCH no longer installs in place (#2128)")
+        ?.breaking,
+    ).toBe(true);
+    expect(parseTitle("refactor!: drop the projects key")?.breaking).toBe(true);
+  });
+
+  it.each([
+    "Persist v2 phase 1: StoredParent (#2080)",
+    "0.15.1: an incremental delta (#1899)",
+    "feature(server): not a type we accept",
+    "fix(server):missing space",
+    "fix: ",
+  ])("refuses %s", (title) => {
+    expect(parseTitle(title)).toBeNull();
+  });
+});
+
+describe("prNumberOf", () => {
+  it("takes the number GitHub appends, not one quoted in the subject", () => {
+    expect(prNumberOf("fix(server): three fixes (#1410, #1411) (#1981)")).toBe(
+      1981,
+    );
+    expect(prNumberOf("fix: nothing appended")).toBeNull();
+  });
+});
+
+describe("levels and groups", () => {
+  it("makes only a breaking title a minor", () => {
+    expect(levelOf(parseTitle("feat: new connection")!)).toBe("patch");
+    expect(levelOf(parseTitle("fix!: change a default")!)).toBe("minor");
+  });
+
+  it("groups by type, breaking first", () => {
+    expect(groupOf(parseTitle("feat: x")!)).toBe("features");
+    expect(groupOf(parseTitle("perf: x")!)).toBe("fixes");
+    expect(groupOf(parseTitle("chore(deps): x")!)).toBe("other");
+    expect(groupOf(parseTitle("feat!: x")!)).toBe("breaking");
+  });
+});

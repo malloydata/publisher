@@ -25,7 +25,8 @@
       "url": "https://github.com/malloydata/publisher.git"
    },
    "files": [
-      "dist"
+      "dist",
+      "CHANGELOG.md"
    ],
    "scripts": {
       "build": "bunx vite build && bunx vite build -c vite.mcp-app.config.ts",

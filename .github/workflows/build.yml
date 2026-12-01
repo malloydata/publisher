@@ -109,20 +109,13 @@ jobs:
       # sync-pg-version.js), not leave the resolution out of sync with it.
       - name: Check pg version consistency
         run: bun run validate-pg-sync
-      # The root `test` script is not run in CI, and `scripts/release-notes.mjs`
-      # is otherwise exercised only by a real release — on `main`, after npm and
-      # Docker have already published, where a bug is discovered by reading a
-      # wrong release page. Hence its own step here rather than a file alone.
-      #
-      # The smoke check is the half that catches an authoring mistake. `extract`
-      # fails on a heading it cannot read a title from, so running it against the
-      # repo's actual RELEASE_NOTES.md fails the PR that wrote the bad heading,
-      # rather than the release that would silently fall back to the PR list.
+      # The root `test` script is not run in CI. The release scripts in
+      # scripts/release/ run on main after a merge, where a bug is found by a
+      # wrong release, so their specs run on every PR here. Their
+      # pending-breaks.spec.ts also holds this repository's pending-breaks.json
+      # to its rules.
       - name: Run script tests
-        run: |
-          set -euo pipefail
-          bun run test:scripts
-          node scripts/release-notes.mjs extract >/dev/null
+        run: bun run test:scripts
       # The skills ship Python that no other suite touches: the ledger contract
       # (event types and the grandfathering of legacy shapes), the retrieval
       # scorer, the contamination check, the REST parse. It is
@@ -655,8 +648,8 @@ jobs:
 
   # The test suites, on Linux only, split into parallel groups behind one
   # required check, `Cross Platform Tests / Platform: (ubuntu-latest)`. macOS
-  # and Windows run nightly, on a PR labelled `cross-platform`, and before a
-  # release (cross-platform-nightly.yml, release.yml).
+  # and Windows run daily on main as a release gate (release.yml), and on a PR
+  # labelled `cross-platform` (cross-platform-nightly.yml).
   cross_platform_test:
     name: Cross Platform Tests
     uses: ./.github/workflows/cross-platform-tests.yml
