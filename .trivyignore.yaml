@@ -409,39 +409,43 @@ vulnerabilities:
       uid 1000 by default. Not removable: other base-image packages depend on the libraries. Debian
       has published no fix.
   # HIGH, Debian packages with no fixed version published. curl and libcurl are
-  # installed explicitly in the Dockerfile (build-time downloads) and libcurl is also
-  # git's HTTPS transport, so the libraries cannot be removed.
+  # installed explicitly in the Dockerfile: curl does the build-time downloads and, at
+  # run time, the image's HEALTHCHECK (plain HTTP to 127.0.0.1 every 30 s), and
+  # libcurl3t64-gnutls is git's HTTPS transport, so the libraries cannot be removed.
   - id: CVE-2026-12064
     expired_at: 2026-12-31
     statement: >
       Debian curl 8.14.1-2+deb13u5 (curl, libcurl4t64, libcurl3t64-gnutls), runtime
       image. SSH host verification bypass for schemeless SFTP/SCP URLs. Neither the
       server nor git (HTTPS only here) opens an SFTP or SCP transfer through
-      libcurl; the curl binary runs only in Dockerfile build steps. Debian has
-      published no fix.
+      libcurl; the curl binary runs in Dockerfile build steps and in the
+      HEALTHCHECK, a fixed http://127.0.0.1 URL. Debian has published no fix.
   - id: CVE-2026-8286
     expired_at: 2026-12-31
     statement: >
       Debian curl 8.14.1-2+deb13u5 (curl, libcurl4t64, libcurl3t64-gnutls), runtime
       image. Insecure connection establishment from a TLS configuration mismatch
-      between transfers. The server does not invoke the curl binary; libcurl is used
-      by git for HTTPS clones of operator-configured repositories. Debian has
-      published no fix.
+      between transfers. The server does not invoke the curl binary; the HEALTHCHECK
+      runs it for one plain-HTTP loopback request per process, so it has no TLS
+      configuration to mismatch. libcurl is used by git for HTTPS clones of
+      operator-configured repositories. Debian has published no fix.
   - id: CVE-2026-8458
     expired_at: 2026-12-31
     statement: >
       Debian curl 8.14.1-2+deb13u5 (curl, libcurl4t64, libcurl3t64-gnutls), runtime
       image. Unauthorized connection reuse from a logic error, relevant to one
       process making transfers with differing credentials. The server does not
-      invoke the curl binary, and each git clone is its own process. Debian has
-      published no fix.
+      invoke the curl binary, the HEALTHCHECK's curl makes one credential-free
+      loopback request per process, and each git clone is its own process. Debian
+      has published no fix.
   - id: CVE-2026-8927
     expired_at: 2026-12-31
     statement: >
       Debian curl 8.14.1-2+deb13u5 (curl, libcurl4t64, libcurl3t64-gnutls), runtime
       image. Proxy authentication state is not cleared between transfers. The server
-      does not invoke the curl binary, and each git clone is its own process. Debian
-      has published no fix.
+      does not invoke the curl binary, the HEALTHCHECK's curl makes one loopback
+      request per process, and each git clone is its own process. Debian has
+      published no fix.
   # HIGH, Debian expat 2.8.3-1~deb13u1 (libexpat1), installed as a dependency of git.
   # git links expat only for HTTP push (WebDAV); Publisher uses git to clone. Not
   # removable while git is a runtime dependency (simple-git). Debian has published no
@@ -555,20 +559,23 @@ vulnerabilities:
       applying a crafted session changeset. Needs a caller of the session extension
       through the system library; none exists in the image.
   # HIGH, Debian openssl 3.5.9-1~deb13u1 (openssl, libssl3t64, openssl-provider-legacy),
-  # Trivy status `fix_deferred`. libssl3t64 is required by apt, coreutils, curl and git's
-  # libcurl, and the openssl CLI by ca-certificates, so neither can be removed. Both CVEs
-  # are in OpenSSL's QUIC stack. Bun links no system library beyond libc (its TLS is its
-  # own BoringSSL), and no .node addon or DuckDB binary in the image links libssl. Debian's
-  # libcurl is built with HTTP/3 on this OpenSSL, but uses QUIC only when a caller asks
-  # for HTTP/3 or enables an alt-svc cache: git does neither (its http.version accepts
-  # HTTP/1.1 and HTTP/2 only), and the curl binary runs only in Dockerfile build steps.
+  # Trivy status `fix_deferred`. libssl3t64 is required by apt, coreutils and curl, and
+  # the openssl CLI by ca-certificates, so neither can be removed. Both CVEs are in
+  # OpenSSL's QUIC stack. Bun links no system library beyond libc (its TLS is its own
+  # BoringSSL), and no .node addon or DuckDB binary in the image links libssl. git's
+  # HTTP transport (/usr/lib/git-core/git-remote-http) links libcurl-gnutls.so.4, whose
+  # TLS and QUIC are GnuTLS, so git never uses this OpenSSL's QUIC. The curl binary does
+  # link OpenSSL's libcurl, which speaks QUIC only when asked for HTTP/3 or given an
+  # alt-svc cache; it runs in Dockerfile build steps and in the HEALTHCHECK, a plain
+  # http://127.0.0.1 request every 30 s, so never QUIC.
   - id: CVE-2026-107494
     expired_at: 2026-12-31
     statement: >
       Debian openssl 3.5.9-1~deb13u1, runtime image. Out-of-memory from unbounded
       RETIRE_CONNECTION_ID queueing by a malicious QUIC peer. No process in the image
-      opens a QUIC connection at run time: git's HTTPS clones through libcurl are
-      HTTP/1.1 or HTTP/2 over TCP. Debian has deferred the fix.
+      opens a QUIC connection on the system OpenSSL at run time: git's HTTPS goes
+      through libcurl-gnutls, and the HEALTHCHECK's curl makes a plain-HTTP loopback
+      request. Debian has deferred the fix.
   - id: CVE-2026-124709
     expired_at: 2026-12-31
     statement: >
