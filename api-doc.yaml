@@ -5148,10 +5148,11 @@ components:
             load failure is not fatal to the server, so operationalState stays
             serving and the affected packages are absent from environments,
             unless the entry carries stale = true, in which case the package is
-            still listed and still serving its last successful compile. This is
+            still listed and still serving, but not from its current state. This is
             the only place either difference is reported, so check it before
-            treating a serving server as complete or current. Present only when
-            something failed, so a healthy server omits the field.
+            treating a serving server as complete or current. At most one
+            stale entry per package, with its causes' messages joined. Present
+            only when something failed, so a healthy server omits the field.
           items:
             type: object
             properties:
@@ -5181,20 +5182,23 @@ components:
                   none.
               stale:
                 type: boolean
-                description:
-                  When true, the package did load earlier and is still serving
-                  that last successful compile; the message is why its most
-                  recent reload (a watch-mode save, reload_package, or
-                  reload=true) failed, so the served model is older than the
-                  files on disk, or why a model file whose text did not change
-                  stopped compiling when the package bound new tables (most
-                  often a table it reads was dropped), so that file serves the
-                  model it last compiled (the `model-recompile-failed`
-                  warning). Absent on ordinary load failures. This array is the
-                  only place staleness is reported, because the package's entry
-                  under environments, and its own package resource, both read
-                  SERVING; join on the package name here to tell a current
-                  package from a stale one.
+                description: >-
+                  When true, the package is still serving, but not from its
+                  current state; the message says why. Either its most recent
+                  reload (a watch-mode save, reload_package, or reload=true)
+                  failed, so the served model is older than the files on disk;
+                  or a model file whose text did not change stopped compiling
+                  when the package bound new tables (most often a table it
+                  reads was dropped), so that file serves the model it last
+                  compiled (the `model-recompile-failed` warning); or, with
+                  transient = true, the database refused what would bring it
+                  current (a version's rebind from the store, a manifest
+                  bind, or the read of an upstream table its stored tables
+                  were built from). Absent on ordinary load failures. This
+                  array is the only place staleness is reported, because the
+                  package's entry under environments, and its own package
+                  resource, both read SERVING; join on the package name here to
+                  tell a current package from a stale one.
               failedAt:
                 type: string
                 format: date-time
@@ -5203,27 +5207,40 @@ components:
                   happened. Only present alongside stale = true.
               transient:
                 type: boolean
-                description:
-                  When true, a transient database error (the database out of
-                  sessions, shutting down or not yet accepting them, a session
-                  lost, a connect refused or timed out) stopped this work on
-                  every attempt the server makes, retrying in the background
-                  with backoff. Either the package's first load, so it is not
-                  serving (the next request for it tries again), or a
-                  version's rebind from the store or a manifest bind, with
-                  stale = true, so it keeps serving what it served before. A
-                  failure is reported only once the attempts run out; until
-                  then a first load is a load not yet done, and a package
-                  never goes out of service for a transient error. A wrong
-                  host or port reads as transient too, so a lasting entry
-                  with lastError naming a refused or timed-out connect is
-                  most often a connection's configuration. Absent on every
-                  other failure.
+                description: >-
+                  When true, the database refused: a transient database error
+                  (out of sessions, shutting down or not yet accepting them, a
+                  session lost, a connect refused or timed out), not a fault in
+                  the package. Without stale, the package's first load failed
+                  on every attempt the server made for about 5 minutes,
+                  retrying in the background with backoff, so it is not
+                  serving (the next request for it tries again). With stale =
+                  true, the package still serves: a version's rebind from the
+                  store or a manifest bind failed that way for the whole
+                  window, so it serves what it served before; or its stored
+                  tables (`sources`) serve over an upstream table a transient
+                  error left unread, until a read succeeds. A first load, a
+                  rebind and a bind are reported only once the window passes;
+                  until then a first load is a load not yet done. A wrong host
+                  or port reads as transient too, so a lasting entry whose
+                  lastError names a refused or timed-out connect is most often
+                  a connection's configuration. Absent on every other
+                  failure.
               attempts:
                 type: integer
                 description:
-                  How many attempts the transient error stopped. Only present
-                  alongside transient = true.
+                  How many attempts the transient error stopped. Present
+                  alongside transient = true for a first load, a rebind or a
+                  bind.
+              sources:
+                type: array
+                items:
+                  type: string
+                description:
+                  The sources serving their stored tables over an upstream
+                  table a transient error left unread, whether it changed
+                  unknown. Present alongside transient = true, until a read of
+                  that upstream succeeds.
               lastError:
                 type: string
                 description:

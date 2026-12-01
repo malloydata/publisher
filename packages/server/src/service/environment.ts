@@ -6169,6 +6169,39 @@ export class Environment {
     * is not here: until its last attempt it is a load not yet done, not a
     * failure.
     */
+   /**
+    * Each serving copy (a package, or a loaded version) whose sources serve
+    * their stored tables over an upstream a transient error left unread
+    * (`Package.keptUnreadStatus`), until a read of it succeeds: what
+    * `/status` reports with `transient: true` and the `sources`.
+    */
+   public getKeptUnreadUpstreams(): {
+      packageName: string;
+      versionId?: string;
+      sources: string[];
+      lastError?: string;
+      since: string;
+   }[] {
+      const copies: Package[] = [
+         ...this.packages.values(),
+         ...(this.versionService?.cache.entries() ?? []).map(
+            ([, , version]) => version,
+         ),
+      ];
+      return copies.flatMap((pkg) => {
+         const status = pkg.keptUnreadStatus();
+         if (!status) return [];
+         const versionId = pkg.getVersionId();
+         return [
+            {
+               packageName: pkg.getPackageName(),
+               ...(versionId !== undefined ? { versionId } : {}),
+               ...status,
+            },
+         ];
+      });
+   }
+
    public getExhaustedTransientFailures(): ExhaustedTransientFailure[] {
       const out: ExhaustedTransientFailure[] = [];
       for (const [key, failure] of this.transientRetries.exhausted()) {

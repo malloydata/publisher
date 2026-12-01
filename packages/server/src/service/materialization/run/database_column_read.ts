@@ -24,6 +24,7 @@
 
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
+import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { errMessage } from "../../../utils";
 import { foldedTablePathParts, tablePathParts } from "../../quoting";
 import { connectionTypeOf } from "../../connection_type";
@@ -223,8 +224,11 @@ export async function readTableColumns(args: {
          connection = await args.connection(name);
       } catch (err) {
          const detail = redactConnectionSecrets(errMessage(err));
+         const transient = isTransientDatabaseError(err)
+            ? { transient: true as const }
+            : {};
          for (const id of ids) {
-            out.set(id, { unread: "connection_failed", detail });
+            out.set(id, { unread: "connection_failed", detail, ...transient });
          }
          continue;
       }
@@ -571,7 +575,12 @@ async function readBatch(
          err instanceof CatalogReadTimeout
             ? "timed_out"
             : "catalog_query_failed";
-      for (const key of batch.keys) out.set(key, { unread, detail });
+      const transient = isTransientDatabaseError(err)
+         ? { transient: true as const }
+         : {};
+      for (const key of batch.keys) {
+         out.set(key, { unread, detail, ...transient });
+      }
       return;
    }
    const columns = batch.columnsOf(rows);

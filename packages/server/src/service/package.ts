@@ -25,6 +25,7 @@ import {
 import {
    readTargetContainers,
    readUpstreamSchemas,
+   type UpstreamReadFailure,
    withNameProblems,
 } from "./materialization";
 import {
@@ -261,6 +262,8 @@ import {
    transientRetryDelayMs,
    UPSTREAM_REREAD_ATTEMPTS,
 } from "./transient_retry";
+import { isTransientDatabaseError } from "../transient_database_errors";
+import { redactPgSecrets } from "../pg_helpers";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
    callerVisibleText,
@@ -3287,6 +3290,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          changedTables: string[];
          unread: [string, PersistSourcePlan][];
          unreadTables: string[] | undefined;
+         transientIds: Set<string>;
+         lastError?: string;
       };
       try {
          inScope = Object.entries(plan.servingPlan()?.sources ?? {}).filter(
@@ -3322,18 +3327,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             changedTables: [],
             unread,
             unreadTables: undefined,
+            transientIds: isTransientDatabaseError(error)
+               ? new Set(unread.map(([id]) => id))
+               : new Set(),
+            lastError: errMessage(error),
          };
          // Nothing in scope to name (the plan itself could not be read):
          // what is withdrawn now stays withdrawn.
          if (unread.length === 0) return NOTHING_WITHDRAWN;
       }
-      // Kept serving rather than withdrawn: unread now, and not already
+      // Kept serving rather than withdrawn: unread now for a transient
+      // reason (the database had no room for the read; a permanent failure,
+      // a refused login say, withdraws as it always did), and not already
       // withdrawn as unread (a fail-closed call's withdrawal stands).
       const kept = options.keepUnread
          ? found.unread.filter(
-              ([, source]) =>
-                 source.sourceEntityId === undefined ||
-                 !unreadBefore.has(source.sourceEntityId),
+              ([id, source]) =>
+                 found.transientIds.has(id) &&
+                 (source.sourceEntityId === undefined ||
+                    !unreadBefore.has(source.sourceEntityId)),
            )
          : [];
       const keptIds = new Set(kept.map(([id]) => id));
@@ -3350,7 +3362,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          [...keptBefore.names].filter(([id]) => !scoped.has(id)),
       );
       for (const [id, source] of kept) keptNow.set(id, source.name);
-      this.setKeptUnread(keptNow, options.hold === true);
+      this.setKeptUnread(
+         keptNow,
+         options.hold === true,
+         kept.length > 0 ? found.lastError : undefined,
+      );
       const names = (sources: [string, PersistSourcePlan][]) =>
          [...new Set(sources.map(([, s]) => s.name))].sort();
       const tablesOf = (sources: [string, PersistSourcePlan][]) =>
@@ -3384,6 +3400,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private keptUnread: {
       names: ReadonlyMap<string, string>;
       hold: boolean;
+      /** The last failed read's message, redacted. */
+      lastError?: string;
+      /** When the set first became non-empty. */
+      since?: string;
    } = { names: new Map(), hold: false };
 
    /** The background read of {@link keptUnread}'s upstreams, while armed. */
@@ -3395,12 +3415,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** Released: no background read is armed after it. */
    private released = false;
 
-   private setKeptUnread(names: Map<string, string>, hold: boolean): void {
+   private setKeptUnread(
+      names: Map<string, string>,
+      hold: boolean,
+      lastError: string | undefined,
+   ): void {
       const had = this.keptUnread.names.size > 0;
-      this.keptUnread = {
-         names,
-         hold: hold || (had && this.keptUnread.hold),
-      };
+      const error = lastError ?? this.keptUnread.lastError;
+      this.keptUnread =
+         names.size === 0
+            ? { names, hold: false }
+            : {
+                 names,
+                 hold: hold || (had && this.keptUnread.hold),
+                 ...(error !== undefined
+                    ? { lastError: redactPgSecrets(error) }
+                    : {}),
+                 since:
+                    (had && this.keptUnread.since) || new Date().toISOString(),
+              };
       if (names.size === 0) {
          this.cancelUpstreamReread();
       } else if (!this.upstreamReread) {
@@ -3414,6 +3447,23 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public keptUnreadSources(): string[] {
       return [...new Set(this.keptUnread.names.values())].sort();
+   }
+
+   /**
+    * The sources serving their stored tables over an upstream a transient
+    * error left unread ({@link keptUnreadSources}), with the last read's
+    * error and when it began, for `/status`; undefined when there are none.
+    */
+   public keptUnreadStatus():
+      | { sources: string[]; lastError?: string; since: string }
+      | undefined {
+      const { names, lastError, since } = this.keptUnread;
+      if (names.size === 0) return undefined;
+      return {
+         sources: this.keptUnreadSources(),
+         ...(lastError !== undefined ? { lastError } : {}),
+         since: since ?? new Date().toISOString(),
+      };
    }
 
    private cancelUpstreamReread(): void {
@@ -3490,6 +3540,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       changedTables: string[];
       unread: [string, PersistSourcePlan][];
       unreadTables: string[];
+      /** Of `unread`, the plan ids whose every failed read was transient. */
+      transientIds: Set<string>;
+      /** The last failed read's message, when one failed. */
+      lastError?: string;
    }> {
       const known = this.mz.plan.upstreamSchemas;
       const keys = new Set(
@@ -3503,6 +3557,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       });
       // A failed read reads as failed, never as the last reading: that
       // would say an upstream nobody could read is unchanged.
+      const failures = new Map<string, UpstreamReadFailure>();
       const now =
          tables.length === 0
             ? {}
@@ -3511,6 +3566,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                  connection: (name) => this.getMalloyConnection(name),
                  refresh: true,
                  keepLastOnFailure: false,
+                 failures,
               });
       const unreadNow = (t: UpstreamTable) => {
          const key = upstreamTableKey(t);
@@ -3530,8 +3586,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const unread: [string, PersistSourcePlan][] = [];
       const changedTables = new Set<string>();
       const unreadTables = new Set<string>();
+      const transientIds = new Set<string>();
       for (const entry of sources) {
-         const [, source] = entry;
+         const [id, source] = entry;
          if (source.reads === undefined) continue;
          const failed = source.reads.filter(unreadNow);
          const read = source.reads.filter((t) => !unreadNow(t));
@@ -3542,13 +3599,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          } else if (failed.length > 0) {
             unread.push(entry);
             for (const t of failed) unreadTables.add(t.table);
+            if (
+               failed.every(
+                  (t) => failures.get(upstreamTableKey(t))?.transient === true,
+               )
+            ) {
+               transientIds.add(id);
+            }
          }
       }
+      const lastError = [...failures.values()].find(
+         (f) => f.detail !== undefined,
+      )?.detail;
       return {
          changed,
          changedTables: [...changedTables].sort(),
          unread,
          unreadTables: [...unreadTables].sort(),
+         transientIds,
+         ...(lastError !== undefined ? { lastError } : {}),
       };
    }
 

@@ -109,13 +109,18 @@ type LoadError = NonNullable<
 >[number];
 
 /**
- * One environment's packages under `/status` `loadErrors`: those that did
- * not load, those serving a model older than their files (`stale`), and the
- * work a transient database error stopped on every attempt its retries
- * allow (`transient`, with `attempts` and `lastError`). A first load that
- * exhausted them is its package's load failure; a version's rebind or a
- * manifest bind that did is reported on a package that still serves, as
- * stale.
+ * One environment's packages under `/status` `loadErrors`.
+ *
+ * - A package that did not load: an entry without `stale`. A first load a
+ *   transient database error stopped for the whole retry window also
+ *   carries `transient`, `attempts` and `lastError`.
+ * - A package that serves, but not from the current state (`stale: true`):
+ *   its latest reload failed to compile, or a recompile kept a file's last
+ *   good model; a version's rebind or a manifest bind a transient error
+ *   stopped for the whole window (`transient`, `attempts`, `lastError`); or
+ *   its stored tables serve over an upstream a transient error left unread
+ *   (`transient`, `sources`, `lastError`), until a read succeeds. One entry
+ *   per package: its messages joined, `transient` when any part is.
  */
 export function packageLoadProblems(
    environmentName: string,
@@ -124,6 +129,7 @@ export function packageLoadProblems(
       | "getFailedPackages"
       | "getStaleCompileErrors"
       | "getExhaustedTransientFailures"
+      | "getKeptUnreadUpstreams"
    >,
 ): LoadError[] {
    const loadErrors: LoadError[] = [];
@@ -145,35 +151,73 @@ export function packageLoadProblems(
          ...(load ? transientFields(load.failure) : {}),
       });
    }
+   // Serving, but not from the current state: one entry per package.
+   const serving = new Map<string, LoadError>();
+   const add = (packageName: string, part: LoadError) => {
+      const entry = serving.get(packageName);
+      if (!entry) {
+         serving.set(packageName, {
+            environment: environmentName,
+            package: packageName,
+            stale: true,
+            ...part,
+         });
+         return;
+      }
+      entry.message = [entry.message, part.message]
+         .filter((m) => m !== undefined && m !== "")
+         .join(" ");
+      if (part.transient) {
+         entry.transient = true;
+         entry.lastError = part.lastError ?? entry.lastError;
+         if (part.attempts !== undefined) {
+            entry.attempts = Math.max(entry.attempts ?? 0, part.attempts);
+         }
+         if (part.sources !== undefined) {
+            entry.sources = [
+               ...new Set([...(entry.sources ?? []), ...part.sources]),
+            ].sort();
+         }
+      }
+      entry.failedAt ??= part.failedAt;
+   };
    // Stale packages are SERVING, but from a model older than the files on
    // disk because the latest reload failed to compile. Without this a
    // broken save is invisible off-box.
    for (const [packageName, stale] of environment.getStaleCompileErrors()) {
-      loadErrors.push({
-         environment: environmentName,
-         package: packageName,
+      add(packageName, {
          message: stale.message,
          ...codesField(stale.message),
-         stale: true,
          failedAt: stale.failedAt,
       });
    }
    for (const t of transient) {
       if (!t.serving) continue;
-      const attempts = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
+      const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
       const message =
          t.work === "rebind"
-            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped each of ${attempts}, so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
-            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped each of ${attempts}, so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
-      loadErrors.push({
-         environment: environmentName,
-         package: t.packageName,
+            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped every attempt for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped every attempt for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
+      add(t.packageName, {
          message,
-         stale: true,
          failedAt: t.failure.failedAt,
          ...transientFields(t.failure),
       });
    }
+   for (const kept of environment.getKeptUnreadUpstreams()) {
+      add(kept.packageName, {
+         message:
+            `${kept.versionId !== undefined ? `Version ${kept.versionId}: ` : ""}` +
+            `an upstream table of ${kept.sources.join(", ")} could not be read for a transient reason (upstream_unread), so ` +
+            `${kept.sources.length === 1 ? "it keeps" : "they keep"} serving the stored tables built before, ` +
+            `unchecked against the warehouse, until a read succeeds.`,
+         failedAt: kept.since,
+         transient: true,
+         sources: kept.sources,
+         ...(kept.lastError !== undefined ? { lastError: kept.lastError } : {}),
+      });
+   }
+   loadErrors.push(...serving.values());
    return loadErrors;
 }
 
