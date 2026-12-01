@@ -2121,65 +2121,6 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
     * upstream is judged by its inline SQL; live reads it from its bound
     * database table. That table's own contract decides instead.
     */
-   it("judges an embedded upstream live reads from its bound table by that table's contract", async () => {
-      const binding = (s1: string) =>
-         ({
-            kind: "materialized",
-            tier: "database",
-            sourceName: "s1",
-            sourceIDs: [s1],
-            virtualHandle: "up",
-            tablePath: "proj.ds.s1_copy",
-         }) as never;
-      const bound =
-         (collation: string | null) => (id: (name: string) => string) =>
-            makeSnapshot(
-               [binding(id("s1"))],
-               {},
-               undefined,
-               undefined,
-               new Map([
-                  [
-                     "up",
-                     parseContract({
-                        v: 1,
-                        dialect: "standardsql",
-                        columns: [
-                           { name: "word", nativeType: "STRING", collation },
-                        ],
-                     })!,
-                  ],
-               ]),
-            );
-      expect(
-         (await judge(base(), GROUP_WORD, readsOf("word"), bound(null)))
-            .decline,
-      ).toBeUndefined();
-      expect(
-         (
-            await judge(
-               base(),
-               GROUP_WORD,
-               readsOf("word"),
-               bound("bigquery:und:ci"),
-            )
-         ).decline,
-      ).toEqual({
-         refusal:
-            "a persisted source live reads from its bound table, stored under a collation",
-         comparison: { compare: "unread", why: "strings_unread" },
-      });
-      expect(
-         (
-            await judge(base(), GROUP_WORD, readsOf("word"), (id) =>
-               makeSnapshot([binding(id("s1"))]),
-            )
-         ).decline?.refusal,
-      ).toBe(
-         "a persisted source live reads from its bound table, with no contract recorded",
-      );
-   });
-
    /**
     * A dry run of a probe this file recorded no job for: a `SELECT` over the
     * public table, each column it selects a STRING under no collation (as
@@ -2214,73 +2155,168 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
       base({ dryRun: (sql) => recordedFor(sql) ?? standIn(sql), ...over });
 
    /**
-    * Live substitutes a bound table for every persisted source the query
-    * reaches, through a join as through a `%{}` embed (Malloy's
-    * `persistedTableFor`), while the probe compiles with no manifest.
+    * A run that reads bound database tables (the served copy's) substitutes
+    * a bound table for any struct marked persistent whose relation has the
+    * table's build ID (Malloy's `persistedTableFor`), wherever it is reached
+    * and whether or not the struct keeps a `sourceID` (a modified source
+    * loses it), while the probe compiles with no manifest. Each such struct
+    * is judged by the contract of the table its relation resolves to.
     */
-   it("judges a persisted source a join reaches, at any depth, by its bound table's contract", async () => {
-      const JOINS = `${SQL_MODEL}
-source: jw is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples.shakespeare\`""") extend {
-  join_one: up is s1 on word = up.word
+   describe("a persisted source the query reaches, bound at the database tier", () => {
+      const PERSISTED = `##! experimental { persistence sql_functions }
+#@ persist
+source: s1p is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples.shakespeare\`""")
+source: s1px is s1p extend { dimension: w2 is word }
+source: emb is bq.sql("""SELECT word, corpus FROM (%{ s1p -> { select: * } })""")
+source: jp is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples.shakespeare\`""") extend {
+  join_one: up is s1p extend { dimension: w3 is word } on word = up.word
 }
 source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples.shakespeare\`""") extend {
-  join_one: j is jw on word = j.word
+  join_one: j is jp on word = j.word
 }
 `;
+      /** s1p's table bound, under the sources `names` name, holding `collation`. */
       const bound =
-         (collation: string | null) => (id: (name: string) => string) =>
+         (collation: string | null | "none", names: string[] = ["s1p"]) =>
+         (id: (name: string) => string) =>
             makeSnapshot(
                [
                   {
                      kind: "materialized",
                      tier: "database",
-                     sourceName: "s1",
-                     sourceIDs: [id("s1")],
+                     sourceName: "s1p",
+                     sourceIDs: names.map(id),
                      virtualHandle: "up",
-                     tablePath: "proj.ds.s1_copy",
+                     tablePath: "proj.ds.s1p_t",
                   } as never,
                ],
                {},
                undefined,
                undefined,
-               new Map([
-                  [
-                     "up",
-                     parseContract({
-                        v: 1,
-                        dialect: "standardsql",
-                        columns: [
-                           { name: "word", nativeType: "STRING", collation },
-                        ],
-                     })!,
-                  ],
-               ]),
+               collation === "none"
+                  ? undefined
+                  : new Map([
+                       [
+                          "up",
+                          parseContract({
+                             v: 1,
+                             dialect: "standardsql",
+                             columns: [
+                                {
+                                   name: "word",
+                                   nativeType: "STRING",
+                                   collation,
+                                },
+                             ],
+                          })!,
+                       ],
+                    ]),
             );
-      for (const query of [
-         "run: jw -> { group_by: word }",
-         "run: jw2 -> { group_by: word }",
-      ]) {
-         const served = await judge(
-            withStandIn(),
-            query,
-            readsOf("word"),
-            bound(null),
-            JOINS,
-         );
-         expect(served.decline).toBeUndefined();
-         const refused = await judge(
-            withStandIn(),
-            query,
-            readsOf("word"),
-            bound("bigquery:und:ci"),
-            JOINS,
-         );
-         expect(refused.decline).toEqual({
-            refusal:
-               "a persisted source live reads from its bound table, stored under a collation",
-            comparison: { compare: "unread", why: "strings_unread" },
+      const COLLATED =
+         "a persisted source a run may read from its bound table, stored under a collation";
+      const NO_CONTRACT =
+         "a persisted source a run may read from its bound table, with no contract recorded";
+      const CASES: [string, string, string[], string[]?][] = [
+         // The reviewer's repros: an extended join, an inline extend.
+         [
+            "a join of an extended persisted source",
+            "run: jp -> { group_by: up.word }",
+            ["up", "word"],
+         ],
+         [
+            "an inline extend of the persisted source",
+            "run: s1p extend { dimension: w4 is word } -> { group_by: word }",
+            ["word"],
+         ],
+         // A named extend, with and without an alias binding.
+         ["a named extend", "run: s1px -> { group_by: word }", ["word"]],
+         [
+            "a named extend, bound as an alias too",
+            "run: s1px -> { group_by: word }",
+            ["word"],
+            ["s1p", "s1px"],
+         ],
+         ["a %{} embed", "run: emb -> { group_by: word }", ["word"]],
+         ["a join of a join", "run: jw2 -> { group_by: word }", ["word"]],
+      ];
+      for (const [name, query, path, names] of CASES) {
+         it(`judges ${name} by its bound table's contract`, async () => {
+            const at = (collation: string | null | "none") =>
+               judge(
+                  withStandIn(),
+                  query,
+                  readsOf(...path),
+                  bound(collation, names),
+                  PERSISTED,
+               );
+            expect((await at(null)).decline).toBeUndefined();
+            expect((await at("bigquery:und:ci")).decline).toEqual({
+               refusal: COLLATED,
+               comparison: { compare: "unread", why: "strings_unread" },
+            });
+            expect((await at("none")).decline?.refusal).toBe(NO_CONTRACT);
          });
       }
+
+      it("judges a persisted struct by the table its relation resolves to, and fails closed on a table that names no source", async () => {
+         const other = (sourceIDs: string[] | undefined) =>
+            ({
+               kind: "materialized",
+               tier: "database",
+               sourceName: "other",
+               ...(sourceIDs ? { sourceIDs } : {}),
+               virtualHandle: "other",
+               tablePath: "proj.ds.other_t",
+            }) as never;
+         const collatedOther = parseContract({
+            v: 1,
+            dialect: "standardsql",
+            columns: [
+               {
+                  name: "word",
+                  nativeType: "STRING",
+                  collation: "bigquery:und:ci",
+               },
+            ],
+         })!;
+         const beside =
+            (sourceIDs: string[] | undefined) =>
+            (id: (name: string) => string) => {
+               const own = bound(null)(id);
+               return makeSnapshot(
+                  [...own.bindings, other(sourceIDs)],
+                  {},
+                  undefined,
+                  undefined,
+                  new Map([...(own.contracts ?? []), ["other", collatedOther]]),
+               );
+            };
+         const QUERY = "run: jp -> { group_by: up.word }";
+         // Another source's collated table does not decide s1p's.
+         expect(
+            (
+               await judge(
+                  withStandIn(),
+                  QUERY,
+                  readsOf("up", "word"),
+                  beside(["other@elsewhere.malloy"]),
+                  PERSISTED,
+               )
+            ).decline,
+         ).toBeUndefined();
+         // A table that names no source may be s1p's.
+         expect(
+            (
+               await judge(
+                  withStandIn(),
+                  QUERY,
+                  readsOf("up", "word"),
+                  beside(undefined),
+                  PERSISTED,
+               )
+            ).decline?.refusal,
+         ).toBe(COLLATED);
+      });
    });
 
    it("settles a wildcard or an external referenced table, which no catalog read can prove", async () => {

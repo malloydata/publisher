@@ -466,8 +466,8 @@ function fieldRefusal(
  * a given compares binary: BigQuery has no session default collation, and
  * the canary proves a plain literal reports none). Unknown for an entry
  * point that is not a named source, a scope from elsewhere, or a path the
- * dry run did not judge; and when live reads a persisted source the query
- * reaches from its bound table ({@link boundUpstreamRefusal}).
+ * dry run did not judge; and when a run may read a persisted source the
+ * query reaches from its bound table ({@link boundUpstreamRefusal}).
  */
 function bigqueryFieldRefusal(
    entry: Entry,
@@ -484,61 +484,123 @@ function bigqueryFieldRefusal(
 }
 
 /**
- * Why live may compare a BigQuery source's strings otherwise than the
+ * Why a run may compare a BigQuery source's strings otherwise than the
  * bind's dry run judged them: the probe compiles with no build manifest, so
  * every persisted source the query reaches is judged by its own SQL, while
- * live reads each one bound at the database tier from its bound table
- * instead, wherever it is reached: a `%{}` embed, a join at any depth, the
- * entry point itself (Malloy substitutes a bound table for any persistent
- * struct). Each such source is judged by its table's own contract instead:
- * every string column it records must be stored byte-wise. Undefined when
- * none is bound, or each one bound records only byte-wise strings.
+ * a run that reads bound database tables (the served copy's) substitutes a
+ * bound table for any struct marked persistent whose relation has that
+ * table's build ID (Malloy's `persistedTableFor`): wherever the struct is
+ * reached (the entry point, a join at any depth, a `%{}` embed, the query's
+ * own pipeline), and whether or not it keeps a `sourceID`, which a modified
+ * source loses. The build ID is a digest of the relation's SQL, so each
+ * persistent struct is resolved by its relation to the sources of the model
+ * that have it, and judged by the contract of every database table bound to
+ * one of them: each string column it records must be stored byte-wise.
+ * Fails closed: a persistent struct whose relation no source of the model
+ * has, or a binding that names no source, while a database table is bound.
  */
 function boundUpstreamRefusal(
    entry: Entry,
    snapshot: Snapshot | undefined,
 ): string | undefined {
-   const reached = reachedSourceIDs(entry.struct);
+   const database = (snapshot?.bindings ?? []).filter(
+      (b) =>
+         b.tier === "database" && !snapshot?.withdrawn?.has(b.virtualHandle),
+   );
+   if (database.length === 0) return undefined;
+   const reached = persistentRelations([entry.struct, entry.prepared.pipeline]);
    if (reached.size === 0) return undefined;
-   for (const b of snapshot?.bindings ?? []) {
-      if (b.tier !== "database" || snapshot?.withdrawn?.has(b.virtualHandle)) {
-         continue;
+   // The model's sources by relation: what a persistent struct's build ID
+   // resolves to.
+   const byRelation = new Map<string, Set<string>>();
+   const contents =
+      (entry.modelDef as unknown as { contents?: Record<string, unknown> })
+         .contents ?? {};
+   for (const def of Object.values(contents)) {
+      const id = (def as { sourceID?: unknown } | null)?.sourceID;
+      const key = relationKey(def);
+      if (typeof id !== "string" || key === undefined) continue;
+      const ids = byRelation.get(key) ?? new Set<string>();
+      ids.add(id);
+      byRelation.set(key, ids);
+   }
+   for (const key of reached) {
+      const ids = key === undefined ? undefined : byRelation.get(key);
+      if (ids === undefined) {
+         return "a persisted source whose bound table cannot be told, while a database table is bound";
       }
-      if (!(b.sourceIDs ?? []).some((id) => reached.has(id))) continue;
-      const contract = snapshot?.contracts?.get(b.virtualHandle);
-      if (contract === undefined) {
-         return "a persisted source live reads from its bound table, with no contract recorded";
-      }
-      if (
-         contract.columns.some(
-            (c) => c.collation !== null && c.collation !== BINARY_COLLATION,
-         )
-      ) {
-         return "a persisted source live reads from its bound table, stored under a collation";
+      for (const b of database) {
+         // A binding that names no source may be any source's table.
+         if (
+            b.sourceIDs !== undefined &&
+            !b.sourceIDs.some((id) => ids.has(id))
+         ) {
+            continue;
+         }
+         const contract = snapshot?.contracts?.get(b.virtualHandle);
+         if (contract === undefined) {
+            return "a persisted source a run may read from its bound table, with no contract recorded";
+         }
+         if (
+            contract.columns.some(
+               (c) => c.collation !== null && c.collation !== BINARY_COLLATION,
+            )
+         ) {
+            return "a persisted source a run may read from its bound table, stored under a collation";
+         }
       }
    }
    return undefined;
 }
 
 /**
- * The source ID of every struct in `node`, the entry point's compiled
- * source, at any depth: its own, each join's and each nested join's, each
- * `%{}` embed's and each query-shaped base's. A superset of what live may
- * read from a bound table, which fails closed.
+ * The relation a persistable source's build ID is a digest of, as a key:
+ * its connection and its SQL (`selectStr` and its segments) or its query.
+ * Undefined for a struct that has neither, which no key can match.
  */
-function reachedSourceIDs(
+function relationKey(def: unknown): string | undefined {
+   const d = def as {
+      type?: unknown;
+      connection?: unknown;
+      selectStr?: unknown;
+      selectSegments?: unknown;
+      query?: unknown;
+   } | null;
+   if (d === null || typeof d !== "object") return undefined;
+   if (d.type === "sql_select" && typeof d.selectStr === "string") {
+      return JSON.stringify([
+         "sql_select",
+         d.connection,
+         d.selectStr,
+         d.selectSegments ?? null,
+      ]);
+   }
+   if (d.type === "query_source" && d.query !== undefined) {
+      return JSON.stringify(["query_source", d.connection, d.query]);
+   }
+   return undefined;
+}
+
+/**
+ * The relation key ({@link relationKey}) of every struct marked persistent
+ * in `node`, at any depth; undefined among them for one that has none.
+ */
+function persistentRelations(
    node: unknown,
-   out = new Set<string>(),
+   out = new Set<string | undefined>(),
    depth = 0,
-): Set<string> {
-   if (depth > 200) return out;
+): Set<string | undefined> {
+   if (depth > 200) {
+      out.add(undefined);
+      return out;
+   }
    if (Array.isArray(node)) {
-      for (const n of node) reachedSourceIDs(n, out, depth + 1);
+      for (const n of node) persistentRelations(n, out, depth + 1);
    } else if (node !== null && typeof node === "object") {
       const record = node as Record<string, unknown>;
-      if (typeof record.sourceID === "string") out.add(record.sourceID);
+      if (record.persistent === true) out.add(relationKey(record));
       for (const v of Object.values(record)) {
-         reachedSourceIDs(v, out, depth + 1);
+         persistentRelations(v, out, depth + 1);
       }
    }
    return out;

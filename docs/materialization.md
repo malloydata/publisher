@@ -279,9 +279,11 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
     referenced wildcard or non-base table (an external table, a materialized view), whose catalog
     proves nothing. A `COLLATE` in the source's own SQL is read from the dry run; one in the
     caller's query still answers live, and so does a caller's raw SQL expression over a `.table()`
-    source. A persisted source the query reaches (a `%{}` embed, a join at any depth) that live
-    reads from its bound database table is judged by that table's contract, which must record
-    every string byte-wise. A `storage=`
+    source. A persisted source the query reaches (the queried source itself, or one reached through a
+    `%{}` embed or a join at any depth, extended or not) that a run over bound database tables may
+    read from its bound table is judged by that table's contract, which must record every string
+    byte-wise. It is matched by its SQL, as the table's build ID is, not by its name, and one that
+    cannot be matched while a database table is bound answers live. A `storage=`
     build over such a source records each string column's `compare` the same way, from a dry
     run of its build SQL. When a `storage=` table's contract records all its strings, or a
     string of its source's primary key, compared `none` for a reason that is not a collation,
