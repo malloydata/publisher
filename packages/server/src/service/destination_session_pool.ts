@@ -36,6 +36,14 @@
  * The pool knows nothing of DuckDB: connection.ts supplies the hooks.
  */
 
+import { AsyncResource } from "node:async_hooks";
+
+/**
+ * The async context joins run in: this module's, from its load at startup,
+ * which holds no request's stores.
+ */
+const POOL_CONTEXT = new AsyncResource("DestinationSessionPoolJoin");
+
 /** How long a reservation outlives a pick with no statement after it. */
 export const RESERVATION_LEASE_MS = 2_000;
 /** How long after a failed join the next lookup may try again. */
@@ -134,7 +142,10 @@ export class DestinationSessionPool<M extends object> {
       const now = this.hooks.now?.() ?? Date.now();
       if (now < this.retryAt) return;
       const epoch = this.currentEpoch;
-      const run = (async () => {
+      // Outside the lookup's async context: a lookup runs inside the request's
+      // metering (statement_timing.ts), and a member's join statements are
+      // the pool's own, never the request's queue, session or native load.
+      const run = POOL_CONTEXT.runInAsyncScope(async () => {
          while (
             epoch === this.currentEpoch &&
             this.settled.length < this.size
@@ -143,6 +154,9 @@ export class DestinationSessionPool<M extends object> {
             try {
                member = await this.hooks.join();
             } catch (error) {
+               // Released or evicted meanwhile: its close is why it failed,
+               // and there is nothing to retry.
+               if (epoch !== this.currentEpoch) return;
                this.retryAt =
                   (this.hooks.now?.() ?? Date.now()) + JOIN_RETRY_MS;
                this.hooks.joinFailed(error);
@@ -156,7 +170,7 @@ export class DestinationSessionPool<M extends object> {
             }
             this.admit(member);
          }
-      })();
+      });
       this.joinRun = run;
       void run.finally(() => {
          if (this.joinRun === run) this.joinRun = undefined;

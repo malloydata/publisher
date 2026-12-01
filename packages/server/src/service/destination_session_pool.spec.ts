@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
    DestinationSessionPool,
    JOIN_RETRY_MS,
    type SessionPoolHooks,
 } from "./destination_session_pool";
+import { gateRequested, withStatementTiming } from "./statement_timing";
 
 /**
  * The pool's bookkeeping with stub members: no DuckDB, no timing. Each member
@@ -276,6 +278,67 @@ describe("a destination session pool", () => {
          h.pool.retire();
          h.pool.fill();
          expect(h.parked).toHaveLength(0);
+      });
+
+      it("does not report a join that failed after the pool was retired", async () => {
+         const h = harness(2, "manual");
+         h.pool.fill();
+         h.pool.retire();
+         h.parked[0].reject(new Error("closed under it"));
+         await settle();
+         expect(h.failures).toHaveLength(0);
+      });
+   });
+
+   describe("the async context a join runs in", () => {
+      /** A pool whose join records what it sees, and runs a statement's gate. */
+      function recordingPool(see: () => void) {
+         let id = 0;
+         const pool = new DestinationSessionPool<Member>({ id: id++ }, 3, {
+            join: async () => {
+               const member = { id: id++ };
+               see();
+               // What a member's join statement does at the statement gate.
+               const ticket = gateRequested(member);
+               ticket.granted();
+               ticket.released();
+               return member;
+            },
+            discard: async () => {},
+            joinFailed: () => {},
+            inFlight: () => 0,
+            onEnter: () => () => {},
+         });
+         return pool;
+      }
+
+      it("is never the lookup's that triggered it", async () => {
+         const request = new AsyncLocalStorage<{ id: string }>();
+         const seen: unknown[] = [];
+         const pool = recordingPool(() => seen.push(request.getStore()));
+         await request.run({ id: "the request" }, async () => {
+            pool.fill();
+            await settle();
+         });
+         await settle();
+         expect(pool.members).toHaveLength(3);
+         expect(seen).toEqual([undefined, undefined]);
+      });
+
+      it("charges a member's join statements to no request's statement_usage", async () => {
+         const pool = recordingPool(() => {});
+         const { timing, result } = withStatementTiming(async () => {
+            // The lookup a metered statement makes fills the pool.
+            pool.fill();
+            await settle();
+         });
+         await result;
+         await settle();
+         expect(pool.members).toHaveLength(3);
+         expect(timing.firstRequestAt).toBeUndefined();
+         expect(timing.sessionInFlight).toBeUndefined();
+         expect(timing.session).toBeUndefined();
+         expect(timing.instance).toBeUndefined();
       });
    });
 });
