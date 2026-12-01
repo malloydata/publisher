@@ -1,6 +1,6 @@
 ---
 name: malloy-materialization
-description: Add, confirm and debug materializations in a Malloy package - `#(materialize)` an expensive source so queries read a pre-built table, in the source's own warehouse or in a storage destination, and `#(rollup)` a measure to a coarse grain. Read this whenever the user wants to materialize a source, speed up a slow source, roll up a measure, build one stored source over another, persist a view or named query, estimate whether a materialization is worth it, validate materializations locally before publishing, tune what to materialize, or asks why a materialized source isn't building or isn't being read.
+description: Use to materialize a Malloy source or speed up a slow one (`#(materialize)`, `#(rollup)`, `#@ persist`), to validate it before publishing, or when a stored table is not building or not being read.
 ---
 <!--
 Copyright (c) Credible Data Inc.
