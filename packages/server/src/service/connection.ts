@@ -48,7 +48,7 @@ import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import type { Client, PoolClient, PoolConfig } from "pg";
+import type { Client, Pool, PoolClient, PoolConfig } from "pg";
 import { components } from "../api";
 import { ConnectionOrigin, getPostgresPoolMax } from "../config";
 import {
@@ -1347,6 +1347,20 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
          waiting: () => pool.waitingCount,
          heldMs: () => performance.now() - lentAt,
       };
+   }
+
+   /**
+    * Whether every session this connection may open from this process is
+    * taken and queries are waiting for one: a read that timed out now waited
+    * on this server's own pool, not on the database.
+    */
+   public poolSaturated(): boolean {
+      const pool = (this as unknown as { _pool?: Pool })._pool;
+      return (
+         pool !== undefined &&
+         pool.totalCount >= this.poolLimits().max &&
+         pool.waitingCount > 0
+      );
    }
 
    // The base class runs every pool checkout through withTlsHint, so this is

@@ -575,9 +575,17 @@ async function readBatch(
          err instanceof CatalogReadTimeout
             ? "timed_out"
             : "catalog_query_failed";
-      const transient = isTransientDatabaseError(err)
-         ? { transient: true as const }
-         : {};
+      // A read that ran out of time while this server's own pool for the
+      // connection was full waited on a session, not on the database: its
+      // budget is shorter than the pool's wait, so it ends as a timeout.
+      const poolFull =
+         err instanceof CatalogReadTimeout &&
+         (connection as { poolSaturated?: () => boolean }).poolSaturated?.() ===
+            true;
+      const transient =
+         poolFull || isTransientDatabaseError(err)
+            ? { transient: true as const }
+            : {};
       for (const key of batch.keys) {
          out.set(key, { unread, detail, ...transient });
       }
