@@ -46,7 +46,7 @@ const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
    // nestedColumns: an ARRAY or STRUCT column read back as built.
    standardsql: 15,
-   snowflake: 11,
+   snowflake: 12,
    databricks: 5,
    trino: 0,
    presto: 3,
@@ -199,6 +199,7 @@ function shown(value: Capabilities[keyof Capabilities]): string {
    if (typeof value === "number") return String(value);
    if (typeof value === "string") return `\`${value}\``;
    if (Array.isArray(value)) return typeCount(value.length);
+   if ("what" in value) return typeCount(value.malloy.length);
    const types = value as {
       malloy: readonly string[];
       native: readonly string[];

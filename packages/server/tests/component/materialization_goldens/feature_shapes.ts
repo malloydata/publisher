@@ -266,6 +266,48 @@ source: orders_wide_local is orders_raw extend {
       ],
    },
    {
+      // A join_one keyed by two columns, checked as a tuple and stored as
+      // columns of each order, beside a key of two columns refused.
+      name: "materialize inline= composite key",
+      files: {
+         "m.malloy": `import "raw.malloy"
+
+source: region_day is orders_raw -> {
+  group_by: region, order_date
+  aggregate: day_total is amount.sum(), day_orders is count()
+}
+
+#(materialize) storage="lake" inline=["d"]
+source: orders_day is orders_raw extend {
+  join_one: d is region_day on
+    region = d.region
+    and order_date = d.order_date
+  measure: n is count()
+}
+
+// Refused: a term that is not an equality between two fields.
+#(materialize) storage="lake" inline=["d"]
+source: orders_day_filtered is orders_raw extend {
+  join_one: d is region_day on region = d.region and d.day_orders > 1
+  measure: n is count()
+}
+`,
+         ...raw,
+      },
+      queries: [
+         {
+            name: "a joined dimension, served",
+            malloy:
+               "run: orders_day -> { group_by: d.day_orders; aggregate: n }",
+         },
+         {
+            name: "a refused shape, live",
+            malloy:
+               "run: orders_day_filtered -> { group_by: d.day_orders; aggregate: n }",
+         },
+      ],
+   },
+   {
       // Two inlined join_ones whose uniqueness check could pass while the
       // join matched a row twice, refused and answered live, beside the
       // remedy, which builds.
@@ -733,6 +775,70 @@ source: orders is orders_raw extend {
          {
             name: "not covered",
             malloy: "run: orders -> { group_by: status; aggregate: total }",
+         },
+      ],
+   },
+   {
+      // Reads of a rollup whose rows are not the ones the query reads,
+      // answered live by #2160's rules: a join, or an extension, that passes
+      // the rolled-up source other arguments than its defaults, and a join
+      // keyed across types. Beside them, the defaults written out, served.
+      name: "rollup join key and argument refusals",
+      files: {
+         "m.malloy": `##! experimental { parameters }
+import "raw.malloy"
+
+source: lines_in(s::string is 'sku-1') is lines_raw extend {
+  where: sku = s
+  #(rollup) grain=["order_id"]
+  measure: qty_total is qty.sum()
+}
+
+source: lines is lines_raw extend {
+  #(rollup) grain=["order_id"]
+  measure: qty_total is qty.sum()
+}
+
+// Live: the rollup holds the rows s = 'sku-1' keeps.
+source: orders_args is orders_raw extend {
+  join_many: lines is lines_in(s is 'sku-2') on lines.order_id = id
+}
+
+// Past the arguments rule: the defaults, written out (live here only for
+// its parent key, which the goldens do not check).
+source: orders_defaults is orders_raw extend {
+  join_many: lines is lines_in(s is 'sku-1') on lines.order_id = id
+}
+
+// Live: an extension of an invocation with other arguments.
+source: lines_other is lines_in(s is 'sku-2') extend { dimension: one is 1 }
+
+// Live: a bigint key compared to a double.
+source: orders_typed is orders_raw extend {
+  join_one: lines on lines.order_id = amount
+}
+`,
+         ...raw,
+      },
+      queries: [
+         {
+            name: "a join with arguments, live",
+            malloy:
+               "run: orders_args -> { group_by: region; aggregate: lines.qty_total }",
+         },
+         {
+            name: "a join with the defaults written out, past the arguments rule",
+            malloy:
+               "run: orders_defaults -> { group_by: region; aggregate: lines.qty_total }",
+         },
+         {
+            name: "an extension of an invocation, live",
+            malloy: "run: lines_other -> { aggregate: qty_total }",
+         },
+         {
+            name: "a key compared across types, live",
+            malloy:
+               "run: orders_typed -> { group_by: region; aggregate: lines.qty_total }",
          },
       ],
    },

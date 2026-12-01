@@ -1469,6 +1469,63 @@ source: enriched_ext is enriched extend {
       ],
    },
    {
+      name: "materialize: an inline join_one on a composite key",
+      about: "#(materialize) inline= on a join_one keyed by (region, order_date): each order meets its region's day, stored as columns of the order (v2 only)",
+      variants: MATERIALIZE_VARIANTS,
+      files: {
+         "m.malloy": `${HEADER}
+import "raw.malloy"
+
+source: region_day is orders_raw -> {
+  group_by: region, order_date
+  aggregate: day_total is amount.sum(), day_orders is count()
+}
+
+@PERSIST(with_day) inline=["d"]
+source: with_day is orders_raw extend {
+  join_one: d is region_day on
+    region = d.region
+    and order_date = d.order_date
+  measure: total is amount.sum()
+}
+`,
+      },
+      queries: [
+         {
+            name: "a joined dimension",
+            malloy:
+               "run: with_day -> { group_by: region, d.day_orders; aggregate: total }",
+         },
+         {
+            name: "a row-grain aggregate through the join",
+            malloy:
+               "run: with_day -> { group_by: region; aggregate: day_share is sum(amount / d.day_total) }",
+         },
+         {
+            name: "an order filtered on its day's total",
+            malloy:
+               "run: with_day -> { where: d.day_total > 100; aggregate: total, n is count() }",
+         },
+         {
+            name: "an aggregate at the join's own grain",
+            malloy:
+               "run: with_day -> { group_by: region; aggregate: day_rows is d.count() }",
+            gaps: {
+               "materialize/on": {
+                  kind: "live",
+                  reason:
+                     "an aggregate at an inlined join_one's own grain is answered live (COUNT_SEMANTICS): a record computes it once per row of the source",
+               },
+               "materialize_database/on": {
+                  kind: "live",
+                  reason:
+                     "an aggregate at an inlined join_one's own grain is answered live (COUNT_SEMANTICS): a record computes it once per row of the source",
+               },
+            },
+         },
+      ],
+   },
+   {
       name: "materialize: a refined source",
       about: "#(materialize) on a source declared by refinement with a where:, computed dimensions and an extension (v2 only)",
       variants: MATERIALIZE_VARIANTS,
