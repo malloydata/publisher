@@ -64,7 +64,16 @@ import {
 } from "../../annotation_reader";
 import { Annotations, isAtomic } from "@malloydata/malloy";
 import { hiddenAccess } from "../../governance/ir/compiled_model";
-import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
+import {
+   describeKeyType,
+   keyTypeProblem,
+   type KeySide,
+   type KeyType,
+} from "../../governance/ir/key_type";
+import {
+   argumentsOtherThanDefaults,
+   keyColumnsOf,
+} from "../../governance/ir/source_graph";
 import { persistBuildSourceName } from "../text/persist_companion";
 import {
    SourceMap,
@@ -81,6 +90,7 @@ import {
    type MaterializePair,
    type MaterializePairBlocks,
    type MaterializePlan,
+   type InlineCollationKey,
    type InlineUniquenessCheck,
    type ChainMode,
    type StoredParent,
@@ -102,6 +112,7 @@ import {
 } from "./materialize_read_time";
 import type { MalloyRange, TermUse } from "../domain/read_time_terms";
 import { capabilitiesOf, describeDialects } from "../domain/dialect";
+import { dialectReadsCollations } from "../domain/column_contract";
 import type { RefusedReason } from "../domain/types";
 import {
    rollingWindowTerms,
@@ -681,6 +692,8 @@ function inlinedPathOf(
    joins: readonly SourceJoin[],
    map: SourceMap,
    connection: unknown,
+   dialect: unknown,
+   own: unknown,
 ): { path: SourceJoin[] } | { reason: string; invalid?: true } {
    const names = entry.split(".");
    const quoted = quotedName(entry);
@@ -691,7 +704,7 @@ function inlinedPathOf(
          invalid: true,
       };
    }
-   const first = inlineRefusal(names[0], joins, map, connection);
+   const first = inlineRefusal(names[0], joins, map, connection, dialect, own);
    if (first) return { reason: first };
    const path = [joins.find((j) => j.name === names[0]) as SourceJoin];
    if (names.length === 1) return { path };
@@ -795,6 +808,8 @@ function inlineRefusal(
    joins: readonly SourceJoin[],
    map: SourceMap,
    connection: unknown,
+   dialect: unknown,
+   own: unknown,
 ): string | undefined {
    const join = joins.find((j) => j.name === name);
    if (!join) {
@@ -829,11 +844,9 @@ function inlineRefusal(
          "inline only a join keyed on the source's own columns"
       );
    }
-   if (join.relationship === "one" && !join.keyColumn) {
-      return (
-         `inline= names \`${name}\`, whose condition is not one equality on a ` +
-         "column of the joined source, so its uniqueness cannot be checked"
-      );
+   if (join.relationship === "one") {
+      const shape = keyShapeRefusal(name, join);
+      if (shape) return shape;
    }
    if (!join.sourceID || !splitSourceID(join.sourceID)) {
       return (
@@ -849,7 +862,302 @@ function inlineRefusal(
       map,
    );
    if (bound) return bound;
-   return keyTypeRefusal(name, join, false);
+   if (join.relationship !== "one") return keyTypeRefusal(name, join, false);
+   const typed =
+      join.keyColumn !== undefined
+         ? keyTypeRefusal(name, join, false)
+         : compositeKeyRefusal(name, join);
+   if (typed) return typed;
+   return (
+      unprovenGroupingRefusal(name, join, dialect) ??
+      stringKeyRefusal(name, join, map, dialect, own)
+   );
+}
+
+/** A source's table path, when it reads a table (not a query or SQL). */
+function tablePathOf(def: unknown): string | undefined {
+   const d = def as { type?: unknown; tablePath?: unknown } | undefined;
+   return d?.type === "table" && typeof d.tablePath === "string"
+      ? d.tablePath
+      : undefined;
+}
+
+/**
+ * A plain column of a table: a field with no expression and no join, its
+ * stored name (a rename's original).
+ */
+function tableColumnOf(field: unknown): string | undefined {
+   const f = field as
+      | { name?: unknown; e?: unknown; join?: unknown }
+      | undefined;
+   return f && f.e === undefined && f.join === undefined
+      ? typeof f.name === "string"
+         ? f.name
+         : undefined
+      : undefined;
+}
+
+/**
+ * Each string column of an inlined join_one's key, as a build proves its two
+ * sides compare under one collation (`InlineUniquenessCheck.collationKeys`),
+ * or why it cannot (`unread`). Empty when no key column is a string. On a
+ * dialect whose collation is read per instance (DuckDB), a key is proven by
+ * the instance holding no collation, so either side may be any column, as
+ * long as neither source's text writes a `COLLATE`; elsewhere (per column,
+ * per dataset) both sides must be plain columns of tables, whose catalogs
+ * the build reads.
+ */
+function stringKeyColumns(
+   join: SourceJoin,
+   map: SourceMap,
+   own: unknown,
+   dialect: unknown,
+):
+   | { keys: InlineCollationKey[] }
+   | { unread: { column: string; why: string } } {
+   if (!("components" in join.keyComponents)) return { keys: [] };
+   const joinedDef = join.sourceID ? map.node(join.sourceID)?.def : undefined;
+   const strings = join.keyComponents.components.filter(
+      (c) => c.joined?.type === "string",
+   );
+   if (capabilitiesOf(dialect).stringCollation === "instance") {
+      // Each source as compiled, its SQL text included (`duckdb.sql`).
+      const writes = [own, joinedDef, join.fields].some((d) =>
+         /\bcollate\b/i.test(JSON.stringify(d) ?? ""),
+      );
+      if (writes && strings.length > 0) {
+         return {
+            unread: {
+               column: strings[0].column,
+               why: "a `COLLATE` is written in the sources it reads",
+            },
+         };
+      }
+      return {
+         keys: strings.map((c) => ({ column: c.column, scope: "instance" })),
+      };
+   }
+   const ownTable = tablePathOf(own);
+   const joinedTable = tablePathOf(joinedDef);
+   const keys: InlineCollationKey[] = [];
+   for (const c of strings) {
+      const joinedColumn = tableColumnOf(c.joinedField);
+      if (!joinedTable || !joinedColumn) {
+         return {
+            unread: {
+               column: c.column,
+               why:
+                  `${quotedName(`${join.name}.${c.column}`)} is not a column ` +
+                  "of a table, whose collation Publisher reads",
+            },
+         };
+      }
+      const joiningColumn = tableColumnOf(c.joiningField);
+      if (!ownTable || !joiningColumn) {
+         const label = c.joining.label;
+         return {
+            unread: {
+               column: c.column,
+               why:
+                  `${"field" in label ? quotedName(label.field) : "its other side"} ` +
+                  "is not a column of a table, whose collation Publisher reads",
+            },
+         };
+      }
+      keys.push({
+         column: c.column,
+         scope: "column",
+         joinedTable,
+         joinedColumn,
+         joiningTable: ownTable,
+         joiningColumn,
+      });
+   }
+   return { keys };
+}
+
+/**
+ * Why an inlined join_one's string key column may be compared under
+ * another collation than its uniqueness check groups it by, or undefined
+ * when a build can prove it is not. The check groups the joined column
+ * under its own collation; the join's `=` compares under the collation the
+ * two sides resolve to, which, when they differ, can be coarser (MySQL
+ * compares two charsets under the superset's, often case-blind), so two
+ * rows the check tells apart (`'A'`, `'a'`) can match one source row. A
+ * build reads the collations ({@link stringKeyColumns}) and fails unless
+ * they are one (`assertInlinedJoinsUnique`); here a key is refused when
+ * that read cannot be made: a dialect whose string collations Publisher
+ * does not read, a side that is not a plain column of a table where
+ * collations are read per column, or a `COLLATE` written in a DuckDB
+ * source.
+ */
+function stringKeyRefusal(
+   name: string,
+   join: SourceJoin,
+   map: SourceMap,
+   dialect: unknown,
+   own: unknown,
+): string | undefined {
+   if (!("components" in join.keyComponents)) return undefined;
+   const strings = join.keyComponents.components.filter(
+      (c) => c.joined?.type === "string",
+   );
+   if (strings.length === 0) return undefined;
+   const refused = (column: string, why: string) =>
+      `inline= names ${quotedName(name)}, whose key ` +
+      `${quotedName(`${name}.${column}`)} is a string the two sides may ` +
+      "compare under different collations, so two of its rows can match one " +
+      `source row, and ${why}; the join answers live. Key it on a column ` +
+      "that is not a string to inline it";
+   if (dialectReadsCollations(dialect) !== true) {
+      return refused(
+         strings[0].column,
+         "Publisher does not read string collations on " +
+            (typeof dialect === "string" ? dialect : "this connection"),
+      );
+   }
+   const read = stringKeyColumns(join, map, own, dialect);
+   return "unread" in read
+      ? refused(read.unread.column, read.unread.why)
+      : undefined;
+}
+
+/**
+ * Why an inlined join_one's key may be grouped by its check otherwise than
+ * the join compares it, on this dialect, or undefined when no component's
+ * type is unproven. The one guard is the dialect's `unprovenKeyGrouping`
+ * (`domain/dialect.ts`: Snowflake's `TIMESTAMP_TZ`, until the
+ * real-warehouse nightly proves GROUP BY groups one instant written at two
+ * offsets as `=` matches it); if it does not, the check is finer than the
+ * join and passes a fan-out. Applies to a single key and to each column of
+ * a key of several.
+ */
+function unprovenGroupingRefusal(
+   name: string,
+   join: SourceJoin,
+   dialect: unknown,
+): string | undefined {
+   const unproven = capabilitiesOf(dialect).unprovenKeyGrouping;
+   if (!unproven || !("components" in join.keyComponents)) return undefined;
+   for (const c of join.keyComponents.components) {
+      const t = c.joined;
+      if (
+         t &&
+         (unproven.malloy.includes(t.type) ||
+            (t.rawType !== undefined && unproven.native.test(t.rawType)))
+      ) {
+         return (
+            `inline= names ${quotedName(name)}, whose key ` +
+            `${quotedName(`${name}.${c.column}`)} is ${unproven.what}, which ` +
+            "its uniqueness check may not group as the join compares it; the " +
+            "join answers live. Key it on a UTC timestamp to inline it"
+         );
+      }
+   }
+   return undefined;
+}
+
+/**
+ * The joined columns an inlined join_one's uniqueness check groups: the
+ * one {@link SourceJoin.keyColumn} of a whole-`on:` equality, or the
+ * distinct columns of a conjunction of equalities. Empty when the
+ * condition is neither, which {@link inlineRefusal} has refused.
+ */
+export function inlineKeyColumns(join: SourceJoin): string[] {
+   if (join.keyColumn !== undefined) return [join.keyColumn];
+   return "components" in join.keyComponents
+      ? keyColumnsOf(join.keyComponents.components)
+      : [];
+}
+
+/**
+ * Why an inlined join_one's condition is not a key its uniqueness check can
+ * group, or undefined when it is. A whole-`on:` single equality is the key
+ * {@link SourceJoin.keyColumn} names, as it always was. Otherwise the
+ * condition must be equalities joined by `and` ({@link
+ * SourceJoin.keyComponents}): each pins one joined column to one value per
+ * source row, or to NULL, which matches nothing, so at most one joined row
+ * matches a source row exactly when no combination of those columns with
+ * no NULL in it repeats, which is what the check groups. Each shape that is
+ * not one is named; a message shows field paths only, never a literal.
+ */
+function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
+   if (join.keyColumn !== undefined) return undefined;
+   const subject = `inline= names ${quotedName(name)}, whose condition`;
+   const k = join.keyComponents;
+   if ("problem" in k) {
+      const reading = (reads: readonly string[]) =>
+         reads.length > 0
+            ? ` (reading ${reads.map(quotedName).join(", ")})`
+            : "";
+      switch (k.problem.shape) {
+         case "or":
+            return (
+               `${subject} has an \`or\`, so a source row can match more than ` +
+               "one row of it; the join answers live. Inline only a join keyed " +
+               "by equalities joined by `and`"
+            );
+         case "not":
+            return (
+               `${subject} has a \`not\` or \`!=\`${reading(k.problem.reads)}, ` +
+               "which is not a key: a source row can match every row of it the " +
+               "term lets through; the join answers live. Key it by equalities " +
+               "joined by `and`, and move a filter on the joined source into a " +
+               "`where:` of its own"
+            );
+         case "joined_expression":
+            return (
+               `${subject} compares an expression of ${quotedName(name)} rather ` +
+               `than one of its fields${reading(k.problem.reads)}, which its ` +
+               "uniqueness check cannot group; the join answers live. Compare " +
+               "a field of the joined source, or declare the expression as a " +
+               "dimension of it"
+            );
+         case "term":
+            return (
+               `${subject} has a term that is not an equality between a field ` +
+               `of ${quotedName(name)} and a field of this source` +
+               `${reading(k.problem.reads)}, so its uniqueness cannot be ` +
+               "checked; the join answers live. Move a filter on the joined " +
+               "source into a `where:` of its own, or reference the join " +
+               "instead of inlining it"
+            );
+      }
+   }
+   return undefined;
+}
+
+/**
+ * Why a join_one keyed by several columns ({@link keyShapeRefusal}) may
+ * match one source row to two joined rows its check tells apart, or
+ * undefined when it cannot: each component compares the joined column to a
+ * plain field of this source, or a cast to a Malloy type, of exactly its
+ * type ({@link keyTypeRefusal}, the single key's rule, per component). Any
+ * other expression records no type to compare. A condition naming one
+ * column, parenthesised or repeated (`(j.k = k)`, `j.k = a and j.k = b`),
+ * is that one column's key, under the single key's rule for each term.
+ */
+function compositeKeyRefusal(
+   name: string,
+   join: SourceJoin,
+): string | undefined {
+   if (!("components" in join.keyComponents)) return undefined;
+   const several = keyColumnsOf(join.keyComponents.components).length > 1;
+   for (const c of join.keyComponents.components) {
+      if (several && "expression" in c.joining.label) {
+         const key = quotedName(`${name}.${c.column}`);
+         return (
+            `inline= names ${quotedName(name)}, whose condition compares ` +
+            `${key} to an expression; a key of several columns compares each ` +
+            "column to a field of this source, or a cast to its type, so the " +
+            "two provably compare in one type; the join answers live. Declare " +
+            "the expression as a dimension of this source and compare to that"
+         );
+      }
+      const typed = keyTypeRefusal(name, join, false, c);
+      if (typed) return typed;
+   }
+   return undefined;
 }
 
 /**
@@ -863,13 +1171,21 @@ function inlineRefusal(
  * first, and two bigints the build keeps apart can both equal one double. A
  * key of a type the checks are not proven on is refused too. `entry` is the
  * `inline=` entry, `hop` set when `join` is a join past its first.
+ * `component` is one column of a join_one keyed by several, checked by the
+ * same rule in place of the join's single key.
  */
 function keyTypeRefusal(
    entry: string,
    join: SourceJoin,
    hop: boolean,
+   component?: {
+      column: string;
+      joined: KeyType | undefined;
+      joining: KeySide;
+   },
 ): string | undefined {
-   const { keyColumn, keySides: sides } = join;
+   const keyColumn = component ? component.column : join.keyColumn;
+   const sides = component ?? join.keySides;
    if (keyColumn === undefined || sides === undefined) return undefined;
    const problem = keyTypeProblem(sides.joined, sides.joining.type);
    if (!problem) return undefined;
@@ -929,22 +1245,10 @@ function boundArgumentsRefusal(
    join: SourceJoin,
    map: SourceMap,
 ): string | undefined {
-   const declared = join.sourceID
-      ? (map.node(join.sourceID)?.def as
-           | { parameters?: Record<string, { value?: unknown }> }
-           | undefined)
-      : undefined;
-   const bound = Object.entries(join.arguments)
-      .filter(([param, argument]) => {
-         const fallback = declared?.parameters?.[param]?.value;
-         const value = (argument as { value?: unknown } | undefined)?.value;
-         return (
-            fallback === undefined ||
-            value === undefined ||
-            irText(value) !== irText(fallback)
-         );
-      })
-      .map(([param]) => param);
+   const bound = argumentsOtherThanDefaults(
+      join.arguments,
+      join.sourceID ? map.node(join.sourceID)?.def : undefined,
+   );
    if (bound.length === 0) return undefined;
    const source = quotedName(
       splitSourceID(join.sourceID ?? "")?.name ?? join.name,
@@ -956,13 +1260,6 @@ function boundArgumentsRefusal(
       "default arguments, so the check could pass while the rows the join " +
       "reads repeat a key; the join answers live. Remove the arguments to " +
       "inline it"
-   );
-}
-
-/** An IR node as text, its source locations left out: equal when the nodes are. */
-function irText(node: unknown): string {
-   return JSON.stringify(node, (key, value) =>
-      key === "at" || key === "location" ? undefined : value,
    );
 }
 
@@ -1495,12 +1792,16 @@ function planSource(
    const uniquenessChecks = [
       ...inlined.ones.map((j): InlineUniquenessCheck => {
          const join = inlined.joins.find((x) => x.name === j) as SourceJoin;
+         const strings = stringKeyColumns(join, ctx.map, def, def.dialect);
          return {
             join: j,
-            keyColumn: join.keyColumn as string,
+            keyColumns: inlineKeyColumns(join),
             queryName: `${build}__unique__${j}`,
             joinedSourceID: join.sourceID as string,
             ...(join.connection ? { connectionName: join.connection } : {}),
+            ...("keys" in strings && strings.keys.length > 0
+               ? { collationKeys: strings.keys }
+               : {}),
          };
       }),
       ...(pair
@@ -1783,7 +2084,7 @@ function inlinedJoinsOf(
    // Each entry's joins from the source down: a join, or a path of
    // join_manys (`items.options`).
    const resolved = inline.map((entry) =>
-      inlinedPathOf(entry, joins, map, def.connection),
+      inlinedPathOf(entry, joins, map, def.connection, def.dialect, def),
    );
    const inlineProblem = resolved.find(
       (r): r is { reason: string; invalid?: true } => "reason" in r,

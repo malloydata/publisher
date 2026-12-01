@@ -500,7 +500,11 @@ ${declaration}
       ],
       ["a join defined in place", '["r2"]', /defined in place/],
       ["a list of something else", '"regions"', /list of join names/],
-      ["a join with no single key", '["r3"]', /not one equality/],
+      [
+         "a join with a filter in its key",
+         '["r3"]',
+         /has a `not` or `!=` \(reading `r3.label`\)/,
+      ],
       // Keyed on a join_many's column: a build would store a row per line.
       [
          "a join keyed through a join_many",

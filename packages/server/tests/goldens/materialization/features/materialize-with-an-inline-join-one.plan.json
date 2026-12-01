@@ -191,7 +191,9 @@
             "connectionName": "duckdb",
             "join": "customers",
             "joinedSourceID": "customers@<pkg>/m.malloy",
-            "keyColumn": "id",
+            "keyColumns": [
+              "id"
+            ],
             "queryName": "orders_wide__mat__unique__customers",
             "sql": "SELECT \n   base.\"id\" as \"id\",\n   COUNT(1) as \"matches\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) as base\nWHERE base.\"id\" IS NOT NULL\nGROUP BY 1\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
           }
@@ -378,7 +380,9 @@
             "connectionName": "duckdb",
             "join": "customers",
             "joinedSourceID": "customers@<pkg>/m.malloy",
-            "keyColumn": "id",
+            "keyColumns": [
+              "id"
+            ],
             "queryName": "orders_wide_local__mat__unique__customers",
             "sql": "SELECT \n   base.\"id\" as \"id\",\n   COUNT(1) as \"matches\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) as base\nWHERE base.\"id\" IS NOT NULL\nGROUP BY 1\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
           }

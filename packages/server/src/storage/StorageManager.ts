@@ -74,8 +74,10 @@ export class StorageManager {
 
    async initialize(reinit: boolean = false): Promise<void> {
       if (reinit) {
+         // At info because --init discards whatever the API changed; the
+         // per-table and per-path detail stays at debug.
          logger.info(
-            "Reinitialization mode: Database will be dropped and recreated",
+            "--init: resetting stored state to the config. Environments, connections, storage destinations, packages and the theme are reloaded from it, so changes made through the API and not in the config are discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists.",
          );
       } else {
          logger.info("Normal mode: Loading from existing database");
