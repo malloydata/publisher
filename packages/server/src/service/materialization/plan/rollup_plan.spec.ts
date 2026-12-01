@@ -200,6 +200,26 @@ source: orders is ${ROWS} extend {
       ]);
    });
 
+   it("serves live, and does not fail the load, a distinct count whose filter reads a join", async () => {
+      // With or without the join's key in the grain: the compiled measure
+      // records more than the text reads, so nothing is stored.
+      const { plans, refused } = await plan({
+         "orders.malloy": `source: carriers is ${CARRIERS} extend { primary_key: code }
+source: orders is ${ROWS} extend {
+  join_one: carriers with carrier
+  #(rollup) grain=["category", "region"]
+  measure: big_fleet_regions is count(region) { where: carriers.fleet > 5 }
+  #(rollup) grain=["carrier", "region"]
+  measure: keyed_regions is count(region) { where: carriers.fleet > 5 }
+}`,
+      });
+      expect(plans).toEqual([]);
+      expect(refused.map((r) => [r.measure, r.tier, why(r)])).toEqual([
+         ["big_fleet_regions", "unservable", "unreadable_measure"],
+         ["keyed_regions", "unservable", "unreadable_measure"],
+      ]);
+   });
+
    it("refuses `count(x)` when x is not in the grain, saying to put it there", async () => {
       const { plans, refused } = await plan({
          "orders.malloy": `source: orders is ${ROWS} extend {

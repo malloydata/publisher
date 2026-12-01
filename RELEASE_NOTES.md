@@ -30,7 +30,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 measure: buyers is count(customer_id)
 ```
 
-- `x` may be a one-hop join path in the grain (`count(customers.segment)` with `customers.segment` in the grain). The measure may be filtered, or combined with other stored aggregates (`amount.sum() / count(customer_id)`).
+- `x` may be a one-hop join path in the grain (`count(customers.segment)` with `customers.segment` in the grain). The measure may carry its own filter on the source's own fields (`count(customer_id) { where: status = 'shipped' }`), or be combined with other stored aggregates (`amount.sum() / count(customer_id)`). A filter that reads a joined field is a warning, and that measure is answered live.
 - `count(x)` with `x` not in the grain still fails the publish and the load, and the message now says to put `x` in the grain. A distinct count of an expression (`count(upper(email))`) fails too: declare it as a dimension and put that in the grain.
 - A distinct count is read from its own source's rollup only. A query that reads it through a join from another source is answered live.
 
