@@ -402,6 +402,10 @@ instead, for example a CLI you are already signed in with, such as a local
   means signing in again with the tool the command runs.
 - The connection's public view does not return the argv; `withheldFields`
   lists `publisherConnection.tokenCommand` when it is set.
+- A `publisher` entry under `storageDestinations` (accepted only under
+  simulated materialization, as a host's lake) takes `tokenCommand` the same
+  way, with the same checks: argv only, not beside `accessToken`, and only with
+  `PUBLISHER_ALLOW_PROXY_CONNECTIONS=true`.
 
 ## Table collations and stats
 

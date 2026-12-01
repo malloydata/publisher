@@ -245,6 +245,42 @@ describe("a publisher destination entry, simulation on", () => {
       );
    });
 
+   it("accepts a tokenCommand in place of an accessToken, and keeps it on the entry", () => {
+      const tokenCommand = ["/usr/bin/tool", "token"];
+      ctx.env.setStorageDestinations([
+         {
+            ...LAKE,
+            publisherConnection: { ...LAKE.publisherConnection, tokenCommand },
+         },
+      ]);
+      expect(
+         ctx.env.listStorageDestinations()[0].publisherConnection?.tokenCommand,
+      ).toEqual(tokenCommand);
+   });
+
+   it("drops an entry whose tokenCommand is set beside an accessToken, or is not an argv array", () => {
+      ctx.env.setStorageDestinations([
+         {
+            ...LAKE,
+            name: "both",
+            publisherConnection: {
+               ...LAKE.publisherConnection,
+               accessToken: "jwt",
+               tokenCommand: ["/usr/bin/tool", "token"],
+            },
+         },
+         {
+            ...LAKE,
+            name: "shell",
+            publisherConnection: {
+               ...LAKE.publisherConnection,
+               tokenCommand: "/usr/bin/tool token" as unknown as string[],
+            },
+         },
+      ]);
+      expect(ctx.env.listStorageDestinations()).toEqual([]);
+   });
+
    it("is never a connection a serve shape or attach can query through", async () => {
       ctx.env.setStorageDestinations([{ ...LAKE }]);
       await expect(
@@ -260,6 +296,23 @@ describe("a publisher destination entry, simulation off", () => {
 
    it("is rejected, as it always was", () => {
       ctx.env.setStorageDestinations([{ ...LAKE }]);
+      expect(ctx.env.listStorageDestinations()).toEqual([]);
+   });
+});
+
+describe("a publisher destination entry with a tokenCommand, proxy connections disabled", () => {
+   const ctx = useEnvironment(SIMULATE);
+
+   it("is rejected by the proxy gate", () => {
+      ctx.env.setStorageDestinations([
+         {
+            ...LAKE,
+            publisherConnection: {
+               ...LAKE.publisherConnection,
+               tokenCommand: ["/usr/bin/tool", "token"],
+            },
+         },
+      ]);
       expect(ctx.env.listStorageDestinations()).toEqual([]);
    });
 });
