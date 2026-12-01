@@ -151,6 +151,8 @@ export function withDuckDBIsolationScope<T>(
 }
 
 const openFiles = new Map<string, OpenFile>();
+/** Each file instance's own entry, kept past a last close mid-call that drops it from `openFiles`, so its death still holds the file. */
+const fileOf = new WeakMap<ActiveDB, [string, OpenFile]>();
 /** The instance each connection's last open registered or joined, as read when its init settled. */
 const registeredOn = new WeakMap<object, ActiveDB>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
@@ -343,9 +345,13 @@ export function installDuckDBInstanceSharing(): void {
 
    // A dead instance leaves the share key and open-files map at once; its file waits for it to close.
    onDuckDBInstanceDead((dead) => {
-      for (const [file, open] of openFiles) {
-         if (open.activeDB !== dead) continue;
-         deadFiles.set(file, open);
+      const held = fileOf.get(dead as ActiveDB);
+      if (held) {
+         const [file, last] = held;
+         const current = openFiles.get(file);
+         const open = current?.activeDB === dead ? current : last;
+         // A fresh instance that opened the file after a last close mid-call keeps it; liveness still fails below.
+         if (!current || current === open) deadFiles.set(file, open);
          void deadInstanceClosed(dead).then((outcome) => {
             // The file stays refused for good, so liveness fails now rather than when a lookup next hits it.
             if (outcome === "abandoned") {
@@ -628,7 +634,9 @@ export function installDuckDBInstanceSharing(): void {
          const activeDB = open?.activeDB ?? registeredOn.get(this);
          bindHandle(this, activeDB);
          if (activeDB && !this.setupError && !isDeadDuckDBInstance(activeDB)) {
-            openFiles.set(file, { instanceKey, activeDB, scope });
+            const entry = { instanceKey, activeDB, scope };
+            openFiles.set(file, entry);
+            fileOf.set(activeDB, [file, entry]);
          }
       });
       if (!open) {

@@ -1196,6 +1196,59 @@ describe("a DuckDB instance that died of a fatal error", () => {
       }
    });
 
+   // A release closes the last wrapper with its call in flight, so db-duckdb's detach drops the file before the call kills the instance.
+   it("a file whose last wrapper closed mid-call, then died, stays registered: refused and failing liveness when abandoned, reopened once closed", async () => {
+      for (const attach of [true, false]) {
+         resetLivenessForTests();
+         const file = path.join(dir, `retired-${attach}.duckdb`);
+         const a = open({ databasePath: file });
+         await a.runSQL("SELECT 1");
+         if (attach) await a.runSQL("ATTACH ':memory:' AS x");
+         const dead = activeDBOf(a);
+         const handle = handleOf(a);
+         let fail!: () => void;
+         const gate = new Promise<void>((resolve) => (fail = resolve));
+         let entered!: () => void;
+         const started = new Promise<void>((resolve) => (entered = resolve));
+         handle.run = async () => {
+            entered();
+            await gate;
+            throw new Error(INTERNAL_ERROR);
+         };
+         const inFlight = a.runSQL("SELECT 9").catch((e: unknown) => e);
+         await started;
+         await a.close();
+         hardCloseWhenIdle(a);
+         expect(openFilesHere()).toEqual([]);
+
+         fail();
+         expect(((await inFlight) as Error).message).toMatch(INTERNAL);
+         const outcome = await deadInstanceClosed(dead);
+         const reopened = open({ databasePath: file });
+         if (attach) {
+            expect(outcome).toBe("abandoned");
+            expect(livenessFault()).toBe(true);
+            expect(deadDuckDBFilesForTesting()).toContain(
+               canonicalDuckDBFile(file)!,
+            );
+            await expect(reopened.runSQL("SELECT 1")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+            // No real invalidation happened, so the handle can go.
+            handle.disconnectSync();
+            dead.instance.closeSync();
+         } else {
+            expect(outcome).toBe("closed");
+            expect(livenessFault()).toBe(false);
+            expect((await reopened.runSQL("SELECT 1 AS n")).rows).toEqual([
+               { n: 1 },
+            ]);
+            expect(activeDBOf(reopened)).not.toBe(dead);
+         }
+         await reopened.close();
+      }
+   });
+
    it("an abandoned file names its instance in the liveness log, and a connection on another file keeps serving", async () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       const file = path.join(dir, "abandoned-named.duckdb");
