@@ -95,6 +95,16 @@ const CEILINGS = {
     * database.
     */
    sessionsTenReloadsOfAVersion: 0,
+   /**
+    * Ten queries at once on a server that loaded p1 at boot: the cold load's
+    * 30, and one session per query.
+    */
+   sessionsTenQueries: 40,
+   /**
+    * The connection test, two table listings, a connection edit, and a
+    * listing through the edited connection's new pool: one session each.
+    */
+   sessionsConnectionRoutes: 4,
    /** Logins refused, summed over every step but the busy one. */
    refusals: 0,
 };
@@ -102,8 +112,13 @@ const CEILINGS = {
 /** How long the role must open no session before a step counts as done. */
 const QUIET_MS = 5_000;
 
-/** The longest a handoff may overlap before the spec cannot tell it from a second session. */
-const MAX_EXIT_GAP_MS = 250;
+/**
+ * The longest a handoff may overlap before the spec cannot tell it from a
+ * second session. Two sessions that overlap by less than the measured gap
+ * read as one, so a large gap would hide real overlaps; CI measures 0 ms, and
+ * a runner slower than this fails calibration rather than passing blind.
+ */
+const MAX_EXIT_GAP_MS = 50;
 
 interface StepResult {
    sessions: Session[];
@@ -163,6 +178,20 @@ describe.skipIf(!enabled && !required)(
          servers.push(server);
          await server.waitUntilServing(120_000);
          return server;
+      }
+
+      /** Publishes a fixture package on a running server: a cold load. */
+      function addPackage(
+         server: SpawnedServer,
+         name: string,
+         signal?: AbortSignal,
+      ): Promise<Response> {
+         return fetch(`${envUrl(server)}/packages`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({ name, location: packageDirs[name] }),
+            signal,
+         });
       }
 
       /** Polls the log until the role has opened no session for QUIET_MS. */
@@ -355,8 +384,8 @@ describe.skipIf(!enabled && !required)(
 
       it("one cold load", async () => {
          const step = await measure("one cold load", async () => {
-            const server = await spawn(["p1"]);
-            const res = await fetch(`${envUrl(server)}/packages/p1`);
+            const server = await spawn(["empty"]);
+            const res = await addPackage(server, "p1");
             expect(res.status).toBe(200);
          });
          expectAtOnce(step);
@@ -367,11 +396,11 @@ describe.skipIf(!enabled && !required)(
 
       it("three packages loading at once", async () => {
          const step = await measure("three loads", async () => {
-            const server = await spawn(["p1", "p2", "p3"]);
+            // Configured packages publish one after another before the
+            // server serves, so the three are added at once afterwards.
+            const server = await spawn(["empty"]);
             const res = await Promise.all(
-               ["p1", "p2", "p3"].map((p) =>
-                  fetch(`${envUrl(server)}/packages/${p}`),
-               ),
+               ["p1", "p2", "p3"].map((p) => addPackage(server, p)),
             );
             expect(res.map((r) => r.status)).toEqual([200, 200, 200]);
          });
@@ -438,6 +467,9 @@ describe.skipIf(!enabled && !required)(
             expect(res.map((r) => r.status)).toEqual(Array(10).fill(200));
          });
          expectAtOnce(step);
+         expect(step.sessions.length).toBeLessThanOrEqual(
+            CEILINGS.sessionsTenQueries,
+         );
       });
 
       it("connection routes, the connection test, and a connection edit", async () => {
@@ -452,6 +484,8 @@ describe.skipIf(!enabled && !required)(
                },
             );
             expect(test.status).toBe(200);
+            // A failed test answers 200 too, with status "failed".
+            expect(await test.json()).toMatchObject({ status: "ok" });
             const schemas = await fetch(
                `${envUrl(server)}/connections/pg/schemas`,
             );
@@ -473,6 +507,9 @@ describe.skipIf(!enabled && !required)(
             expect(after.status).toBe(200);
          });
          expectAtOnce(step);
+         expect(step.sessions.length).toBeLessThanOrEqual(
+            CEILINGS.sessionsConnectionRoutes,
+         );
       });
 
       it("a busy database: a load fails without hanging, then loads once it frees", async () => {
@@ -495,15 +532,7 @@ describe.skipIf(!enabled && !required)(
                   holders.push(c);
                }
                const add = (name: string) =>
-                  fetch(`${envUrl(server)}/packages`, {
-                     method: "POST",
-                     headers: json,
-                     body: JSON.stringify({
-                        name,
-                        location: packageDirs[name],
-                     }),
-                     signal: AbortSignal.timeout(90_000),
-                  });
+                  addPackage(server, name, AbortSignal.timeout(90_000));
                const startedAt = Date.now();
                const busy = await add("p1");
                console.log(
