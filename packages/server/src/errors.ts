@@ -1923,6 +1923,8 @@ export class DatabaseBusyError extends ServiceUnavailableError {
    }
 
    readonly connectionName: string;
+   /** The schema read's own error text: what the database said. */
+   readonly detail: string;
 
    constructor(connectionName: string, detail: string) {
       super(
@@ -1930,6 +1932,7 @@ export class DatabaseBusyError extends ServiceUnavailableError {
       );
       this.name = "DatabaseBusyError";
       this.connectionName = connectionName;
+      this.detail = detail;
    }
 }
 
