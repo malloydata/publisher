@@ -10,6 +10,7 @@ import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
    getDuckDBMemoryLimit,
+   getDuckDBSessionsPerDestination,
    getDuckDBThreads,
    getDuckDBTempDirectory,
    getDuckLakeRowGroupSizeBytes,
@@ -157,6 +158,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckDBThreads();
    },
+   "duckdb.sessionsPerDestination": () => getDuckDBSessionsPerDestination(),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();

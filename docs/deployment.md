@@ -255,3 +255,7 @@ Bun also sizes its pool from `GOMAXPROCS`. Publisher does not read that variable
 sets `GOMAXPROCS`, set `UV_THREADPOOL_SIZE` to match, so the size Publisher logs and plans with is
 the size the runtime uses. The server logs what it detected at boot (`Native worker pool: 16
 (UV_THREADPOOL_SIZE=16, Bun)`).
+
+`PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`, the sessions each storage destination serves reads on at
+once, defaults to half this pool, and the server warns when the sessions of every destination added
+up exceed it ([configuration.md](configuration.md#environment-variables--cli-flags)).

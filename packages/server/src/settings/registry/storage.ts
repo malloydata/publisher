@@ -86,6 +86,19 @@ export function nativePoolSize({
    return bun ? Math.max(1, cpus()) : 4;
 }
 
+/**
+ * `duckdb.sessionsPerDestination`'s default: half the native pool, so one busy
+ * destination leaves workers for the others, sandboxes and builds; capped by
+ * `query.maxConcurrent` when that is on (0 is no cap); never below 1.
+ */
+export function defaultSessionsPerDestination(
+   nativePool: number,
+   maxConcurrent: number,
+): number {
+   const half = Math.max(1, Math.floor(nativePool / 2));
+   return maxConcurrent > 0 ? Math.max(1, Math.min(half, maxConcurrent)) : half;
+}
+
 /** The configuration design's `duckdb`, `ducklake`, `persist`, `materialization` table. */
 export const storage = [
    setting({
@@ -119,6 +132,20 @@ export const storage = [
          "Threads each DuckDB instance starts with, unless its connection sets threads, or off.",
       notes: "The size of the thread pool each DuckDB instance Publisher opens starts with, unless the connection sets its own `threads`. DuckDB's own default is one thread per core **per instance**, and Publisher opens many instances in one process: one sandbox per loaded package (and per version), one per file-backed DuckDB, DuckLake or Azure connection, one per in-flight materialization build, plus the metadata store. Measured on an 18-core host: about 15 threads per loaded package. The pools are fixed when each instance opens, so they add up, and the process fails when they reach the thread limit (`kern.num_taskthreads`, 12,288 per process on macOS; on Linux the cgroup `pids.max`, which Kubernetes and `docker run --pids-limit` often set to a few thousand): DuckDB reports `thread constructor failed: Resource temporarily unavailable`, and under Bun the process aborts with `panic: A C++ exception occurred`, taking every package with it. **Sizing:** count the instances as for `PUBLISHER_DUCKDB_MEMORY_LIMIT` and keep (instances × this) well under the limit. A higher value buys parallelism within one large local query (a scan of package-local Parquet or CSV); a dashboard's small queries rarely use more than a few threads. The default is `4`, or the CPUs the process may use when fewer (the host's, bounded by a cgroup v1 or v2 CPU quota), so it never starts a larger pool than DuckDB itself would. `off` restores DuckDB's one-per-core default, the behaviour before this setting existed. Applies at instance open, so a change takes effect for instances opened after a restart. Validated at startup.",
       aliases: { env: ["PUBLISHER_DUCKDB_THREADS"] },
+   }),
+   setting({
+      key: "duckdb.sessionsPerDestination",
+      type: integer({ min: 1 }),
+      default: (resolving) =>
+         defaultSessionsPerDestination(
+            nativePoolSize(),
+            resolving.get("query.maxConcurrent") as number,
+         ),
+      defaultText:
+         "half the native worker pool (`8` under the Docker image's `UV_THREADPOOL_SIZE=16`), at least `1`, and at most `query.maxConcurrent` when that is above `0`",
+      description:
+         "DuckDB sessions each storage destination serves reads on at once; 1 runs them one at a time.",
+      notes: "How many sessions each DuckLake storage destination keeps on its one DuckDB instance, so that many statements over the destination (a dashboard's stored reads) run at once instead of one after another. The sessions share the instance's `memory_limit`, `threads`, attach and lockdown. Environment connections keep their one session. `1` restores the behaviour before this setting: every statement over a destination waits for the one before it. **The ceiling is the native worker pool** (`UV_THREADPOOL_SIZE`, see [deployment.md](deployment.md#the-native-worker-pool)): every blocking DuckDB call in the process runs on it, so sessions beyond it only queue there. The default is half of it, so one busy destination leaves workers for the others, package sandboxes and builds. The server warns at boot, and when a destination is added, if the sessions summed over every destination of every environment exceed the pool. **Catalog connections:** each running statement holds one Postgres backend of the destination's catalog, so a destination opens about `min(this, native pool) + 1` backends per worker at peak, and DuckDB's postgres extension keeps them open, idle, for 60 s after a burst. Size it against the catalog's `max_connections`, times workers, times destinations. **Memory:** statements that used to queue now run together within one `memory_limit`. With `PUBLISHER_DUCKDB_MEMORY_LIMIT` unset, each instance sizes its own limit from the container, so heavy concurrent reads can exhaust it and the process be OOM-killed; set the memory limit before raising this. A destination edit drains the old generation's sessions while the new one serves, so up to twice this per destination for that time. Read at startup; a positive integer.",
    }),
    setting({
       key: "duckdb.tempDirectory",

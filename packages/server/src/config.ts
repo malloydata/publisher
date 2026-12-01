@@ -275,6 +275,14 @@ export const getDuckDBThreads = (): string | undefined => {
 };
 
 /**
+ * Sessions each DuckLake storage destination serves reads on at once, all on
+ * its one DuckDB instance (`PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`); 1 is
+ * the behaviour before the pool. See docs/configuration.md.
+ */
+export const getDuckDBSessionsPerDestination = (): number =>
+   settings.get("duckdb.sessionsPerDestination");
+
+/**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
  * (`PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, e.g. `16MB`); unset issues
  * nothing on attach. Write memory scales with table WIDTH and sits outside

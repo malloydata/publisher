@@ -141,6 +141,10 @@ import {
    installDuckDBHardClose,
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
+import {
+   forgetDestinationSessions,
+   noteDestinationSessions,
+} from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
 import { quoteIdentifier } from "./quoting";
 
@@ -1680,6 +1684,15 @@ export function buildEnvironmentMalloyConfig(
       // gcp_impersonation.ts); consulted only when a connection carries one.
       gcpImpersonation: gcpImpersonationOverlay(),
    });
+   // Each DuckLake destination keeps its own sessions, all waiting on the
+   // process's one native pool: warn when the sum outgrows it.
+   if (origin === "storage-destination") {
+      noteDestinationSessions(
+         environmentPath,
+         malloyConfig,
+         [...assembled.metadata.values()].filter((m) => m.isDuckLake).length,
+      );
+   }
 
    async function attachOnce(
       connection: Connection,
@@ -2204,6 +2217,9 @@ export function buildEnvironmentMalloyConfig(
       malloyConfig,
       apiConnections: assembled.apiConnections,
       releaseConnections: async () => {
+         if (origin === "storage-destination") {
+            forgetDestinationSessions(environmentPath, malloyConfig);
+         }
          const wrapperPromises: Promise<Connection>[] = [
             ...duckLakeCache.values(),
             ...snowflakeConnectionCache.values(),
