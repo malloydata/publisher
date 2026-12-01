@@ -501,7 +501,7 @@ const CASES: Array<[string, () => unknown]> = [
       "DuckDBQueryCrashedError",
       () =>
          new DuckDBQueryCrashedError(
-            "Query execution failed: this request crashed the connection's database engine; do not resend it unchanged. INTERNAL Error: Attempted to dereference shared_ptr that is NULL!",
+            "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
          ),
    ],
    [

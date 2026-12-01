@@ -130,8 +130,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)
   could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
   retry after that.
-- **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance; the
-  message quotes DuckDB's error. Do not resend it unchanged, here or on another replica: each run takes a
+- **400 with `reason: CONNECTION_CRASHED_BY_QUERY`:** the request crashed its connection's DuckDB instance. The
+  message names DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value. Do not resend it unchanged, here or on another replica: each run takes a
   connection down. Report it to the operator with the request.
 
 For `CONNECTION_FAILED` and `CONNECTION_AUTH_FAILED` the body carries a fixed message, because the

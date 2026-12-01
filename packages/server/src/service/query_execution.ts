@@ -341,16 +341,15 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    const errorMessage = err instanceof Error ? err.message : String(err);
    const killer = duckDBKillerOf(err);
    if (killer) {
-      // Never ctx.logFailure: it logs the message, which can quote a value.
+      // DuckDB's text can quote a value: the log and the answer carry its error class only.
+      const fatal = fatalLogFields(killer);
       logger.warn("A request crashed its connection's DuckDB instance", {
          packageName: ctx.packageName,
          modelPath: ctx.modelPath,
-         ...fatalLogFields(killer),
+         ...fatal,
       });
       throw new DuckDBQueryCrashedError(
-         redactStorageUrls(
-            `${ctx.failurePrefix}: this request crashed the connection's database engine; do not resend it unchanged. ${errorMessage}`,
-         ),
+         `${ctx.failurePrefix}: this request crashed the connection's database engine (a DuckDB ${fatal?.fatalType ?? "fatal"} error); do not resend it unchanged.`,
          { cause: err },
       );
    }

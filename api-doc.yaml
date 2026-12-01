@@ -11369,7 +11369,8 @@ components:
 
             CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
             the request crashed its connection's DuckDB instance (an INTERNAL
-            or FATAL error, quoted in the message). The connection is replaced
+            or FATAL error; the message names the class but not DuckDB's text,
+            which can quote a value). The connection is replaced
             for the next request, or held down as above. Do not resend the
             request unchanged, here or on another replica: each run takes a
             connection down. Report it to the operator with the request.

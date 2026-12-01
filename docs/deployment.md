@@ -112,8 +112,9 @@ where plain `/health/readiness` stays `200` once the server is ready
 A fatal DuckDB error (an `INTERNAL` or `FATAL` error) invalidates one DuckDB instance. Publisher replaces it
 in-process:
 
-- The statement that crashed it answers `400` with `reason: CONNECTION_CRASHED_BY_QUERY`, DuckDB's error in the
-  message. Resending it unchanged crashes the instance again, so do not retry it, here or on another replica. A
+- The statement that crashed it answers `400` with `reason: CONNECTION_CRASHED_BY_QUERY`. The message names
+  DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value; the log line carries the
+  class too. Resending it unchanged crashes the instance again, so do not retry it, here or on another replica. A
   lookup whose own step crashed it (an `ATTACH` in `attachedDatabases`, say) answers the same, and is not rerun on
   a fresh instance. A raw SQL statement keeps its generalized `500`.
 - Every other statement in flight on that instance is interrupted, so a long query does not hold the

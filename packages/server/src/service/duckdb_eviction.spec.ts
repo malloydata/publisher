@@ -531,7 +531,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       expect(reopened).toEqual(["plain", "plain"]);
    });
 
-   it("types the statement that killed its instance as a 400 of its own on the query path, prefixed, redacted and logged by type only", async () => {
+   it("types the statement that killed its instance as a 400 of its own on the query path, with a fixed message, and logged by type only", async () => {
       const env = environment();
       const first = await opened(env);
       handleOf(first).run = () =>
@@ -563,11 +563,10 @@ describe("an environment's DuckDB connection whose instance died", () => {
          });
          expect(answer.status).toBe(400);
          expect(answer.json.reason).toBe("CONNECTION_CRASHED_BY_QUERY");
-         expect(answer.json.message).toMatch(
-            /^Query execution failed: this request crashed the connection's database engine; do not resend it unchanged\. INTERNAL Error:/,
+         // DuckDB's text can quote a value: neither the answer nor the log carries it.
+         expect(answer.json.message).toBe(
+            "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
          );
-         expect(answer.json.message).not.toContain("secret-bucket");
-         // The message can quote a value: logged by its type only.
          expect(logFailure).not.toHaveBeenCalled();
          expect(warn.mock.calls as unknown[][]).toContainEqual([
             "A request crashed its connection's DuckDB instance",
@@ -655,6 +654,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
          const answer = answerOf(error);
          expect(answer.status).toBe(400);
          expect(answer.json.reason).toBe("CONNECTION_CRASHED_BY_QUERY");
+         expect(answer.json.message).not.toContain(INTERNAL_ERROR);
       } finally {
          killing.mockRestore();
          unsubscribe();

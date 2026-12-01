@@ -2937,14 +2937,14 @@
       "status": 400,
       "json": {
         "code": 400,
-        "message": "Query execution failed: this request crashed the connection's database engine; do not resend it unchanged. INTERNAL Error: Attempted to dereference shared_ptr that is NULL!",
+        "message": "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
         "reason": "CONNECTION_CRASHED_BY_QUERY"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "Query execution failed: this request crashed the connection's database engine; do not resend it unchanged. INTERNAL Error: Attempted to dereference shared_ptr that is NULL!",
+      "message": "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
       "suggestions": [
         "This request crashed the connection's database engine. Do not resend it unchanged or with cosmetic edits: each run takes the connection down again.",
         "Report it to the operator with the request."
@@ -2953,7 +2953,7 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "An unexpected internal error occurred during executeQuery (Setup).: Query execution failed: this request crashed the connection's database engine; do not resend it unchanged. INTERNAL Error: Attempted to dereference shared_ptr that is NULL!",
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
       "suggestions": [
         "Try the request again later.",
         "If the problem persists, check server logs or contact support."
