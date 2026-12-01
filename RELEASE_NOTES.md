@@ -43,6 +43,15 @@ The field is in the v0 spec (`GET …/packages/{pkg}/build-plan`, and the dry ru
 
 **Who is affected:** packages with a `#(rollup)` grain through a join, or an `inline=` join, whose joined dimensions carry docs or tags. **What to do:** nothing. More of their queries are answered from the stored tables.
 
+## [Unreleased] — a table read through a connection that cannot be opened says why
+
+**[fix] A model that reads a table through a connection Publisher cannot open now reports the reason at that line, in `--check`, in `get_status` `loadErrors`, in a reload and in `compile_model`.** Before, the line said only `import reference failure (failed-to-fetch-table-schema)`, and the reason appeared nowhere, not even in the log. Two cases change most:
+
+- A connection the environment does not have: `No connection named "nosuch_connection" found in config; the connections configured here are "bq_demo", and each package's own "duckdb"`. A query against a model naming a deleted connection carries the same list.
+- A `publisher` proxy connection whose remote answers 401: `Connection "bq_demo": the remote Publisher refused this connection's access token (HTTP 401).`, followed by the fix for a Credible connection, which is `cred login`. A 403 says the token is not allowed to use the connection.
+
+Any other failure to open the connection is reported as its own error, with credentials masked. Errors that follow from the unreadable table, such as `'order_id' is not defined`, are still listed after it.
+
 ## [0.18.10] — boundManifestDigest says which manifest is bound, and a refused bind never reads as landed
 
 **[feature] `boundManifestDigest`: the sha256 of the bound manifest's bytes.** It is reported next to `boundManifestUri` in these places:

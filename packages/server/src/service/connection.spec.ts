@@ -4106,7 +4106,7 @@ describe("redactTestFailure", () => {
 });
 
 describe("environment connection lookup for a connection the environment does not have", () => {
-   it("raises UnconfiguredConnectionError with Malloy's message, and still resolves a configured one", async () => {
+   it("raises UnconfiguredConnectionError naming the connections it does have, and still resolves a configured one", async () => {
       // The staging case: a model loaded while `bq_demo` existed, then the
       // connection was deleted. Malloy's own lookup throws a plain Error.
       const config = buildEnvironmentMalloyConfig(
@@ -4128,7 +4128,7 @@ describe("environment connection lookup for a connection the environment does no
             );
          expect(missing).toBeInstanceOf(UnconfiguredConnectionError);
          expect((missing as Error).message).toBe(
-            'No connection named "bq_demo" found in config',
+            'No connection named "bq_demo" found in config; this environment has "present"',
          );
          expect(
             await config.malloyConfig.connections.lookupConnection("present"),

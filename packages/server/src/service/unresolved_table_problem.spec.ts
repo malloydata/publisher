@@ -1,0 +1,204 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A table read through a connection that cannot be opened says why, at the
+ * line that reads it. Malloy asks for a table only once it knows the
+ * connection's dialect, so a failed lookup used to surface as the bare
+ * "import reference failure", with the reason (an unknown name, a remote
+ * Publisher refusing its token) nowhere, not even in the log.
+ */
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import fs from "fs";
+import http from "http";
+import type { AddressInfo } from "net";
+import os from "os";
+import path from "path";
+import {
+   PackageLoadPool,
+   __setPackageLoadPoolForTests,
+} from "../package_load/package_load_pool";
+import { installSettings } from "../test_helpers/settings_env";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import { buildEnvironmentMalloyConfig } from "./connection";
+import { Environment } from "./environment";
+
+const ORDERS = `
+source: orders is bq_demo.table('bigquery-public-data.thelook_ecommerce.orders') extend { primary_key: order_id }
+`;
+const UNKNOWN = `source: other is nosuch_connection.table('x.y')\n`;
+
+const BARE = "import reference failure";
+
+/** A remote Publisher that answers every request with `status`. */
+function refusingRemote(status: number): http.Server {
+   return http.createServer((req, res) => {
+      req.resume();
+      res.statusCode = status;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ code: status, message: "refused" }));
+   });
+}
+
+async function listen(server: http.Server): Promise<number> {
+   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+   return (server.address() as AddressInfo).port;
+}
+
+function proxy(port: number, name = "bq_demo") {
+   return {
+      name,
+      type: "publisher" as const,
+      publisherConnection: {
+         connectionUri: `http://127.0.0.1:${port}/api/v0/environments/e/connections/${name}`,
+         accessToken: "not-a-real-token",
+      },
+   };
+}
+
+type Problem = { message: string; code?: string; at?: unknown };
+
+describe("a package load whose connection cannot be opened", () => {
+   let pool: PackageLoadPool;
+   let restore: () => void;
+   const servers: http.Server[] = [];
+   const dirs: string[] = [];
+
+   beforeAll(() => {
+      restore = installSettings({
+         env: { PUBLISHER_ALLOW_PROXY_CONNECTIONS: "true" },
+      }).restore;
+      pool = new PackageLoadPool(1);
+   });
+
+   afterEach(() => {
+      for (const dir of dirs.splice(0)) {
+         fs.rmSync(dir, { recursive: true, force: true });
+      }
+   });
+
+   afterAll(async () => {
+      await pool.shutdown();
+      await __setPackageLoadPoolForTests(null);
+      await Promise.all(
+         servers.map(
+            (server) =>
+               new Promise<void>((resolve) => server.close(() => resolve())),
+         ),
+      );
+      restore();
+   });
+
+   /** Load a package holding `model` against an environment of `connections`. */
+   async function loadProblems(
+      model: string,
+      remoteStatus: number,
+   ): Promise<{ problems: Problem[]; message: string }> {
+      const server = refusingRemote(remoteStatus);
+      servers.push(server);
+      const port = await listen(server);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unresolved-table-"));
+      dirs.push(dir);
+      fs.writeFileSync(
+         path.join(dir, "publisher.json"),
+         JSON.stringify({ name: "pkg", description: "test package" }),
+      );
+      fs.writeFileSync(path.join(dir, "orders.malloy"), model);
+      const config = buildEnvironmentMalloyConfig([proxy(port)], dir);
+      try {
+         const outcome = await pool.loadPackage({
+            packagePath: dir,
+            packageName: "pkg",
+            environmentName: "env",
+            malloyConfig: config.malloyConfig,
+            defaultConnectionName: "bq_demo",
+         });
+         const error = outcome.models[0].compilationError;
+         expect(error).toBeDefined();
+         return {
+            problems: (error!.malloyProblems ?? []) as Problem[],
+            message: error!.message,
+         };
+      } finally {
+         await config.releaseConnections().catch(() => {});
+      }
+   }
+
+   it("says a 401 from the remote Publisher is a refused token, and how to sign in again, as its first error", async () => {
+      const { problems, message } = await loadProblems(ORDERS, 401);
+      expect(problems[0].code).toBe("failed-to-fetch-table-schema");
+      expect(problems[0].message).toBe(
+         `Connection "bq_demo": the remote Publisher refused this connection's access token (HTTP 401). ` +
+            `For a Credible connection, your Credible sign-in has expired. ` +
+            "Fix: run `cred login`; a running `cred dev` hands this server the new token within a minute, otherwise restart `cred dev`.",
+      );
+      // The log line carries the same text, and the token appears nowhere.
+      expect(message).toContain("(HTTP 401)");
+      expect(message).not.toContain(BARE);
+      expect(JSON.stringify(problems)).not.toContain("not-a-real-token");
+      expect(message).not.toContain("not-a-real-token");
+   });
+
+   it("says a 403 is a token not allowed to use the connection, not an expired one", async () => {
+      const { problems } = await loadProblems(ORDERS, 403);
+      expect(problems[0].message).toContain("(HTTP 403)");
+      expect(problems[0].message).toContain("does not allow");
+      expect(problems[0].message).not.toContain("expired");
+   });
+
+   it("passes any other refusal through as the lookup's own error rather than the bare text", async () => {
+      const { problems } = await loadProblems(ORDERS, 500);
+      expect(problems[0].code).toBe("failed-to-fetch-table-schema");
+      expect(problems[0].message).not.toBe(BARE);
+      expect(problems[0].message).toContain("500");
+   });
+
+   it("names a connection the environment does not have, and the ones it does", async () => {
+      const { problems } = await loadProblems(UNKNOWN, 200);
+      expect(problems).toHaveLength(1);
+      expect(problems[0].code).toBe("failed-to-fetch-table-schema");
+      expect(problems[0].message).toBe(
+         `No connection named "nosuch_connection" found in config; this environment has "bq_demo"`,
+      );
+   });
+});
+
+describe("compile_model on a model whose connection does not exist", () => {
+   let rootDir: string;
+   let env: Environment;
+
+   beforeAll(async () => {
+      rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "unresolved-compile-"));
+      const envPath = path.join(rootDir, "env");
+      fs.mkdirSync(envPath, { recursive: true });
+      env = await Environment.create("testEnv", envPath, []);
+      await env.installPackage("pkg", async (stagingPath) =>
+         writePackageFiles(stagingPath, {
+            "base.malloy": `source: base_source is duckdb.sql("select 1 as id")\n`,
+         }),
+      );
+   });
+
+   afterAll(() => {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+   });
+
+   for (const scope of ["file", "package"] as const) {
+      it(`names it at scope "${scope}"`, async () => {
+         const result = await env.compileSource(
+            "pkg",
+            "base.malloy",
+            UNKNOWN,
+            false,
+            undefined,
+            scope,
+         );
+         const errors = result.problems.filter((p) => p.severity === "error");
+         expect(errors).toHaveLength(1);
+         expect(errors[0].message).toStartWith(
+            `No connection named "nosuch_connection" found in config`,
+         );
+      });
+   }
+});

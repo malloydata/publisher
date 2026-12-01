@@ -107,7 +107,7 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
-import { PUBLISHER } from "./dialects/publisher";
+import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -2420,7 +2420,11 @@ export function buildEnvironmentMalloyConfig(
                   ) {
                      throw new UnconfiguredConnectionError(name, {
                         cause: error,
+                        known: Object.keys(assembled.pojo.connections),
                      });
+                  }
+                  if (metadata?.apiConnection.type === PUBLISHER.type) {
+                     throw refusedProxyCredentials(name!, error) ?? error;
                   }
                   throw error;
                }

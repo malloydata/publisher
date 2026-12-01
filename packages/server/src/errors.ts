@@ -950,8 +950,18 @@ export class UnconfiguredConnectionError extends Error {
       return "unconfigured_connection";
    }
 
-   constructor(name: string, options?: { cause?: unknown }) {
-      super(`No connection named "${name}" found in config`, options);
+   /** `known`, when given, is the names the environment does have. */
+   constructor(name: string, options?: { cause?: unknown; known?: string[] }) {
+      const known = options?.known;
+      super(
+         `No connection named "${name}" found in config` +
+            (known === undefined
+               ? ""
+               : known.length === 0
+                 ? "; this environment has no connections"
+                 : `; this environment has ${known.map((k) => `"${k}"`).join(", ")}`),
+         options,
+      );
    }
 }
 
