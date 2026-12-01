@@ -33,7 +33,23 @@ as a dry run (`POST …/packages?dryRun=true`), which builds nothing. Its build
 plan names each table's grain and measures, and its serve verdicts say
 whether each would serve. A table whose verdict is `live` answers nothing.
 
-**A check** (`--check <sim-label> --against <replay>`): step 7. Each predicted
+**Exact coverage** (`--served <replay>`): a query replay of the candidate on
+a server that simulates materialization (`--materialize-simulate` with
+`--watch-env`, over direct connections). Its path reports name the table the
+router picked for each query, so which queries each table answers is read
+from them (`coverage_basis: exact`) instead of the grain rule (`predicted`).
+The times in that replay are live, so they are never used as a table's time.
+
+**How each number is known.** Every option carries `basis`: for each number,
+`exact` (measured, counted, or read off a simulated replay), `predicted`
+(estimated here, with a `band` where there is one), or `not_knowable_locally`
+(it depends on the host, such as freshness under its build times). The CSV
+keeps the tradeoff table's columns (queries and runs served, rows, size, build
+cost a day, time saved a day, whether the model's shape changes) with their
+basis beside them. This is the labelling the materialization design asks for.
+
+**A check** (`--check <sim-label> --against <replay>`): step 7. It is the
+design's `compare` in miniature: a prediction against the measured build. Each predicted
 query is compared with what the replay measured: which table answered it, and
 its time. The gaps are what to correct: `table_read_ms`, the build estimate,
 or the coverage rule.
@@ -73,7 +89,13 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "usd_per_day", "warehouse_usd_per_day", "credible_usd_per_day",
                   "warehouse_ms_per_day", "warehouse_bytes_per_day", "build_bytes",
                   "build_usd_per_day", "storage_usd_per_day", "feasible", "why_not",
-                  "how_found"]
+                  "how_found",
+                  # The design's tradeoff table (materialization-dev-experience-design.md,
+                  # step 3), each number with how it is known.
+                  "queries_served", "runs_served", "coverage_basis", "rows", "rows_basis",
+                  "stored_bytes", "size_basis", "build_basis", "build_bytes_high",
+                  "objective_basis", "objective_low", "objective_high", "freshness_basis",
+                  "changes_shape", "basis"]
 PREDICTION_COLUMNS = ["option", "qid", "source", "count", "bytes", "before_ms", "predicted_ms",
                       "covered", "why_not"]
 
@@ -473,8 +495,89 @@ def dry_run_tables(base: str, environment: str, name: str,
                        "grain": [], "measures": [], "tier": "dry-run", "verdict": "refused",
                        "verdict_message": f"{str(name).split('@')[0]} is refused"
                                           + (f" ({reason})" if reason else "") + f": {said}"})
+    apply_summary(tables, d.get("materializationSummary"))
     errors = [w.get("message") for w in d.get("warnings") or [] if w.get("severity") == "error"]
     return tables, errors
+
+
+NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+
+def fact_number(v: Any) -> float | None:
+    """The first number in a fact's value (`"12,345"`, `"about 1.2e6 bytes"`)."""
+    m = NUMBER.search(str(v)) if v is not None else None
+    return float(m.group(0).replace(",", "")) if m else None
+
+
+def apply_summary(tables: list[dict[str, Any]], summary: Any) -> None:
+    """Fold the dry run's `materializationSummary` (one item per table, its
+    state and, under simulated materialization, its `facts`) into the tables:
+    an item that will not build or serve becomes refused with its reason, and
+    a `rowCount`, `bytes` or `buildCost` fact replaces the guess, keeping its
+    basis and band. One source for what the server says: the summary, read
+    once, beside the build plan it was made from."""
+    items = (summary or {}).get("items") if isinstance(summary, dict) else None
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        sid = str(it.get("sourceID") or "").split("@")[0]
+        names = {it.get("name"), sid}
+        t = next((x for x in tables if x.get("name") in names and x.get("kind") != "refused"), None)
+        if t is None:
+            continue
+        t["state"] = it.get("state")
+        if it.get("state") in ("refused", "not_buildable") or it.get("serves") == "live":
+            t["verdict"] = "refused" if it.get("state") != "awaiting_build" else "live"
+            t["verdict_message"] = it.get("message") or it.get("reason") or t.get("verdict_message")
+        for f in it.get("facts") or []:
+            if not isinstance(f, dict):
+                continue
+            key = {"rowCount": "rows", "bytes": "bytes", "buildCost": "build_bytes"}.get(f.get("fact"))
+            n = fact_number(f.get("value"))
+            if key is None or n is None:
+                continue
+            band = f.get("band") if isinstance(f.get("band"), dict) else None
+            t[key] = n
+            t[f"{key}_basis"] = f.get("basis") or "predicted"
+            t[f"{key}_method"] = f.get("method") or "summary fact"
+            if band:
+                t[f"{key}_band"] = [fact_number(band.get("low")), fact_number(band.get("high"))]
+
+
+def served_coverage(tables: list[dict[str, Any]], served: list[dict[str, Any]]) -> list[str]:
+    """Which queries each table answers, read off a replay of the candidate
+    under simulated materialization: the path report's table, matched to a
+    candidate by kind and source. A table so matched answers exactly those
+    queries (`coverage_basis: exact`). Two candidates of one kind on one
+    source cannot be told apart this way, so they keep the grain rule; the
+    names of those are returned."""
+    hits: dict[tuple[str, str], list[str]] = {}
+    for r in served:
+        sb = r.get("served_by") or {}
+        if sb.get("kind") in ("live", None):
+            continue
+        src = (r.get("shape") or {}).get("sourceName") or r.get("source")
+        # A persisted view or named query is a stored table to the plan.
+        kind = "materialized" if sb["kind"] in ("view", "query") else sb["kind"]
+        hits.setdefault((kind, str(src)), []).append(r["qid"])
+    by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for t in tables:
+        if t.get("kind") in ("rollup", "materialized"):
+            by_key.setdefault((t["kind"], str(t["source"])), []).append(t)
+    ambiguous = []
+    for key, ts in by_key.items():
+        if len(ts) > 1:
+            ambiguous += [table_name(t) for t in ts]
+            continue
+        ts[0]["answers"] = sorted(hits.get(key, []))
+        ts[0]["coverage_basis"] = "exact"
+    return ambiguous
+
+
+def simulated_replay(rows: list[dict[str, Any]], meta: dict[str, Any]) -> bool:
+    """Whether a replay ran on a server simulating materialization."""
+    return meta.get("materializationMode") == "simulated" or any(
+        (r.get("served_by") or {}).get("mode") == "simulated" for r in rows)
 
 
 # ------------------------------------------------------------------ prediction
@@ -659,7 +762,82 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # a query still over max_query_ms may be fixed by adding one.
         "blocked": [w for w in why_not if "max_query_ms" not in w],
     }
+    option.update(tradeoff(option, serving, preds, obj))
     return option, preds
+
+
+def tradeoff(option: dict[str, Any], serving: list[dict[str, Any]],
+             preds: list[dict[str, Any]], obj: dict[str, Any]) -> dict[str, Any]:
+    """The design's tradeoff columns for one option, and how each number in
+    the option is known: `exact`, `predicted` (with `band` where there is
+    one) or `not_knowable_locally`, each with its `method`."""
+    covered = [p for p in preds if p["covered"]]
+    cov = ("exact" if all(t.get("coverage_basis") == "exact" for t in serving)
+           else "predicted")
+    cov_method = ("the router's choice in a replay under simulated materialization"
+                  if cov == "exact" else "the router's grain rule on each query's shape")
+    rows_known = [t.get("rows") for t in serving]
+    rows = sum(rows_known) if serving and all(r is not None for r in rows_known) else None
+    def one_rows_basis(t: dict[str, Any]) -> str:
+        if t.get("rows_basis"):
+            return t["rows_basis"]          # a summary fact says how it knows
+        return "exact" if str(t.get("rows_method") or "").startswith("counted") else "predicted"
+    order = ("not_knowable_locally", "predicted", "exact")
+    rows_basis = ("not_knowable_locally" if serving and rows is None else
+                  min((one_rows_basis(t) for t in serving), key=order.index, default="exact"))
+    # The bytes a build reads are an upper bound when the server's buildCost
+    # fact said so, or for a stored copy whose source size is set.
+    upper = all(t.get("build_bytes_basis") or (
+        t["kind"] == "materialized" and (obj.get("source_bytes") or {}).get(t["source"]) is not None)
+        for t in serving)
+    shape = any(t.get("model_change") for t in serving)
+    b: dict[str, Any] = {
+        "covered": {"basis": cov, "method": cov_method},
+        "objective_before": {"basis": "exact", "method": "measured in the replay"},
+        "objective_after": {"basis": "predicted", "method": "forecast table reads (costmodel)",
+                            "band": [option["objective_low"], option["objective_high"]]},
+        "saved_ms_per_day": {"basis": "predicted", "method": "measured live time less forecast reads, by count"},
+        "net_ms_per_day": {"basis": "predicted", "method": "time saved less build time a day"},
+        "build_ms": {"basis": "predicted",
+                     "method": ("calibrated build_factor" if obj.get("calibratedFrom")
+                                else "about the slowest live query on the source")},
+        "build_ms_per_day": {"basis": "predicted", "method": "build time by refreshes a day"},
+        "build_bytes": ({"basis": "predicted", "method": "bytes the build reads, an upper bound",
+                         "band": [None, option["build_bytes"]]} if serving and upper
+                        else {"basis": "predicted", "method": "about the largest query on the source"}),
+        "refreshes_per_day": {"basis": "predicted", "method": "from max_staleness_hours"},
+        "staleness_hours": {"basis": "predicted", "method": "from max_staleness_hours"},
+        "freshness": {"basis": "not_knowable_locally",
+                      "method": "depends on the host's build times"},
+        "rows": {"basis": rows_basis, "method": ("counted, or a fact read off a table"
+                                                 if rows_basis == "exact"
+                                                 else "the server's predicted rowCount, or not counted")},
+        "stored_bytes": {"basis": "predicted" if option.get("stored_bytes") else "not_knowable_locally",
+                         "method": "a stored copy's source_bytes, else rows x 8 bytes a column"},
+        **{k: {"basis": "predicted", "method": option.get("cost_method") or "[performance] prices"}
+           for k in ("usd_per_day", "warehouse_usd_per_day", "credible_usd_per_day",
+                     "build_usd_per_day", "storage_usd_per_day", "warehouse_ms_per_day",
+                     "warehouse_bytes_per_day")},
+    }
+    if not serving:
+        b["covered"] = {"basis": "exact", "method": "no table added"}
+    return {
+        "queries_served": option["covered"],
+        "runs_served": sum(p.get("count") or 1 for p in covered),
+        "coverage_basis": b["covered"]["basis"],
+        "rows": rows,
+        "rows_basis": rows_basis if serving else None,
+        "size_basis": b["stored_bytes"]["basis"] if serving else None,
+        "build_basis": "predicted" if serving else None,
+        "build_bytes_high": option["build_bytes"] if serving and upper else None,
+        "objective_basis": "predicted" if serving else "exact",
+        "freshness_basis": "not_knowable_locally" if serving else None,
+        "changes_shape": shape,
+        "basis_detail": b,
+        "basis": "; ".join(f"{k}:{v['basis']}" + (f"[{v['band'][0]}..{v['band'][1]}]"
+                                                  if v.get("band") else "")
+                           for k, v in b.items()),
+    }
 
 
 EXACT_LIMIT = 12   # candidates tried in every combination: 4,096 scorings, a few seconds on 70 queries
@@ -1244,6 +1422,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--from", dest="from_run", help="the query replay to simulate against")
     ap.add_argument("--candidate", type=pathlib.Path,
                     help="an edited package directory, dry-run published to read its tables")
+    ap.add_argument("--served",
+                    help="a query replay of the candidate on a server that simulates "
+                         "materialization: which queries each table answers is read from it "
+                         "(exact) instead of the grain rule")
     ap.add_argument("--check", help="a simulation's label, to compare with --against")
     ap.add_argument("--against", help="with --check: a replay of the built candidate")
     ap.add_argument("--option", help="with --check: the option to compare (default: the first "
@@ -1362,6 +1544,18 @@ def main(argv: list[str] | None = None) -> int:
         tables = proposed_tables(rows)
     if a.answers:
         tables += answer_tables(rows)
+    if a.served:
+        served_rows = read_replay(runs / a.served)
+        meta = json.loads((runs / a.served / "run.json").read_text())
+        if not simulated_replay(served_rows, meta):
+            raise SystemExit(
+                f"Invalid --served {a.served}: expected a replay on a server that simulates "
+                f"materialization, and its run says mode {meta.get('materializationMode')!r}. "
+                f"Fix: start Publisher with --watch-env <env> --materialize-simulate over the "
+                f"edited package, replay the workload, and pass that replay")
+        for name in served_coverage(tables, served_rows):
+            print(f"  ! {name}: another candidate of the same kind on the same source, so its "
+                  f"coverage stays the grain rule's (predicted)", file=sys.stderr)
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])
@@ -1384,6 +1578,7 @@ def main(argv: list[str] | None = None) -> int:
                   "weighted_ms": r["median_ms"] * (r.get("count") or 1)}
                  for r in rows if r.get("unmergeable")]
     sim = {"label": label, "from": a.from_run, "candidate": str(a.candidate) if a.candidate else None,
+           "served": a.served,
            "unmergeable": sim_stuck,
            "weighted_ms": sum(r["median_ms"] * (r.get("count") or 1) for r in rows),
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),

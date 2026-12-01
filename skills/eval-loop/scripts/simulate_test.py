@@ -339,6 +339,79 @@ class DryRun(unittest.TestCase):
         self.assertEqual(opt["covered"], 0)
 
 
+class Simulation(unittest.TestCase):
+    """What the materialization design adds: the dry run's summary, coverage read
+    off a replay under simulated materialization, and how each number is known."""
+
+    def test_the_summary_sets_state_and_facts_with_their_basis_and_band(self):
+        tables = [{"name": "r", "kind": "rollup", "source": "order_items", "grain": ["category"],
+                   "measures": ["total_sales"], "tier": "dry-run", "verdict": "awaiting_build"},
+                  {"name": "s", "kind": "materialized", "source": "slow", "grain": [],
+                   "measures": [], "tier": "dry-run", "verdict": "awaiting_build"}]
+        sim.apply_summary(tables, {"mode": "simulated", "items": [
+            {"name": "r", "sourceID": "r@m.malloy", "state": "awaiting_build", "serves": "after_build",
+             "facts": [{"fact": "rowCount", "value": "1,204", "basis": "predicted",
+                        "method": "catalog", "band": {"high": "1500"}},
+                       {"fact": "buildCost", "value": "8.5e6 bytes", "basis": "predicted"},
+                       {"fact": "freshness", "value": "host build times", "basis": "not_knowable_locally"}]},
+            {"name": "s", "sourceID": "s@m.malloy", "state": "not_buildable", "serves": "live",
+             "reason": "destination_missing", "message": "no destination named lake"}]})
+        self.assertEqual((tables[0]["rows"], tables[0]["rows_basis"], tables[0]["rows_band"]),
+                         (1204.0, "predicted", [None, 1500.0]))
+        self.assertEqual(tables[0]["build_bytes"], 8.5e6)
+        self.assertEqual((tables[1]["verdict"], tables[1]["verdict_message"]),
+                         ("refused", "no destination named lake"))
+
+    def served(self, qid, kind, source="order_items"):
+        return {"qid": qid, "median_ms": 30, "source": source,
+                "served_by": {"kind": kind, "mode": "simulated", "measuredOn": "live"},
+                "shape": {"sourceName": source}}
+
+    def test_coverage_is_exact_from_a_simulated_replay_and_beats_the_grain_rule(self):
+        # The grain rule says (category) answers by_category only; the router,
+        # under simulation, also sent `returned` to it (say a filter it folds).
+        t = {"name": "r", "kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "dry-run"}
+        served = [self.served("by_category", "rollup"), self.served("returned", "rollup"),
+                  {**self.served("by_brand", "live")}]
+        self.assertEqual(sim.served_coverage([t], served), [])
+        self.assertEqual((t["answers"], t["coverage_basis"]), (["by_category", "returned"], "exact"))
+        opt, _ = sim.score(ROWS, [t], OBJ, "candidate")
+        self.assertEqual((opt["queries_served"], opt["runs_served"], opt["coverage_basis"]),
+                         (2, 135, "exact"))
+        self.assertIn("covered:exact", opt["basis"])
+
+    def test_two_candidates_on_one_source_keep_the_predicted_rule(self):
+        ts = [{"name": "a", "kind": "rollup", "source": "order_items", "grain": ["category"],
+               "measures": ["total_sales"]},
+              {"name": "b", "kind": "rollup", "source": "order_items", "grain": ["brand"],
+               "measures": ["total_sales"]}]
+        self.assertEqual(sim.served_coverage(ts, [self.served("by_category", "rollup")]), ["a", "b"])
+        self.assertNotIn("answers", ts[0])
+        opt, _ = sim.score(ROWS, ts, OBJ, "candidate")
+        self.assertEqual(opt["coverage_basis"], "predicted")
+
+    def test_a_persisted_view_answers_as_a_stored_table(self):
+        t = {"name": "v", "kind": "materialized", "source": "order_items", "grain": [], "measures": []}
+        sim.served_coverage([t], [self.served("by_category", "view")])
+        self.assertEqual(t["answers"], ["by_category"])
+
+    def test_every_number_says_how_it_is_known(self):
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "rows": 40, "rows_method": "counted"}
+        opt, _ = sim.score(ROWS, [t], OBJ, "x")
+        b = opt["basis_detail"]
+        self.assertEqual(b["objective_before"]["basis"], "exact")
+        self.assertEqual(b["objective_after"]["band"], [opt["objective_low"], opt["objective_high"]])
+        self.assertEqual((b["rows"]["basis"], opt["rows"]), ("exact", 40))
+        self.assertEqual(b["freshness"]["basis"], "not_knowable_locally")
+        self.assertEqual((opt["coverage_basis"], opt["changes_shape"]), ("predicted", False))
+        # A rollup's build bytes are a guess from the largest query, not an upper bound.
+        self.assertIsNone(opt["build_bytes_high"])
+        base, _ = sim.score(ROWS, [], OBJ, "baseline")
+        self.assertEqual((base["coverage_basis"], base["objective_basis"]), ("exact", "exact"))
+
+
 class Check(unittest.TestCase):
     def test_predictions_are_compared_with_what_the_replay_measured(self):
         t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
@@ -389,6 +462,25 @@ class Main(unittest.TestCase):
         self.assertIn(",yes,", options)
         self.assertNotIn("True", options)
         self.assertTrue((pkg / "assumptions.csv").read_text().startswith("kind,text\nobjective,"))
+
+    def test_served_must_be_a_replay_under_simulated_materialization(self):
+        run = self.root / "w" / "runs" / "perf-02"
+        run.mkdir(parents=True)
+        (run / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ROWS))
+        (run / "run.json").write_text('{"phase": "query-replay", "materializationMode": "local"}')
+        with self.assertRaises(SystemExit) as e:
+            with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+                sim.main(["--set", str(self.set), "--from", "perf-01", "--served", "perf-02"])
+        self.assertIn("--watch-env <env> --materialize-simulate", str(e.exception))
+        self.assertIn("mode 'local'", str(e.exception))
+
+    def test_the_csv_carries_the_tradeoff_columns_and_their_basis(self):
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            sim.main(["--set", str(self.set), "--from", "perf-01"])
+        header = (self.root / "w" / "simulations" / "sim-perf-01" / "options.csv").read_text().splitlines()[0]
+        for col in ("queries_served", "runs_served", "coverage_basis", "rows_basis", "build_basis",
+                    "changes_shape", "basis"):
+            self.assertIn(col, header.split(","))
 
     def test_a_bad_objective_names_the_fix(self):
         (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
