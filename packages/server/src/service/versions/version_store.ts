@@ -179,15 +179,17 @@ export class VersionStore {
     * Put a registered version's missing folder back, from `downloader` (its
     * `source_location`). Kept only when it hashes to the published hash: a
     * location whose content has changed must not be served under the old
-    * version's name. A folder already present is left alone. Returns whether
-    * the folder is in place afterwards.
+    * version's name. A folder already present is left alone. Returns `placed`
+    * when the folder is in place afterwards, `mismatch` when the location was
+    * fetched but holds other content (fetching it again would only repeat
+    * that), and `failed` when the fetch itself failed.
     */
    async restore(
       packageName: string,
       expected: { versionId: string; dirName: string; contentHash: string },
       downloader: (stagingPath: string) => Promise<void>,
-   ): Promise<boolean> {
-      if (await this.isPlaced(packageName, expected.dirName)) return true;
+   ): Promise<"placed" | "mismatch" | "failed"> {
+      if (await this.isPlaced(packageName, expected.dirName)) return "placed";
       let staged: StagedVersion;
       try {
          staged = await this.stage(packageName, downloader);
@@ -197,7 +199,7 @@ export class VersionStore {
             versionId: expected.versionId,
             error: err,
          });
-         return false;
+         return "failed";
       }
       if (
          staged.versionId !== expected.versionId ||
@@ -212,10 +214,10 @@ export class VersionStore {
             },
          );
          await this.discard(staged);
-         return false;
+         return "mismatch";
       }
       await this.place(staged);
-      return true;
+      return "placed";
    }
 
    /**
@@ -227,8 +229,9 @@ export class VersionStore {
     * still the package's unversioned tree, so it is this publish's hold too,
     * and the empty folder beside it is removed rather than held. A tree
     * installed at `<pkg>/` since (its own publisher.json) is newer, so it is
-    * held and the older one dropped. Anything else beside a held tree is
-    * refused, moving nothing.
+    * held and the older one dropped. Version folders beside a held tree are a
+    * failed publish's uncommitted placements and are removed. Anything else
+    * beside a held tree is refused, moving nothing.
     */
    async holdLegacy(packageName: string): Promise<LegacyTree | null> {
       assertSafePackageName(packageName);
@@ -244,6 +247,22 @@ export class VersionStore {
          .filter((held) => held.packageName === packageName)
          .sort(heldLastFirst);
       if (prior.length > 0) {
+         // Version folders beside a held tree are a failed publish's
+         // placements: a first publish holds the tree only when the package
+         // has no version rows, so none of them was committed. They go, as
+         // startup's cleanup removes a version folder no row owns.
+         if (contents !== null && contents.length > 0) {
+            const leftovers = await this.versionFoldersOnly(
+               packagePath,
+               contents,
+            );
+            if (leftovers) {
+               for (const dirName of leftovers) {
+                  await this.remove(packageName, dirName);
+               }
+               contents.length = 0;
+            }
+         }
          if (contents === null || contents.length === 0) {
             const [kept, ...older] = prior;
             for (const held of older) await this.dropLegacy(held);
@@ -312,6 +331,24 @@ export class VersionStore {
       if (leftover) await removeQuietly(leftover);
    }
 
+   /**
+    * The entries of `<pkg>/` when every one is a version folder (a directory
+    * named as `versionDirName` names one), or null when any is not.
+    */
+   private async versionFoldersOnly(
+      packagePath: string,
+      entries: string[],
+   ): Promise<string[] | null> {
+      for (const name of entries) {
+         if (!DIR_NAME_RE.test(name)) return null;
+         const stat = await fs.promises
+            .lstat(path.join(packagePath, name))
+            .catch(() => undefined);
+         if (!stat?.isDirectory()) return null;
+      }
+      return entries;
+   }
+
    /** Remove a held unversioned tree once the publish that held it commits. */
    async dropLegacy(held: LegacyTree): Promise<void> {
       await removeQuietly(this.within(LEGACY_DIR_NAME, held.heldPath));
@@ -329,10 +366,19 @@ export class VersionStore {
     *    last is put back (see heldLastFirst).
     *  - In a versioned package's folder, a version folder with no row is
     *    removed: a placement whose publish never committed. Folders of
-    *    packages with no rows are never touched, since those hold unversioned
-    *    packages.
+    *    packages with no version rows are never touched there, since those
+    *    hold unversioned packages.
+    *  - With `packagesWithRows` (every package that has a package row), a
+    *    package folder none owns is removed when it holds only version
+    *    folders, each with a publisher.json, and no publisher.json of its
+    *    own: a new package's first publish placed it and crashed before its
+    *    commit wrote the rows. A real package always has its own
+    *    publisher.json, and a symlink (a watch mount) is never touched.
     */
-   async cleanup(versionedPackages: Map<string, Set<string>>): Promise<void> {
+   async cleanup(
+      versionedPackages: Map<string, Set<string>>,
+      packagesWithRows?: Set<string>,
+   ): Promise<void> {
       const allHeld = (await this.listHeldLegacy()).sort(heldLastFirst);
       const newest = new Map<string, (typeof allHeld)[number]>();
       for (const held of allHeld) {
@@ -387,6 +433,60 @@ export class VersionStore {
                dirName: entry.name,
             });
             await this.remove(packageName, entry.name);
+         }
+      }
+
+      if (packagesWithRows)
+         await this.removeUnownedPlacements(packagesWithRows);
+   }
+
+   /** See cleanup: a crashed first publish's folder, with no package row. */
+   private async removeUnownedPlacements(
+      packagesWithRows: Set<string>,
+   ): Promise<void> {
+      let entries: fs.Dirent[];
+      try {
+         entries = await fs.promises.readdir(this.environmentPath, {
+            withFileTypes: true,
+         });
+      } catch {
+         return;
+      }
+      for (const entry of entries) {
+         const name = entry.name;
+         // A symlink is a watch mount, and a dot-folder the server's own.
+         if (!entry.isDirectory() || name.startsWith(".")) continue;
+         if (packagesWithRows.has(name)) continue;
+         try {
+            assertSafePackageName(name);
+            const packagePath = safeJoinUnderRoot(this.environmentPath, name);
+            const inside = await fs.promises.readdir(packagePath);
+            if (inside.length === 0 || inside.includes(PACKAGE_MANIFEST_NAME)) {
+               continue;
+            }
+            if (!(await this.versionFoldersOnly(packagePath, inside))) continue;
+            let placed = true;
+            for (const dirName of inside) {
+               if (
+                  !(await exists(
+                     path.join(packagePath, dirName, PACKAGE_MANIFEST_NAME),
+                  ))
+               ) {
+                  placed = false;
+                  break;
+               }
+            }
+            if (!placed) continue;
+            logger.info(
+               "Removing a package folder a first publish placed and never committed",
+               { packageName: name, versionFolders: inside },
+            );
+            await this.removePackage(name);
+         } catch (err) {
+            logger.warn("Could not check a package folder no row owns", {
+               packageName: name,
+               error: err,
+            });
          }
       }
    }

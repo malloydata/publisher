@@ -117,16 +117,29 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          Object.assign(row, rest, { updatedAt: new Date() });
          return { ...row };
       },
+      setPackageDescription: async (
+         environmentId: string,
+         name: string,
+         description: string | null,
+      ) => {
+         const row = packages.get(packageKey(environmentId, name));
+         if (!row) return false;
+         Object.assign(row, { description, updatedAt: new Date() });
+         return true;
+      },
       deletePackage: async (id: string) => {
          const found = findPackageById(id);
-         if (!found) return;
+         if (!found) return [];
          const [key, row] = found;
          packages.delete(key);
+         const deleted: string[] = [];
          for (const v of versionsOf(row.environmentId, row.name)) {
             versions.delete(
                versionKey(v.environmentId, v.packageName, v.versionId),
             );
+            deleted.push(v.versionId);
          }
+         return deleted;
       },
 
       listVersions: async (environmentId: string, packageName: string) =>
@@ -263,6 +276,17 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
          target.manifestPath = manifestPath;
          target.updatedAt = new Date();
          return { ...target };
+      },
+      setVersionRestoreStatus: async (
+         environmentId: string,
+         packageName: string,
+         versionId: string,
+         status: "hash_mismatch" | null,
+      ) => {
+         const row = versions.get(
+            versionKey(environmentId, packageName, versionId),
+         );
+         if (row) row.restoreStatus = status;
       },
       markVersionHostOwned: async (
          environmentId: string,
