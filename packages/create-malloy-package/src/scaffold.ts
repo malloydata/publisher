@@ -2313,7 +2313,7 @@ function workspacePackageJson(cwd: string, result: ScaffoldResult): string {
             name: toNpmName(path.basename(path.resolve(cwd))),
             version: "0.1.0",
             private: true,
-            // Publisher needs Node 20 or newer. Recorded here so the
+            // Publisher needs Node 24 or newer. Recorded here so the
             // requirement travels with the workspace rather than living only in
             // whatever shell scaffolded it. npm warns on a mismatch rather than
             // refusing, so this documents the floor; the server's own boot check

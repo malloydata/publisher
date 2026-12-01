@@ -9,7 +9,7 @@ Command-line interface for managing Malloy Publisher resources. The binary is `m
 
 ## Installation
 
-The CLI is published to npm as `@malloy-publisher/cli` and needs Node.js 20 or newer (no Bun). Run it
+The CLI is published to npm as `@malloy-publisher/cli` and needs Node.js 24 or newer (no Bun). Run it
 without installing:
 
 ```bash

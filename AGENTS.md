@@ -36,7 +36,7 @@ All of it runs against a local server you start in step 1 and reach over MCP in 
 
 The MCP tools talk to a running server, so nothing works until it is up.
 
-**Requirements.** Node.js 20 or newer for `npx` and for a clone. Building from a clone also needs [Bun](https://bun.sh/) 1.4.4 or newer. The Docker image carries its own runtime and needs neither. The bundled example packages are all DuckDB-backed, so no database credentials are needed for anything in this file.
+**Requirements.** Node.js 24 or newer for `npx` and for a clone. Building from a clone also needs [Bun](https://bun.sh/) 1.4.4 or newer. The Docker image runs Publisher under Bun and needs neither, so the Node floor does not apply to it. The bundled example packages are all DuckDB-backed, so no database credentials are needed for anything in this file.
 
 **Package names.** Everything here is scoped: the server is `@malloy-publisher/server`, the scaffolder `@malloy-publisher/create-malloy-package`, and the language itself `@malloydata/malloy`. The unscoped `malloy` on npm is an unrelated logging library, so `npm install malloy` installs nothing you want.
 
@@ -78,11 +78,11 @@ curl -s http://localhost:4000/api/v0/status | jq .operationalState   # -> "servi
 The server also prints one `PUBLISHER_READY` line to stderr at the moment it reaches `serving`,
 carrying environment, package, and load-error counts, so a script can watch for that line instead
 of polling; if initialization fails, `PUBLISHER_INIT_FAILED` is printed in its place. A first-run
-download reports its clone progress on stderr too. Publisher needs Node.js 20 or newer: on anything
-older it prints `PUBLISHER_UNSUPPORTED_NODE required=>=20 detected=<version>` and exits non-zero
+download reports its clone progress on stderr too. Publisher needs Node.js 24 or newer: on anything
+older it prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>` and exits non-zero
 without binding a port, so if you are waiting on `PUBLISHER_READY` treat that line as terminal rather
 than continuing to poll. The only fix is to run Publisher on a newer Node. If you are changing the
-runtime yourself, switch it and then start the server as a separate command: `mise use -g node@20 &&
+runtime yourself, switch it and then start the server as a separate command: `mise use -g node@24 &&
 npm start` chained in one shell still runs the old Node, because PATH is not re-evaluated mid-chain,
 and the second failure looks identical to the first.
 

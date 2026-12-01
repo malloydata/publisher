@@ -902,7 +902,7 @@ describe("a skill set's own skills", () => {
             ) => Promise<unknown>;
             handle.stat = (async (...a: Parameters<typeof stat>) => {
                const stats = await stat(...a);
-               if (statSize !== undefined) stats.size = statSize;
+               if (statSize !== undefined && stats) stats.size = statSize;
                return stats;
             }) as typeof handle.stat;
             handle.read = ((...a: unknown[]) => {

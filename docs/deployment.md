@@ -25,6 +25,11 @@ Open http://localhost:4000 to explore the bundled example packages. `storefront`
 `governed-analytics`, and `html-data-app` are cloned from GitHub on first launch — expect a short wait
 before `operationalState` reports `serving`. No credentials required.
 
+`npx` runs Publisher on your Node, which must be Node.js 24 or newer. On an older one the server
+prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>` and exits before binding a port
+([startup signals](configuration.md#startup-signals)). The Docker image runs Publisher under Bun, so
+the Node floor does not apply to it.
+
 Run one first launch at a time: two `npx` first runs installing concurrently can race in the shared
 npx cache and corrupt the install. If the command stops working after an interrupted or doubled-up
 first run, delete the cache under `~/.npm/_npx` and run it again.
@@ -122,7 +127,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - name: Load and compile every package
         run: npx --yes @malloy-publisher/server@latest --check --config ./publisher.config.json
 ```

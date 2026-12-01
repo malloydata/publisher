@@ -21,12 +21,18 @@ const sdkRequire = createRequire(
       "snowflake-sdk",
    ),
 );
-const SdkColumn = sdkRequire("./lib/connection/result/column") as new (
-   options: Record<string, unknown>,
-   index: number,
-   statementParameters: Record<string, unknown>,
-   resultVersion: string,
-) => { getRowValue(row: unknown): unknown };
+// snowflake-sdk 3.x takes one options object and names the getter
+// `_getRowValue`; build it as the SDK's own result does (result.js).
+const SdkColumn = sdkRequire(
+   "./lib/connection/result/column",
+) as new (options: {
+   columnMetadata: Record<string, unknown>;
+   index: number;
+   statementParameters: Record<string, unknown>;
+   resultVersion: string;
+   onPrecisionLoss: () => void;
+   onNonJsonCompliantVariant: () => void;
+}) => { _getRowValue(row: unknown): unknown };
 
 /** A session as the connector leaves it: UTC, NTZ and LTZ pinned, TZ not. */
 const SESSION = {
@@ -40,13 +46,15 @@ const SESSION = {
 
 /** The value snowflake-sdk hands back for one raw wire value of a column. */
 export function driverValue(type: string, raw: string, scale = 0): unknown {
-   const column = new SdkColumn(
-      { name: "c", type, scale, precision: 38, nullable: true },
-      0,
-      SESSION,
-      "1",
-   );
-   return column.getRowValue({ values: [raw], _arrayProcessedColumns: [] });
+   const column = new SdkColumn({
+      columnMetadata: { name: "c", type, scale, precision: 38, nullable: true },
+      index: 0,
+      statementParameters: SESSION,
+      resultVersion: "1",
+      onPrecisionLoss: () => {},
+      onNonJsonCompliantVariant: () => {},
+   });
+   return column._getRowValue({ values: [raw], _arrayProcessedColumns: [] });
 }
 
 /**

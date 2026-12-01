@@ -369,7 +369,7 @@ npx @malloy-publisher/create-malloy-package@latest sales --data mydata.csv
 
 ## Requirements
 
-Node 20 or newer. The generated `npm start` uses `npx` to fetch the Publisher server on
+Node 24 or newer. The generated `npm start` uses `npx` to fetch the Publisher server on
 first run, so no global install is needed. The default template runs entirely on the
 package's built-in DuckDB sandbox, so no database credentials are required.
 
