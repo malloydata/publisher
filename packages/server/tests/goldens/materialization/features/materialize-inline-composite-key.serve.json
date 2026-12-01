@@ -85,7 +85,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
-          "tableSql": "sha256:d7e91417b4bf6a43",
+          "tableSql": "sha256:5641a09054ad3d33",
           "tier": "storage",
           "via": "served_copy"
         },

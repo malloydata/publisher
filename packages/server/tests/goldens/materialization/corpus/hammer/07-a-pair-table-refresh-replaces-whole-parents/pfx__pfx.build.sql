@@ -5,8 +5,8 @@
 -- ==== source flights
 -- sourceID: flights@<hammer>/pfx/pfx.malloy
 -- connection: orders_pg
--- sourceEntityId: 6d7c8ec876bb43d20d0fe128a9b6496061993c33daf789899eb25136c28ca4b0
--- compiler key: 6d7c8ec876bb43d20d0fe128a9b6496061993c33daf789899eb25136c28ca4b0 (the sourceEntityId)
+-- sourceEntityId: d5975c329d7916f74aae70f50c49f9368bed76266bea5184478e5781939c40a3
+-- compiler key: d5975c329d7916f74aae70f50c49f9368bed76266bea5184478e5781939c40a3 (the sourceEntityId)
 -- build SQL:
 SELECT 
    base."id" as "id",
@@ -17,7 +17,7 @@ SELECT
    segments_0."miles" as "segments__miles",
    segments_0."batch" as "segments__batch",
    (ROW_NUMBER() OVER(PARTITION BY (base."id")  ORDER BY  base."id" ASC NULLS LAST ))=1 as "__parent_row",
-   MAX(CASE WHEN LEN(LIST_FILTER([COALESCE((base."batch"),(segments_0."batch")),COALESCE((segments_0."batch"),(base."batch"))], x -> x is null)) > 0 THEN NULL ELSE GREATEST(COALESCE((base."batch"),(segments_0."batch")),COALESCE((segments_0."batch"),(base."batch"))) END) OVER(PARTITION BY (base."id")  ) as "__pair_watermark"
+   MAX((CASE WHEN LEN(LIST_FILTER([COALESCE((base."batch"),(segments_0."batch")),COALESCE((segments_0."batch"),(base."batch"))], lambda x: x is null)) > 0 THEN NULL ELSE GREATEST(COALESCE((base."batch"),(segments_0."batch")),COALESCE((segments_0."batch"),(base."batch"))) END)) OVER(PARTITION BY (base."id")  ) as "__pair_watermark"
 FROM public.pfx_flights as base
  LEFT JOIN public.pfx_segments AS segments_0
   ON segments_0."flight_id"=base."id"
