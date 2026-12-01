@@ -1150,14 +1150,27 @@ describe("a DuckDB instance that died of a fatal error", () => {
       let later: unknown;
       try {
          later = await lookup();
-         expect(
-            (error.mock.calls as unknown[][]).map(([, meta]) => meta),
-         ).toContainEqual({
+         // A later generation's lookup refuses again, but names the lost connection once.
+         await lookup();
+         const logs = (error.mock.calls as unknown[][]).map(([, meta]) => meta);
+         expect(logs).toContainEqual({
             code: "duckdb_instance_unrecoverable",
             source: "drain_overdue",
             scope: "connection",
             instance: duckDBInstanceId(undefined, dead.instance),
          });
+         expect(
+            logs.filter(
+               (meta) =>
+                  (meta as { code?: string } | undefined)?.code ===
+                  "duckdb_connection_unrecoverable",
+            ),
+         ).toEqual([
+            expect.objectContaining({
+               source: "drain_overdue",
+               instance: duckDBInstanceId(undefined, dead.instance),
+            }),
+         ]);
       } finally {
          error.mockRestore();
       }
@@ -1278,6 +1291,13 @@ describe("a DuckDB instance that died of a fatal error", () => {
             scope: "connection",
             instance,
          });
+         expect(logs).toContainEqual(
+            expect.objectContaining({
+               code: "duckdb_connection_unrecoverable",
+               source: "file_instance",
+               instance,
+            }),
+         );
 
          expect((await other.runSQL("SELECT 1 AS n")).rows).toEqual([{ n: 1 }]);
          await expect(
@@ -1439,6 +1459,7 @@ type ServingRound = {
    rollback?: string;
    freshWrapper?: boolean;
    freshInvalidated?: boolean;
+   refusedAt?: "lookup" | "query";
    rows?: number[];
    refusal?: string | null;
    abandoned: number;
@@ -1480,6 +1501,39 @@ describe("a real DuckDB invalidation, in a child process", () => {
       });
    });
 
+   it("holds an in-memory connection that attached a catalog down once its death passes the abandon cap: the next open of its config is refused, another catalog opens", async () => {
+      const result = await fixtureResult<{
+         rounds: {
+            error: string | null;
+            invalidated: boolean;
+            abandoned: number;
+            unrecoverable: string | null;
+         }[];
+         refusal: string | null;
+         rows: number[];
+         abandoned: number;
+         unrecoverable: string | null;
+      }>("memlake");
+      for (const round of result.rounds) {
+         expectRaised(round.error);
+         expect(round.invalidated).toBe(true);
+      }
+      expect(result.rounds.map((round) => round.abandoned)).toEqual([
+         1, 2, 3, 4, 5,
+      ]);
+      // Past the cap only, and connection-scoped: the default probe stays up.
+      expect(result.rounds.map((round) => round.unrecoverable)).toEqual([
+         null,
+         null,
+         null,
+         null,
+         "connection",
+      ]);
+      expect(result.refusal).toBe("DuckDBInstanceUnrecoverableError");
+      expect(result.rows).toEqual([1, 2, 3]);
+      expect(result.abandoned).toBe(5);
+   });
+
    async function recovered(args: string[]) {
       // Releasing the generation and exiting 0 is the abort check, made in fixtureResult.
       const { rounds, abandoned, unrecoverable } = await fixtureResult<Serving>(
@@ -1512,12 +1566,12 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(result.unrecoverable).toBeNull();
    }
 
-   // DuckDB never frees an instance that died in a statement on its catalog, so it is held for good, and with it the connection's file: the next lookup opens a wrapper that is refused.
+   // DuckDB never frees an instance that died in a statement on its catalog, so it is held for good, and with it the connection's file: the next lookup is refused.
    async function abandoned(args: string[]) {
       const { round, abandoned } = await recovered(args);
       expect(round.abandoned).toBe(1);
       expect(round.unrecoverable).toBe("connection");
-      expect(round.freshWrapper).toBe(true);
+      expect(round.refusedAt).toBe("lookup");
       expect(round.refusal).toBe("DuckDBInstanceUnrecoverableError");
       expect(abandoned).toBe(1);
       return round;

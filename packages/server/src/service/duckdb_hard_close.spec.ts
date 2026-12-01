@@ -26,6 +26,7 @@ import {
    instanceOfHandle,
    isDeadDuckDBInstance,
    isInvalidatedDuckDBConnection,
+   isKeptDownDuckDBInstance,
    onDuckDBInstanceDead,
    ownDuckDBConnection,
    resetDuckDBDeathForTests,
@@ -1917,6 +1918,59 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          expect(hardCloseOutcome(connection)).toBe("disconnected");
          expect(unrecoverableScope()).toBeUndefined();
       });
+   });
+
+   it("abandons an instance that attached a catalog at its death, while a statement on it still holds its drain, and keeps it down only past the cap", async () => {
+      const dirs: string[] = [];
+      const freed: Array<() => void> = [];
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         const keptDown: boolean[] = [];
+         for (let death = 1; death <= 5; death++) {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hard-close-"));
+            dirs.push(dir);
+            const failing = await openIn(dir);
+            const dead = activeDBOf(failing);
+            await failing.runSQL("ATTACH ':memory:' AS x");
+            const handle = handleOf(failing);
+            freed.push(handle.disconnectSync.bind(handle));
+            // A second statement still pending on the wrapper: its drain waits for it.
+            const release = await dieWithFatalPending(failing);
+            // An outcome settled at the death wins the race; one awaiting the drain loses it.
+            expect(
+               await Promise.race([
+                  deadInstanceClosed(dead),
+                  Promise.resolve("draining"),
+               ]),
+            ).toBe("abandoned");
+            keptDown.push(isKeptDownDuckDBInstance(dead));
+            await release();
+         }
+         expect(keptDown).toEqual([false, false, false, false, true]);
+         expect(unrecoverableScope()).toBe("connection");
+
+         // The death is logged before its abandon.
+         const order = (error.mock.calls as unknown[][])
+            .map(
+               ([, fields]) => (fields as { code?: string } | undefined)?.code,
+            )
+            .filter(
+               (code) =>
+                  code === "duckdb_instance_invalidated" ||
+                  code === "duckdb_instance_abandoned",
+            );
+         expect(order.slice(0, 2)).toEqual([
+            "duckdb_instance_invalidated",
+            "duckdb_instance_abandoned",
+         ]);
+      } finally {
+         error.mockRestore();
+         // No real invalidation happened, so the handles can be freed.
+         for (const free of freed) free();
+         resetDuckDBDeathForTests();
+         for (const dir of dirs)
+            fs.rmSync(dir, { recursive: true, force: true });
+      }
    });
 
    it("liveness fails on the fifth abandoned instance, whichever way it is abandoned, and not before", async () => {

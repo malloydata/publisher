@@ -8,6 +8,7 @@ import "@malloydata/db-databricks";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { errMessage } from "../utils";
 import {
+   heldDownRefusal,
    installDuckDBInstanceSharing,
    mayHoldAttachments,
    mustEvictDuckDBConnection,
@@ -2012,6 +2013,8 @@ export function buildEnvironmentMalloyConfig(
                invalidatedInstanceOf(connection) ? "invalidated" : "draining",
             );
          } else {
+            const refusal = await heldDownRefusal(connection);
+            if (refusal) throw refusal;
             try {
                await prepare(connection);
                // An evicted wrapper is closing, so its session setup would only fail on it and hide why it was evicted.

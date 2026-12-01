@@ -20,6 +20,9 @@
  *   ignores in-process settings overrides). Each round fires the fatal error,
  *   looks the connection up again and reads the committed rows; `txn` fires it
  *   inside BEGIN…COMMIT (on `duckdb`, after an uncommitted write).
+ * - `memlake`: the same, five times, on in-memory instances that each attached
+ *   a DuckLake: the fifth death passes the abandon cap, so a new wrapper on its
+ *   config is refused at open, and another catalog opens fresh.
  * - `sibling`: the same on a plain file while a sibling wrapper on its instance
  *   runs a statement that would take minutes, which the death interrupts
  *   before it disconnects the sibling's handle.
@@ -55,6 +58,7 @@ import {
    deadInstanceClosed,
    isInvalidatedDuckDBConnection,
 } from "../service/duckdb_hard_close";
+import { withDuckDBIsolationScope } from "../service/duckdb_instance_sharing";
 import { runAsInternalStatement } from "../service/duckdb_lockdown";
 import {
    createIsolatedBuildSession,
@@ -298,6 +302,19 @@ async function fire(
 const scratchDir = (prefix: string): string =>
    mkdtempSync(join(process.env.FATAL_FIXTURE_DIR ?? tmpdir(), prefix));
 
+/** The setupSQL that attaches an encrypted local DuckLake under `dir`, whose second read of a table raises the trigger. */
+async function lakeSetupSQL(dir: string, data: string): Promise<string> {
+   // A locked instance cannot fetch the extension Publisher then preloads, and its read-only crypto module refuses ENCRYPTED without force_mbedtls_unsafe.
+   const installer = await DuckDBInstance.create(":memory:");
+   await installer.connect().then((c) => c.run("INSTALL ducklake"));
+   installer.closeSync();
+   return (
+      `SET force_mbedtls_unsafe = 'true'; ATTACH 'ducklake:${sqlPath(join(dir, "catalog.ducklake"))}' AS lake ` +
+      `(DATA_PATH '${sqlPath(data)}/', ENCRYPTED true, DATA_INLINING_ROW_LIMIT 0); ` +
+      "SET parquet_metadata_cache = true"
+   );
+}
+
 /** An environment with one `duckdb` connection `c` whose setupSQL arms the trigger's cache, and the data it reads. */
 async function servingEnvironment(kind: ServingKind) {
    const dir = scratchDir("serving-");
@@ -306,14 +323,7 @@ async function servingEnvironment(kind: ServingKind) {
    const parquet = join(dir, "enc.parquet");
    let setupSQL: string;
    if (kind === "lake") {
-      // A locked instance cannot fetch the extension Publisher then preloads, and its read-only crypto module refuses ENCRYPTED without force_mbedtls_unsafe.
-      const installer = await DuckDBInstance.create(":memory:");
-      await installer.connect().then((c) => c.run("INSTALL ducklake"));
-      installer.closeSync();
-      setupSQL =
-         `SET force_mbedtls_unsafe = 'true'; ATTACH 'ducklake:${sqlPath(join(dir, "catalog.ducklake"))}' AS lake ` +
-         `(DATA_PATH '${sqlPath(data)}/', ENCRYPTED true, DATA_INLINING_ROW_LIMIT 0); ` +
-         "SET parquet_metadata_cache = true";
+      setupSQL = await lakeSetupSQL(dir, data);
    } else {
       await writeEncryptedParquet(parquet);
       setupSQL = `${PARQUET_KEY}; SET parquet_metadata_cache = true`;
@@ -384,13 +394,16 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
          result.abandoned = abandonedDuckDBInstanceCount();
          result.unrecoverable = unrecoverableScope() ?? null;
       }
-      const fresh = await lookup();
-      result.freshWrapper = fresh !== connection;
-      result.freshInvalidated = isInvalidatedDuckDBConnection(fresh);
       result.refusal = null;
+      let fresh: Awaited<ReturnType<typeof lookup>> | undefined;
       try {
+         fresh = await lookup();
+         result.freshWrapper = fresh !== connection;
+         result.freshInvalidated = isInvalidatedDuckDBConnection(fresh);
          result.rows = await committedIds(fresh, kind);
       } catch (e) {
+         // A connection held down for good is refused by the lookup itself.
+         result.refusedAt = fresh ? "query" : "lookup";
          result.refusal = (e as Error).name;
       }
       if (!txn) {
@@ -401,7 +414,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
          current = await servingEnvironment(kind);
          environments.push(current.environment);
          connection = current.first;
-      } else {
+      } else if (fresh) {
          connection = fresh;
       }
       out.push(result);
@@ -411,6 +424,68 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    }
    return {
       rounds: out,
+      abandoned: abandonedDuckDBInstanceCount(),
+      unrecoverable: unrecoverableScope() ?? null,
+   };
+}
+
+/** An in-memory connection `c` that attached its own DuckLake, scoped as an environment's, with rows 1, 2, 3 in `lake.t`; `open` builds another wrapper on the same config. */
+async function memoryLake() {
+   const dir = scratchDir("memlake-");
+   const data = join(dir, "data");
+   mkdirSync(data);
+   const setupSQL = await lakeSetupSQL(dir, data);
+   const open = () =>
+      withDuckDBIsolationScope(
+         { owner: "environment", root: dir, kind: "ducklake" },
+         () =>
+            new MalloyDuckDBConnection({
+               name: "c",
+               databasePath: ":memory:",
+               workingDirectory: dir,
+               setupSQL,
+            }),
+      );
+   const first = open();
+   const raw = (sql: string) =>
+      (
+         first as unknown as { runRawSQL(sql: string): Promise<unknown> }
+      ).runRawSQL(sql);
+   await raw("CREATE TABLE lake.t(id INTEGER)");
+   await raw("INSERT INTO lake.t VALUES (1), (2), (3)");
+   backdate(data);
+   return { open, first };
+}
+
+/** Five real deaths of in-memory catalog instances, each abandoned; the fifth passes the cap and holds its config down. */
+async function memoryLakes() {
+   const rounds: Record<string, unknown>[] = [];
+   let last!: Awaited<ReturnType<typeof memoryLake>>["open"];
+   for (let death = 1; death <= 5; death++) {
+      const { open, first } = await memoryLake();
+      const error = await fire(first, triggerSQL("lake", ""), false, "");
+      rounds.push({
+         error: error && message(error),
+         invalidated: isInvalidatedDuckDBConnection(first),
+         abandoned: abandonedDuckDBInstanceCount(),
+         unrecoverable: unrecoverableScope() ?? null,
+      });
+      last = open;
+   }
+   const refused = last();
+   const refusal = await refused.runSQL("SELECT 1").then(
+      () => null,
+      (e: unknown) => (e as Error).name,
+   );
+   await refused.close();
+   // Another catalog is another connection.
+   const { first: fresh } = await memoryLake();
+   const rows = await committedIds(fresh, "lake");
+   await fresh.close();
+   return {
+      rounds,
+      refusal,
+      rows,
       abandoned: abandonedDuckDBInstanceCount(),
       unrecoverable: unrecoverableScope() ?? null,
    };
@@ -557,16 +632,18 @@ const result =
                  process.argv.includes("txn"),
                  Number(process.argv.find((arg) => /^\d+$/.test(arg)) ?? 1),
               )
-            : mode === "sibling"
-              ? await sibling()
-              : mode === "store"
-                ? await store(scenarioName === "txn")
-                : mode === "invalidated-text"
-                  ? await invalidatedText()
-                  : (() => {
-                       throw new Error(
-                          `Unknown fixture scenario: ${mode} ${scenarioName}`,
-                       );
-                    })();
+            : mode === "memlake"
+              ? await memoryLakes()
+              : mode === "sibling"
+                ? await sibling()
+                : mode === "store"
+                  ? await store(scenarioName === "txn")
+                  : mode === "invalidated-text"
+                    ? await invalidatedText()
+                    : (() => {
+                         throw new Error(
+                            `Unknown fixture scenario: ${mode} ${scenarioName}`,
+                         );
+                      })();
 console.log(`RESULT ${JSON.stringify(result)}`);
 process.exit(0);

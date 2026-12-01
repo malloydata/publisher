@@ -313,6 +313,8 @@ interface DeadInstance {
    instance: DuckDBActiveInstance;
    handles: Set<object>;
    abandoned: boolean;
+   /** Abandoned past the cap: its connection is not replaced again. */
+   keptDown: boolean;
    closed: Promise<DeadInstanceOutcome>;
    resolveClosed(outcome: DeadInstanceOutcome): void;
 }
@@ -413,6 +415,13 @@ export function abandonedDuckDBInstanceCount(): number {
    return count;
 }
 
+/** Whether `activeDB` died and was abandoned past the cap; read by a death listener, it says so only for an instance abandoned at its death (one carrying a catalog). */
+export function isKeptDownDuckDBInstance(
+   activeDB: DuckDBActiveInstance,
+): boolean {
+   return pinned.get(activeDB)?.keptDown === true;
+}
+
 /** Call `listener` once for each instance that dies. Returns the unsubscribe. */
 export function onDuckDBInstanceDead(
    listener: (instance: DuckDBActiveInstance) => void,
@@ -474,6 +483,14 @@ function markInstanceDead(
       handle,
       ...holders.map(([held]) => held),
    ]);
+   // The type only, never the message, which can quote a value.
+   logger.error("A fatal DuckDB error invalidated a shared instance", {
+      code: "duckdb_instance_invalidated",
+      instance: duckDBInstanceId(undefined, instance.instance),
+      fatalType: fatalErrorType(error),
+   });
+   // Decided now, before the listeners: a catalog instance is never freed, so its file is refused and, past the cap, its connection held down at once.
+   if (carriesCatalog.has(instance)) abandon(dead, "catalog");
    for (const listener of [...deathListeners]) {
       try {
          listener(instance);
@@ -484,12 +501,6 @@ function markInstanceDead(
          });
       }
    }
-   // The type only, never the message, which can quote a value.
-   logger.error("A fatal DuckDB error invalidated a shared instance", {
-      code: "duckdb_instance_invalidated",
-      instance: duckDBInstanceId(undefined, instance.instance),
-      fatalType: fatalErrorType(error),
-   });
    interruptInFlight(handle, holders);
    // Last: closing runs the detach and disconnect paths, which must find the instance dead and every handle pinned.
    closeHolders(dead, holders);
@@ -627,6 +638,7 @@ function pinDeadInstance(
       instance,
       handles: new Set(handles),
       abandoned: false,
+      keptDown: false,
       closed,
       resolveClosed,
    };
@@ -661,6 +673,7 @@ function abandon(dead: DeadInstance, cause: AbandonCause): void {
       },
    );
    if (abandonedDuckDBInstanceCount() > MAX_ABANDONED_INSTANCES) {
+      dead.keptDown = true;
       markUnrecoverable("abandoned_cap", instance);
    }
 }
