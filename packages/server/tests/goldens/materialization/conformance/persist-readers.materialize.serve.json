@@ -55,6 +55,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_opt_out",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
@@ -125,6 +126,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_opt_out",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",

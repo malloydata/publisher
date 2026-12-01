@@ -659,6 +659,81 @@ describe("accessPathOf", () => {
       ]);
    });
 
+   it("keeps a skip's decline code and comparison, coded values and a field path only", () => {
+      const skipped = {
+         tableId: "abc",
+         kind: "materialized",
+         outcome: "skipped",
+         reason: "NOT_SERVED",
+         code: "served_copy",
+      };
+      const path = accessPathOf({
+         servedBy: { kind: "live" },
+         considered: [
+            {
+               ...skipped,
+               declineCode: "served_copy_filter_comparison",
+               comparison: {
+                  field: "customer.region",
+                  compare: "unread",
+                  why: "strings_unread",
+               },
+            },
+            {
+               ...skipped,
+               tableId: "def",
+               declineCode: "served_copy_result_order_comparison",
+               comparison: { compare: "none", why: "caller_collate" },
+            },
+            // Free text, or a value outside its closed list, is dropped whole.
+            {
+               ...skipped,
+               tableId: "ghi",
+               declineCode: 'relation "secret_schema.t" does not exist',
+               comparison: {
+                  field: "region",
+                  compare: "unread",
+                  why: "the project p-secret could not be read",
+               },
+            },
+            {
+               ...skipped,
+               tableId: "jkl",
+               comparison: {
+                  field: "a field with `quotes` and spaces",
+                  compare: "none",
+                  why: "collation_mismatch",
+               },
+            },
+            {
+               ...skipped,
+               tableId: "mno",
+               comparison: { field: "region", compare: "maybe", why: "x" },
+            },
+         ],
+      });
+      expect(path?.considered).toEqual([
+         {
+            ...skipped,
+            declineCode: "served_copy_filter_comparison",
+            comparison: {
+               field: "customer.region",
+               compare: "unread",
+               why: "strings_unread",
+            },
+         },
+         {
+            ...skipped,
+            tableId: "def",
+            declineCode: "served_copy_result_order_comparison",
+            comparison: { compare: "none", why: "caller_collate" },
+         },
+         { ...skipped, tableId: "ghi" },
+         { ...skipped, tableId: "jkl" },
+         { ...skipped, tableId: "mno" },
+      ]);
+   });
+
    it("records nothing for a live answer with nothing considered", () => {
       expect(
          accessPathOf({ servedBy: { kind: "live" }, considered: [] }),

@@ -327,6 +327,49 @@ interface AccessPathCandidate {
    reason?: string;
    /** The serve verdict's reason on a `NOT_SERVED` skip, when the report gives one. */
    code?: string;
+   /** The declining leg's own code on a skip (`served_copy_filter_comparison`). */
+   declineCode?: string;
+   /**
+    * A comparison decline's account: the model path it compared (as the
+    * record's `fields` list paths), and two coded values. Never free text.
+    */
+   comparison?: { field?: string; compare: string; why: string };
+}
+
+/** The `compare` values a path report's comparison names; anything else drops it. */
+const COMPARES = new Set(["unread", "none", "equality"]);
+
+/** The `why` values a path report's comparison names; anything else drops it. */
+const COMPARISON_WHYS = new Set([
+   "strings_unread",
+   "collation_mismatch",
+   "caller_collate",
+]);
+
+/** A field path the record keeps: dotted identifiers, bounded. */
+const SAFE_FIELD = /^[^\s`'"\\]{1,256}$/;
+
+/**
+ * A candidate's comparison as the record keeps it: coded `compare` and
+ * `why` from their closed lists, and a field path; anything else is
+ * dropped whole, so free text never reaches the log.
+ */
+function recordedComparison(
+   comparison:
+      | { field?: unknown; compare?: unknown; why?: unknown }
+      | undefined,
+): AccessPathCandidate["comparison"] | undefined {
+   if (comparison === undefined) return undefined;
+   const { field, compare, why } = comparison;
+   if (typeof compare !== "string" || !COMPARES.has(compare)) return undefined;
+   if (typeof why !== "string" || !COMPARISON_WHYS.has(why)) return undefined;
+   if (
+      field !== undefined &&
+      (typeof field !== "string" || !SAFE_FIELD.test(field))
+   ) {
+      return undefined;
+   }
+   return { ...(field !== undefined ? { field } : {}), compare, why };
 }
 
 /** The access record's copy of a query's path report: see `AccessRecord.path`. */
@@ -389,6 +432,8 @@ export function accessPathOf(report: {
       outcome: string;
       reason?: string;
       code?: string;
+      declineCode?: string;
+      comparison?: { field?: string; compare?: string; why?: string };
    }[];
 }): AccessPath | undefined {
    if (report.servedBy.kind === "live" && report.considered.length === 0) {
@@ -434,6 +479,12 @@ export function accessPathOf(report: {
          ...(c.code !== undefined && SAFE_CODE.test(c.code)
             ? { code: c.code }
             : {}),
+         ...(c.declineCode !== undefined && SAFE_CODE.test(c.declineCode)
+            ? { declineCode: c.declineCode }
+            : {}),
+         ...((comparison) => (comparison ? { comparison } : {}))(
+            recordedComparison(c.comparison),
+         ),
       })),
    };
 }

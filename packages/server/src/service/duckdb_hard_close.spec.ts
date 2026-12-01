@@ -60,6 +60,12 @@ function ownInstance(): { connection: DuckDBConnection; dir: string } {
  */
 async function churn(cycles: number, hardClose: boolean): Promise<number> {
    const held: { connection: DuckDBConnection; handle: unknown }[] = [];
+   // Let the GC finalize what earlier specs in this process retired with a
+   // refcount close first. A pool it frees during the loop would lower the
+   // growth counted here, and the mutation check below would read short.
+   Bun.gc(true);
+   await new Promise((resolve) => setTimeout(resolve, 200));
+   Bun.gc(true);
    const before = threadCount()!;
    for (let i = 0; i < cycles; i++) {
       const { connection, dir } = ownInstance();
@@ -109,7 +115,12 @@ describe("DuckDB hard close", () => {
          // close keeps every instance (three workers each). If this stops
          // growing, the test above proves nothing.
          const soft = await churn(cycles, false);
-         expect(soft).toBeGreaterThan(cycles);
+         // Three workers per retired instance would grow it by about 3 ×
+         // cycles; at least one per cycle says the instances were kept. A
+         // finalizer from an earlier spec can still free a pool during the
+         // loop, so this is the floor, not the expected growth.
+         expect(soft).toBeGreaterThanOrEqual(cycles - 4);
+         expect(soft).toBeGreaterThan(hard + cycles / 2);
       },
    );
 

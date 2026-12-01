@@ -128,6 +128,7 @@ describe("buildQueryPath", () => {
             outcome: "skipped",
             reason: "MISSING_FIELD",
             detail: "no cast reads column `n` as declared",
+            declineCode: "served_copy_column_left_out",
          },
       ]);
    });
@@ -249,6 +250,7 @@ describe("buildQueryPath", () => {
             kind: "query",
             outcome: "skipped",
             reason: "MISSING_FIELD",
+            declineCode: "view_missing_field",
          },
       ]);
    });
@@ -375,29 +377,74 @@ describe("buildQueryPath", () => {
       const row = (
          reason: NonNullable<Candidate["reason"]>,
          code?: string,
+         declineCode?: string,
       ): Candidate => ({
          tableId: "id_daily",
          kind: "materialized",
          outcome: "skipped",
          reason,
          ...(code ? { code } : {}),
+         ...(declineCode ? { declineCode } : {}),
       });
       for (const withShape of [false, true]) {
          expect(skipFor("served_copy_time_zone", withShape)).toEqual(
-            row("TIME_ZONE"),
+            row("TIME_ZONE", undefined, "served_copy_time_zone"),
          );
          expect(skipFor("served_copy_cross_connection", withShape)).toEqual(
-            row("CROSS_CONNECTION"),
+            row("CROSS_CONNECTION", undefined, "served_copy_cross_connection"),
          );
          expect(skipFor("served_copy_not_served", withShape)).toEqual(
-            row("NOT_SERVED", "served_copy"),
+            row("NOT_SERVED", "served_copy", "served_copy_not_served"),
          );
          expect(skipFor("served_copy_opt_out", withShape)).toEqual(
-            row("OPTED_OUT"),
+            row("OPTED_OUT", undefined, "served_copy_opt_out"),
          );
          // A query that does not compile against the table: a field it lacks.
          expect(skipFor(undefined, withShape)).toEqual(row("MISSING_FIELD"));
       }
+   });
+
+   it("names a served-copy comparison decline's leg code and comparison, beside the code it reports", () => {
+      const report = buildQueryPath(
+         input({
+            catalog: catalog([planned("daily"), planned("orders")], {
+               id_daily: "daily_built",
+               id_orders: "orders_built",
+            }),
+            considered: [
+               {
+                  kind: "served",
+                  outcome: "skipped",
+                  reason: "does_not_answer",
+                  code: "served_copy_filter_comparison",
+                  callerDetail:
+                     "the query filters on `region`, which a stored table does not compare as its source does: how its source compares the string could not be read",
+                  tableIds: ["id_daily"],
+                  comparison: {
+                     field: "region",
+                     compare: "unread",
+                     why: "strings_unread",
+                  },
+               },
+            ],
+         }),
+      );
+      expect(report.considered).toEqual([
+         {
+            tableId: "id_daily",
+            kind: "materialized",
+            outcome: "skipped",
+            reason: "NOT_SERVED",
+            detail:
+               "the query filters on `region`, which a stored table does not compare as its source does: how its source compares the string could not be read",
+            declineCode: "served_copy_filter_comparison",
+            comparison: {
+               field: "region",
+               compare: "unread",
+               why: "strings_unread",
+            },
+         },
+      ]);
    });
 
    it("maps every leg's decline code to one public reason, warning code and caller detail", () => {

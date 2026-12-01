@@ -932,6 +932,7 @@ export class PackageMaterialization {
          ...this.storedColumnTypeWarnings(),
          ...this.nativeSchemaWarnings(),
          ...this.databaseTableUnreadWarnings(),
+         ...this.storedStringsCompareUnknownWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
@@ -1134,6 +1135,11 @@ export class PackageMaterialization {
          this.owner.models(),
          this.binding.typeFindings(),
       );
+   }
+
+   /** See {@link BindingLifecycle.storedStringsCompareUnknownWarnings}. */
+   storedStringsCompareUnknownWarnings(): ApiPackageWarning[] {
+      return this.binding.storedStringsCompareUnknownWarnings();
    }
 
    /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */

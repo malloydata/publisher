@@ -15,6 +15,7 @@
  */
 
 import type { components } from "../../../api";
+import type { ComparisonDecline } from "./admission";
 
 /** A candidate's own account of why it did not answer (see the router's `Variant.explain`). */
 export interface VariantSkipExplanation {
@@ -32,6 +33,11 @@ export interface VariantSkipExplanation {
     * some of the tables the leg read rather than all of them.
     */
    tableIds?: readonly string[];
+   /**
+    * A comparison decline's account: the field of the queried source, how it
+    * compares, and why ({@link ComparisonDecline}), when its probe said.
+    */
+   comparison?: ComparisonDecline;
 }
 
 type SkipReason = components["schemas"]["SkipReason"];
@@ -202,6 +208,8 @@ export class LegDecline extends Error {
    readonly members?: ReadonlyMap<string, LegDecline>;
    /** See {@link VariantSkipExplanation.tableIds}. */
    readonly tableIds?: readonly string[];
+   /** See {@link VariantSkipExplanation.comparison}. */
+   readonly comparison?: ComparisonDecline;
 
    constructor(
       readonly code: LegDeclineCode,
@@ -213,6 +221,7 @@ export class LegDecline extends Error {
          message?: string;
          members?: ReadonlyMap<string, LegDecline>;
          tableIds?: readonly string[];
+         comparison?: ComparisonDecline;
       } = {},
    ) {
       super(options.message ?? callerDetail ?? code);
@@ -222,6 +231,7 @@ export class LegDecline extends Error {
       if (options.tableIds && options.tableIds.length > 0) {
          this.tableIds = options.tableIds;
       }
+      if (options.comparison) this.comparison = options.comparison;
       const decline: { reason: SkipReason; code?: string } = DECLINES[code];
       this.reason = decline.reason;
       this.candidateCode = decline.code;
@@ -269,6 +279,7 @@ export function withMemberDeclines(
       shapeCheck: summary.shapeCheck,
       message: summary.message,
       members,
+      ...(summary.comparison ? { comparison: summary.comparison } : {}),
    });
 }
 
@@ -279,6 +290,7 @@ export function explanationOfDecline(
    const one = (d: LegDecline) => ({
       code: d.code,
       ...(d.callerDetail ? { callerDetail: d.callerDetail } : {}),
+      ...(d.comparison ? { comparison: d.comparison } : {}),
    });
    return {
       ...one(decline),
