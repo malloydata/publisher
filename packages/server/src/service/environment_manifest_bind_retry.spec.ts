@@ -162,11 +162,13 @@ describe("a manifest bind a transient error stopped", () => {
       expect(await total(pkg)).toBe(1);
       await eventually("a retry ran", async () => reload.mock.calls.length > 1);
       failures = 0;
+      // Waits on the outcome, queries answering from the table, not on the
+      // status, which is a separate report of it.
       await eventually(
-         "the retried bind binds",
-         async () => status() === "bound",
+         "the retried bind serves the table",
+         async () => (await total(pkg)) === 42,
       );
-      expect(await total(pkg)).toBe(42);
+      expect(status()).toBe("bound");
       expect(problems()).toEqual([]);
    });
 
