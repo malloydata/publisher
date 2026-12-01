@@ -250,7 +250,7 @@ describe("a storage destination's session pool", () => {
          parked: Lake;
          letGo: () => void;
       }> {
-         let primary: Lake | undefined;
+         const known: { primary?: Lake } = {};
          let parked: Lake | undefined;
          let letGo!: () => void;
          const gate = new Promise<void>((r) => (letGo = r));
@@ -259,8 +259,8 @@ describe("a storage destination's session pool", () => {
          const { stateOf } = stubDuckLake({
             beforeRead: async (sql, connection) => {
                if (
-                  primary &&
-                  connection !== primary &&
+                  known.primary &&
+                  connection !== known.primary &&
                   sql.startsWith("SET search_path")
                ) {
                   parked = connection as Lake;
@@ -270,7 +270,8 @@ describe("a storage destination's session pool", () => {
             },
          });
          const env = destinationEnv(root, 3, managed, reopened);
-         primary = await lookup(env);
+         const primary = await lookup(env);
+         known.primary = primary;
          // The second lookup checks the locked instance and starts the joins.
          expect(await lookup(env)).toBe(primary);
          await parkedSignal;
