@@ -44,10 +44,9 @@
  * collecting) a handle with a transaction open on a DuckLake, or on a Postgres
  * whose backend died, aborts the process. DuckDB's own storage rolls back
  * cleanly, so a plain instance is closed and its file reopens with the
- * committed rows. The death
- * also interrupts each call in flight on the instance and closes every wrapper
- * still bound to it, so it drains at once instead of waiting for each holder's
- * release.
+ * committed rows. The death also interrupts each call in flight on the
+ * instance and closes every wrapper still bound to it, so it drains at once
+ * instead of waiting for each holder's release.
  *
  * Callers say which connections Publisher owns ({@link ownDuckDBConnection})
  * and release them through {@link closeMalloyConfig} or
@@ -461,7 +460,7 @@ export function isInvalidatedDuckDBConnection(connection: Connection): boolean {
 /** Past this many abandoned instances (each a leaked pool and buffers), only a restart frees the process. */
 const MAX_ABANDONED_INSTANCES = 4;
 
-/** Dead instances kept for good: DuckDB never frees one that died in a statement on its catalog, and closing one in an unknown state could leave its file open twice. */
+/** Dead instances kept for good: DuckDB never frees one that died in a statement on a DuckLake it attached, and closing one in an unknown state could leave its file open twice. */
 export function abandonedDuckDBInstanceCount(): number {
    let count = 0;
    for (const dead of pinned.values()) if (dead.abandoned) count++;
@@ -744,7 +743,7 @@ function mustAbandon(dead: DeadInstance): boolean {
       if ([...dead.handles].some((handle) => failedDisconnects.has(handle))) {
          abandon(dead, "failed_disconnect");
       } else if (carriesCatalog.has(dead.instance)) {
-         // DuckDB 1.5.5 never frees an instance whose dying statement read its catalog, BEGIN or not, and no text says which statement did.
+         // DuckDB 1.5.5 never frees an instance whose dying statement read a DuckLake, BEGIN or not, and no text says which statement read which catalog.
          abandon(dead, "catalog");
       }
    }

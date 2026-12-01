@@ -942,10 +942,11 @@ const DUCKDB_REPLACING_MESSAGE =
 
 /**
  * A file's DuckDB instance was invalidated by an internal error and cannot be
- * closed safely (it attached a catalog, a connection on it failed to disconnect
- * or close, or a call on it never ends), so only a restart reopens it. A 503 though a connection
- * error: the fault is this pod's own, so a router reruns the query on another
- * replica, and a restart clears it.
+ * closed safely (it attached a catalog, a connection on it failed to
+ * disconnect, its own close failed, or a call on it never ends), so only a
+ * restart reopens it. A 503 though a connection error: the fault is this pod's
+ * own, so a router reruns the query on another replica, and a restart clears
+ * it.
  */
 export class DuckDBInstanceUnrecoverableError extends ConnectionError {
    override get kind(): "duckdb_instance_unrecoverable" {

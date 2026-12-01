@@ -508,7 +508,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
          expect(reopened).toEqual(["plain"]);
          expect(livenessFault()).toBe(true);
       } finally {
-         // No real invalidation happened, so the transaction can go.
+         // No real invalidation happened, so the handle can go.
          handle.run = run;
          handle.disconnectSync();
          dead.instance.closeSync();
