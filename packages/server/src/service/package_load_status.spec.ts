@@ -10,6 +10,7 @@ import sinon from "sinon";
 import {
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    ModelCompilationError,
    PackageNotFoundError,
    ServiceUnavailableError,
@@ -800,9 +801,9 @@ describe("Package.status: serving and loading", () => {
 });
 
 describe("packageLoadFailureStatus", () => {
-   it("labels a DuckDB instance being replaced as retryable unavailability, and an invalidated one as an error", () => {
+   it("labels a DuckDB instance being replaced, and one lost until a restart, apart from a short pool", () => {
       expect(packageLoadFailureStatus(new DuckDBInstanceReplacingError())).toBe(
-         "pool_unavailable",
+         "connection_replacing",
       );
       // A load statement interrupted at a death: the refusal carries the cause.
       expect(
@@ -811,10 +812,13 @@ describe("packageLoadFailureStatus", () => {
                cause: new Error("INTERRUPT Error: Interrupted!"),
             }),
          ),
-      ).toBe("pool_unavailable");
+      ).toBe("connection_replacing");
+      expect(
+         packageLoadFailureStatus(new DuckLakeCatalogUnavailableError("lake")),
+      ).toBe("connection_replacing");
       expect(
          packageLoadFailureStatus(new DuckDBInstanceUnrecoverableError()),
-      ).toBe("error");
+      ).toBe("connection_unrecoverable");
       expect(
          packageLoadFailureStatus(new ServiceUnavailableError("busy")),
       ).toBe("pool_unavailable");

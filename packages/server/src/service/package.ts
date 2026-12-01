@@ -101,6 +101,7 @@ import {
    PackageNotFoundError,
    ServiceUnavailableError,
    DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
    SkillSetsUnavailableError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
@@ -488,6 +489,12 @@ export function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    }
    if (error instanceof DatabaseBusyError) {
       return "database_busy";
+   }
+   // Before the 503 below: a replacement is one too, but no pool is short.
+   if (isDuckDBRefusal(error)) {
+      return error instanceof DuckDBInstanceUnrecoverableError
+         ? "connection_unrecoverable"
+         : "connection_replacing";
    }
    if (error instanceof ServiceUnavailableError) {
       return "pool_unavailable";

@@ -1090,25 +1090,30 @@ source: orders is duckdb.table('shared_t') extend {
 
    describe("a refusal of the DuckDB instance", () => {
       const refusals: Array<
-         [string, () => Error, string, "pool_unavailable" | "error"]
+         [
+            string,
+            () => Error,
+            string,
+            "connection_replacing" | "connection_unrecoverable",
+         ]
       > = [
          [
             "being replaced",
             () => new DuckDBInstanceReplacingError(),
             "CONNECTION_REPLACING",
-            "pool_unavailable",
+            "connection_replacing",
          ],
          [
             "lost until a restart",
             () => new DuckDBInstanceUnrecoverableError(),
             "CONNECTION_UNRECOVERABLE",
-            "error",
+            "connection_unrecoverable",
          ],
          [
             "a lost DuckLake catalog",
             () => new DuckLakeCatalogUnavailableError("lake"),
             "CONNECTION_REPLACING",
-            "pool_unavailable",
+            "connection_replacing",
          ],
       ];
 
