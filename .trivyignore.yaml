@@ -312,8 +312,7 @@ vulnerabilities:
       - "publisher/node_modules/teeny-request/node_modules/uuid/package.json"
     expired_at: 2026-12-31
     statement: >
-      uuid 8.3.2, 9.0.1 (runtime, nested under the packages above) and 10.0.0
-      (packages/server/k6-tests, build-time test tooling). Missing buffer bounds
+      uuid 8.3.2 and 9.0.1 (runtime, nested under the packages above). Missing buffer bounds
       check in v3(), v5() and v6() when the caller passes an output buffer; v1(),
       v4() and v7() already throw on out-of-range writes. A search of each parent's
       installed sources finds no v3(), v5() or v6() call, only v4(). Fixed in uuid
