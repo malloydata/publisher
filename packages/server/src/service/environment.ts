@@ -5275,6 +5275,9 @@ export class Environment {
          // reporting `unbound` would be permanent drift to a caller that
          // rebinds on anything but `bound`. Entry counts distinguish empty.
          pkg.materialization().markManifestBound(manifestLocation);
+         this.transientRetries.succeeded(
+            transientKey("bind", packageName, pkg.getVersionId()),
+         );
          recordManifestBind("success");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
@@ -5317,7 +5320,72 @@ export class Environment {
             );
          }
          pkg.materialization().markManifestBindFailed();
+         this.retryManifestBindIfTransient(pkg, manifestLocation, err);
       }
+   }
+
+   /**
+    * After a manifest bind failed and the package serves on as it did
+    * (`bind_failed`): on a transient database error, bind the same manifest
+    * again in the background, with backoff, up to the cap, instead of
+    * waiting for someone to name it again. Stops once the bind succeeds,
+    * the copy stops serving, or its manifest changes; after the last attempt
+    * the failure is reported in `/status` (`transient: true`).
+    */
+   private retryManifestBindIfTransient(
+      pkg: Package,
+      manifestLocation: string,
+      error: unknown,
+   ): void {
+      const packageName = pkg.getPackageName();
+      const versionId = pkg.getVersionId();
+      const key = transientKey("bind", packageName, versionId);
+      if (!isTransientDatabaseError(error)) {
+         this.transientRetries.forget(key);
+         return;
+      }
+      const failure = this.transientRetries.failed(key, error, () => {
+         const current = (p: Package) =>
+            p === pkg &&
+            this.isLoadedCopy(pkg) &&
+            pkg.getManifestLocation() === manifestLocation &&
+            pkg.getOperationalFields().manifestBindingStatus === "bind_failed";
+         const bind = async (p: Package) => {
+            if (!current(p)) {
+               this.transientRetries.forget(key);
+               return;
+            }
+            await this.bindManifest(pkg, manifestLocation);
+         };
+         const run =
+            versionId !== undefined
+               ? this.withLoadedVersion(
+                    packageName,
+                    versionId,
+                    "retry its manifest bind",
+                    bind,
+                 )
+               : this.withPackageLock(packageName, () => bind(pkg));
+         run.catch((retryError: unknown) =>
+            logger.warn("Retrying a manifest bind failed", {
+               packageName,
+               versionId,
+               error: errMessage(retryError),
+            }),
+         );
+      });
+      logger.warn(
+         failure.exhausted
+            ? "Gave up binding a build manifest after transient database errors; the package serves as it did before the bind"
+            : "A transient database error stopped a manifest bind; it is bound again in the background",
+         {
+            packageName,
+            versionId,
+            manifestLocation,
+            attempts: failure.attempts,
+            error: failure.lastError,
+         },
+      );
    }
 
    /**
