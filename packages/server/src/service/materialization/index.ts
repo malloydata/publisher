@@ -27,6 +27,8 @@ export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 export { isUsableTableName } from "./run/manifest_loader";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
+// The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
+export { driverStatements, wrappedRows } from "./run/warehouse_sql";
 export { readUpstreamSchemas } from "./run/upstream_schema_read";
 export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
