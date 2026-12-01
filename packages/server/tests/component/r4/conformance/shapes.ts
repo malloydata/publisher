@@ -1609,7 +1609,7 @@ source: orders is orders_raw extend {
    },
    {
       name: "rollup: a distinct count of a grain field",
-      about: "#(rollup) on count(x) with x in the grain: the rollup keeps one row per value of x, and a coarser query counts the stored values; x has NULLs, one count reads through a join_one, one is filtered, one is a ratio with a sum",
+      about: "#(rollup) on count(x) with x in the grain: the rollup keeps one row per value of x, and a coarser query counts the stored values; x has NULLs; at the grain, coarser, with no grain, grouped by x, filtered on a grain field, on x, on a joined field and outside the grain, a having, two distinct counts in one rollup, a nest, all() and exclude(), counts through a one-to-one, a many-to-one and a one-to-many join, a truncated time in the grain; edge values (NOCASE text, 0 and -0, NaN) and a source with no rows",
       variants: MATERIALIZE_VARIANTS,
       files: {
          "m.malloy": `${HEADER}
@@ -1617,6 +1617,9 @@ import "raw.malloy"
 
 source: orders is orders_raw extend {
   join_one: customers is customers_raw with customer_id
+  join_one: twin is orders_raw with id
+  join_many: lines is lines_raw on lines.order_id = id
+  dimension: created_day is created_at.day
   @PREAGG(region, customer_id)
   measure: buyers is count(customer_id)
   @PREAGG(region, customer_id)
@@ -1627,6 +1630,50 @@ source: orders is orders_raw extend {
   measure: revenue_per_buyer is amount.sum() / count(customer_id)
   @PREAGG(region, customers.segment)
   measure: segments is count(customers.segment)
+  @PREAGG(region, twin.status)
+  measure: twin_statuses is count(twin.status)
+  @PREAGG(region, lines.sku)
+  measure: skus is count(lines.sku)
+  @PREAGG(region, customer_id, status)
+  measure: buyers_rs is count(customer_id)
+  @PREAGG(region, customer_id, status)
+  measure: statuses is count(status)
+  @PREAGG(region, customer_id, status)
+  measure: orders_rs is count()
+  @PREAGG(region, created_day)
+  measure: order_days is count(created_day)
+}
+
+source: edges is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, who, CAST(x AS DOUBLE) AS x
+  FROM (VALUES (1, 'north', 'Bob', '0.0'), (2, 'south', 'bob', '-0.0'),
+               (3, 'north', 'BOB', 'NaN'), (4, 'south', 'al', 'NaN'),
+               (5, 'east', NULL, NULL), (6, 'east', 'al', '1.5')) t(id, region, who, x)
+""") extend {
+  primary_key: id
+  @PREAGG(region, who)
+  measure: whos is count(who)
+  @PREAGG(region, x)
+  measure: xs is count(x)
+}
+
+source: edges_nocase is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, who COLLATE NOCASE AS who
+  FROM (VALUES (1, 'north', 'Bob'), (2, 'south', 'bob'), (3, 'north', 'BOB'),
+               (4, 'south', 'al'), (5, 'east', NULL)) t(id, region, who)
+""") extend {
+  primary_key: id
+  @PREAGG(region, who)
+  measure: whos is count(who)
+}
+
+source: no_orders is duckdb.sql("""
+  SELECT CAST(id AS BIGINT) AS id, region, CAST(customer_id AS BIGINT) AS customer_id
+  FROM (VALUES (1, 'north', 1)) t(id, region, customer_id) WHERE false
+""") extend {
+  primary_key: id
+  @PREAGG(region, customer_id)
+  measure: none_buyers is count(customer_id)
 }
 `,
       },
@@ -1649,9 +1696,27 @@ source: orders is orders_raw extend {
             expect: "rollup",
          },
          {
+            name: "grouped by the counted field",
+            malloy:
+               "run: orders -> { group_by: customer_id; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a filter on a grain field",
+            malloy:
+               "run: orders -> { where: region = 'north' or region = null; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
             name: "a filter on the counted field",
             malloy:
                "run: orders -> { where: customer_id > 3; group_by: region; aggregate: buyers }",
+            expect: "rollup",
+         },
+         {
+            name: "a having on the distinct count",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: buyers; having: buyers > 3 }",
             expect: "rollup",
          },
          {
@@ -1667,15 +1732,96 @@ source: orders is orders_raw extend {
             expect: "rollup",
          },
          {
-            name: "a distinct count through a join_one",
+            name: "two distinct counts beside a count, one rollup",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: buyers_rs, statuses, orders_rs }",
+            expect: "rollup",
+         },
+         {
+            name: "nested by a grain field",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: buyers; nest: by_customer is { group_by: customer_id; aggregate: buyers; order_by: customer_id } }",
+            expect: "rollup",
+         },
+         {
+            name: "beside all() and exclude() of it",
+            malloy:
+               "run: orders -> { group_by: region, customer_id; aggregate: buyers, total is all(buyers), in_region is exclude(buyers, customer_id) }",
+            expect: "rollup",
+         },
+         {
+            name: "a distinct count through a many-to-one join",
             malloy: "run: orders -> { group_by: region; aggregate: segments }",
             expect: "rollup",
+         },
+         {
+            name: "a distinct count through a one-to-one join",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: twin_statuses }",
+            expect: "rollup",
+         },
+         {
+            name: "a distinct count through a one-to-many join, grouped by its path",
+            malloy:
+               "run: orders -> { group_by: region, lines.sku; aggregate: skus }",
+            expect: "rollup",
+         },
+         {
+            name: "a distinct count through a one-to-many join, coarser than its path (live)",
+            malloy: "run: orders -> { group_by: region; aggregate: skus }",
+            expect: "live",
+         },
+         {
+            name: "a distinct count of a truncated time, coarser",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: order_days }",
+            expect: "rollup",
+         },
+         {
+            name: "grouped by the raw time the grain truncates (live)",
+            malloy:
+               "run: orders -> { group_by: created_at; aggregate: order_days }",
+            expect: "live",
+         },
+         {
+            name: "a distinct count of the raw time the query writes (live)",
+            malloy:
+               "run: orders -> { group_by: region; aggregate: t is count(created_at) }",
+            expect: "live",
+         },
+         {
+            name: "a filter on a joined field (live)",
+            malloy:
+               "run: orders -> { where: customers.segment = 'smb'; aggregate: buyers }",
+            expect: "live",
          },
          {
             name: "a filter outside the grain (live)",
             malloy:
                "run: orders -> { where: status = 'placed'; aggregate: buyers }",
             expect: "live",
+         },
+         {
+            name: "byte-exact text, coarser",
+            malloy: "run: edges -> { aggregate: whos }",
+            expect: "rollup",
+         },
+         {
+            name: "0 and -0, and NaN, coarser",
+            malloy: "run: edges -> { aggregate: xs }",
+            expect: "rollup",
+         },
+         {
+            // The copy cannot prove it compares as NOCASE does: live on
+            // both tiers, though a database rollup would keep the collation.
+            name: "NOCASE text, coarser (live)",
+            malloy: "run: edges_nocase -> { aggregate: whos }",
+            expect: "live",
+         },
+         {
+            name: "a source with no rows",
+            malloy: "run: no_orders -> { aggregate: none_buyers }",
+            expect: "rollup",
          },
       ],
    },

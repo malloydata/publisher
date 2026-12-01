@@ -5,21 +5,355 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
+          "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy": [],
+          "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy": [],
+          "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy": [],
+          "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy": [],
+          "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy": [],
           "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": [],
-          "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": []
+          "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy": [],
+          "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": [],
+          "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy": [],
+          "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy": []
         },
         "order": [
+          "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy",
+          "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy",
+          "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy",
+          "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy",
+          "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy",
           "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy",
-          "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy"
+          "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy",
+          "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy",
+          "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy",
+          "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy"
         ]
       }
     ],
     "kinds": {
+      "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy": "rollup",
       "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": "rollup",
-      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": "rollup"
+      "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy": "rollup"
     },
     "materializePlans": {},
     "rollupPlans": {
+      "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "edges",
+        "baseGated": false,
+        "baseSourceID": "edges@<pkg>/m.malloy",
+        "baseSourceName": "edges",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "region",
+          "who"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "whos",
+            "partialName": "whos__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "whos__partial",
+              "counted": "who",
+              "kind": "distinct_partial"
+            },
+            "name": "whos",
+            "partials": [
+              {
+                "column": "whos__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "who"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "who"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "who"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "edges__rollup__region_who__1853ab9b",
+        "storage": "lake",
+        "variant": true
+      },
+      "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "edges",
+        "baseGated": false,
+        "baseSourceID": "edges@<pkg>/m.malloy",
+        "baseSourceName": "edges",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "region",
+          "x"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "xs",
+            "partialName": "xs__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "xs__partial",
+              "counted": "x",
+              "kind": "distinct_partial"
+            },
+            "name": "xs",
+            "partials": [
+              {
+                "column": "xs__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "x"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "x"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "x"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "edges__rollup__region_x__ef7c0114",
+        "storage": "lake",
+        "variant": true
+      },
+      "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "edges_nocase",
+        "baseGated": false,
+        "baseSourceID": "edges_nocase@<pkg>/m.malloy",
+        "baseSourceName": "edges_nocase",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "region",
+          "who"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "whos",
+            "partialName": "whos__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "whos__partial",
+              "counted": "who",
+              "kind": "distinct_partial"
+            },
+            "name": "whos",
+            "partials": [
+              {
+                "column": "whos__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "who"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "who"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "who"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "edges_nocase__rollup__region_who__7fb48f05",
+        "storage": "lake",
+        "variant": true
+      },
+      "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "no_orders",
+        "baseGated": false,
+        "baseSourceID": "no_orders@<pkg>/m.malloy",
+        "baseSourceName": "no_orders",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "customer_id",
+          "region"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "none_buyers",
+            "partialName": "none_buyers__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "none_buyers__partial",
+              "counted": "customer_id",
+              "kind": "distinct_partial"
+            },
+            "name": "none_buyers",
+            "partials": [
+              {
+                "column": "none_buyers__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "customer_id"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "customer_id"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "customer_id"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "no_orders__rollup__customer_id_region__7b76d6d5",
+        "storage": "lake",
+        "variant": true
+      },
+      "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "orders",
+        "baseGated": false,
+        "baseSourceID": "orders@<pkg>/m.malloy",
+        "baseSourceName": "orders",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "created_day",
+          "region"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "order_days",
+            "partialName": "order_days__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "order_days__partial",
+              "counted": "created_day",
+              "kind": "distinct_partial"
+            },
+            "name": "order_days",
+            "partials": [
+              {
+                "column": "order_days__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "created_day"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "created_day"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "created_day"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "orders__rollup__created_day_region__40c3d535",
+        "storage": "lake",
+        "variant": true
+      },
       "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": {
         "baseDeclaredName": "orders",
         "baseGated": false,
@@ -255,6 +589,141 @@
         "storage": "lake",
         "variant": true
       },
+      "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "orders",
+        "baseGated": false,
+        "baseSourceID": "orders@<pkg>/m.malloy",
+        "baseSourceName": "orders",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "customer_id",
+          "region",
+          "status"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "buyers_rs",
+            "partialName": "buyers_rs__partial",
+            "reaggregate": "sum"
+          },
+          {
+            "name": "orders_rs",
+            "partialName": "orders_rs__partial",
+            "reaggregate": "sum"
+          },
+          {
+            "name": "statuses",
+            "partialName": "statuses__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "buyers_rs__partial",
+              "counted": "customer_id",
+              "kind": "distinct_partial"
+            },
+            "name": "buyers_rs",
+            "partials": [
+              {
+                "column": "buyers_rs__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "customer_id"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "customer_id"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "customer_id"
+                    ]
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "orders_rs__partial",
+              "kind": "partial",
+              "reaggregate": "sum"
+            },
+            "name": "orders_rs",
+            "partials": [
+              {
+                "column": "orders_rs__partial",
+                "leaf": {
+                  "aggregate": "count",
+                  "expr": {
+                    "args": [],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": []
+                }
+              }
+            ]
+          },
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "statuses__partial",
+              "counted": "status",
+              "kind": "distinct_partial"
+            },
+            "name": "statuses",
+            "partials": [
+              {
+                "column": "statuses__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "status"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "status"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "status"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "orders__rollup__customer_id_region_status__4fe4fff0",
+        "storage": "lake",
+        "variant": true
+      },
       "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": {
         "baseDeclaredName": "orders",
         "baseGated": false,
@@ -344,21 +813,226 @@
         "rollupSourceName": "orders__rollup__customers_segment_region__f4c3cf90",
         "storage": "lake",
         "variant": true
+      },
+      "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "orders",
+        "baseGated": false,
+        "baseSourceID": "orders@<pkg>/m.malloy",
+        "baseSourceName": "orders",
+        "fanOutDimensions": [
+          "lines.sku"
+        ],
+        "grainDimensions": [
+          "lines.sku",
+          "region"
+        ],
+        "internalGrain": [],
+        "measures": [
+          {
+            "name": "skus",
+            "partialName": "skus__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "pathColumns": [
+          {
+            "column": "lines__sku",
+            "field": "sku",
+            "grain": "lines.sku",
+            "join": "lines"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "skus__partial",
+              "counted": "lines__sku",
+              "kind": "distinct_partial"
+            },
+            "name": "skus",
+            "partials": [
+              {
+                "column": "skus__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "lines",
+                    "sku"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "lines",
+                          "sku"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "lines",
+                      "sku"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "orders__rollup__lines_sku_region__b0495ef5",
+        "storage": "lake",
+        "variant": true
+      },
+      "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy": {
+        "baseDeclaredName": "orders",
+        "baseGated": false,
+        "baseSourceID": "orders@<pkg>/m.malloy",
+        "baseSourceName": "orders",
+        "fanOutDimensions": [],
+        "grainDimensions": [
+          "region",
+          "twin.status"
+        ],
+        "grainJoinKeyChecks": [
+          {
+            "connectionName": "duckdb",
+            "join": "twin",
+            "keyColumn": "id",
+            "sourceID": "orders_raw@<pkg>/raw.malloy",
+            "sql": "SELECT \n   base.\"id\" as \"id\",\n   COUNT(1) as \"key_rows__check\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\nWHERE base.\"id\" IS NOT NULL\nGROUP BY 1\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
+          }
+        ],
+        "internalGrain": [],
+        "joinOneGrain": [
+          {
+            "grain": [
+              "twin.status"
+            ],
+            "join": "twin"
+          }
+        ],
+        "measures": [
+          {
+            "name": "twin_statuses",
+            "partialName": "twin_statuses__partial",
+            "reaggregate": "sum"
+          }
+        ],
+        "pathColumns": [
+          {
+            "column": "twin__status",
+            "field": "status",
+            "grain": "twin.status",
+            "join": "twin"
+          }
+        ],
+        "rollupMeasures": [
+          {
+            "fanOutDimensions": [],
+            "merged": {
+              "column": "twin_statuses__partial",
+              "counted": "twin__status",
+              "kind": "distinct_partial"
+            },
+            "name": "twin_statuses",
+            "partials": [
+              {
+                "column": "twin_statuses__partial",
+                "leaf": {
+                  "aggregate": "distinct",
+                  "counted": [
+                    "twin",
+                    "status"
+                  ],
+                  "expr": {
+                    "args": [
+                      {
+                        "kind": "path",
+                        "path": [
+                          "twin",
+                          "status"
+                        ]
+                      }
+                    ],
+                    "kind": "call",
+                    "name": "count"
+                  },
+                  "joinPath": [],
+                  "reads": [
+                    [
+                      "twin",
+                      "status"
+                    ]
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "rollupSourceName": "orders__rollup__region_twin_status__95354ee0",
+        "storage": "lake",
+        "variant": true
       }
     },
     "sourceGateOutcomes": {
+      "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
       "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy": {
         "attributed": true,
         "classification": "row_level"
       },
       "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": {
         "attributed": true,
         "classification": "row_level"
+      },
+      "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      },
+      "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy": {
+        "attributed": true,
+        "classification": "row_level"
       }
     },
     "sourceModelPaths": {
+      "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
       "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
-      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": "m.malloy"
+      "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy": "m.malloy"
     }
   },
   "loadWarnings": [],
@@ -370,11 +1044,43 @@
           [
             {
               "dependsOn": [],
+              "sourceID": "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
               "sourceID": "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy"
             },
             {
               "dependsOn": [],
               "sourceID": "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy"
+            },
+            {
+              "dependsOn": [],
+              "sourceID": "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy"
             }
           ]
         ]
@@ -384,6 +1090,206 @@
     "omittedSources": [],
     "refusedSources": {},
     "sources": {
+      "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "who",
+            "type": "string"
+          },
+          {
+            "name": "whos__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "edges__rollup__region_who__1853ab9b",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "edges",
+          "grainDimensions": [
+            "region",
+            "who"
+          ],
+          "measures": [
+            "whos"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "b2dd79c0a03df002129d9666bcf3d2c3a43621278c33ec28bbf081619b2c1926",
+        "sourceID": "edges__rollup__region_who__1853ab9b@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:e66bea333a950109"
+      },
+      "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "x",
+            "type": "number"
+          },
+          {
+            "name": "xs__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "edges__rollup__region_x__ef7c0114",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "edges",
+          "grainDimensions": [
+            "region",
+            "x"
+          ],
+          "measures": [
+            "xs"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "52da1388b0ed640119b22fc0e216e294721f4e061f36d2accfc96e0afe24c95d",
+        "sourceID": "edges__rollup__region_x__ef7c0114@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:02971d71aae99932"
+      },
+      "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "who",
+            "type": "string"
+          },
+          {
+            "name": "whos__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "edges_nocase__rollup__region_who__7fb48f05",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "edges_nocase",
+          "grainDimensions": [
+            "region",
+            "who"
+          ],
+          "measures": [
+            "whos"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "2a56a3a39bfd8a19978e16541191b162892492e108cdae77df77adafb320844a",
+        "sourceID": "edges_nocase__rollup__region_who__7fb48f05@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:450d30389a6de743"
+      },
+      "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "customer_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "none_buyers__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "no_orders__rollup__customer_id_region__7b76d6d5",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "no_orders",
+          "grainDimensions": [
+            "customer_id",
+            "region"
+          ],
+          "measures": [
+            "none_buyers"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "ef96ad4963250ead3c0eaa923beb5c060daab87fa3ca858c23558a1ca5e37079",
+        "sourceID": "no_orders__rollup__customer_id_region__7b76d6d5@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:985b42183de85d5a"
+      },
+      "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "created_day",
+            "type": "timestamp"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "order_days__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders__rollup__created_day_region__40c3d535",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "orders",
+          "grainDimensions": [
+            "created_day",
+            "region"
+          ],
+          "measures": [
+            "order_days"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b",
+        "sourceID": "orders__rollup__created_day_region__40c3d535@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:4456ac1e474e04d5"
+      },
       "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy": {
         "annotationFields": {
           "storage": "lake"
@@ -443,6 +1349,61 @@
         "sourceID": "orders__rollup__customer_id_region__a9f844a2@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:3a9fffc617a5856a"
       },
+      "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "customer_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "status",
+            "type": "string"
+          },
+          {
+            "name": "buyers_rs__partial",
+            "type": "number"
+          },
+          {
+            "name": "orders_rs__partial",
+            "type": "number"
+          },
+          {
+            "name": "statuses__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders__rollup__customer_id_region_status__4fe4fff0",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "orders",
+          "grainDimensions": [
+            "customer_id",
+            "region",
+            "status"
+          ],
+          "measures": [
+            "buyers_rs",
+            "orders_rs",
+            "statuses"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2",
+        "sourceID": "orders__rollup__customer_id_region_status__4fe4fff0@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:e2428f45e5bd522f"
+      },
       "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy": {
         "annotationFields": {
           "storage": "lake"
@@ -482,6 +1443,86 @@
         "sourceEntityId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac",
         "sourceID": "orders__rollup__customers_segment_region__f4c3cf90@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:38df46087e4e09d8"
+      },
+      "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "lines__sku",
+            "type": "string"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "skus__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders__rollup__lines_sku_region__b0495ef5",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "orders",
+          "grainDimensions": [
+            "lines.sku",
+            "region"
+          ],
+          "measures": [
+            "skus"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b",
+        "sourceID": "orders__rollup__lines_sku_region__b0495ef5@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:9e70d76159e07e38"
+      },
+      "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "twin__status",
+            "type": "string"
+          },
+          {
+            "name": "twin_statuses__partial",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders__rollup__region_twin_status__95354ee0",
+        "origin": "rollup",
+        "preaggregate": {
+          "baseSourceName": "orders",
+          "grainDimensions": [
+            "region",
+            "twin.status"
+          ],
+          "measures": [
+            "twin_statuses"
+          ]
+        },
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de",
+        "sourceID": "orders__rollup__region_twin_status__95354ee0@<pkg>/m.malloy.preaggregate.malloy",
+        "sql": "sha256:5fc12401ca0eb7f0"
       }
     }
   }
