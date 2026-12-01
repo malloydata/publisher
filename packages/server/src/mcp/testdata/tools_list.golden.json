@@ -948,7 +948,7 @@
     },
     {
       "name": "malloy-materialization",
-      "description": "Use to materialize a Malloy source or speed up a slow one (`#(materialize)`, `#(rollup)`, `#@ persist`), to validate it before publishing, or when a stored table is not building or not being read."
+      "description": "Use to materialize a Malloy source, roll up a measure or persist a view (`#(materialize)`, `#(rollup)`, `#@ persist`), to check one before publishing, or when a stored table is not built or not read."
     },
     {
       "name": "malloy-model",
