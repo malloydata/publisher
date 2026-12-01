@@ -1,0 +1,92 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# The `Release` check: the PR title is a conventional commit title, a breaking
+# change goes only into a window/0.N branch, changesets parse and name real
+# packages, and a window lands on main only once every break promised for its
+# line is made or moved. RELEASING.md, "The Release check", is the prose;
+# scripts/release/check.mjs is the rule set.
+#
+# It holds no secret, so a PR from a fork gets the same check. On a merge-queue
+# entry it reads the queued PR's title and branch through the API with the
+# read-only GITHUB_TOKEN.
+
+name: Release check
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Resolve the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          # gh-readonly-queue/<base>/pr-<number>-<base sha>
+          QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "merge_group" ]; then
+            pr=$(sed -n 's#.*/pr-\([0-9][0-9]*\)-[0-9a-f]*$#\1#p' <<<"$QUEUE_HEAD_REF")
+            if [ -z "$pr" ]; then
+              echo "::error::Could not read the pull request number from $QUEUE_HEAD_REF."
+              exit 1
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" > pr.json
+            {
+              echo "base=$QUEUE_BASE_SHA"
+              echo "base_branch=${QUEUE_BASE_REF#refs/heads/}"
+              echo "head_branch=$(jq -r .head.ref pr.json)"
+            } >> "$GITHUB_OUTPUT"
+            jq -r .title pr.json > title.txt
+          else
+            {
+              echo "base=$PR_BASE_SHA"
+              echo "base_branch=$PR_BASE_REF"
+              echo "head_branch=$PR_HEAD_REF"
+            } >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$PR_TITLE" > title.txt
+          fi
+
+      - name: Check
+        env:
+          BASE: ${{ steps.pr.outputs.base }}
+          BASE_BRANCH: ${{ steps.pr.outputs.base_branch }}
+          HEAD_BRANCH: ${{ steps.pr.outputs.head_branch }}
+        run: |
+          node scripts/release/check.mjs \
+            --base "$BASE" \
+            --base-branch "$BASE_BRANCH" \
+            --head-branch "$HEAD_BRANCH" \
+            --title "$(cat title.txt)"

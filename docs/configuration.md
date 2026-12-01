@@ -78,7 +78,10 @@ plain `--watch-env` boots keep watching. `publisher_data/<env>/<pkg>` shows whic
 symlink is mounted, a folder of versions is published.
 
 A `location` can also be a `https://github.com/...`, `gs://`, or `s3://` URL, which Publisher
-downloads. Only local directories are eligible for `--watch-env`.
+downloads. A GitHub location of the form `https://github.com/<owner>/<repo>/tree/<ref>/<path>` is
+cloned at that branch or tag (one path segment, so a ref with a `/` in its name cannot be named this
+way); one without `/tree/<ref>` is cloned at the repository's default branch. Only local directories
+are eligible for `--watch-env`.
 
 To add a BigQuery-backed sample (`bigquery-hackernews`) alongside the bundled examples, copy
 [`packages/server/publisher.config.example.bigquery.json`](../packages/server/publisher.config.example.bigquery.json)

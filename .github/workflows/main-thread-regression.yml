@@ -10,9 +10,9 @@
 #
 # - pull_request: the PR's head against its merge base, when it touches the
 #   server or the lockfile. Not a required check yet.
-# - schedule: main against the anchor release (anchor.json), nightly.
-# - workflow_call: release.yml's gate before `prepare`, main against the
-#   anchor release.
+# - workflow_call: release.yml's daily gate, main's head against the anchor
+#   release (anchor.json); the release marks the commit with the result
+#   (publisher/main-thread).
 # - workflow_dispatch: any two refs, for calibration or a bisect.
 
 name: main-thread-regression
@@ -28,9 +28,6 @@ on:
       - "!**/*.md"
       - "!packages/server/**/*.spec.ts"
       - "!packages/server/k6-tests/**"
-  schedule:
-    # 06:41 UTC: off the hour, and clear of hammer-nightly at 07:17.
-    - cron: "41 6 * * *"
   workflow_dispatch:
     inputs:
       baseline:

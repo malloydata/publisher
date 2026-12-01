@@ -9,8 +9,8 @@
 #   needs every one of them and is the single required status check for the
 #   lot, so splitting or rebalancing the groups never touches branch
 #   protection.
-# - `macos_windows` (cross-platform-nightly.yml nightly, on a PR labelled
-#   `cross-platform` and on dispatch; release.yml before it publishes): the
+# - `macos_windows` (cross-platform-nightly.yml on a PR labelled
+#   `cross-platform` and on dispatch; release.yml's daily gate on main): the
 #   whole suite in one job per OS, as every leg ran before the split.
 #
 # Both default to what build.yml wants, so a bare `uses:` runs the Linux split.
@@ -276,9 +276,9 @@ jobs:
   # ------------------------------------------------------ macOS and Windows ---
   #
   # The whole suite in one job per OS. Not on every PR: it took 28-32 minutes
-  # median per OS, up to 66, against 10-12 for the Linux split. It runs
-  # nightly, on a PR labelled `cross-platform`, on dispatch
-  # (cross-platform-nightly.yml), and in front of every release (release.yml).
+  # median per OS, up to 66, against 10-12 for the Linux split. It runs daily
+  # on main as a release gate (release.yml), and on a PR labelled
+  # `cross-platform` or on dispatch (cross-platform-nightly.yml).
   # Never on Credible's runners, which are Linux x64 only.
   cross_platform_test:
     name: >-

@@ -15,7 +15,7 @@ import {
    GIT_CLONE_OPTIONS,
    stripGitProgressNoise,
 } from "./clone_progress";
-import { parseGitHubUrl } from "./github_url";
+import { gitHubTreeRef, parseGitHubUrl } from "./github_url";
 import type { PackageFetchOptions, PackageSource } from "./types";
 
 /** A `https://github.com/...` or `git@github.com:...` location. */
@@ -47,11 +47,21 @@ export class GitPackageSource implements PackageSource {
          throw new Error(`Invalid GitHub URL: ${githubUrl}`);
       }
       const { owner, repoName, packagePath } = githubInfo;
+      // A `/tree/<ref>` location is cloned at that branch or tag; without one,
+      // at the repository's default branch.
+      const ref = gitHubTreeRef(githubUrl);
+      const cloneOptions = ref
+         ? { ...GIT_CLONE_OPTIONS, "--branch": ref }
+         : GIT_CLONE_OPTIONS;
       // `packagePath` is captured with a leading `/`; strip it so the
-      // value is a relative segment usable with `safeJoinUnderRoot`.
-      const cleanPackagePath = (
-         packagePath?.replace("/tree/main", "") || ""
-      ).replace(/^\/+/, "");
+      // value is a relative segment usable with `safeJoinUnderRoot`. A
+      // location that is only the repository at a ref has no package path:
+      // its last segment is the ref.
+      const repositoryAtRef =
+         ref !== undefined && /\/tree\/[^/]+\/?$/.test(githubUrl);
+      const cleanPackagePath = repositoryAtRef
+         ? ""
+         : (packagePath?.replace("/tree/main", "") || "").replace(/^\/+/, "");
 
       await fs.promises.rm(absoluteDirPath, {
          recursive: true,
@@ -66,7 +76,7 @@ export class GitPackageSource implements PackageSource {
       await new Promise<void>((resolve, reject) => {
          this.git({
             progress: (event) => reporter.onProgress(event),
-         }).clone(repoUrl, absoluteDirPath, GIT_CLONE_OPTIONS, (err) => {
+         }).clone(repoUrl, absoluteDirPath, cloneOptions, (err) => {
             reporter.done();
             if (err) {
                err.message = stripGitProgressNoise(err.message);

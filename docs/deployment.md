@@ -340,12 +340,18 @@ docker run -d \
 
 **Tags:**
 
-- `:latest`: most recent stable release.
 - `:X.Y.Z`: pinned to a specific release; recommended for production.
+- `:0.N`: the newest release of a line, which never crosses into a breaking release (while
+  Publisher is pre-1.0, a new `0.N` is a breaking release).
+- `:latest`: the newest release.
+- `:canary`, and an exact `0.N.M-canary.<time>.<hash>` per build: `main` as it stands, rebuilt at most
+  hourly. For trying a change before it is released, not for production.
+- `:next`: the next breaking release as it stands, while one is pending.
 
-There is no pre-release channel today. The `*-dev` tags (e.g. `:0.0.198-dev`) are frozen at
-0.0.198-dev6 (May 2026) and the `:next` tag has been retired. Old `*-dev` tags still resolve in the
-registry, so an existing deployment pinned to one keeps working; don't use them for new deployments.
+[RELEASING.md](../RELEASING.md) describes the channels and when each moves. Images are signed; its
+Permissions section shows how to verify one. The old `*-dev` tags (e.g. `:0.0.198-dev`) are frozen at
+0.0.198-dev6 (May 2026); they still resolve, so an existing deployment pinned to one keeps working,
+but don't use them for new deployments.
 
 ### Docker Compose
 
