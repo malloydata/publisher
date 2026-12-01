@@ -7,8 +7,8 @@
  * declares, so Publisher runs the exact Postgres driver Malloy's connector is
  * built and tested against.
  *
- * `pg` comes in through @malloydata/db-postgres, which pins its own pg (an exact
- * 8.23.1 as of 0.0.440), and is also a direct dependency of packages/server.
+ * `pg` comes in through @malloydata/db-postgres, which declares its own pg
+ * (`^8.23.1` as of 0.0.441), and is also a direct dependency of packages/server.
  * Publisher does use pg's own API beside Malloy's connector: connection.ts
  * builds the PoolConfig the connector hands `new Pool(...)` and wraps a
  * PoolClient as the connector's Client, postgres_conninfo.ts opens its own

@@ -1,8 +1,8 @@
 diff --git a/dist/module/index.mjs b/dist/module/index.mjs
-index a07341da76d0eefa84d7e37e07cad8e58269ce21..bc137345e6ce3d8879cc370794d45af6ca9f7155 100644
+index 0c66cc7e8e3dc9eee45dd52b478fab7f9bafb5c6..36c99371a3afe558a2b2735b9cc493b4f5219e0b 100644
 --- a/dist/module/index.mjs
 +++ b/dist/module/index.mjs
-@@ -150431,11 +150431,14 @@ const LRt = `/*
+@@ -150444,11 +150444,14 @@ const LRt = `/*
  `;
  var IRt = /* @__PURE__ */ It("<div class=malloy-tooltip>");
  function MRt(e) {
@@ -13,13 +13,13 @@ index a07341da76d0eefa84d7e37e07cad8e58269ce21..bc137345e6ce3d8879cc370794d45af6
    };
    document.addEventListener("mousemove", a), Ch(() => {
      document.removeEventListener("mousemove", a);
-+  }), Fu(() => {
++  }), Nu(() => {
 +    e.show && L && n(L);
    });
    let u;
-   return Fu(() => {
+   return Nu(() => {
 diff --git a/dist/module/index.umd.js b/dist/module/index.umd.js
-index e745cb723809646fdce1b6b5371c10c5f1e99416..691d8a5680625766f0863097c02f79e51ed97b6d 100644
+index 4099336282f8d1c44834fe792de74d3c1a4b042d..598fd3f16ee3c1007b277a62f9fc1f185ebc6724 100644
 --- a/dist/module/index.umd.js
 +++ b/dist/module/index.umd.js
 @@ -2334,7 +2334,7 @@ ${n.map(i=>`    ${i}`).join(`,
