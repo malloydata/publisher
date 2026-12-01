@@ -129,6 +129,15 @@ const DECLINES = {
    served_copy_time_zone: { reason: "TIME_ZONE" },
    served_copy_cross_connection: { reason: "CROSS_CONNECTION" },
    served_copy_stale: { reason: "STALE" },
+   // A table withdrawn because an upstream it was built from could not be
+   // read: not known to be stale, so the serve verdict's own reason.
+   served_copy_upstream_unread: {
+      reason: "NOT_SERVED",
+      code: "upstream_unread",
+   },
+   rollup_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
+   view_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
+   query_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
    // The same words as the serve verdict for a table the served copy does
    // not re-root; the `served-copy-not-served` warning says why.
    served_copy_not_served: { reason: "NOT_SERVED", code: "served_copy" },

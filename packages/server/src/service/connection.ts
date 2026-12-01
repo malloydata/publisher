@@ -48,7 +48,7 @@ import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import type { Client, PoolClient, PoolConfig } from "pg";
+import type { Client, Pool, PoolClient, PoolConfig } from "pg";
 import { components } from "../api";
 import { ConnectionOrigin, getPostgresPoolMax } from "../config";
 import {
@@ -1349,6 +1349,20 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
       };
    }
 
+   /**
+    * Whether every session this connection may open from this process is
+    * taken and queries are waiting for one: a read that timed out now waited
+    * on this server's own pool, not on the database.
+    */
+   public poolSaturated(): boolean {
+      const pool = (this as unknown as { _pool?: Pool })._pool;
+      return (
+         pool !== undefined &&
+         pool.totalCount >= this.poolLimits().max &&
+         pool.waitingCount > 0
+      );
+   }
+
    // The base class runs every pool checkout through withTlsHint, so this is
    // where a query that gave up waiting for a free session is reclassified.
    protected async withTlsHint<T>(op: () => Promise<T>): Promise<T> {
@@ -1372,9 +1386,32 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
                noFreeDatabaseSessionMessage(this.name, max, waitSeconds),
             );
          }
-         throw err;
+         throw withAggregateReason(err);
       }
    }
+}
+
+/**
+ * Node connects to every address of a host name that has several
+ * (`localhost`: ::1 and 127.0.0.1) and, when each fails, raises an
+ * AggregateError whose message is empty, the reason only on its members
+ * and its `code`. A schema read keeps nothing but the message, so a
+ * refused connect would read as an empty, permanent error. Give it its
+ * members' messages, keeping its code and the original as the cause.
+ */
+export function withAggregateReason(err: unknown): unknown {
+   if (!(err instanceof AggregateError) || err.message !== "") return err;
+   const messages = [
+      ...new Set(
+         err.errors
+            .map((member) => (member instanceof Error ? member.message : ""))
+            .filter((message) => message !== ""),
+      ),
+   ];
+   if (messages.length === 0) return err;
+   return Object.assign(new Error(messages.join("; "), { cause: err }), {
+      code: (err as AggregateError & { code?: unknown }).code,
+   });
 }
 
 function buildEnvironmentPostgresConnection(
