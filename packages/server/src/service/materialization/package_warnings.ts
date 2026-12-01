@@ -1270,6 +1270,7 @@ export function storedStringsCompareUnknownWarnings(
       if (unknown.length < strings.length && key === undefined) continue;
       const reason: StoredStringsUnknownReason = t.gap ?? "contract_unread";
       const text = STRINGS_UNKNOWN_TEXT[reason];
+      // malloy-text: column names quoted in a warning's sentence, not Malloy
       const shown = (
          unknown.length < strings.length && key ? [key] : unknown
       ).map((c) => `\`${c.name}\``);

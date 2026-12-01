@@ -704,11 +704,13 @@ export function admissionCallerDetail(
 ): string {
    if (comparison === undefined) return ADMISSION_CALLER_DETAIL[reason];
    const why = COMPARISON_WHY_TEXT[comparison.why];
+   // malloy-text: a field path quoted in a caller's sentence, not Malloy
+   const field = `\`${comparison.field}\``;
    const named =
       comparison.field !== undefined && reason in ADMISSION_CALLER_FIELD
          ? ADMISSION_CALLER_FIELD[
               reason as keyof typeof ADMISSION_CALLER_FIELD
-           ](`\`${comparison.field}\``)
+           ](field)
          : ADMISSION_CALLER_DETAIL[reason];
    return `${named}: ${why}`;
 }
