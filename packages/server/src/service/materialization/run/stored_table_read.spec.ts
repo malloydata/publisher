@@ -250,7 +250,7 @@ describe("one destination's tables are read on one snapshot", () => {
          read = await readStoredEntries(
             site,
             { late: entry("late", "lake") },
-            0,
+            { budgetMs: 0 },
          );
       });
       expect(read!.get("late")).toMatchObject({ unread: "timed_out" });
@@ -432,4 +432,111 @@ describe("a DuckLake destination", () => {
          "COMMIT",
       ]);
    });
+});
+
+describe("a read that outlives its bound", () => {
+   /**
+    * Run `fn` with each statement the read's session sends passed through
+    * `around`, which may delay it or send another in its place.
+    */
+   async function withStatements(
+      around: (
+         sql: string,
+         run: (sql: string) => Promise<unknown>,
+      ) => Promise<unknown>,
+      fn: () => Promise<unknown>,
+   ): Promise<void> {
+      const original = lockdown.lockDownDuckDBSession;
+      const spy = spyOn(lockdown, "lockDownDuckDBSession").mockImplementation(
+         async (session, options) => {
+            await original(session, options);
+            const runSQL = session.runSQL.bind(session) as (
+               sql: string,
+            ) => Promise<unknown>;
+            session.runSQL = ((sql: string) =>
+               around(sql, runSQL)) as typeof session.runSQL;
+         },
+      );
+      try {
+         await fn();
+      } finally {
+         spy.mockRestore();
+      }
+   }
+   const sleep = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+
+   it("returns by its overall bound though a statement hangs, and leaves the tables timed_out", async () => {
+      await writeLake(
+         "lake",
+         "CREATE OR REPLACE TABLE {t}.slow AS SELECT 1 AS a",
+      );
+      let read: Map<string, ObservedColumns> | undefined;
+      let ms = 0;
+      // One statement at a time, as the session's gate runs them: a
+      // statement sent behind the hung DESCRIBE (a COMMIT, a ROLLBACK)
+      // waits for it, and an interrupt does not stop it.
+      let gate: Promise<unknown> = Promise.resolve();
+      await withStatements(
+         (sql, run) => {
+            const turn = gate.then(async () => {
+               if (/^DESCRIBE/.test(sql)) await sleep(4_000);
+               return run(sql);
+            });
+            gate = turn.catch(() => undefined);
+            return turn;
+         },
+         async () => {
+            const start = Date.now();
+            read = await readStoredEntries(
+               site,
+               { slow: entry("slow", "lake") },
+               { budgetMs: 500 },
+            );
+            ms = Date.now() - start;
+         },
+      );
+      expect(read!.get("slow")).toMatchObject({ unread: "timed_out" });
+      expect(ms).toBeLessThan(1_500);
+      // The session closes behind it, once the statement ends.
+      await sleep(4_500);
+   }, 20_000);
+
+   it("a statement that times out and fails later does not fail the reads after it", async () => {
+      await writeLake(
+         "lake",
+         "CREATE OR REPLACE TABLE {t}.first AS SELECT 1 AS a; CREATE OR REPLACE TABLE {t}.second AS SELECT 'x' AS b",
+      );
+      let read: Map<string, ObservedColumns> | undefined;
+      // One statement at a time, as the session's gate runs them: the read
+      // of `second` is sent while the timed-out one still holds the session.
+      let gate: Promise<unknown> = Promise.resolve();
+      await withStatements(
+         (sql, run) => {
+            const turn = gate.then(async () => {
+               if (sql.includes('"first"')) {
+                  // Outlives its bound, then fails in a way that ends the
+                  // transaction it was sent in.
+                  await sleep(300);
+                  return run("SELECT CAST('not a number' AS INTEGER)");
+               }
+               return run(sql);
+            });
+            gate = turn.catch(() => undefined);
+            return turn;
+         },
+         async () => {
+            read = await readStoredEntries(
+               site,
+               {
+                  first: entry("first", "lake"),
+                  second: entry("second", "lake"),
+               },
+               { statementTimeoutMs: 100 },
+            );
+         },
+      );
+      expect(read!.get("first")).toMatchObject({ unread: "timed_out" });
+      expect(columnsOf(read!.get("second"))).toEqual([["b", "VARCHAR"]]);
+   }, 20_000);
 });

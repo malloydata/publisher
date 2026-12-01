@@ -60,7 +60,7 @@ import {
  * and answer live: the manifest fetch's bound (`environment.ts`), since both
  * run before a package serves.
  */
-const BIND_READ_TIMEOUT_MS = 15_000;
+export const BIND_READ_TIMEOUT_MS = 15_000;
 
 /** Catalog queries in flight at once, across a bind's connections. */
 const BIND_READ_CONCURRENCY = 4;
@@ -707,7 +707,7 @@ function timeLeft(
 
 /** An array type as a catalog names it: `DATE[]`, `integer[3]`, `ARRAY<INT64>`. */
 /** A catalog read that outlived its bound. */
-class CatalogReadTimeout extends Error {
+export class CatalogReadTimeout extends Error {
    constructor(ms: number) {
       super(`the catalog read timed out after ${ms}ms`);
    }
