@@ -637,25 +637,32 @@ A statement timeout shorter than the schema read never passes, so size it above 
 
 Most of these are transient: the database out of sessions (`53300`), shutting down or not yet
 accepting them (`57P01`, `57P02`, `57P03`), a session lost (`08003`, `08006`, `ECONNRESET`),
-a connect refused or timed out (`08001`, `ECONNREFUSED`, `ETIMEDOUT`, `EAI_AGAIN`), or no
-free session in this server's own pool. A transient error never takes a package or a version
-out of service:
+a connect refused or timed out (`08001`, `ECONNREFUSED`, a host such as `localhost` with
+several addresses included, `ETIMEDOUT`, `EAI_AGAIN`), or no free session in this server's own
+pool. Work a transient error stops is tried again in the background, with backoff (2 s,
+doubling to at most 60 s apart), for about five minutes from the first failure: long enough
+for a Postgres restart or a managed database's failover.
 
-- A package's **first load** is tried again in the background, with backoff, up to 5 times.
-  Until then it is a load not yet done: listed as not serving, and nothing in `loadErrors`.
-- A version's **rebind from the store** keeps the version serving its previous binding (its
-  files never change), and is tried again the same way.
-- A **manifest bind** leaves the package serving as it did (`bind_failed`), and is tried
-  again the same way.
+- A package's **first load**: until the window passes it is a load not yet done, listed as
+  not serving, with nothing in `loadErrors`.
+- A version's **rebind from the store** after its own run commits: the version keeps serving
+  its previous binding (its files never change). A rebind before a run rewrites the tables
+  several versions share takes the version out of service on any failure instead, so it never
+  reads rows another definition built; it loads again, from the store, when next read.
+- A **manifest bind**: the package serves as it did (`bind_failed`).
 - A **refresh** (`?reload=true`, or a publish) that cannot read a table a stored source was
-  built from keeps serving that stored table, and reads the table again in the background; a
-  read that finds its columns changed then stops serving it.
+  built from, on a transient error: that stored table keeps serving, and the table is read
+  again in the background (and at the next manifest bind or rebind). A read that finds its
+  columns changed then stops serving it. A refresh whose read fails for a permanent reason
+  stops serving it at once.
 
-Once the attempts run out, `/status` reports the work under `loadErrors` with
-`transient: true`, `attempts` and `lastError` (with `stale: true` when the package still
-serves). A wrong host or port reads as transient too, which is why the retries stop: a
-lasting entry whose `lastError` is a refused or timed-out connect is most often the
-connection's configuration. A refused login (`28xxx`), a database that does not exist
+Once the window passes, `/status` reports the work under `loadErrors` with `transient: true`,
+`attempts` and `lastError`: on its own for a first load (the package is not serving), with
+`stale: true` for a rebind or a bind (it still serves). Stored tables kept over an unread
+upstream are reported the whole time they are kept, with `stale: true`, `transient: true`,
+their `sources` and `lastError`. A wrong host or port reads as transient too, which is why the
+retries stop: a lasting entry whose `lastError` is a refused or timed-out connect is most often
+the connection's configuration. A refused login (`28xxx`), a database that does not exist
 (`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and
 fail at once.
 
