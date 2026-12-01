@@ -2469,12 +2469,12 @@ function logStringCapabilityUnread(unread: CapabilityUnread): void {
 }
 
 /**
- * The one line a bind logs for each BigQuery source whose author SQL a dry
- * run could not answer for: its SQL text is read for the projects it may
- * read instead, which can name a project that is not one (a struct path)
- * and leave its strings unproved. A failed dry run (a rate limit, a missing
- * `bigquery.jobs.create`) is a warning; the rest, which a rebind reads the
- * same, are info. Names the source and a bounded reason, never a project.
+ * The one line a bind logs for each BigQuery source whose string fields a
+ * dry run could not all judge: a query that compares one it left unjudged
+ * answers live. A failed dry run (a rate limit, a missing
+ * `bigquery.jobs.create`) and a failed canary are warnings; the rest, which
+ * a rebind reads the same, are info. Names the source and a bounded reason,
+ * never a project.
  */
 function logDryRunFallback(fallback: DryRunFallbackTold): void {
    const fields = {
@@ -2483,9 +2483,15 @@ function logDryRunFallback(fallback: DryRunFallbackTold): void {
       reason: fallback.reason,
    };
    const message =
-      "BigQuery dry run did not list what a source's SQL reads; its SQL text is read for the projects it may read instead";
-   if (fallback.reason === "dry_run_failed") logger.warn(message, fields);
-   else logger.info(message, fields);
+      "BigQuery dry run could not judge every string field of a source; a query comparing one it did not judge answers live";
+   if (
+      fallback.reason === "dry_run_failed" ||
+      fallback.reason === "canary_failed"
+   ) {
+      logger.warn(message, fields);
+   } else {
+      logger.info(message, fields);
+   }
 }
 
 /** {@link refreshStringCapabilities}, logging each unproved BigQuery read. */
