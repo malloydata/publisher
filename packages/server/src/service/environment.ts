@@ -483,6 +483,35 @@ export function changedConnectionNames(
    return changed;
 }
 
+/**
+ * What makes two manifest binds the same bind: the manifest's location, the
+ * version it binds, and a SHA-256 of every entry it holds as fetched, both
+ * tiers, by source entity id (each entry whole: its table, destination,
+ * freshness, contract, digests and build fields), and of the configuration
+ * of each storage destination those entries name, as the environment holds
+ * it now. Any difference in any of them binds in full
+ * ({@link Environment.bindManifest}).
+ */
+export function manifestBindKey(
+   manifestLocation: string,
+   versionId: string | undefined,
+   tableNameManifest: Readonly<Record<string, unknown>>,
+   storageEntries: Readonly<Record<string, unknown>>,
+   destinations: Readonly<Record<string, unknown>> = {},
+): string {
+   const entries = crypto
+      .createHash("sha256")
+      .update(
+         canonicalJson({ tableNameManifest, storageEntries, destinations }),
+      )
+      .digest("hex");
+   return canonicalJson({
+      manifestLocation,
+      versionId: versionId ?? null,
+      entries,
+   });
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -5242,6 +5271,32 @@ export class Environment {
          // was created: the plan must plan it before the bind can admit it.
          await this.replanIfContainersAppeared(pkg, { bind: true });
 
+         // The manifest bound now, bound again with nothing moved since:
+         // its reads and its commit would land where it stands, so neither
+         // runs. A PATCH (`always`) re-reads its publisher.json, so it binds.
+         const bindKey = manifestBindKey(
+            manifestLocation,
+            pkg.getVersionId(),
+            tableNameManifest,
+            storageEntries,
+            this.storageDestinationsOf(storageEntries),
+         );
+         if (
+            recompile === "if-changed" &&
+            pkg.manifestRebindUnchanged(bindKey)
+         ) {
+            pkg.materialization().markManifestBound(manifestLocation);
+            recordManifestBind("unchanged");
+            logger.info("Build manifest unchanged; rebind skipped", {
+               environmentName: this.environmentName,
+               packageName,
+               manifestLocation,
+               tableNameEntryCount: Object.keys(tableNameManifest).length,
+               storageEntryCount: Object.keys(storageEntries).length,
+            });
+            return;
+         }
+
          // Storage entries bind without a recompile. Bind when there are any
          // or were any, so vanished entries drop their old bindings. Take both
          // `had*` reads before either tier applies, since each bind overwrites
@@ -5281,6 +5336,7 @@ export class Environment {
          // reporting `unbound` would be permanent drift to a caller that
          // rebinds on anything but `bound`. Entry counts distinguish empty.
          pkg.materialization().markManifestBound(manifestLocation);
+         pkg.materialization().recordManifestBound(bindKey);
          this.transientRetries.succeeded(
             transientKey("bind", packageName, pkg.getVersionId()),
          );
@@ -5422,6 +5478,28 @@ export class Environment {
          scope.open = false;
          scope.fetches.clear();
       }
+   }
+
+   /**
+    * The configuration of each storage destination `entries` names, by name
+    * (null for one not configured): what a bind of them reads through. Part
+    * of a bind's key, so an entry whose destination moved to another
+    * catalog, data path or schema under the same name is read again.
+    */
+   private storageDestinationsOf(
+      entries: Readonly<Record<string, ManifestEntry>>,
+   ): Record<string, ApiConnection | null> {
+      const out: Record<string, ApiConnection | null> = {};
+      for (const entry of Object.values(entries)) {
+         const name = entry.storageDestinationName;
+         if (!name || name in out) continue;
+         try {
+            out[name] = this.getStorageDestination(name);
+         } catch {
+            out[name] = null;
+         }
+      }
+      return out;
    }
 
    /**

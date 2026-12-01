@@ -914,7 +914,18 @@ run, a reload, a restart, or a rebind from the store) reads every bound table's 
 query: for a database table, one catalog query per schema or dataset
 (`information_schema.columns`), one for every Postgres table, and DuckDB's in-process `DESCRIBE`
 per table, at most four at once, each bounded by 15 seconds; for a `storage=` table, its
-destination's `DESCRIBE` on a read-only session of its own. A table whose column has changed since
+destination's `DESCRIBE` on a read-only session of its own, every table of one destination inside
+one read-only transaction (one catalog snapshot). Each statement is bounded by 15 seconds and the
+whole read by 30. Past either bound the bind stops waiting and asks DuckDB to interrupt the
+statement, and the tables it did not read are unread. A catalog read blocked in Postgres may keep
+running until the catalog answers, and its session closes behind it then; until it has, a later bind
+opens no new session on that destination (one blocked connection per destination per worker), and its
+tables answer live until a retry reads them. The worker warns, naming the destination, when this starts
+and again if it lasts five minutes. A rebind of the manifest already bound, holding the same entries, with nothing
+changed since (no other bind, reload or re-derived plan, no change to the configuration of a storage
+destination its entries name, no table unread or found incompatible, and no source kept serving over
+an upstream a refresh could not read),
+reads nothing and commits nothing. A table whose column has changed since
 the build (an `ALTER TABLE` outside Publisher: a column retyped, even by a widening that loses
 nothing, recollated, or gone) no longer matches its column contract, so it is left out whole as
 `incompatible` and every query on it answers live until it is rebuilt; it is never cast or narrowed
@@ -1000,7 +1011,8 @@ live, with a `database-table-unread` package warning that names the table, a fix
 driver's own text, secrets redacted, is in the log alone) and whether a retry is pending, and read
 again with backoff (after 1 second, doubling to at most a
 minute, ten times), and by any later poll of an unchanged manifest, until a read succeeds, when the
-warning clears. A change made after a bind is read at the next one. A `storage=` table is read the same way, on a
+warning clears. A change made after a bind is read at the next bind that reads (a changed
+manifest, a reload, a restart), or found when a query's read of the table fails. A `storage=` table is read the same way, on a
 read-only session of its destination, and one whose read fails is answered live with a
 `storage-table-unread` warning naming the table and its destination, and read again with the same
 backoff.

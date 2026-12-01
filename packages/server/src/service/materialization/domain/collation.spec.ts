@@ -8,7 +8,9 @@ import {
    bigqueryNamesNoCollation,
    canonicalCollation,
    collationOf,
+   duckdbDefaultCollation,
    duckdbTableCollations,
+   ducklakeTableCollations,
    postgresColumnCollation,
 } from "./collation";
 
@@ -77,6 +79,22 @@ describe("BigQuery's uncollated collation_name", () => {
    it("is the same rule as the catalog's SQL predicate", () => {
       expect(bigqueryCollatedSql("collation_name")).toBe(
          "UPPER(TRIM(COALESCE(collation_name, ''))) NOT IN ('', 'NULL')",
+      );
+   });
+});
+
+describe("ducklakeTableCollations", () => {
+   it("is what the definition read answers for a table with no COLLATE, under the session's default", () => {
+      const definition =
+         'CREATE TABLE dl.main.t(s VARCHAR, n INTEGER, "x y" STRUCT(a VARCHAR));';
+      for (const setting of ["", "binary", "NOCASE", null]) {
+         expect(ducklakeTableCollations(setting)).toEqual({
+            ...duckdbTableCollations(definition),
+            defaultCollation: duckdbDefaultCollation(setting),
+         });
+      }
+      expect(ducklakeTableCollations("nocase").defaultCollation).toBe(
+         "duckdb:nocase",
       );
    });
 });

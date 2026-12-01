@@ -3442,6 +3442,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
+    * Whether a rebind of the manifest `key` names may skip its reads and its
+    * commit (`PackageMaterialization.manifestRebindUnchanged`), and no source
+    * is kept serving over an upstream a refresh could not read
+    * ({@link keptUnread}): a manifest bind reads such an upstream again, so
+    * a rebind while one is kept binds in full.
+    */
+   public manifestRebindUnchanged(key: string): boolean {
+      return (
+         this.keptUnread.names.size === 0 &&
+         this.mz.manifestRebindUnchanged(key)
+      );
+   }
+
+   /**
     * The names of the sources serving their stored tables although a
     * refresh could not read their upstream (`upstream_unread`), sorted.
     */
