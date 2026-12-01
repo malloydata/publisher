@@ -84,7 +84,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924",
-          "tableSql": "sha256:00063b33f8d78d5b",
+          "tableSql": "sha256:c99ab8cb13b2436f",
           "tier": "database",
           "via": "served_copy"
         },
@@ -160,7 +160,7 @@
           "mode": "local",
           "origin": "persist",
           "tableId": "e6445a23f015408d62c8f05d74c67fb93f6c6445d24521d1b1d4a41fd0a4b924",
-          "tableSql": "sha256:2103c8d475fd8323",
+          "tableSql": "sha256:6e7d24d0a08f1755",
           "tier": "database",
           "via": "served_copy"
         },

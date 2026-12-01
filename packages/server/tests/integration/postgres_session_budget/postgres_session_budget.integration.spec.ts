@@ -1,0 +1,565 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/// <reference types="bun-types" />
+import { PostgresConnection } from "@malloydata/db-postgres";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+} from "bun:test";
+import { Client } from "pg";
+import {
+   spawnServer,
+   tempDir,
+   type SpawnedServer,
+} from "../../harness/spawn_server";
+import { fixtureDDL, writePackage } from "./fixture";
+import {
+   describeSessions,
+   dockerLogReader,
+   isHeldCollationSession,
+   LOG_LINE_PREFIX,
+   longestHandoffOverlap,
+   maxOpenAtOnce,
+   parseSessionLog,
+   type Session,
+} from "./session_log";
+
+/**
+ * How many Postgres sessions Publisher opens against one customer database,
+ * read from the database server's own connection log rather than from
+ * anything Publisher reports. The server runs with
+ * `PUBLISHER_POSTGRES_POOL_MAX=1`, and its one Postgres connection logs in as
+ * a role only this spec uses, so every session in the log under that role is
+ * Publisher's.
+ *
+ * Each step runs on a fresh server, so no schema cache is warm, and stops it
+ * before the next, so every session it opened has closed. Per step the spec
+ * reads three numbers: sessions opened, the most open at once, and logins the
+ * database refused. A refusal counts even when a retry recovered from it.
+ *
+ * The ceilings in `CEILINGS` are what `main` measures today. They only go
+ * down: a change that lowers a number lowers its ceiling in the same diff,
+ * and a change that raises one fails here.
+ *
+ * Opt-in. It needs:
+ * - PUBLISHER_TEST_POSTGRES_URL: a superuser URL on a server the spec may
+ *   create roles and databases on and reconfigure logging for;
+ * - PUBLISHER_TEST_POSTGRES_CONTAINER: that server's Docker container, whose
+ *   log the spec reads with `docker logs`.
+ * Where PUBLISHER_TEST_SESSION_BUDGET is set (the CI job that runs it), a
+ * missing variable fails instead of skipping, so a broken job cannot pass.
+ */
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const container = process.env.PUBLISHER_TEST_POSTGRES_CONTAINER;
+const required = !!process.env.PUBLISHER_TEST_SESSION_BUDGET;
+const enabled = !!url && !!container;
+setDefaultTimeout(600_000);
+
+/**
+ * Today's numbers on `main`. Lower a ceiling when a change lowers its number;
+ * never raise one to make a change pass.
+ */
+const CEILINGS = {
+   /** The role's CONNECTION LIMIT: a backstop against a runaway, not the check. */
+   roleConnectionLimit: 3,
+   /** Most sessions open at once in any step but the busy one. */
+   maxOpenAtOnce: 1,
+   /**
+    * Sessions one cold load of the fixture opens: 27 table schema reads and 2
+    * `.sql()` schema reads, each on a new session, and one session held for all
+    * of the load's collation reads (79 before that session was shared).
+    */
+   sessionsPerColdLoad: 30,
+   /**
+    * Three packages loading at once, counted by kind (179 sessions in all
+    * before the collation reads shared a session):
+    * - schema reads: the 27 table and 2 `.sql()` reads, one session each.
+    *   The connection's schema cache serves the other two packages' reads.
+    * - held collation sessions: one per load's round, so 3. A round gives its
+    *   session to a query waiting on the pool; when the waiter is another
+    *   round, they used to pass the one slot back and forth, a new session per
+    *   statement (44 in one run). The ceiling leaves room for a handoff or
+    *   three, and fails on that.
+    */
+   threeLoadsSchemaReadSessions: 29,
+   threeLoadsCollationSessions: 6,
+   /**
+    * Ten reloads at once of a package served from a `location`: it is a
+    * published version, so `?reload=true` answers before it reads the
+    * database.
+    */
+   sessionsTenReloadsOfAVersion: 0,
+   /**
+    * Ten queries at once, counted once the boot's load has gone quiet: one
+    * session per query.
+    */
+   sessionsTenQueries: 10,
+   /**
+    * The connection test, two table listings, a connection edit, and a
+    * listing through the edited connection's new pool: one session each.
+    */
+   sessionsConnectionRoutes: 4,
+   /** Logins refused, summed over every step but the busy one. */
+   refusals: 0,
+};
+
+/** How long the role must open no session before a step counts as done. */
+const QUIET_MS = 5_000;
+
+/**
+ * The longest a handoff may overlap before the spec cannot tell it from a
+ * second session. Two sessions that overlap by less than the measured gap
+ * read as one, so a large gap would hide real overlaps; CI measures 0 ms, and
+ * a runner slower than this fails calibration rather than passing blind.
+ */
+const MAX_EXIT_GAP_MS = 50;
+
+interface StepResult {
+   sessions: Session[];
+   refusals: number;
+   atOnce: number;
+}
+
+describe.skipIf(!enabled && !required)(
+   "Postgres sessions Publisher opens against one database",
+   () => {
+      const token = Math.random().toString(36).slice(2, 8);
+      const role = `publisher_budget_${token}`;
+      const database = `budget_${token}`;
+      const password = `pw_${token}`;
+      const readLog = container ? dockerLogReader(container) : () => "";
+      const dirs: { cleanup(): void }[] = [];
+      const packageDirs: Record<string, string> = {};
+      let admin: PostgresConnection;
+      let pg: { host: string; port: number };
+      let exitGapMs = 0;
+      let refusalsOutsideBusy = 0;
+      const servers: SpawnedServer[] = [];
+
+      const json = { "content-type": "application/json" };
+      const envUrl = (s: SpawnedServer) =>
+         `${s.baseUrl}/api/v0/environments/e1`;
+
+      const connection = () => ({
+         name: "pg",
+         type: "postgres",
+         postgresConnection: {
+            host: pg.host,
+            port: pg.port,
+            userName: role,
+            password,
+            databaseName: database,
+         },
+      });
+
+      async function spawn(packages: string[]): Promise<SpawnedServer> {
+         const server = await spawnServer({
+            config: {
+               frozenConfig: false,
+               environments: [
+                  {
+                     name: "e1",
+                     packages: packages.map((name) => ({
+                        name,
+                        location: packageDirs[name],
+                     })),
+                     connections: [connection()],
+                  },
+               ],
+            },
+            env: { PUBLISHER_POSTGRES_POOL_MAX: "1" },
+         });
+         servers.push(server);
+         await server.waitUntilServing(120_000);
+         return server;
+      }
+
+      /** Publishes a fixture package on a running server: a cold load. */
+      function addPackage(
+         server: SpawnedServer,
+         name: string,
+         signal?: AbortSignal,
+      ): Promise<Response> {
+         return fetch(`${envUrl(server)}/packages`, {
+            method: "POST",
+            headers: json,
+            body: JSON.stringify({ name, location: packageDirs[name] }),
+            signal,
+         });
+      }
+
+      /** Polls the log until the role has opened no session for QUIET_MS. */
+      async function waitQuiet(): Promise<void> {
+         const deadline = Date.now() + 120_000;
+         let count = -1;
+         let since = Date.now();
+         for (;;) {
+            const now = parseSessionLog(readLog(), role).sessions.length;
+            if (now !== count) {
+               count = now;
+               since = Date.now();
+            } else if (Date.now() - since >= QUIET_MS) {
+               return;
+            }
+            if (Date.now() > deadline) {
+               throw new Error("the role kept opening sessions for 120 s");
+            }
+            await new Promise((r) => setTimeout(r, 250));
+         }
+      }
+
+      /** Polls the log until every session of the role has closed. */
+      async function waitAllClosed(): Promise<void> {
+         const deadline = Date.now() + 15_000;
+         for (;;) {
+            const { sessions } = parseSessionLog(readLog(), role);
+            if (sessions.every((s) => s.end !== undefined)) return;
+            if (Date.now() > deadline) {
+               throw new Error(
+                  `sessions still open after the server stopped:\n${describeSessions(
+                     sessions.filter((s) => s.end === undefined),
+                  )}`,
+               );
+            }
+            await new Promise((r) => setTimeout(r, 200));
+         }
+      }
+
+      /** Runs `act`, then reads what the role did in the log while it ran. */
+      async function measure(
+         name: string,
+         act: () => Promise<void>,
+         { busy = false } = {},
+      ): Promise<StepResult> {
+         await waitAllClosed();
+         const before = parseSessionLog(readLog(), role);
+         await act();
+         // Work a load starts in the background (the collation probes) runs
+         // after its request answers, so the server stops only once the role
+         // has opened no session for QUIET_MS.
+         await waitQuiet();
+         for (const s of servers.splice(0)) await s.stop();
+         await waitAllClosed();
+         const after = parseSessionLog(readLog(), role);
+         const sessions = after.sessions.slice(before.sessions.length);
+         const refusals = after.refusals.length - before.refusals.length;
+         const atOnce = maxOpenAtOnce(sessions, exitGapMs);
+         if (!busy) refusalsOutsideBusy += refusals;
+         console.log(
+            `[session budget] ${name}: opened=${sessions.length} atOnce=${atOnce} refused=${refusals}`,
+         );
+         if (process.env.PUBLISHER_TEST_SESSION_BUDGET_VERBOSE) {
+            console.log(describeSessions(sessions));
+         }
+         return { sessions, refusals, atOnce };
+      }
+
+      function expectAtOnce(step: StepResult): void {
+         // Recomputed, so the calibration step uses the gap it just measured.
+         step.atOnce = maxOpenAtOnce(step.sessions, exitGapMs);
+         if (step.atOnce > CEILINGS.maxOpenAtOnce) {
+            throw new Error(
+               `${step.atOnce} sessions open at once (ceiling ${CEILINGS.maxOpenAtOnce}):\n${describeSessions(step.sessions)}`,
+            );
+         }
+      }
+
+      beforeAll(async () => {
+         if (!enabled) {
+            throw new Error(
+               "PUBLISHER_TEST_SESSION_BUDGET is set, so this spec must run: set PUBLISHER_TEST_POSTGRES_URL and PUBLISHER_TEST_POSTGRES_CONTAINER.",
+            );
+         }
+         admin = new PostgresConnection({
+            name: "admin",
+            connectionString: url!,
+         });
+         // Postgres logs every session's start and end and every refused
+         // login; the prefix gives each line a time, process and user.
+         await admin.runSQL(`ALTER SYSTEM SET log_connections = on`);
+         await admin.runSQL(`ALTER SYSTEM SET log_disconnections = on`);
+         await admin.runSQL(
+            `ALTER SYSTEM SET log_line_prefix = '${LOG_LINE_PREFIX}'`,
+         );
+         await admin.runSQL(`SELECT pg_reload_conf()`);
+         // CONNECTION LIMIT does not apply to superusers.
+         await admin.runSQL(
+            `CREATE ROLE ${role} LOGIN NOSUPERUSER PASSWORD '${password}' CONNECTION LIMIT ${CEILINGS.roleConnectionLimit}`,
+         );
+         // Each session's statements, so a failure names the code path.
+         await admin.runSQL(`ALTER ROLE ${role} SET log_statement = 'all'`);
+         await admin.runSQL(`CREATE DATABASE ${database} OWNER ${role}`);
+         const parsed = new URL(url!);
+         pg = { host: parsed.hostname, port: Number(parsed.port || 5432) };
+         parsed.pathname = `/${database}`;
+         const fixtureAdmin = new PostgresConnection({
+            name: "fixture",
+            connectionString: parsed.toString(),
+         });
+         for (const sql of fixtureDDL(role)) await fixtureAdmin.runSQL(sql);
+         await fixtureAdmin.close();
+         for (const name of ["empty", "p1", "p2", "p3"]) {
+            const dir = tempDir(`session-budget-${name}-`);
+            dirs.push(dir);
+            writePackage(dir.dir, name, name === "empty");
+            packageDirs[name] = dir.dir;
+         }
+      });
+
+      afterAll(async () => {
+         for (const s of servers) await s.stop().catch(() => undefined);
+         for (const d of dirs) d.cleanup();
+         if (admin) {
+            // The server is shared (later CI steps use it), so its logging
+            // goes back to its configured values.
+            for (const setting of [
+               "log_connections",
+               "log_disconnections",
+               "log_line_prefix",
+            ]) {
+               await admin
+                  .runSQL(`ALTER SYSTEM RESET ${setting}`)
+                  .catch(() => undefined);
+            }
+            await admin
+               .runSQL(`SELECT pg_reload_conf()`)
+               .catch(() => undefined);
+            // FORCE ends the sessions still on the database and waits for
+            // them, which pg_terminate_backend does not; DROP ROLE needs them
+            // gone.
+            await admin
+               .runSQL(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+               .catch(() => undefined);
+            await admin
+               .runSQL(`DROP ROLE IF EXISTS ${role}`)
+               .catch(() => undefined);
+            await admin.close();
+         }
+      });
+
+      it("calibrates: queries one after another are one session at a time", async () => {
+         const QUERIES = 500;
+         let loaded = 0;
+         const step = await measure("calibrate", async () => {
+            const server = await spawn(["p1"]);
+            const load = await fetch(`${envUrl(server)}/packages/p1`);
+            expect(load.status).toBe(200);
+            await waitQuiet();
+            loaded = parseSessionLog(readLog(), role).sessions.length;
+            for (let i = 0; i < QUERIES; i++) {
+               const res = await fetch(
+                  `${envUrl(server)}/packages/p1/models/m1.malloy/query`,
+                  {
+                     method: "POST",
+                     headers: json,
+                     body: JSON.stringify({
+                        query: "run: m1_base -> { aggregate: row_count }",
+                     }),
+                  },
+               );
+               expect(res.status).toBe(200);
+               await res.arrayBuffer();
+            }
+         });
+         // Only the queries, which are known to run one after another.
+         const queries = step.sessions.slice(
+            step.sessions.length -
+               (parseSessionLog(readLog(), role).sessions.length - loaded),
+         );
+         exitGapMs = longestHandoffOverlap(queries);
+         console.log(
+            `[session budget] exit gap ${exitGapMs} ms over ${queries.length} sessions`,
+         );
+         expect(exitGapMs).toBeLessThan(MAX_EXIT_GAP_MS);
+         expect(queries.length).toBe(QUERIES);
+         expect(step.refusals).toBe(0);
+         expectAtOnce(step);
+      });
+
+      it("one cold load", async () => {
+         const step = await measure("one cold load", async () => {
+            const server = await spawn(["empty"]);
+            const res = await addPackage(server, "p1");
+            expect(res.status).toBe(200);
+         });
+         expectAtOnce(step);
+         expect(step.sessions.length).toBeLessThanOrEqual(
+            CEILINGS.sessionsPerColdLoad,
+         );
+      });
+
+      it("three packages loading at once", async () => {
+         const step = await measure("three loads", async () => {
+            // Configured packages publish one after another before the
+            // server serves, so the three are added at once afterwards.
+            const server = await spawn(["empty"]);
+            const res = await Promise.all(
+               ["p1", "p2", "p3"].map((p) => addPackage(server, p)),
+            );
+            expect(res.map((r) => r.status)).toEqual([200, 200, 200]);
+         });
+         expectAtOnce(step);
+         const collation = step.sessions.filter(isHeldCollationSession);
+         const schemaReads = step.sessions.length - collation.length;
+         console.log(
+            `[session budget] three loads: schema reads ${schemaReads}, held collation sessions ${collation.length}`,
+         );
+         expect(schemaReads).toBeLessThanOrEqual(
+            CEILINGS.threeLoadsSchemaReadSessions,
+         );
+         expect(collation.length).toBeLessThanOrEqual(
+            CEILINGS.threeLoadsCollationSessions,
+         );
+      });
+
+      it("ten reloads of a published version at once", async () => {
+         let baseline = 0;
+         const step = await measure("ten reloads", async () => {
+            const server = await spawn(["p1"]);
+            const loaded = await fetch(`${envUrl(server)}/packages/p1`);
+            expect(loaded.status).toBe(200);
+            // The startup load's collation probes run after it answers; they
+            // are not the reloads'.
+            await waitQuiet();
+            baseline = parseSessionLog(readLog(), role).sessions.length;
+            const res = await Promise.all(
+               Array.from({ length: 10 }, () =>
+                  fetch(`${envUrl(server)}/packages/p1?reload=true`),
+               ),
+            );
+            expect(res.map((r) => r.status)).toEqual(Array(10).fill(200));
+         });
+         expectAtOnce(step);
+         // Sessions the reloads opened, without the startup load.
+         const reloads =
+            parseSessionLog(readLog(), role).sessions.length - baseline;
+         console.log(`[session budget] ten reloads alone: ${reloads}`);
+         // A published version's reload reads nothing from the database, so
+         // ten of them at once open no session at all.
+         expect(reloads).toBeLessThanOrEqual(
+            CEILINGS.sessionsTenReloadsOfAVersion,
+         );
+      });
+
+      it("ten queries at once", async () => {
+         let baseline = 0;
+         const step = await measure("ten queries", async () => {
+            const server = await spawn(["p1"]);
+            // The boot load's collation reads run after the server serves. A
+            // query that arrives while they run takes their session, and the
+            // round opens another, so the queries wait for them to finish.
+            await waitQuiet();
+            baseline = parseSessionLog(readLog(), role).sessions.length;
+            const res = await Promise.all(
+               Array.from({ length: 10 }, (_, i) =>
+                  fetch(
+                     `${envUrl(server)}/packages/p1/models/m${(i % 5) + 1}.malloy/query`,
+                     {
+                        method: "POST",
+                        headers: json,
+                        body: JSON.stringify({
+                           query: `run: m${(i % 5) + 1}_base -> { aggregate: row_count, total, avg_amount }`,
+                        }),
+                     },
+                  ),
+               ),
+            );
+            expect(res.map((r) => r.status)).toEqual(Array(10).fill(200));
+         });
+         expectAtOnce(step);
+         // Sessions the queries opened, without the boot load.
+         const queries =
+            parseSessionLog(readLog(), role).sessions.length - baseline;
+         console.log(`[session budget] ten queries alone: ${queries}`);
+         expect(queries).toBeLessThanOrEqual(CEILINGS.sessionsTenQueries);
+      });
+
+      it("connection routes, the connection test, and a connection edit", async () => {
+         const step = await measure("connection routes", async () => {
+            const server = await spawn(["empty"]);
+            const test = await fetch(
+               `${server.baseUrl}/api/v0/connections/test`,
+               {
+                  method: "POST",
+                  headers: json,
+                  body: JSON.stringify(connection()),
+               },
+            );
+            expect(test.status).toBe(200);
+            // A failed test answers 200 too, with status "failed".
+            expect(await test.json()).toMatchObject({ status: "ok" });
+            const schemas = await fetch(
+               `${envUrl(server)}/connections/pg/schemas`,
+            );
+            expect(schemas.status).toBe(200);
+            const tables = await fetch(
+               `${envUrl(server)}/connections/pg/schemas/s1/tables`,
+            );
+            expect(tables.status).toBe(200);
+            const edit = await fetch(`${envUrl(server)}/connections/pg`, {
+               method: "PATCH",
+               headers: json,
+               body: JSON.stringify(connection()),
+            });
+            expect(edit.status).toBe(200);
+            // The edit built a new pool; this read goes through it.
+            const after = await fetch(
+               `${envUrl(server)}/connections/pg/schemas/s2/tables`,
+            );
+            expect(after.status).toBe(200);
+         });
+         expectAtOnce(step);
+         expect(step.sessions.length).toBeLessThanOrEqual(
+            CEILINGS.sessionsConnectionRoutes,
+         );
+      });
+
+      it("a busy database: a load fails without hanging, then loads once it frees", async () => {
+         const holders: Client[] = [];
+         await measure(
+            "busy",
+            async () => {
+               const server = await spawn(["empty"]);
+               // The harness takes every session the role may open.
+               for (let i = 0; i < CEILINGS.roleConnectionLimit; i++) {
+                  const c = new Client({
+                     host: pg.host,
+                     port: pg.port,
+                     user: role,
+                     password,
+                     database,
+                     application_name: "session-budget-holder",
+                  });
+                  await c.connect();
+                  holders.push(c);
+               }
+               const add = (name: string) =>
+                  addPackage(server, name, AbortSignal.timeout(90_000));
+               const startedAt = Date.now();
+               const busy = await add("p1");
+               console.log(
+                  `[session budget] busy load answered ${busy.status} in ${Date.now() - startedAt} ms`,
+               );
+               // A busy database answers 503 `database_busy`, not a compile error.
+               expect(busy.status).toBe(503);
+               for (const c of holders.splice(0)) await c.end();
+               // The refused add registered nothing, so the package is added again.
+               const freed = await add("p1");
+               expect(freed.status).toBe(200);
+            },
+            { busy: true },
+         );
+         for (const c of holders) await c.end().catch(() => undefined);
+      });
+
+      it("no login was refused outside the busy step", () => {
+         expect(refusalsOutsideBusy).toBeLessThanOrEqual(CEILINGS.refusals);
+      });
+   },
+);

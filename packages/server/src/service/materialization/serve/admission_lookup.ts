@@ -271,7 +271,11 @@ export async function lookupSourceRefusal(args: {
          return `a comparison under a ${fallback} default collation`;
       }
    }
-   const paths = stringPaths(entry.struct, reads.entryPaths);
+   const paths = stringPaths(
+      entry.struct,
+      reads.entryPaths,
+      reads.byteExactEntryPaths,
+   );
    if (paths === undefined) return "an unreadable gate path";
    for (const path of paths) {
       const collation = fieldOf(entry, path)?.collation ?? "unknown";
@@ -544,6 +548,7 @@ function databaseRefusal(
    const paths = stringPaths(
       entry.struct,
       kept.map((k) => k.path),
+      reads.byteExactEntryPaths,
    );
    if (paths === undefined) return "an unreadable gate path";
    const compared = new Set<string>(elsewhere);

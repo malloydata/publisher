@@ -24,7 +24,7 @@ source: carts is duckdb.sql("""
 """)
 
 #(materialize) storage="lake"
-source: cart_totals is __served_copy_alias_of_lake.virtual('b8c77013015fb5c71865cb71ce01dce1056f7ae465d383a91776c24f2ca6e286')::cart_totals__served extend {
+source: cart_totals is __served_copy_alias_of_lake.virtual('55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33')::cart_totals__served extend {
   measure: total is t.sum()
 }
 

@@ -1863,7 +1863,7 @@ A package or version bound to a host manifest (one with a `manifestLocation`) re
 ## Manage it with the CLI
 
 The CLI is `malloy-pub`, published to npm as `@malloy-publisher/cli` and released in lockstep with
-the server. It needs Node.js 20 or newer. Run it with `npx @malloy-publisher/cli@latest <command>`,
+the server. It needs Node.js 24 or newer. Run it with `npx @malloy-publisher/cli@latest <command>`,
 or install it once with `npm i -g @malloy-publisher/cli`; the examples below assume the global
 install. It talks to `http://localhost:4000` unless `--url` or `MALLOY_PUBLISHER_URL` says otherwise.
 [`packages/cli/README.md`](../packages/cli/README.md) lists every command.

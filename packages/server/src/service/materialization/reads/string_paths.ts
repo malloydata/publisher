@@ -10,18 +10,28 @@
 import { fieldPathsIn } from "./gate_paths";
 
 /**
+ * A path as one key. Joined by NUL, which no field name holds: a backticked
+ * name may hold a ".", so `["a.b"]` and `["a", "b"]` must not meet.
+ */
+const keyOf = (path: readonly string[]): string => path.join("\u0000");
+
+/**
  * The entry-level paths that read a string field, or undefined when a path
  * cannot be followed (fail closed). A path through a join is followed into
  * the joined source's fields. A computed field compares the fields its
  * expression reads, so each of those must be a path here too (the walk
  * lists them), and a query-shaped source's stage output, which may be
- * computed from fields no path names, fails closed unless it is a string; a
- * field its `extend { … }` declares is followed by its expression.
+ * computed from fields no path names, fails closed unless it is a string or
+ * listed in `byteExact` (a column of the table the answer reads); a field its
+ * `extend { … }` declares is followed by its expression.
  */
 export function stringPaths(
    struct: unknown,
    paths: readonly (readonly string[])[],
+   /** The paths that read a column no collation compares (`GateReads.byteExactEntryPaths`). */
+   byteExact: readonly (readonly string[])[] = [],
 ): string[][] | undefined {
+   const exact = new Set(byteExact.map(keyOf));
    const out: string[][] = [];
    const seen = new Set<string>();
    for (const path of paths) {
@@ -42,6 +52,10 @@ export function stringPaths(
          at = field;
       }
       if (field?.type !== "string") {
+         // A stored query-shaped source's stage output is a column of its
+         // table: the build evaluated the stage, in the warehouse, as live
+         // does, and a value that is no string has no collation to judge.
+         if (exact.has(keyOf(path))) continue;
          // A query-shaped source's stage output carries no expression: what
          // it was computed from is no path here, so it fails closed. A field
          // its `extend { … }` declares carries one, followed as any other
@@ -54,18 +68,18 @@ export function stringPaths(
          }
          if (field?.e !== undefined) {
             const prefix = path.slice(0, -1);
-            const listed = new Set(paths.map((p) => p.join(".")));
+            const listed = new Set(paths.map(keyOf));
             const reads = fieldPathsIn(field.e);
             if (
                reads.length === 0 ||
-               !reads.every((p) => listed.has([...prefix, ...p].join(".")))
+               !reads.every((p) => listed.has(keyOf([...prefix, ...p])))
             ) {
                return undefined;
             }
          }
          continue;
       }
-      const key = path.join(".");
+      const key = keyOf(path);
       if (seen.has(key)) continue;
       seen.add(key);
       out.push([...path]);

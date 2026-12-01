@@ -30,14 +30,14 @@ FROM __stage0 as base
 -- ==== source cart_totals
 -- sourceID: cart_totals@<pkg>/m.malloy
 -- connection: duckdb
--- sourceEntityId: b8c77013015fb5c71865cb71ce01dce1056f7ae465d383a91776c24f2ca6e286
--- compiler key: b8c77013015fb5c71865cb71ce01dce1056f7ae465d383a91776c24f2ca6e286 (the sourceEntityId)
+-- sourceEntityId: 55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33
+-- compiler key: 55188fed7da85d8ab0f461aa6631fc2160d0bc2461a1f37ffcfb6f28faddbe33 (the sourceEntityId)
 -- build SQL:
 WITH __stage0 AS (
   SELECT 
      base."id" as "id",
      base."g" as "g",
-     COALESCE(LIST_SUM(LIST_TRANSFORM(base."items", __items_element_0 -> __items_element_0."price")), 0) as "t"
+     COALESCE(LIST_SUM(LIST_TRANSFORM(base."items", lambda __items_element_0: __items_element_0."price")), 0) as "t"
   FROM (
     SELECT * FROM (VALUES
       (1, 'a', [{'sku': 'x', 'price': 1.5}, {'sku': 'y', 'price': 2.0}]),

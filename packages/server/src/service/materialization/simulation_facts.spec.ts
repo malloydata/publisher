@@ -102,7 +102,7 @@ describe("a predicted key check", () => {
          },
       ]);
       expect(c.statements).toEqual([
-         'SELECT row_to_json(__p) AS "row" FROM (SELECT COUNT(*) AS found FROM (\nSELECT region FROM t GROUP BY 1 HAVING count(*) > 1 LIMIT 1\n) AS key_check) AS __p',
+         'SELECT row_to_json(__p.*) AS "row" FROM (SELECT COUNT(*) AS found FROM (\nSELECT region FROM t GROUP BY 1 HAVING count(*) > 1 LIMIT 1\n) AS key_check) AS __p',
       ]);
    });
 
@@ -122,7 +122,7 @@ describe("a predicted key check", () => {
       ]);
       // Over the inlined SQL, never the name the build would write.
       expect(c.statements[0]).toBe(
-         'SELECT row_to_json(__p) AS "row" FROM (SELECT COUNT(*) AS row_count, COUNT(DISTINCT "id") AS distinct_count FROM (\nSELECT id, region FROM orders\n) AS key_rows) AS __p',
+         'SELECT row_to_json(__p.*) AS "row" FROM (SELECT COUNT(*) AS row_count, COUNT(DISTINCT "id") AS distinct_count FROM (\nSELECT id, region FROM orders\n) AS key_rows) AS __p',
       );
    });
 
