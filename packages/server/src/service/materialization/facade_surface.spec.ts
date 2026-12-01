@@ -126,6 +126,7 @@ const FACADE_SURFACE = [
    "simulationManifestWarnings",
    "snapshot",
    "storedColumnTypeWarnings",
+   "storedStringsCompareUnknownWarnings",
    "unprovenGenerationWarnings",
    "upstreamStringCapability",
    "verdictWarnings",

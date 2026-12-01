@@ -288,12 +288,16 @@ export function liveCollationsOf(
    connection: ReadConnection,
    sql: string,
    /**
-    * BigQuery's read (the host port's `bigqueryBuildCompareBinary`): whether
-    * every string the SQL reads compares byte-exact, read from the catalog;
-    * `unread` when the read failed, was refused or saw too little. Absent,
-    * BigQuery's strings compare unknown.
+    * BigQuery's read (the host port's `bigqueryBuildCompareBinary`), of the
+    * string columns asked for: whether every string the SQL reads compares
+    * byte-exact, read from the catalog, as one answer for all of them
+    * (`unread` when the read failed, was refused or saw too little); or,
+    * for author SQL, each column's own collation from a dry run, a column
+    * left out of the map unread. Absent, BigQuery's strings compare unknown.
     */
-   bigqueryBinary?: () => Promise<boolean | "unread">,
+   bigqueryBinary?: (
+      columns: string[],
+   ) => Promise<boolean | "unread" | ReadonlyMap<string, Collation>>,
    /**
     * Whether a failed read of another dialect fails the same way on every
     * retry (the run's `classifyBuildError` answering false), so its `none`
@@ -306,10 +310,14 @@ export function liveCollationsOf(
          bigqueryBinary &&
          capabilitiesOf(connection.dialectName).stringCollation === "dataset"
       ) {
+         const binary = await bigqueryBinary(columns).catch(
+            () => "unread" as const,
+         );
+         if (binary === "unread") return new Map();
+         // Column by column (author SQL, from a dry run): what it judged.
+         if (typeof binary !== "boolean") return new Map(binary);
          // Query-wide, as an answer's check reads BigQuery: every table the
          // build reads holds no collated column, or nothing is known.
-         const binary = await bigqueryBinary().catch(() => "unread" as const);
-         if (binary === "unread") return new Map();
          const judged: Collation = binary ? "binary" : "unknown";
          return new Map(columns.map((c) => [c, judged]));
       }

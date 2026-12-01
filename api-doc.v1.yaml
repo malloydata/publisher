@@ -7273,12 +7273,52 @@ components:
         detail:
           type: string
           description: "For a skip, the specifics, for a person: the missing field's name, the grain the query needed, the time
-            zones. Absent when `outcome` is `used`."
+            zones, the field path whose comparison a stored table does not reproduce. Never a table, dataset, project or
+            connection name. Absent when `outcome` is `used`."
         code:
           type: string
           description: "On a `NOT_SERVED` skip, the serve verdict's reason (the codes `QueryPathWarning.code` lists), or
             `served_copy` when the served copy declined this query on a `storage=` table only it reads. An open set,
             not an enum. Absent on any other outcome, and on a `NOT_SERVED` skip whose verdict is not known."
+        declineCode:
+          type: string
+          description: "For a skip a serving leg declined, the leg's own decline code, finer than `code`: which check of
+            which leg declined the table (`served_copy_filter_comparison`, `served_copy_result_order_comparison`,
+            `served_copy_row_scope_comparison`, `rollup_filter_comparison`, ...). Snake_case; an open set. Absent when
+            `outcome` is `used`, and on a skip no leg declined by code."
+        comparison:
+          $ref: "#/components/schemas/QueryPathComparison"
+      readOnly: true
+
+    QueryPathComparison:
+      type: object
+      description: "For a skip a string comparison declined: the field of the queried source it compares, how that field
+        compares at its source, and why the stored table does not compare it the same way. Absent otherwise."
+      required:
+        - compare
+        - why
+      properties:
+        field:
+          type: string
+          description: "The field's dotted path from the queried source, as the query names it. Never a table, dataset,
+            project, connection or stored column name. Absent when the decline is not about one field."
+        compare:
+          type: string
+          enum:
+            - unread
+            - none
+            - equality
+          description: "How the field compares at its source: `unread`, not known; `none`, not byte for byte;
+            `equality`, byte for byte for equality only."
+        why:
+          type: string
+          enum:
+            - strings_unread
+            - collation_mismatch
+            - caller_collate
+          description: "`strings_unread`, how its source compares it could not be read; `collation_mismatch`, its source
+            compares it under a collation the stored table does not keep; `caller_collate`, the query's own text sets a
+            collation. A closed list."
       readOnly: true
 
     QueryPathJoin:

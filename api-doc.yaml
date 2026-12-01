@@ -5529,8 +5529,12 @@ components:
             once built) or `builtAt` (when that table was built). Under
             simulated materialization also `storedTypes`, `collation`,
             `rowCount`, `bytes`, `keyUniqueness`, `freshness`, `limits`,
-            `sameCatalog`, `managed`, `buildCost` and `reuse`. An open
-            string: a client must skip a fact it does not know.
+            `sameCatalog`, `managed`, `buildCost` and `reuse`. On a
+            compile-scope `package` dry run, also `stringsCompare` on a
+            stored table whose strings compare unknown, its value
+            `unknown (<reason>)` with the `stored-strings-compare-unknown`
+            warning's `reason`. An open string: a client must skip a fact it
+            does not know.
         value:
           type: string
         basis:
@@ -7387,6 +7391,23 @@ components:
             unread until the package reads it again; the message names
             the table or rollup and its destination; same fields and
             reasons.
+            `stored-strings-compare-unknown`: a bound `storage=` table
+            records all its string columns, or a string column of its
+            source's primary key, compared `none` for a reason that is not
+            a collation: its build could not read how its source compares
+            them, or the bind's read of its source left them unknown. A
+            destination compares strings byte for byte, so every query
+            that groups, filters or orders by them is answered live (one
+            per table, `model` its source's model, `subject` and
+            `sourceName` the source, `sourceEntityId` the table; `reason`
+            one of `dry_run_failed`, `dry_run_unverified`,
+            `dry_run_incomplete`, `referenced_table_unread`,
+            `referenced_table_unsupported`, `referenced_table_collated`,
+            `contract_unread`; the message
+            names the source, its destination, the columns (five, and how
+            many more), why and what to do, never a project; `warn`; see
+            docs/materialization.md). It clears at the next bind that
+            proves them, or the next build that reads them.
             `database-native-type-missing`: a database table is bound
             with no captured warehouse type (its manifest entry's
             `nativeSchema`) for a column whose field Malloy types as a big
@@ -7420,7 +7441,11 @@ components:
             refusal record's `reason` on a `*-not-built` warning; the served copy's reason on
             `served-copy-not-served`; `compile_failed` on
             `model-recompile-failed`; the unread reason on
-            `database-table-unread` and `storage-table-unread`; the kept table's reason on
+            `database-table-unread` and `storage-table-unread`; why the
+            strings compare unknown on `stored-strings-compare-unknown`
+            (`dry_run_failed`, `dry_run_unverified`, `dry_run_incomplete`,
+            `referenced_table_unread`, `referenced_table_unsupported`,
+            `referenced_table_collated`, `contract_unread`); the kept table's reason on
             `table-kept`; the serve verdict's reason on a
             `materialization-*` verdict warning; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
@@ -7431,10 +7456,11 @@ components:
           description: >-
             The content address (its manifest key) of the stored table a
             finding is about, so a client routes it without reading the
-            message: set on `database-table-unread` and
-            `storage-table-unread`, where `subject` names the source a
-            query names (a rollup's base) and this names the unread
-            table's own source. Absent on every other finding.
+            message: set on `database-table-unread`,
+            `storage-table-unread` and `stored-strings-compare-unknown`,
+            where `subject` names the source a query names (a rollup's
+            base) and this names the table's own source. Absent on every
+            other finding.
         sourceName:
           type: string
           description: >-
@@ -7442,8 +7468,8 @@ components:
             beside `sourceEntityId`: for a rollup's table, the rollup's
             own source (`<base>__rollup__…`), not the base `subject`
             names. Set on `database-table-unread` and
-            `storage-table-unread` when the build plan knows the table;
-            absent otherwise.
+            `storage-table-unread` when the build plan knows the table,
+            and on `stored-strings-compare-unknown`; absent otherwise.
         severity:
           type: string
           enum:
@@ -10072,10 +10098,74 @@ components:
           description: >-
             For a skip, the specifics, for a person, in the caller's own terms:
             for example the field path or aggregate in the query that a rollup
-            cannot reproduce. Never an internal error message (a compile error
-            against the stored form, a run-time storage error), which can name
-            storage paths or synthesized sources; those skips carry no detail.
-            Absent when `outcome` is `used`.
+            cannot reproduce, or the field path of the queried source whose
+            comparison a stored table does not reproduce. Never a table,
+            dataset, project or connection name, and never an internal error
+            message (a compile error against the stored form, a run-time
+            storage error), which can name storage paths or synthesized
+            sources; those skips carry no detail. Absent when `outcome` is
+            `used`.
+        declineCode:
+          type: string
+          description: >-
+            For a skip a serving leg declined, the leg's own decline code: which
+            check of which leg declined the table, for example
+            `served_copy_filter_comparison` (the served copy, over the
+            query's own filters), `served_copy_result_order_comparison` (over
+            what the result groups or orders by),
+            `served_copy_row_scope_comparison` (over the source's row scope),
+            `rollup_filter_comparison`, `view_shape_mismatch`. Finer than
+            `code`, which a `NOT_SERVED` skip of the served copy reports as
+            `served_copy` whichever check declined. Always snake_case. An
+            open set: treat a code you do not know as a decline like any
+            other. Absent when `outcome` is `used`, and on a skip no leg
+            declined by code (a table not built, stale, or skipped by the
+            router before any leg tried it).
+        comparison:
+          $ref: "#/components/schemas/QueryPathComparison"
+
+    QueryPathComparison:
+      type: object
+      description: >-
+        For a skip a string comparison declined, the comparison: which field of
+        the queried source it compares, how that field compares at its source,
+        and why the stored table does not compare it the same way. Present only
+        when the decline was over a comparison and said which; absent
+        otherwise, including on every `used` candidate.
+      required: [compare, why]
+      properties:
+        field:
+          type: string
+          description: >-
+            The field's dotted path from the queried source, as the query names
+            it (`region`, `rec.member`, `customer.name`). Never a table,
+            dataset, project, connection or stored column name. Absent when the
+            decline is not about one field (a `COLLATE` in the query's own SQL,
+            or a table that holds a collated column, read for the whole
+            query).
+        compare:
+          type: string
+          enum: [unread, none, equality]
+          description: >-
+            How the field compares at its source, in the column contract's
+            words: `unread`, not known (how its source compares it could not be
+            read); `none`, not byte for byte (it compares under a collation);
+            `equality`, byte for byte for equality only, so it cannot order or
+            range.
+        why:
+          type: string
+          enum: [strings_unread, collation_mismatch, caller_collate]
+          description: >-
+            Why the stored table cannot stand in for it: `strings_unread`, how
+            its source compares the string could not be read (a catalog or
+            dry-run read failed or could not say, or a stored record is
+            missing), so it is not known to compare byte for byte;
+            `collation_mismatch`, its source compares it under a collation the
+            stored table does not keep (for example BigQuery's `und:ci`), or a
+            value combines fields under different ones; `caller_collate`, the
+            query's own text sets a collation (a `COLLATE` in a raw SQL
+            expression or a field its `extend` adds). A closed list; a value
+            added later is documented here first.
 
     QueryPathNearby:
       type: object
