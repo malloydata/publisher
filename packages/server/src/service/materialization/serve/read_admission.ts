@@ -32,7 +32,9 @@ import {
    admitRead,
    type AdmissionVerdict,
    type Comparison,
+   type ComparisonDecline,
    type ComparisonProbes,
+   type ComparisonWhy,
    mayAttempt,
    type ProbeRequest,
    type QueryFilterFacts,
@@ -148,6 +150,7 @@ export class ReadAdmission {
             verdict.reason,
             verdict.detail,
             tableIdsOf(declined),
+            verdict.comparison,
          ),
       };
    }
@@ -618,10 +621,10 @@ const ADMISSION_DECLINE_CODES = {
 
 /**
  * What the caller is told for each reason admission declines an answer:
- * fixed text in the caller's terms, never a column, connection, table or
- * field name. The verdict's own detail, which can quote the probes' reads
- * (a stored column and its collation, a connection, a field path), is
- * internal and goes to the logs only.
+ * fixed text in the caller's terms ({@link admissionCallerDetail}), never a
+ * column, connection, table, dataset or project name. The verdict's own
+ * detail, which can quote the probes' reads (a stored column and its
+ * collation, a connection), is internal and goes to the logs only.
  */
 const ADMISSION_CALLER_DETAIL = {
    as_of_build_access:
@@ -648,22 +651,66 @@ function legDecline(
    reason: Exclude<AdmissionDecline, "row_level_gate">,
    message: string,
    tableIds: string[],
+   comparison: ComparisonDecline | undefined,
 ): LegDecline {
    const code = ADMISSION_DECLINE_CODES[leg][reason];
-   const detail = ADMISSION_CALLER_DETAIL[reason];
+   const detail = admissionCallerDetail(reason, comparison);
+   const named = comparison ? { comparison } : {};
    switch (leg) {
       case "served":
-         return new LegDecline(code, detail, { message, tableIds });
+         return new LegDecline(code, detail, { message, tableIds, ...named });
       case "rollup":
          return new LegDecline(code, detail, {
             message,
             shapeCheck: true,
             tableIds,
+            ...named,
          });
       case "view":
       case "query":
-         return new LegDecline(code, detail, { message });
+         return new LegDecline(code, detail, { message, ...named });
    }
+}
+
+/** Where each comparison decline names the field it declined over. */
+const ADMISSION_CALLER_FIELD = {
+   row_scope_comparison: (f: string) =>
+      `the query's source scopes its rows by ${f}, which a stored table does not compare as its source does`,
+   query_filter_comparison: (f: string) =>
+      `the query filters on ${f}, which a stored table does not compare as its source does`,
+   result_order_comparison: (f: string) =>
+      `the result orders or groups by ${f}, which a stored table does not compare as its source does`,
+} as const;
+
+/** Why a comparison declines, in the caller's terms, by its closed `why`. */
+const COMPARISON_WHY_TEXT: Readonly<Record<ComparisonWhy, string>> = {
+   strings_unread: "how its source compares the string could not be read",
+   collation_mismatch:
+      "its source compares the string under a collation the stored table does not keep",
+   caller_collate: "the query's own SQL sets a collation",
+};
+
+/**
+ * The caller's detail for a decline: {@link ADMISSION_CALLER_DETAIL}'s fixed
+ * text, and, for a comparison its probe accounted for, the field path of the
+ * queried source it compared (as the query names it, from the query's own
+ * reads) and why, by its closed {@link ComparisonWhy}. Never a column,
+ * connection, table, dataset or project name: the field is a model path,
+ * and the rest is fixed text.
+ */
+export function admissionCallerDetail(
+   reason: Exclude<AdmissionDecline, "row_level_gate">,
+   comparison: ComparisonDecline | undefined,
+): string {
+   if (comparison === undefined) return ADMISSION_CALLER_DETAIL[reason];
+   const why = COMPARISON_WHY_TEXT[comparison.why];
+   const named =
+      comparison.field !== undefined && reason in ADMISSION_CALLER_FIELD
+         ? ADMISSION_CALLER_FIELD[
+              reason as keyof typeof ADMISSION_CALLER_FIELD
+           ](`\`${comparison.field}\``)
+         : ADMISSION_CALLER_DETAIL[reason];
+   return `${named}: ${why}`;
 }
 
 /**

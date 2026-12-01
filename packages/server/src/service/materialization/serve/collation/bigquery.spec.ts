@@ -44,6 +44,7 @@ import {
    liveCollationsOf,
 } from "../../run/column_contract_capture";
 import { admitRead, type ReadFacts } from "../../domain/admission";
+import { admissionCallerDetail } from "../read_admission";
 import type { TableRead } from "../../domain/gate_policy";
 import {
    readStringCapabilities,
@@ -2173,6 +2174,63 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
             )
          ).decline?.refusal,
       ).toBe("an embedded persisted upstream with no contract recorded");
+   });
+
+   it("names the compared field in the caller's detail, never a table, dataset, project or connection", async () => {
+      const collatedTable = base({
+         dryRun: answeringAs(
+            "customerProbe",
+            collating(DRY_RUNS.customerProbe, "probe_value_0", "und:ci"),
+         ),
+         datasets: publicSamples({ shakespeare: { word: "und:ci" } }),
+      });
+      const cases: [Catalog, string, GateReads][] = [
+         [collatedTable, GROUP_WORD, readsOf("word")],
+         [
+            collatedTable,
+            "run: words -> { group_by: corpus }",
+            readsOf("corpus"),
+         ],
+         [base(), "run: rec_words -> { group_by: rec.s }", readsOf("rec", "s")],
+         [base(), "run: ci_words -> { group_by: word }", readsOf("word")],
+         [
+            base(),
+            "run: words -> { where: word = 'a COLLATE b'; group_by: word }",
+            readsOf("word"),
+         ],
+         [
+            base({ datasets: publicSamples("fail") }),
+            GROUP_WORD,
+            readsOf("word"),
+         ],
+         [
+            base({ setupSQL: "SET @@query_label = 'proj:bq'" }),
+            GROUP_WORD,
+            readsOf("word"),
+         ],
+      ];
+      const NAMES =
+         /bigquery-public-data|samples|shakespeare|crypto_ethereum|amended_tokens|\bbq\b|\bproj\b|INFORMATION_SCHEMA|und:ci/;
+      let seen = 0;
+      for (const [catalog, query, reads] of cases) {
+         const { decline } = await judge(catalog, query, reads);
+         expect(decline?.comparison).toBeDefined();
+         // The internal refusal may say more; it never reaches the caller.
+         for (const reason of [
+            "row_scope_comparison",
+            "query_filter_comparison",
+            "result_order_comparison",
+         ] as const) {
+            const detail = admissionCallerDetail(reason, decline!.comparison);
+            expect(detail).not.toMatch(NAMES);
+            // The one name it holds is the field path, as the query names it.
+            const quoted = [...detail.matchAll(/`([^`]*)`/g)].map((m) => m[1]);
+            const field = decline!.comparison!.field;
+            expect(quoted).toEqual(field === undefined ? [] : [field]);
+            seen++;
+         }
+      }
+      expect(seen).toBe(cases.length * 3);
    });
 
    it("keeps a database table over author SQL path by path: byte-wise fields and a byte-wise copy", async () => {
