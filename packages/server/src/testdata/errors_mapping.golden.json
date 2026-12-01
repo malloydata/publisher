@@ -1910,7 +1910,43 @@
       "json": {
         "code": 503,
         "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
-        "reason": "DUCKDB_INSTANCE_UNRECOVERABLE"
+        "reason": "CONNECTION_UNRECOVERABLE"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
+      "suggestions": [
+        "Do not rewrite the query or retry it in a loop: this server cannot reopen this connection's database until it restarts or is redeployed.",
+        "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it."
+      ],
+      "reason": "CONNECTION_UNRECOVERABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
+      "suggestions": [
+        "Do not rewrite the query or retry it in a loop: this server cannot reopen this connection's database until it restarts or is redeployed.",
+        "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it."
+      ],
+      "reason": "CONNECTION_UNRECOVERABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "StoreUnrecoverableError": {
+    "class": "StoreUnrecoverableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
+        "reason": "STORE_UNRECOVERABLE"
       },
       "headers": {
         "Retry-After": "30"
@@ -1919,21 +1955,21 @@
       "logs": []
     },
     "mcp": {
-      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
+      "message": "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
       "suggestions": [
-        "Do not rewrite the query or retry it in a loop: this server cannot reopen the connection's DuckDB database until it restarts.",
-        "Under a supervisor that restarts the server when /health/liveness fails, it restarts on its own; retry after that. A local or npx server must be restarted by hand, so ask the user to restart it."
+        "Retry in a minute: this server's own database could not be reopened, and a supervised server restarts on its own.",
+        "A local or npx server must be restarted by hand, so ask the user to restart it."
       ],
-      "reason": "DUCKDB_INSTANCE_UNRECOVERABLE",
+      "reason": "STORE_UNRECOVERABLE",
       "logs": []
     },
     "mcpSetup": {
-      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
+      "message": "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
       "suggestions": [
-        "Do not rewrite the query or retry it in a loop: this server cannot reopen the connection's DuckDB database until it restarts.",
-        "Under a supervisor that restarts the server when /health/liveness fails, it restarts on its own; retry after that. A local or npx server must be restarted by hand, so ask the user to restart it."
+        "Retry in a minute: this server's own database could not be reopened, and a supervised server restarts on its own.",
+        "A local or npx server must be restarted by hand, so ask the user to restart it."
       ],
-      "reason": "DUCKDB_INSTANCE_UNRECOVERABLE",
+      "reason": "STORE_UNRECOVERABLE",
       "logs": [
         [
           "warn",
@@ -3916,7 +3952,7 @@
       "json": {
         "code": 503,
         "message": "This connection's DuckDB instance is temporarily unavailable: it is being replaced after an internal error. Retry shortly.",
-        "reason": "DUCKDB_INSTANCE_REPLACING"
+        "reason": "CONNECTION_REPLACING"
       },
       "headers": {
         "Retry-After": "5"
@@ -3929,7 +3965,7 @@
       "suggestions": [
         "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
       ],
-      "reason": "DUCKDB_INSTANCE_REPLACING",
+      "reason": "CONNECTION_REPLACING",
       "logs": []
     },
     "mcpSetup": {
@@ -3937,7 +3973,7 @@
       "suggestions": [
         "Retry in a few seconds. The query itself is fine: the connection's DuckDB instance is being replaced after an internal error."
       ],
-      "reason": "DUCKDB_INSTANCE_REPLACING",
+      "reason": "CONNECTION_REPLACING",
       "logs": [
         [
           "warn",
@@ -3953,7 +3989,7 @@
       "json": {
         "code": 503,
         "message": "DuckLake catalog \"lake\" is not attached on its DuckDB instance; the connection is reopened on the next lookup",
-        "reason": "DUCKDB_INSTANCE_REPLACING"
+        "reason": "CONNECTION_REPLACING"
       },
       "headers": {
         "Retry-After": "5"
@@ -3966,7 +4002,7 @@
       "suggestions": [
         "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one."
       ],
-      "reason": "DUCKDB_INSTANCE_REPLACING",
+      "reason": "CONNECTION_REPLACING",
       "logs": []
     },
     "mcpSetup": {
@@ -3974,7 +4010,7 @@
       "suggestions": [
         "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one."
       ],
-      "reason": "DUCKDB_INSTANCE_REPLACING",
+      "reason": "CONNECTION_REPLACING",
       "logs": [
         [
           "warn",

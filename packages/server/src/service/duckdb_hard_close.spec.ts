@@ -10,7 +10,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { DuckDBInstanceReplacingError } from "../errors";
-import { livenessFault } from "../liveness";
+import { unrecoverableScope } from "../liveness";
 import { logger } from "../logger";
 import * as lockdown from "./duckdb_lockdown";
 import {
@@ -1915,7 +1915,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          await expect(connection.runSQL("SELECT 2")).rejects.toThrow();
          await retire(connection);
          expect(hardCloseOutcome(connection)).toBe("disconnected");
-         expect(livenessFault()).toBe(false);
+         expect(unrecoverableScope()).toBeUndefined();
       });
    });
 
@@ -1943,14 +1943,14 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
             await settle();
             expect(hardCloseOutcome(failing)).toBe("abandoned");
             expect(abandonedDuckDBInstanceCount()).toBe(abandoned);
-            expect(livenessFault()).toBe(false);
+            expect(unrecoverableScope()).toBeUndefined();
          }
 
          // Abandoning another handle of an instance already abandoned adds none.
          await retire(lastSibling);
          expect(hardCloseOutcome(lastSibling)).toBe("abandoned");
          expect(abandonedDuckDBInstanceCount()).toBe(4);
-         expect(livenessFault()).toBe(false);
+         expect(unrecoverableScope()).toBeUndefined();
 
          // A disconnect that fails abandons its instance too.
          const fifth = await openIn(newDir());
@@ -1965,7 +1965,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          await settle();
          expect(hardCloseOutcome(fifth)).toBe("failed");
          expect(abandonedDuckDBInstanceCount()).toBe(5);
-         expect(livenessFault()).toBe(true);
+         expect(unrecoverableScope()).toBe("connection");
       } finally {
          // No real transaction was ever opened, so the handles can be freed.
          for (const free of freed) free();

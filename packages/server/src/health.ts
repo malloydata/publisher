@@ -10,7 +10,8 @@ import { Express, NextFunction, Request, Response } from "express";
 import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
-import { livenessFault } from "./liveness";
+import type { ErrorReason } from "./errors";
+import { unrecoverableScope } from "./liveness";
 import { logger } from "./logger";
 import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
 export type OperationalState =
@@ -250,20 +251,39 @@ export function registerHealthEndpoints(
       res.status(200).json({
          status: "UP",
          components: {
-            livenessState: { status: livenessFault() ? "DOWN" : "UP" },
+            livenessState: {
+               status: unrecoverableScope() === "process" ? "DOWN" : "UP",
+            },
             readinessState: { status: ready ? "UP" : "DOWN" },
          },
          groups: ["livenessState", "readinessState"],
       });
    });
 
-   // A reason code and nothing more, as readiness argues below: probes are often reachable where the API is not.
-   app.get("/health/liveness", (_req: Request, res: Response) => {
-      if (livenessFault()) {
-         res.status(503).json({
-            status: "DOWN",
-            reason: "DUCKDB_INSTANCE_UNRECOVERABLE",
+   // 503 when the process cannot recover; `?strict=true` also fails while a
+   // connection cannot, which only a restart reopens. A reason code and
+   // nothing more, as readiness argues below: probes are often reachable where
+   // the API is not.
+   app.get("/health/liveness", (req: Request, res: Response) => {
+      const strict = parseBooleanParam(req.query.strict);
+      if (!strict.ok) {
+         res.status(400).json({
+            message: invalidBooleanMessage(
+               "strict",
+               req.query.strict,
+               "GET",
+               "/health/liveness",
+            ),
          });
+         return;
+      }
+      const scope = unrecoverableScope();
+      if (scope === "process" || (scope && strict.value)) {
+         const reason: ErrorReason =
+            scope === "process"
+               ? "STORE_UNRECOVERABLE"
+               : "CONNECTION_UNRECOVERABLE";
+         res.status(503).json({ status: "DOWN", reason });
          return;
       }
       res.status(200).json({ status: "UP" });

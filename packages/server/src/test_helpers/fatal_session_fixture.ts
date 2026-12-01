@@ -45,7 +45,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { livenessFault } from "../liveness";
+import { unrecoverableScope } from "../liveness";
 import {
    attachDuckLakeReadWrite,
    buildEnvironmentMalloyConfig,
@@ -382,7 +382,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
             (e) => message(e),
          );
          result.abandoned = abandonedDuckDBInstanceCount();
-         result.livenessFault = livenessFault();
+         result.unrecoverable = unrecoverableScope() ?? null;
       }
       const fresh = await lookup();
       result.freshWrapper = fresh !== connection;
@@ -395,7 +395,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
       }
       if (!txn) {
          result.abandoned = abandonedDuckDBInstanceCount();
-         result.livenessFault = livenessFault();
+         result.unrecoverable = unrecoverableScope() ?? null;
       }
       if (result.refusal !== null && round + 1 < rounds) {
          current = await servingEnvironment(kind);
@@ -412,7 +412,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    return {
       rounds: out,
       abandoned: abandonedDuckDBInstanceCount(),
-      livenessFault: livenessFault(),
+      unrecoverable: unrecoverableScope() ?? null,
    };
 }
 
@@ -462,7 +462,7 @@ async function sibling() {
       closed,
       rows,
       abandoned: abandonedDuckDBInstanceCount(),
-      livenessFault: livenessFault(),
+      unrecoverable: unrecoverableScope() ?? null,
    };
 }
 
@@ -515,7 +515,7 @@ async function store(txn: boolean) {
       cause: error?.cause ? message(error.cause) : null,
       rows,
       rowsAfterWrite,
-      livenessFault: livenessFault(),
+      unrecoverable: unrecoverableScope() ?? null,
    };
 }
 

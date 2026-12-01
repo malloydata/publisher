@@ -9,7 +9,7 @@ import {
 } from "@duckdb/node-api";
 import * as path from "path";
 import { errorCodeOf } from "../../error_code";
-import { DuckDBInstanceUnrecoverableError } from "../../errors";
+import { StoreUnrecoverableError } from "../../errors";
 import { logger } from "../../logger";
 import { markUnrecoverable } from "../../liveness";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../service/duckdb_fatal";
@@ -271,7 +271,7 @@ export class DuckDBConnection {
 
    /** The open connection; call under the mutex, so a queued call sees a replacement. */
    private async liveConnection(): Promise<NeoConnection> {
-      if (this.unrecoverable) throw new DuckDBInstanceUnrecoverableError();
+      if (this.unrecoverable) throw new StoreUnrecoverableError();
       if (!this.connection && this.reopenPending) {
          this.reopenPending = false;
          try {
@@ -279,7 +279,7 @@ export class DuckDBConnection {
          } catch {
             // Two failed opens in a row: restarting the pod is the recovery.
             this.markStoreUnrecoverable();
-            throw new DuckDBInstanceUnrecoverableError();
+            throw new StoreUnrecoverableError();
          }
       }
       if (!this.connection) {

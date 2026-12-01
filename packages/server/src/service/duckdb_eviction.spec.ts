@@ -10,11 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { livenessFault, resetLivenessForTests } from "../liveness";
+import { resetLivenessForTests, unrecoverableScope } from "../liveness";
 import { logger } from "../logger";
 import {
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
+   StoreUnrecoverableError,
    DuckLakeCatalogUnavailableError,
    errorReason,
    internalErrorToHttpError,
@@ -80,25 +81,36 @@ function answerOf(error: unknown) {
 }
 
 describe("the status a query answers for a DuckDB instance's death", () => {
-   it("is a 400 for the fatal statement itself, and a 503 with Retry-After and a server-authored message for every later refusal", () => {
+   it("is a 400 for the fatal statement itself, and a 503 with a server-authored message for every later refusal, with Retry-After only where something clears it", () => {
       expect(answerOf(new Error(INTERNAL_ERROR)).status).toBe(400);
-      for (const [error, reason, retryAfter] of [
-         [new DuckDBInstanceReplacingError(), "DUCKDB_INSTANCE_REPLACING", "5"],
+      for (const [error, reason, headers] of [
          [
-            new DuckLakeCatalogUnavailableError("lake"),
-            "DUCKDB_INSTANCE_REPLACING",
-            "5",
+            new DuckDBInstanceReplacingError(),
+            "CONNECTION_REPLACING",
+            { "Retry-After": "5" },
          ],
          [
+            new DuckLakeCatalogUnavailableError("lake"),
+            "CONNECTION_REPLACING",
+            { "Retry-After": "5" },
+         ],
+         // Nothing clears it under the default liveness probe, so no hint.
+         [
             new DuckDBInstanceUnrecoverableError(),
-            "DUCKDB_INSTANCE_UNRECOVERABLE",
-            "30",
+            "CONNECTION_UNRECOVERABLE",
+            {},
+         ],
+         // The store's loss restarts the pod, which clears it.
+         [
+            new StoreUnrecoverableError(),
+            "STORE_UNRECOVERABLE",
+            { "Retry-After": "30" },
          ],
       ] as const) {
          const answer = answerOf(error);
          // A 503, so a router reruns the query on another replica: the fault is this pod's and the query never ran.
          expect(answer.status).toBe(503);
-         expect(answer.headers).toEqual({ "Retry-After": retryAfter });
+         expect(answer.headers ?? {}).toEqual(headers);
          expect(answer.json.message).toBe(error.message);
          // A client tells "retry" from "needs a restart" by this, not by the message.
          expect(answer.json.reason).toBe(reason);
@@ -464,7 +476,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       const refused = await opened(env).catch((error: unknown) => error);
       expect(refused).toBeInstanceOf(DuckDBInstanceReplacingError);
       expect(answerOf(refused).status).toBe(503);
-      expect(livenessFault()).toBe(false);
+      expect(unrecoverableScope()).toBeUndefined();
 
       await release();
       expect(await deadInstanceClosed(dead)).toBe("closed");
@@ -506,7 +518,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
          expect(answerOf(refused).status).toBe(503);
          // Only the dead wrapper was evicted; the refused one stays cached.
          expect(reopened).toEqual(["plain"]);
-         expect(livenessFault()).toBe(true);
+         expect(unrecoverableScope()).toBe("connection");
       } finally {
          // No real invalidation happened, so the handle can go.
          handle.run = run;

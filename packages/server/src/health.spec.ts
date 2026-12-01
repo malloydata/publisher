@@ -354,31 +354,70 @@ describe("liveness when a DuckDB instance cannot be recovered", () => {
       "abandoned_cap",
       "file_instance",
       "drain_overdue",
-      "store",
-   ])("answers 503 once %s marks the process unrecoverable", async (source) => {
-      const health = await freshHealth();
-      health.markReady();
-      markUnrecoverable(source);
-      const res = await request(appFor(health)).get("/health/liveness");
-      expect(res.status).toBe(503);
-   });
+   ])(
+      "stays 200 UP once %s marks a connection unrecoverable, and answers 503 under ?strict=true",
+      async (source) => {
+         const health = await freshHealth();
+         health.markReady();
+         markUnrecoverable(source);
+         const app = appFor(health);
+         const plain = await request(app).get("/health/liveness");
+         expect([plain.status, plain.body]).toEqual([200, { status: "UP" }]);
+         const strict = await request(app).get("/health/liveness?strict=true");
+         expect([strict.status, strict.body]).toEqual([
+            503,
+            { status: "DOWN", reason: "CONNECTION_UNRECOVERABLE" },
+         ]);
+      },
+   );
 
-   it("carries the reason code only", async () => {
-      markUnrecoverable("file_instance");
-      const res = await request(appFor(await freshHealth())).get(
-         "/health/liveness",
-      );
-      expect(res.body).toEqual({
-         status: "DOWN",
-         reason: "DUCKDB_INSTANCE_UNRECOVERABLE",
-      });
-   });
-
-   it("leaves readiness as it was and /health at 200 with livenessState DOWN", async () => {
+   it("answers 503 STORE_UNRECOVERABLE on the store, with or without ?strict=true", async () => {
       const health = await freshHealth();
       health.markReady();
       markUnrecoverable("store");
       const app = appFor(health);
+      for (const path of [
+         "/health/liveness",
+         "/health/liveness?strict=true",
+         "/health/liveness?strict=false",
+      ]) {
+         const res = await request(app).get(path);
+         expect([res.status, res.body]).toEqual([
+            503,
+            { status: "DOWN", reason: "STORE_UNRECOVERABLE" },
+         ]);
+      }
+   });
+
+   it("names the store under ?strict=true when a connection is down too", async () => {
+      markUnrecoverable("file_instance");
+      markUnrecoverable("store");
+      const res = await request(appFor(await freshHealth())).get(
+         "/health/liveness?strict=true",
+      );
+      expect(res.body).toEqual({
+         status: "DOWN",
+         reason: "STORE_UNRECOVERABLE",
+      });
+   });
+
+   it("refuses a strict value other than true or false with a 400", async () => {
+      const res = await request(appFor(await freshHealth())).get(
+         "/health/liveness?strict=1",
+      );
+      expect(res.status).toBe(400);
+   });
+
+   it("leaves readiness as it was and /health at 200, with livenessState following the plain probe", async () => {
+      const health = await freshHealth();
+      health.markReady();
+      const app = appFor(health);
+      markUnrecoverable("file_instance");
+      expect((await request(app).get("/health")).body.components).toEqual({
+         livenessState: { status: "UP" },
+         readinessState: { status: "UP" },
+      });
+      markUnrecoverable("store");
       const probed = await request(app).get("/health");
       expect(probed.status).toBe(200);
       expect(probed.body.components).toEqual({

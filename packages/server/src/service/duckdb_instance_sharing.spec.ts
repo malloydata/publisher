@@ -36,7 +36,7 @@ import {
    DuckDBInstanceUnrecoverableError,
    ServiceUnavailableError,
 } from "../errors";
-import { livenessFault, resetLivenessForTests } from "../liveness";
+import { resetLivenessForTests, unrecoverableScope } from "../liveness";
 import { logger } from "../logger";
 import { DUCKDB_INVALIDATED_ERROR } from "./duckdb_fatal";
 import { duckDBInstanceId } from "./duckdb_lockdown";
@@ -1104,7 +1104,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
             .catch((e: unknown) => e);
          expect(error).toBeInstanceOf(DuckDBInstanceReplacingError);
          expect(error).toBeInstanceOf(ServiceUnavailableError);
-         expect(livenessFault()).toBe(false);
+         expect(unrecoverableScope()).toBeUndefined();
          expect(deadDuckDBFilesForTesting()).toContain(
             canonicalDuckDBFile(file)!,
          );
@@ -1143,7 +1143,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
       for (const error of burst) {
          expect(error).toBeInstanceOf(DuckDBInstanceReplacingError);
       }
-      expect(livenessFault()).toBe(false);
+      expect(unrecoverableScope()).toBeUndefined();
 
       // The next one starts after a full window has passed with no drain.
       const error = spyOn(logger, "error").mockImplementation(() => logger);
@@ -1155,13 +1155,14 @@ describe("a DuckDB instance that died of a fatal error", () => {
          ).toContainEqual({
             code: "duckdb_instance_unrecoverable",
             source: "drain_overdue",
+            scope: "connection",
             instance: duckDBInstanceId(undefined, dead.instance),
          });
       } finally {
          error.mockRestore();
       }
       expect(later).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
-      expect(livenessFault()).toBe(true);
+      expect(unrecoverableScope()).toBe("connection");
 
       held.release();
       await pending;
@@ -1181,13 +1182,13 @@ describe("a DuckDB instance that died of a fatal error", () => {
       try {
          expect(await deadInstanceClosed(dead)).toBe("abandoned");
          // Liveness fails at the abandon, before any lookup.
-         expect(livenessFault()).toBe(true);
+         expect(unrecoverableScope()).toBe("connection");
 
          const refused = open({ databasePath: file });
          await expect(refused.runSQL("SELECT 1")).rejects.toBeInstanceOf(
             DuckDBInstanceUnrecoverableError,
          );
-         expect(livenessFault()).toBe(true);
+         expect(unrecoverableScope()).toBe("connection");
       } finally {
          // No real invalidation happened, so the handle can go.
          handle.run = run;
@@ -1227,7 +1228,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          const reopened = open({ databasePath: file });
          if (attach) {
             expect(outcome).toBe("abandoned");
-            expect(livenessFault()).toBe(true);
+            expect(unrecoverableScope()).toBe("connection");
             expect(deadDuckDBFilesForTesting()).toContain(
                canonicalDuckDBFile(file)!,
             );
@@ -1239,7 +1240,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
             dead.instance.closeSync();
          } else {
             expect(outcome).toBe("closed");
-            expect(livenessFault()).toBe(false);
+            expect(unrecoverableScope()).toBeUndefined();
             expect((await reopened.runSQL("SELECT 1 AS n")).rows).toEqual([
                { n: 1 },
             ]);
@@ -1274,6 +1275,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          expect(logs).toContainEqual({
             code: "duckdb_instance_unrecoverable",
             source: "file_instance",
+            scope: "connection",
             instance,
          });
 
@@ -1440,12 +1442,12 @@ type ServingRound = {
    rows?: number[];
    refusal?: string | null;
    abandoned: number;
-   livenessFault: boolean;
+   unrecoverable: "process" | "connection" | null;
 };
 type Serving = {
    rounds: ServingRound[];
    abandoned: number;
-   livenessFault: boolean;
+   unrecoverable: "process" | "connection" | null;
 };
 
 /** A trigger that no longer raises reads as null, which fails here with the reason rather than as a generic mismatch. */
@@ -1461,7 +1463,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
          closed: string;
          rows: number[] | string;
          abandoned: number;
-         livenessFault: boolean;
+         unrecoverable: "process" | "connection" | null;
       }>("sibling");
       expectRaised(result.error);
       expect(result).toMatchObject({
@@ -1474,20 +1476,20 @@ describe("a real DuckDB invalidation, in a child process", () => {
          closed: "closed",
          rows: [1, 2, 3],
          abandoned: 0,
-         livenessFault: false,
+         unrecoverable: null,
       });
    });
 
    async function recovered(args: string[]) {
       // Releasing the generation and exiting 0 is the abort check, made in fixtureResult.
-      const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
+      const { rounds, abandoned, unrecoverable } = await fixtureResult<Serving>(
          "serving",
          ...args,
       );
       const [round] = rounds;
       expectRaised(round.error);
       expect(round.invalidated).toBe(true);
-      return { round, abandoned, livenessFault };
+      return { round, abandoned, unrecoverable };
    }
 
    // A plain file has no catalog to roll back, so the instance closes and the file reopens with its committed rows, without the uncommitted write.
@@ -1504,17 +1506,17 @@ describe("a real DuckDB invalidation, in a child process", () => {
          expect(round.refusal).toBeNull();
          expect(round.rows).toEqual([1, 2, 3]);
          expect(round.abandoned).toBe(0);
-         expect(round.livenessFault).toBe(false);
+         expect(round.unrecoverable).toBeNull();
       }
       expect(result.abandoned).toBe(0);
-      expect(result.livenessFault).toBe(false);
+      expect(result.unrecoverable).toBeNull();
    }
 
    // DuckDB never frees an instance that died in a statement on its catalog, so it is held for good, and with it the connection's file: the next lookup opens a wrapper that is refused.
    async function abandoned(args: string[]) {
       const { round, abandoned } = await recovered(args);
       expect(round.abandoned).toBe(1);
-      expect(round.livenessFault).toBe(true);
+      expect(round.unrecoverable).toBe("connection");
       expect(round.freshWrapper).toBe(true);
       expect(round.refusal).toBe("DuckDBInstanceUnrecoverableError");
       expect(abandoned).toBe(1);
@@ -1522,12 +1524,12 @@ describe("a real DuckDB invalidation, in a child process", () => {
    }
 
    it("a real invalidation is recovered on the next lookup: duckdb", async () => {
-      const { round, abandoned, livenessFault } = await recovered(["duckdb"]);
+      const { round, abandoned, unrecoverable } = await recovered(["duckdb"]);
       expect(round.freshWrapper).toBe(true);
       expect(round.freshInvalidated).toBe(false);
       expect(round.rows).toEqual([1, 2, 3]);
       expect(abandoned).toBe(0);
-      expect(livenessFault).toBe(false);
+      expect(unrecoverable).toBeNull();
    });
    it("a real invalidation in a read of an attached catalog is abandoned, not reopened: lake", () =>
       abandoned(["lake"]));
@@ -1540,7 +1542,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
    });
 
    it("the same bad query five times recovers five times", async () => {
-      const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
+      const { rounds, abandoned, unrecoverable } = await fixtureResult<Serving>(
          "serving",
          "duckdb",
          "5",
@@ -1551,32 +1553,32 @@ describe("a real DuckDB invalidation, in a child process", () => {
          expect(round.freshWrapper).toBe(true);
          expect(round.rows).toEqual([1, 2, 3]);
          expect(round.abandoned).toBe(0);
-         expect(round.livenessFault).toBe(false);
+         expect(round.unrecoverable).toBeNull();
       }
       expect(abandoned).toBe(0);
-      expect(livenessFault).toBe(false);
+      expect(unrecoverable).toBeNull();
    });
 
    it("the same bad transaction five times recovers five times: duckdb txn 5", () =>
       recoversInTransaction(5));
 
    it("each transaction death on an attached catalog fails liveness: lake txn 5", async () => {
-      const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(
+      const { rounds, abandoned, unrecoverable } = await fixtureResult<Serving>(
          "serving",
          "lake",
          "txn",
          "5",
       );
       expect(rounds.map((round) => round.abandoned)).toEqual([1, 2, 3, 4, 5]);
-      expect(rounds.map((round) => round.livenessFault)).toEqual([
-         true,
-         true,
-         true,
-         true,
-         true,
+      expect(rounds.map((round) => round.unrecoverable)).toEqual([
+         "connection",
+         "connection",
+         "connection",
+         "connection",
+         "connection",
       ]);
       expect(abandoned).toBe(5);
-      expect(livenessFault).toBe(true);
+      expect(unrecoverable).toBe("connection");
    });
 
    it("a real store invalidation reopens publisher.db with its data", async () => {
@@ -1585,7 +1587,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
          cause: string | null;
          rows: number[];
          rowsAfterWrite: number[];
-         livenessFault: boolean;
+         unrecoverable: "process" | "connection" | null;
       }>("store");
       expect(result.error ?? "the trigger did not raise").toContain(
          "INTERNAL Error:",
@@ -1593,7 +1595,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expectRaised(result.cause);
       expect(result.rows).toEqual([1, 2, 3]);
       expect(result.rowsAfterWrite).toEqual([1, 2, 3, 4]);
-      expect(result.livenessFault).toBe(false);
+      expect(result.unrecoverable).toBeNull();
    });
 
    it("a real store invalidation inside a transaction reopens publisher.db without the uncommitted write", async () => {
@@ -1602,7 +1604,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
          cause: string | null;
          rows: number[];
          rowsAfterWrite: number[];
-         livenessFault: boolean;
+         unrecoverable: "process" | "connection" | null;
       }>("store", "txn");
       // The transaction rejects with the fatal error, and its close of the dead instance neither aborts nor keeps the write.
       expect(result.error ?? "the trigger did not raise").toContain(
@@ -1611,7 +1613,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expectRaised(result.cause);
       expect(result.rows).toEqual([1, 2, 3]);
       expect(result.rowsAfterWrite).toEqual([1, 2, 3, 4]);
-      expect(result.livenessFault).toBe(false);
+      expect(result.unrecoverable).toBeNull();
    });
 
    // TODO(duckdb-2.0): duckdb#24311 is closed by #24312 (no release named); once released, trigger with pg_terminate_backend on the catalog connection mid-transaction instead.

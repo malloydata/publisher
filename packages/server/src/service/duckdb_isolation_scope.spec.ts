@@ -16,7 +16,7 @@ import * as os from "os";
 import * as path from "path";
 import sinon from "sinon";
 import { DuckDBInstanceReplacingError } from "../errors";
-import { livenessFault } from "../liveness";
+import { unrecoverableScope } from "../liveness";
 import { installSettings } from "../test_helpers/settings_env";
 import {
    DESTINATION,
@@ -328,7 +328,7 @@ describe("a DuckDB file two environments reach", () => {
             );
             expect(refused).toBeInstanceOf(DuckDBFileScopeConflictError);
          }
-         expect(livenessFault()).toBe(false);
+         expect(unrecoverableScope()).toBeUndefined();
          // The owner's own lookup still waits the drain out as retryable.
          await expect(lookup(envA, "duck")).rejects.toBeInstanceOf(
             DuckDBInstanceReplacingError,

@@ -1095,19 +1095,19 @@ source: orders is duckdb.table('shared_t') extend {
          [
             "being replaced",
             () => new DuckDBInstanceReplacingError(),
-            "DUCKDB_INSTANCE_REPLACING",
+            "CONNECTION_REPLACING",
             "pool_unavailable",
          ],
          [
             "lost until a restart",
             () => new DuckDBInstanceUnrecoverableError(),
-            "DUCKDB_INSTANCE_UNRECOVERABLE",
+            "CONNECTION_UNRECOVERABLE",
             "error",
          ],
          [
             "a lost DuckLake catalog",
             () => new DuckLakeCatalogUnavailableError("lake"),
-            "DUCKDB_INSTANCE_REPLACING",
+            "CONNECTION_REPLACING",
             "pool_unavailable",
          ],
       ];

@@ -118,9 +118,13 @@ export type ErrorReason =
    // 503: the connection's DuckDB instance is being replaced, or its DuckLake
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
    // reason); retry shortly.
-   | "DUCKDB_INSTANCE_REPLACING"
-   // 503: the connection's DuckDB instance cannot be closed safely; a restart clears it.
-   | "DUCKDB_INSTANCE_UNRECOVERABLE"
+   | "CONNECTION_REPLACING"
+   // 503: this server cannot reopen the connection until it restarts; other
+   // connections, and other replicas, are unaffected.
+   | "CONNECTION_UNRECOVERABLE"
+   // 503: this server's own database (publisher.db) cannot be reopened; the
+   // server restarts, and a retry after that succeeds.
+   | "STORE_UNRECOVERABLE"
    // 403: the object store under an environment-configured data path (a
    // storage destination, a DuckLake catalog's data path) refused the
    // database's read; the query and the model are fine, the operator's
@@ -990,23 +994,43 @@ const DUCKDB_REPLACING_MESSAGE =
    "is being replaced after an internal error. Retry shortly.";
 
 /**
- * A file's DuckDB instance was invalidated by an internal error and cannot be
- * closed safely (it attached a catalog, a connection on it failed to
+ * A connection's DuckDB instance was invalidated by an internal error and
+ * cannot be closed safely (it attached a catalog, a connection on it failed to
  * disconnect, its own close failed, or a call on it never ends), so only a
  * restart reopens it. A 503 though a connection error: the fault is this pod's
- * own, so a router reruns the query on another replica, and a restart clears
- * it.
+ * own, so a router reruns the query on another replica.
  */
 export class DuckDBInstanceUnrecoverableError extends ConnectionError {
-   override get kind(): "duckdb_instance_unrecoverable" {
+   override get kind():
+      | "duckdb_instance_unrecoverable"
+      | "store_unrecoverable" {
       return "duckdb_instance_unrecoverable";
+   }
+
+   constructor(message: string = DUCKDB_UNRECOVERABLE_MESSAGE) {
+      super(message, { callerSafe: true });
+      this.name = "DuckDBInstanceUnrecoverableError";
+   }
+}
+
+/**
+ * The publisher.db store's instance could not be reopened after a fatal error:
+ * the whole process is down, and `/health/liveness` restarts it. A subclass so
+ * the store's refusal still reads as a DuckDB refusal wherever a load or a
+ * reload asks.
+ */
+export class StoreUnrecoverableError extends DuckDBInstanceUnrecoverableError {
+   override get kind(): "store_unrecoverable" {
+      return "store_unrecoverable";
    }
 
    readonly retryAfterSeconds = 30;
 
    constructor() {
-      super(DUCKDB_UNRECOVERABLE_MESSAGE, { callerSafe: true });
-      this.name = "DuckDBInstanceUnrecoverableError";
+      super(
+         "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
+      );
+      this.name = "StoreUnrecoverableError";
    }
 }
 
@@ -2307,6 +2331,7 @@ type ConnectionKind =
    | "connection_failed"
    | "connection_pool_exhausted"
    | "duckdb_instance_unrecoverable"
+   | "store_unrecoverable"
    | "result_truncated"
    | "result_shape";
 type NotQueryableKind = "not_queryable" | "off_surface";
@@ -2351,6 +2376,7 @@ interface ErrorByKind {
    unconfigured_connection: UnconfiguredConnectionError;
    connection_pool_exhausted: ConnectionPoolExhaustedError;
    duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError;
+   store_unrecoverable: StoreUnrecoverableError;
    result_truncated: ResultTruncatedError;
    result_shape: ResultShapeError;
    destination_not_found: DestinationNotFoundError;
@@ -2454,6 +2480,7 @@ const ERROR_CLASSES: {
    unconfigured_connection: UnconfiguredConnectionError,
    connection_pool_exhausted: ConnectionPoolExhaustedError,
    duckdb_instance_unrecoverable: DuckDBInstanceUnrecoverableError,
+   store_unrecoverable: StoreUnrecoverableError,
    result_truncated: ResultTruncatedError,
    result_shape: ResultShapeError,
    destination_not_found: DestinationNotFoundError,
@@ -2981,17 +3008,32 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    // A 503 though a connection error: the fault is this pod's own and the
-   // query never ran, so a router reruns it on another replica.
+   // query never ran, so a router reruns it on another replica. No
+   // Retry-After: under the default liveness probe nothing clears it here.
    duckdb_instance_unrecoverable: {
       ...CONNECTION,
       status: 503,
-      reason: "DUCKDB_INSTANCE_UNRECOVERABLE",
+      reason: "CONNECTION_UNRECOVERABLE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Do not rewrite the query or retry it in a loop: this server cannot reopen this connection's database until it restarts or is redeployed.",
+            "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   // The whole process is down, and the liveness probe restarts it.
+   store_unrecoverable: {
+      ...CONNECTION,
+      status: 503,
+      reason: "STORE_UNRECOVERABLE",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
       mcp: {
          advice: "fixed",
          suggestions: [
-            "Do not rewrite the query or retry it in a loop: this server cannot reopen the connection's DuckDB database until it restarts.",
-            "Under a supervisor that restarts the server when /health/liveness fails, it restarts on its own; retry after that. A local or npx server must be restarted by hand, so ask the user to restart it.",
+            "Retry in a minute: this server's own database could not be reopened, and a supervised server restarts on its own.",
+            "A local or npx server must be restarted by hand, so ask the user to restart it.",
          ],
       },
       mcpSetup: "resource",
@@ -3104,7 +3146,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    duckdb_instance_replacing: {
       status: 503,
-      reason: "DUCKDB_INSTANCE_REPLACING",
+      reason: "CONNECTION_REPLACING",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
       mcp: {
          advice: "fixed",
@@ -3117,7 +3159,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    // The same state and the same client action as an instance being replaced: retry.
    ducklake_catalog_unavailable: {
       status: 503,
-      reason: "DUCKDB_INSTANCE_REPLACING",
+      reason: "CONNECTION_REPLACING",
       headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
       mcp: {
          advice: "fixed",

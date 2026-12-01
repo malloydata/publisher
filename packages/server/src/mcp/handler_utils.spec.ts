@@ -197,7 +197,7 @@ describe("classifyToolError", () => {
          "env/pkg",
          new DuckDBInstanceReplacingError(),
       );
-      expect(draining.reason).toBe("DUCKDB_INSTANCE_REPLACING");
+      expect(draining.reason).toBe("CONNECTION_REPLACING");
       expect(draining.message).toContain("temporarily unavailable");
       expect(JSON.stringify(draining.suggestions)).toContain("Retry in a few");
 
@@ -206,7 +206,7 @@ describe("classifyToolError", () => {
          "env/pkg",
          new DuckDBInstanceUnrecoverableError(),
       );
-      expect(unrecoverable.reason).toBe("DUCKDB_INSTANCE_UNRECOVERABLE");
+      expect(unrecoverable.reason).toBe("CONNECTION_UNRECOVERABLE");
       expect(unrecoverable.message).toContain("server restart");
       expect(JSON.stringify(unrecoverable.suggestions)).toContain(
          "retry it in a loop",
@@ -216,7 +216,7 @@ describe("classifyToolError", () => {
          "env/pkg",
          new DuckLakeCatalogUnavailableError("lake"),
       );
-      expect(lost.reason).toBe("DUCKDB_INSTANCE_REPLACING");
+      expect(lost.reason).toBe("CONNECTION_REPLACING");
       expect(lost.message).toContain("is not attached on its DuckDB instance");
       expect(JSON.stringify(lost.suggestions)).toContain("Retry in a few");
       for (const details of [draining, unrecoverable, lost]) {

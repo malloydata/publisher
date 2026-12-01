@@ -11,9 +11,10 @@ import {
    spyOn,
 } from "bun:test";
 import {
-   livenessFault,
    markUnrecoverable,
    resetLivenessForTests,
+   type UnrecoverableSource,
+   unrecoverableScope,
 } from "./liveness";
 import { logger } from "./logger";
 
@@ -35,19 +36,39 @@ afterEach(() => {
 });
 
 describe("liveness fault", () => {
-   it("is clear until a source marks an unrecoverable instance", () => {
-      expect(livenessFault()).toBe(false);
+   it("is clear until a source marks it, and the store's process scope outranks a connection's", () => {
+      expect(unrecoverableScope()).toBeUndefined();
+      markUnrecoverable("file_instance");
+      expect(unrecoverableScope()).toBe("connection");
       markUnrecoverable("store");
-      expect(livenessFault()).toBe(true);
+      expect(unrecoverableScope()).toBe("process");
    });
 
-   it("logs each source once, with the code and the source and nothing else", () => {
+   it.each<[UnrecoverableSource, "process" | "connection"]>([
+      ["store", "process"],
+      ["file_instance", "connection"],
+      ["drain_overdue", "connection"],
+      ["abandoned_cap", "connection"],
+   ])("scopes %s to the %s", (source, scope) => {
+      markUnrecoverable(source);
+      expect(unrecoverableScope()).toBe(scope);
+   });
+
+   it("logs each source once, with the code, the source and its scope and nothing else", () => {
       markUnrecoverable("abandoned_cap");
       markUnrecoverable("abandoned_cap");
-      markUnrecoverable("file_instance");
+      markUnrecoverable("store");
       expect(errors).toEqual([
-         { code: "duckdb_instance_unrecoverable", source: "abandoned_cap" },
-         { code: "duckdb_instance_unrecoverable", source: "file_instance" },
+         {
+            code: "duckdb_instance_unrecoverable",
+            source: "abandoned_cap",
+            scope: "connection",
+         },
+         {
+            code: "duckdb_instance_unrecoverable",
+            source: "store",
+            scope: "process",
+         },
       ]);
    });
 
@@ -59,11 +80,13 @@ describe("liveness fault", () => {
          {
             code: "duckdb_instance_unrecoverable",
             source: "drain_overdue",
+            scope: "connection",
             instance: 7,
          },
          {
             code: "duckdb_instance_unrecoverable",
             source: "file_instance",
+            scope: "connection",
             instance: 9,
          },
       ]);
@@ -72,7 +95,7 @@ describe("liveness fault", () => {
    it("is cleared by the test reset, after which a source logs again", () => {
       markUnrecoverable("store");
       resetLivenessForTests();
-      expect(livenessFault()).toBe(false);
+      expect(unrecoverableScope()).toBeUndefined();
       markUnrecoverable("store");
       expect(errors).toHaveLength(2);
    });

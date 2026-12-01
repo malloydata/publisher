@@ -5,7 +5,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { describe, expect, it, spyOn } from "bun:test";
 import path from "path";
 import { BadRequestError } from "../errors";
-import { livenessFault, resetLivenessForTests } from "../liveness";
+import { resetLivenessForTests, unrecoverableScope } from "../liveness";
 import { logger } from "../logger";
 import {
    assertSingleSelect,
@@ -214,7 +214,7 @@ describe("the SQL parser's cached instance", () => {
                { code: "duckdb_parser_invalidated", fatalType: "INTERNAL" },
             ],
          ]);
-         expect(livenessFault()).toBe(false);
+         expect(unrecoverableScope()).toBeUndefined();
       } finally {
          create.mockRestore();
          connect.mockRestore();

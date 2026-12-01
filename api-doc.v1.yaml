@@ -4227,10 +4227,11 @@ components:
           $ref: "#/components/headers/RequestId"
     Unavailable:
       description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
-        `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated is being replaced (`DUCKDB_INSTANCE_REPLACING`)
-        or cannot be reopened until the server restarts (`DUCKDB_INSTANCE_UNRECOVERABLE`). Retry after `Retry-After`
-        seconds. A router reruns the request on another replica for either DuckDB reason; they differ in same-pod
-        recovery, a retry for `DUCKDB_INSTANCE_REPLACING` and a restart for `DUCKDB_INSTANCE_UNRECOVERABLE`.
+        `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated is being replaced (`CONNECTION_REPLACING`)
+        or cannot be reopened until the server restarts or is redeployed (`CONNECTION_UNRECOVERABLE`, with no
+        `Retry-After`; the server's other connections are unaffected), or the server's own database could not be
+        reopened and the server is restarting (`STORE_UNRECOVERABLE`). Retry after `Retry-After` seconds where it is
+        sent. A router reruns the request on another replica for any of the three.
       content:
         application/json:
           schema:
@@ -5898,8 +5899,9 @@ components:
         - INTERNAL
         - UNAVAILABLE
         - ADMISSION_REFUSED
-        - DUCKDB_INSTANCE_REPLACING
-        - DUCKDB_INSTANCE_UNRECOVERABLE
+        - CONNECTION_REPLACING
+        - CONNECTION_UNRECOVERABLE
+        - STORE_UNRECOVERABLE
         - RATE_LIMITED
         - CONNECTION_FAILED
         - CONNECTION_AUTH_FAILED

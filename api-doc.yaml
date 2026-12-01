@@ -4728,15 +4728,19 @@ components:
           * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
             in-flight queries are already running on this pod.
           * A DuckDB instance invalidated by a fatal error. With
-            `reason: DUCKDB_INSTANCE_REPLACING` and `Retry-After: 5` the
+            `reason: CONNECTION_REPLACING` and `Retry-After: 5` the
             connection's instance is being replaced, or died under this
-            statement: retry shortly. With
-            `reason: DUCKDB_INSTANCE_UNRECOVERABLE` and `Retry-After: 30` the
-            instance could not be closed safely and only a server restart
-            reopens it. Either way the fault is this pod's own and the query
-            never ran to an answer, so a router reruns it on another replica.
-            A DuckLake catalog lost from its locked instance answers the
-            first form.
+            statement: retry shortly. With `reason: CONNECTION_UNRECOVERABLE`
+            and no `Retry-After` the instance could not be closed safely, and
+            this server does not reopen that connection until it restarts or
+            is redeployed; its other connections are unaffected. Either way
+            the fault is this pod's own and the query never ran to an answer,
+            so a router reruns it on another replica. A DuckLake catalog lost
+            from its locked instance answers the first form.
+          * This server's own database (publisher.db) could not be reopened
+            after a fatal error: `reason: STORE_UNRECOVERABLE` and
+            `Retry-After: 30`. `/health/liveness` fails, so the server
+            restarts, and a retry after that succeeds.
         Clients should retry with backoff; under sustained pressure, scale
         out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
@@ -11319,7 +11323,7 @@ components:
             are fine; retrying elsewhere will not help, and neither will
             rewriting the query.
 
-            DUCKDB_INSTANCE_REPLACING, on a 503 with `Retry-After: 5`, means
+            CONNECTION_REPLACING, on a 503 with `Retry-After: 5`, means
             the connection's DuckDB instance was invalidated by a fatal error
             and is being replaced, or died under this statement. The query
             never ran to an answer, and the next one gets a fresh instance, so
@@ -11327,12 +11331,19 @@ components:
             query on another replica. A DuckLake catalog lost from its locked
             instance carries the same reason and the same advice.
 
-            DUCKDB_INSTANCE_UNRECOVERABLE, on a 503 with `Retry-After: 30`,
-            means the connection's DuckDB instance was invalidated by a fatal
-            error and could not be closed safely, so it is not reopened in
-            this process. A router reruns the query on another replica;
-            retrying here fails the same way until the server restarts, and
-            `/health/liveness` answers 503.
+            CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
+            the connection's DuckDB instance was invalidated by a fatal error
+            and could not be closed safely, so this server does not reopen
+            that connection until it restarts or is redeployed. Its other
+            connections are unaffected. A router reruns the query on another
+            replica; retrying here fails the same way.
+            `/health/liveness?strict=true` answers 503, and plain
+            `/health/liveness` does not.
+
+            STORE_UNRECOVERABLE, on a 503 with `Retry-After: 30`, means this
+            server's own database (publisher.db) could not be reopened after a
+            fatal error. `/health/liveness` answers 503, so the server
+            restarts; retry after that.
 
             RESULT_TRUNCATED, on a 502, means the database returned fewer rows
             than it reported and no row limit cut them: a BigQuery answer
@@ -11550,7 +11561,7 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            DUCKDB_INSTANCE_REPLACING, DUCKDB_INSTANCE_UNRECOVERABLE, RESULT_TRUNCATED,
+            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,

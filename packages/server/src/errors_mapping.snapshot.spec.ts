@@ -38,6 +38,7 @@ import {
    DryRunCapacityError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
+   StoreUnrecoverableError,
    DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
    FrozenConfigError,
@@ -368,6 +369,7 @@ const CASES: Array<[string, () => unknown]> = [
       "DuckDBInstanceUnrecoverableError",
       () => new DuckDBInstanceUnrecoverableError(),
    ],
+   ["StoreUnrecoverableError", () => new StoreUnrecoverableError()],
    ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
    ["ResultShapeError", () => new ResultShapeError()],
    [
