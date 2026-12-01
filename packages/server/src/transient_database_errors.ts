@@ -27,7 +27,13 @@ import { ConnectionPoolExhaustedError, DatabaseBusyError } from "./errors";
  */
 export function isTransientDatabaseError(error: unknown): boolean {
    if (typeof error === "string") return isTransientDatabaseMessage(error);
-   const chain = [...causeChain(error)];
+   // A host name with several addresses (`localhost`) fails as an
+   // AggregateError with an empty message: its members say why.
+   const chain = [...causeChain(error)].flatMap((e) =>
+      e instanceof AggregateError
+         ? [e, ...e.errors.flatMap((member) => [...causeChain(member)])]
+         : [e],
+   );
    for (const current of chain) {
       const verdict = verdictOfCode(current);
       if (verdict !== undefined) return verdict;
@@ -148,6 +154,7 @@ const TRANSIENT_MESSAGES = [
    // node-pg: a session lost, or a connect that timed out.
    /^Connection terminated unexpectedly$/,
    /^Connection terminated due to connection timeout$/,
+   /^Client has encountered a connection error and is not queryable$/,
    // pg-pool: no session came free (or none could be opened) in time.
    /^timeout exceeded when trying to connect$/,
    // This server's own per-connection session cap (noFreeDatabaseSessionMessage).

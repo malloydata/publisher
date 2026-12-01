@@ -1372,9 +1372,32 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
                noFreeDatabaseSessionMessage(this.name, max, waitSeconds),
             );
          }
-         throw err;
+         throw withAggregateReason(err);
       }
    }
+}
+
+/**
+ * Node connects to every address of a host name that has several
+ * (`localhost`: ::1 and 127.0.0.1) and, when each fails, raises an
+ * AggregateError whose message is empty, the reason only on its members
+ * and its `code`. A schema read keeps nothing but the message, so a
+ * refused connect would read as an empty, permanent error. Give it its
+ * members' messages, keeping its code and the original as the cause.
+ */
+export function withAggregateReason(err: unknown): unknown {
+   if (!(err instanceof AggregateError) || err.message !== "") return err;
+   const messages = [
+      ...new Set(
+         err.errors
+            .map((member) => (member instanceof Error ? member.message : ""))
+            .filter((message) => message !== ""),
+      ),
+   ];
+   if (messages.length === 0) return err;
+   return Object.assign(new Error(messages.join("; "), { cause: err }), {
+      code: (err as AggregateError & { code?: unknown }).code,
+   });
 }
 
 function buildEnvironmentPostgresConnection(
