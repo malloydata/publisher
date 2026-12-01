@@ -39,38 +39,16 @@ set_malloy_explorer_version_spec() {
 
 set_malloy_explorer_version_spec
 
-version_spec_for() {
-  local pkg=$1
-  if [ "$pkg" = "@malloydata/malloy-explorer" ]; then
-    echo "$MALLOY_EXPLORER_VERSION_SPEC"
-  else
-    echo "^${NEW_VERSION}"
-  fi
+# Point every @malloydata dependency and resolution at the new version. A
+# patchedDependencies entry is carried to the new version (key and patch file
+# renamed) rather than rewritten as a version spec, which would break
+# `bun install`; its warning is repeated at the end, past the install output.
+REWRITE_OUTPUT=$(node scripts/rewrite-malloy-versions.mjs "$NEW_VERSION" "$MALLOY_EXPLORER_VERSION_SPEC" 2>&1) || {
+  echo "$REWRITE_OUTPUT" >&2
+  exit 1
 }
-
-# Update @malloydata dependencies in all packages/*/package.json files
-for package_json in packages/*/package.json; do
-  # Extract all @malloydata package names from this file
-  malloy_packages=$(grep -o '"@malloydata/[^"]*"' "$package_json" | tr -d '"' | sort -u)
-
-  if [ -n "$malloy_packages" ]; then
-    echo "editing $package_json"
-    while IFS= read -r pkg; do
-      v=$(version_spec_for "$pkg")
-      sed -i '' "s|\"$pkg\": *\"[^\"]*\"|\"$pkg\": \"$v\"|g" "$package_json"
-    done <<< "$malloy_packages"
-  fi
-done
-
-# Update @malloydata resolutions in root package.json
-echo "editing package.json (resolutions)"
-malloy_resolutions=$(grep -o '"@malloydata/[^"]*"' package.json | tr -d '"' | sort -u)
-if [ -n "$malloy_resolutions" ]; then
-  while IFS= read -r pkg; do
-    v=$(version_spec_for "$pkg")
-    sed -i '' "s|\"$pkg\": *\"[^\"]*\"|\"$pkg\": \"$v\"|g" package.json
-  done <<< "$malloy_resolutions"
-fi
+echo "$REWRITE_OUTPUT"
+PATCH_WARNINGS=$(echo "$REWRITE_OUTPUT" | grep '^WARNING:' || true)
 
 echo "Updated all @malloydata/* packages to ^$NEW_VERSION (except @malloydata/malloy-explorer; see above)."
 
@@ -85,12 +63,12 @@ bun install
 echo "Syncing DuckDB build version to Malloy's @duckdb/node-api engine..."
 bun scripts/sync-duckdb-version.js --write
 
-# Keep the root "pg" resolution equal to what @malloydata/db-postgres declares.
-# pg is a transitive dependency of the connector (an exact 8.7.3 as of 0.0.421);
-# Publisher never touches pg directly, so it should run the same driver the
-# connector is built and tested against. sync-pg-version.js rewrites the
-# resolution to match; the install below applies it to bun.lock.
-echo "Syncing the pg resolution to @malloydata/db-postgres..."
+# Keep the root "pg" resolution, and packages/server's direct pg dependency,
+# equal to what @malloydata/db-postgres declares, so the server's own pg calls
+# run the same driver the connector is built and tested against.
+# sync-pg-version.js rewrites both to match; the install below applies them to
+# bun.lock.
+echo "Syncing the pg pins to @malloydata/db-postgres..."
 bun scripts/sync-pg-version.js --write
 bun install
 
@@ -99,3 +77,8 @@ bun install
 # names the installed version. Regenerate it from what bun just installed.
 echo "Re-vendoring @malloydata/malloy-filter for the storefront example..."
 node scripts/vendor-malloy-filter.mjs
+
+if [ -n "$PATCH_WARNINGS" ]; then
+  echo
+  echo "$PATCH_WARNINGS" >&2
+fi
