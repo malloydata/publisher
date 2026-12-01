@@ -21,6 +21,14 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — SDK views keep what they showed when a refresh fails, and a failed request says why
+
+A background refetch that failed used to replace a view the reader was already looking at with an error card, even though the last good data was still cached. A report (`Report`, a `.malloynb` included), a model, the package page and its report listing, the environment list, connection list, result panel and materializations list now keep showing what they had. Only a view with nothing to show yet shows the error. `Report` and the materializations list add a small warning that the refresh failed, and `Report` sends `report.load_failed` only for a report that never loaded.
+
+`ApiErrorDisplay` used to say "Unknown error" for any failure without a server response body: a network error, a timeout, an aborted request, an empty 502, a token the host could not fetch. It now shows the error's own message and the HTTP status when there is one. A server's message still comes first.
+
+The SDK's query client no longer refetches on reconnect (`refetchOnReconnect: false`), matching `refetchOnWindowFocus: false`. A laptop waking from sleep fires the browser's "online" event before the network is usable, so every query on the page refetched into a network error at once. A host that wants fresh data after a reconnect can still invalidate queries itself.
+
 ## [Unreleased] — collation reads keep one session when several packages load at once
 
 **[fix] Packages loading together no longer open a database session per collation read.** In 0.18.8, which reads a load's collations over one held session, that session was handed to any query waiting for the pool after every statement. When several packages loaded at once on a full pool, each load was the other's waiter, so each statement opened a new session again. Now a held session is kept for at least a quarter second before it is handed to a waiting query: at the next statement after that, or when the quarter second ends if it is idle. A query that is already waiting when a statement ends waits at most that long plus one statement. One that arrives while the session sits idle waits for the 1-second idle hand-back, as in 0.18.8, and one queued behind other loads' sessions waits a slice for each of them. **Who is affected:** Postgres connections whose pool fills while several packages load. **What to do:** nothing.

@@ -38,12 +38,26 @@ describe("modelPageState", () => {
          modelPageState({
             data: { modelPage: "viewer" },
             isPending: false,
-            isError: false,
+            isLoadingError: false,
          }),
       ).toEqual({ modelPage: "viewer", isLoadingStatus: false });
       expect(
-         modelPageState({ data: undefined, isPending: false, isError: true }),
+         modelPageState({
+            data: undefined,
+            isPending: false,
+            isLoadingError: true,
+         }),
       ).toEqual({ modelPage: "viewer", isLoadingStatus: false });
+   });
+
+   it("keeps the page it read when a later /status refetch fails", () => {
+      expect(
+         modelPageState({
+            data: { modelPage: "explorer" },
+            isPending: false,
+            isLoadingError: false,
+         }),
+      ).toEqual({ modelPage: "explorer", isLoadingStatus: false });
    });
 
    // The first /status fails and its retry pauses, as it does in a hidden tab
