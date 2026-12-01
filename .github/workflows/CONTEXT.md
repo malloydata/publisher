@@ -131,9 +131,8 @@ gate, it compares `main` with the anchor release in `anchor.json`. It holds no s
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-Two workflows hold real warehouse credentials, and both should be treated as such when edited:
-`connection-integration-tests.yml` (the full connection matrix) and `k6-tests.yml`, which passes
-`BQ_PRESTO_TRINO_KEY` and runs on pushes as well as on demand.
+One workflow holds real warehouse credentials, and should be treated as such when edited:
+`connection-integration-tests.yml` (the full connection matrix).
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight, while every other event (push to `main`,
