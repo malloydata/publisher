@@ -74,6 +74,31 @@ async function kill(connection: DuckDBConnection): Promise<void> {
    );
 }
 
+/** Intercepts only `root`'s connections: a lookup another spec left running reaches the step too. */
+function interceptSessionSetup(
+   root: string,
+   step: (connection: DuckDBConnection) => Promise<void>,
+   { once = false } = {},
+) {
+   const real = sessionSetup.applyExtensionSessionSettings;
+   const calls: DuckDBConnection[] = [];
+   const spy = spyOn(
+      sessionSetup,
+      "applyExtensionSessionSettings",
+   ).mockImplementation(async (connection, options) => {
+      const { normalized } = connection as unknown as {
+         normalized: { workingDirectory?: string };
+      };
+      if (normalized.workingDirectory !== root)
+         return real(connection, options);
+      calls.push(connection);
+      return once && calls.length > 1
+         ? real(connection, options)
+         : step(connection);
+   });
+   return { calls, restore: () => spy.mockRestore() };
+}
+
 /** What the query route answers for `error` raised while a query runs. */
 function answerOf(error: unknown) {
    let mapped: unknown;
@@ -444,30 +469,28 @@ describe("an environment's DuckDB connection whose instance died", () => {
 
    it("is replaced once when it dies in its session-settings step, which swallows the error, and the lookup succeeds on the second attempt", async () => {
       const env = environment();
-      const dying: DuckDBConnection[] = [];
-      const setup = spyOn(
-         sessionSetup,
-         "applyExtensionSessionSettings",
-      ).mockImplementationOnce(async (connection) => {
-         const wrapper = connection as DuckDBConnection;
-         dying.push(wrapper);
-         await rawSQL(wrapper, "SELECT 1");
-         handleOf(wrapper).run = () =>
-            Promise.reject(new Error(INTERNAL_ERROR));
-         // A step that throws the killer is not retried; one that swallows the death is.
-         await rawSQL(wrapper, "SELECT 2").catch(() => {});
-      });
+      const setup = interceptSessionSetup(
+         envPath,
+         async (wrapper) => {
+            await rawSQL(wrapper, "SELECT 1");
+            handleOf(wrapper).run = () =>
+               Promise.reject(new Error(INTERNAL_ERROR));
+            // A step that throws the killer is not retried; one that swallows the death is.
+            await rawSQL(wrapper, "SELECT 2").catch(() => {});
+         },
+         { once: true },
+      );
       try {
          const fresh = await lookup(env);
 
-         expect(dying).toHaveLength(1);
-         expect(fresh).not.toBe(dying[0]);
-         expect(isInvalidatedDuckDBConnection(dying[0])).toBe(true);
+         expect(setup.calls).toHaveLength(2);
+         expect(fresh).toBe(setup.calls[1]);
+         expect(isInvalidatedDuckDBConnection(setup.calls[0])).toBe(true);
          expect((await fresh.runSQL("SELECT 1 AS one")).rows).toEqual([
             { one: 1 },
          ]);
       } finally {
-         setup.mockRestore();
+         setup.restore();
       }
    });
 
@@ -701,8 +724,10 @@ describe("a package's DuckDB sandbox whose instance died", () => {
          () => new MalloyConfig({ connections: {} }),
       );
       configs.push(config);
+      packageRoots.set(config, packagePath);
       return config;
    }
+   const packageRoots = new WeakMap<MalloyConfig, string>();
    const sandboxOf = async (config: MalloyConfig) =>
       (await config.connections.lookupConnection("duckdb")) as DuckDBConnection;
 
@@ -774,44 +799,48 @@ describe("a package's DuckDB sandbox whose instance died", () => {
 
    it("answers a sandbox lookup whose own step's statement kills its instance with that killer, once: it is not rerun on a fresh sandbox", async () => {
       const config = packageConfig();
-      const setup = spyOn(sessionSetup, "applyExtensionSessionSettings");
       // Every sandbox's step dies in its own statement and throws the killer.
-      setup.mockImplementation(async (connection) => {
-         const sandbox = connection as DuckDBConnection;
-         await rawSQL(sandbox, "SELECT 1");
-         handleOf(sandbox).run = () =>
-            Promise.reject(new Error(INTERNAL_ERROR));
-         await rawSQL(sandbox, "SELECT 2");
-      });
+      const setup = interceptSessionSetup(
+         packageRoots.get(config)!,
+         async (sandbox) => {
+            await rawSQL(sandbox, "SELECT 1");
+            handleOf(sandbox).run = () =>
+               Promise.reject(new Error(INTERNAL_ERROR));
+            await rawSQL(sandbox, "SELECT 2");
+         },
+      );
       try {
          const error = await sandboxOf(config).catch((e: unknown) => e);
 
          expect(duckDBKillerOf(error)).toBe(error as Error);
-         expect(setup).toHaveBeenCalledTimes(1);
+         expect(setup.calls).toHaveLength(1);
       } finally {
-         setup.mockRestore();
+         setup.restore();
       }
    });
 
    it("replaces a sandbox that died inside its session setup, though the step swallowed the error", async () => {
       const config = packageConfig();
-      const setup = spyOn(sessionSetup, "applyExtensionSessionSettings");
       // A step that meets the death and answers normally, as a failed check does.
-      setup.mockImplementationOnce(async (connection) => {
-         const sandbox = connection as DuckDBConnection;
-         await rawSQL(sandbox, "SELECT 1");
-         await kill(sandbox);
-      });
+      const setup = interceptSessionSetup(
+         packageRoots.get(config)!,
+         async (sandbox) => {
+            await rawSQL(sandbox, "SELECT 1");
+            await kill(sandbox);
+         },
+         { once: true },
+      );
       try {
          const sandbox = await sandboxOf(config);
 
          expect(isInvalidatedDuckDBConnection(sandbox)).toBe(false);
-         expect(setup).toHaveBeenCalledTimes(2);
+         expect(setup.calls).toHaveLength(2);
+         expect(sandbox).toBe(setup.calls[1]);
          expect((await sandbox.runSQL("SELECT 1 AS one")).rows).toEqual([
             { one: 1 },
          ]);
       } finally {
-         setup.mockRestore();
+         setup.restore();
       }
    });
 
@@ -821,21 +850,22 @@ describe("a package's DuckDB sandbox whose instance died", () => {
       await first.runSQL("SELECT 1");
       await kill(first);
       // Every sandbox dies in its first statement, which the step swallows, as a failed check does.
-      const setup = spyOn(sessionSetup, "applyExtensionSessionSettings");
-      setup.mockImplementation(async (connection) => {
-         const sandbox = connection as DuckDBConnection;
-         await rawSQL(sandbox, "SELECT 1");
-         handleOf(sandbox).run = () =>
-            Promise.reject(new Error(INTERNAL_ERROR));
-         await rawSQL(sandbox, "SELECT 2").catch(() => {});
-      });
+      const setup = interceptSessionSetup(
+         packageRoots.get(config)!,
+         async (sandbox) => {
+            await rawSQL(sandbox, "SELECT 1");
+            handleOf(sandbox).run = () =>
+               Promise.reject(new Error(INTERNAL_ERROR));
+            await rawSQL(sandbox, "SELECT 2").catch(() => {});
+         },
+      );
       try {
          const error = await sandboxOf(config).catch((e: unknown) => e);
 
          expect(error).toBeInstanceOf(DuckDBInstanceReplacingError);
-         expect(setup).toHaveBeenCalledTimes(2);
+         expect(setup.calls).toHaveLength(2);
       } finally {
-         setup.mockRestore();
+         setup.restore();
       }
    });
 });
