@@ -540,3 +540,67 @@ describe("a read that outlives its bound", () => {
       expect(columnsOf(read!.get("second"))).toEqual([["b", "VARCHAR"]]);
    }, 20_000);
 });
+
+describe("a destination whose catalog stalls", () => {
+   it("opens one session for it, not one per bind, until the stalled read ends", async () => {
+      await writeLake(
+         "lake",
+         "CREATE OR REPLACE TABLE {t}.stalled AS SELECT 1 AS a",
+      );
+      let release!: () => void;
+      const stall = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      let sessions = 0;
+      const original = lockdown.lockDownDuckDBSession;
+      const spy = spyOn(lockdown, "lockDownDuckDBSession").mockImplementation(
+         async (session, options) => {
+            await original(session, options);
+            sessions++;
+            const runSQL = session.runSQL.bind(session) as (
+               sql: string,
+            ) => Promise<unknown>;
+            // A catalog read blocked in Postgres: an interrupt does not
+            // stop it, and it holds the session until the catalog answers.
+            let gate: Promise<unknown> = Promise.resolve();
+            session.runSQL = ((sql: string) => {
+               const turn = gate.then(async () => {
+                  if (/^DESCRIBE/.test(sql)) await stall;
+                  return runSQL(sql);
+               });
+               gate = turn.catch(() => undefined);
+               return turn;
+            }) as typeof session.runSQL;
+         },
+      );
+      try {
+         for (let bind = 0; bind < 3; bind++) {
+            const read = await readStoredEntries(
+               site,
+               { s: entry("stalled", "lake") },
+               { budgetMs: 200 },
+            );
+            expect(read.get("s")).toMatchObject({ unread: "timed_out" });
+         }
+         expect(sessions).toBe(1);
+         // The catalog answers: the stalled read ends, its session closes,
+         // and the next bind opens a session and reads.
+         release();
+         const deadline = Date.now() + 10_000;
+         let read = await readStoredEntries(site, {
+            s: entry("stalled", "lake"),
+         });
+         while ("unread" in read.get("s")! && Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            read = await readStoredEntries(site, {
+               s: entry("stalled", "lake"),
+            });
+         }
+         expect(columnsOf(read.get("s"))).toEqual([["a", "BIGINT"]]);
+         expect(sessions).toBe(2);
+      } finally {
+         release();
+         spy.mockRestore();
+      }
+   }, 30_000);
+});

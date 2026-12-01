@@ -16,6 +16,7 @@
  * committed and is closed with the read, so it never reaches that state.
  */
 
+import { createHash } from "crypto";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
 import { errMessage } from "../../../utils";
@@ -147,6 +148,24 @@ async function readStoredTables(
          for (const t of own) out.set(t.key, OUT_OF_TIME);
          continue;
       }
+      let abandonKey: string;
+      try {
+         abandonKey = destinationKey(
+            site.getEnvironmentPath(),
+            destinationName,
+            site.getStorageDestination(destinationName),
+         );
+      } catch {
+         abandonKey = destinationKey(
+            site.getEnvironmentPath(),
+            destinationName,
+            undefined,
+         );
+      }
+      if (stillClosing.has(abandonKey)) {
+         for (const t of own) out.set(t.key, STILL_CLOSING);
+         continue;
+      }
       // Read into a map of this destination's own, copied out only when the
       // read finishes in time: one that ends after the bound writes nothing.
       const read = new Map<string, ObservedColumns>();
@@ -233,12 +252,50 @@ async function readStoredTables(
       // Out of time with a statement still running (a catalog that does not
       // answer): stop it at DuckDB's next poll, and let the session close
       // behind the bind, once the statement ends, rather than wait on it.
+      // Until it has, a later read of this destination opens no session of
+      // its own: an interrupt does not stop a catalog read blocked in
+      // Postgres, so each would add a blocked catalog backend and a DuckDB
+      // instance for as long as the catalog stalls.
       (session as IsolatedSessionConnection | undefined)?.interrupt();
-      void work.catch(() => undefined);
+      stillClosing.add(abandonKey);
+      void work
+         .catch(() => undefined)
+         .finally(() => stillClosing.delete(abandonKey));
       for (const t of own) out.set(t.key, OUT_OF_TIME);
    }
    return out;
 }
+
+/**
+ * The destinations, in this process, whose last read ran out of time with a
+ * statement still running, by {@link destinationKey}: each until that read's
+ * session has closed.
+ */
+const stillClosing = new Set<string>();
+
+/**
+ * A destination as a read reaches it: its environment, its name, and a
+ * digest of its configuration, so a destination moved to another catalog
+ * under the same name is another destination.
+ */
+function destinationKey(
+   environmentPath: string,
+   destinationName: string,
+   config: unknown,
+): string {
+   return createHash("sha256")
+      .update(
+         JSON.stringify([environmentPath, destinationName, config ?? null]),
+      )
+      .digest("hex");
+}
+
+/** A table not read because an earlier read of its destination is still closing. */
+const STILL_CLOSING: ObservedColumns = {
+   unread: "timed_out",
+   detail:
+      "an earlier read of its destination is still waiting on the catalog; no new session is opened until it ends",
+};
 
 /** A table the read's overall bound ran out before it read. */
 const OUT_OF_TIME: ObservedColumns = {
