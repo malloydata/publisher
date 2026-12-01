@@ -540,7 +540,7 @@ export class ReadAdmission {
          ...(this.givens ? { givens: this.givens } : {}),
          ...(this.bind ? { bind: this.bind } : {}),
       };
-      const refusal =
+      const answered =
          request.side === "source"
             ? await this.collation.sourceRefusal({
                  authorRunnable: this.query.authorRunnable,
@@ -563,9 +563,13 @@ export class ReadAdmission {
       const probes: Partial<Record<Comparison, ComparisonProbes>> = {
          ...facts.probes,
       };
+      // A lookup answers text, or text with the comparison it declined on.
       probes[request.comparison] = {
          ...probes[request.comparison],
-         [request.side]: { refusal },
+         [request.side]:
+            answered === undefined || typeof answered === "string"
+               ? { refusal: answered }
+               : answered,
       };
       return { ...facts, probes };
    }
