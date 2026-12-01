@@ -54,6 +54,7 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    ModelCompilationError,
    ModelNotFoundError,
@@ -494,6 +495,13 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new BuildInstructionsInvalidError(
             "Instruction references unknown sourceEntityId 'e9'",
+         ),
+   ],
+   [
+      "DuckDBQueryCrashedError",
+      () =>
+         new DuckDBQueryCrashedError(
+            "Query execution failed: this request crashed the connection's database engine; do not resend it unchanged. INTERNAL Error: Attempted to dereference shared_ptr that is NULL!",
          ),
    ],
    [

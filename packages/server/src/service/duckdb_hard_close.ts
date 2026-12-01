@@ -76,6 +76,7 @@ import {
    DUCKDB_FATAL_ERROR,
    fatalErrorType,
    isKillerMessage,
+   markDuckDBKiller,
 } from "./duckdb_fatal";
 import {
    duckDBInstanceId,
@@ -607,9 +608,11 @@ function statementFailed(
          markInstanceDead(wrapper, handle, error);
       }
       if (instance !== undefined && deadInstances.has(instance)) {
-         return error instanceof Error && isKillerMessage(message)
-            ? error
-            : new DuckDBInstanceReplacingError({ cause: error });
+         if (error instanceof Error && isKillerMessage(message)) {
+            markDuckDBKiller(error);
+            return error;
+         }
+         return new DuckDBInstanceReplacingError({ cause: error });
       }
    } catch (trackingError) {
       logger.warn("Failed to record a DuckDB statement's error", {

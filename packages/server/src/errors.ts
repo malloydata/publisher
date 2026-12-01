@@ -115,6 +115,9 @@ export type ErrorReason =
    | "CONNECTION_AUTH_FAILED"
    // 424: the model names a connection the environment does not have.
    | "CONNECTION_NOT_FOUND"
+   // 400: the request crashed its connection's database engine; resending it
+   // unchanged crashes it again.
+   | "CONNECTION_CRASHED_BY_QUERY"
    // 503: the connection's DuckDB instance is being replaced, or its DuckLake
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
    // reason); retry shortly.
@@ -645,8 +648,19 @@ export class BadRequestError extends Error {
       return "bad_request";
    }
 
-   constructor(message: string) {
-      super(message);
+   constructor(message: string, options?: ErrorOptions) {
+      super(message, options);
+   }
+}
+
+/**
+ * A request whose statement crashed its connection's DuckDB instance (an
+ * INTERNAL or FATAL error). A 400, so no router reruns it on another replica:
+ * every run of it takes a connection down.
+ */
+export class DuckDBQueryCrashedError extends BadRequestError {
+   override get kind(): "duckdb_query_crashed" {
+      return "duckdb_query_crashed";
    }
 }
 
@@ -2322,6 +2336,7 @@ type BadRequestKind =
    | "bad_request"
    | "table_ownership"
    | "build_instructions_invalid"
+   | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
    | "invalid_query_request"
@@ -2355,6 +2370,7 @@ interface ErrorByKind {
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
+   duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
    invalid_model_path: InvalidModelPathError;
@@ -2459,6 +2475,7 @@ const ERROR_CLASSES: {
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
+   duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
    invalid_model_path: InvalidModelPathError,
@@ -2721,6 +2738,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient. The request's build instructions or body fail the same way until they change; the message names what is wrong.",
+         ],
+      },
+   },
+   duckdb_query_crashed: {
+      status: 400,
+      reason: "CONNECTION_CRASHED_BY_QUERY",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This request crashed the connection's database engine. Do not resend it unchanged or with cosmetic edits: each run takes the connection down again.",
+            "Report it to the operator with the request.",
          ],
       },
    },

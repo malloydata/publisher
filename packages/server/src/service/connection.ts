@@ -137,7 +137,7 @@ import {
    DuckLakeCatalogUnavailableError,
 } from "./ducklake_catalog_unavailable";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
-import { fatalLogFields } from "./duckdb_fatal";
+import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import {
    retireEvictedDuckDBConnection,
    hardCloseOwnedDuckDBConnections,
@@ -619,6 +619,7 @@ async function attachDatabasesToDuckDB(
                });
                throw new Error(
                   `Failed to attach database ${attachedDb.name}: ${(error as Error).message}`,
+                  { cause: error },
                );
             }
          }
@@ -2030,6 +2031,8 @@ export function buildEnvironmentMalloyConfig(
                if (invalidatedInstanceOf(connection)) {
                   evictDuckDB(connection, name, "invalidated");
                }
+               // The step's own statement killed it: a retry would rerun it on the fresh instance.
+               if (duckDBKillerOf(error)) throw error;
                if (
                   attempt === 0 &&
                   evictedDuckDBs.has(connection) &&

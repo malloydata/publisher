@@ -23,11 +23,13 @@ import {
    BadRequestError,
    ConnectionError,
    databaseAccessFailure,
+   DuckDBQueryCrashedError,
    ResultShapeError,
    ServiceUnavailableError,
    storageAccessFailure,
 } from "../errors";
 import { redactStorageUrls } from "../pg_helpers";
+import { duckDBKillerOf, fatalLogFields } from "./duckdb_fatal";
 import { logger } from "../logger";
 import { type QueryCapSource } from "../query_cap_metrics";
 import { bigIntReplacer } from "../json_utils";
@@ -337,6 +339,21 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    }
 
    const errorMessage = err instanceof Error ? err.message : String(err);
+   const killer = duckDBKillerOf(err);
+   if (killer) {
+      // Never ctx.logFailure: it logs the message, which can quote a value.
+      logger.warn("A request crashed its connection's DuckDB instance", {
+         packageName: ctx.packageName,
+         modelPath: ctx.modelPath,
+         ...fatalLogFields(killer),
+      });
+      throw new DuckDBQueryCrashedError(
+         redactStorageUrls(
+            `${ctx.failurePrefix}: this request crashed the connection's database engine; do not resend it unchanged. ${errorMessage}`,
+         ),
+         { cause: err },
+      );
+   }
    // Unreachable database (502) or rejected credentials (424): the query never
    // ran, so a 400 would wrongly tell the caller to fix it.
    const accessFailure = databaseAccessFailure(err);

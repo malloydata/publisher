@@ -11345,6 +11345,13 @@ components:
             fatal error. `/health/liveness` answers 503, so the server
             restarts; retry after that.
 
+            CONNECTION_CRASHED_BY_QUERY, on a 400 from running a query, means
+            the request crashed its connection's DuckDB instance (an INTERNAL
+            or FATAL error, quoted in the message). The connection is replaced
+            for the next request, or held down as above. Do not resend the
+            request unchanged, here or on another replica: each run takes a
+            connection down. Report it to the operator with the request.
+
             RESULT_TRUNCATED, on a 502, means the database returned fewer rows
             than it reported and no row limit cut them: a BigQuery answer
             larger than one results page (about 10 MB) whose later pages were
@@ -11561,7 +11568,8 @@ components:
 
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
-            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE, RESULT_TRUNCATED,
+            CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
+            CONNECTION_CRASHED_BY_QUERY, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,

@@ -1711,8 +1711,9 @@ paths:
               $ref: "#/components/headers/RequestId"
         "400":
           $ref: "#/components/responses/BadRequest"
-          description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
-            `COMPILE_ERROR`, `QUERY_REJECTED`."
+          description: "The request is malformed, or the Malloy or SQL in it was refused, or it crashed its connection's
+            database engine and must not be resent unchanged. `reason`: `INVALID_REQUEST`, `COMPILE_ERROR`,
+            `QUERY_REJECTED`, `CONNECTION_CRASHED_BY_QUERY`."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
@@ -5902,6 +5903,7 @@ components:
         - CONNECTION_REPLACING
         - CONNECTION_UNRECOVERABLE
         - STORE_UNRECOVERABLE
+        - CONNECTION_CRASHED_BY_QUERY
         - RATE_LIMITED
         - CONNECTION_FAILED
         - CONNECTION_AUTH_FAILED

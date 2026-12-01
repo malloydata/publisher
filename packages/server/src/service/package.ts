@@ -118,6 +118,7 @@ import {
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
+import { duckDBKillerOf } from "./duckdb_fatal";
 import {
    mustEvictDuckDBConnection,
    withDuckDBIsolationScope,
@@ -5156,7 +5157,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      // EXTENSION_FETCH_POLICY local-only would have a network hole.
                      await applyExtensionSessionSettings(connection);
                   } catch (error) {
-                     if (!mustEvictDuckDBConnection(connection)) throw error;
+                     // A killer is not retried: the step would rerun it on the fresh sandbox.
+                     if (
+                        !mustEvictDuckDBConnection(connection) ||
+                        duckDBKillerOf(error)
+                     ) {
+                        throw error;
+                     }
                   }
                   // A death inside the step, one it swallowed too, replaces the sandbox once.
                   if (mustEvictDuckDBConnection(connection)) {
