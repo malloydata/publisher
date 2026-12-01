@@ -75,15 +75,44 @@ const BASE = {
 } as const;
 
 describe("the native pool size", () => {
-   it("is UV_THREADPOOL_SIZE when that is a positive integer", () => {
-      expect(computeNativePoolSize("16", true, () => 4)).toBe(16);
-      expect(computeNativePoolSize(" 8 ", false, () => 4)).toBe(8);
+   // As measured on Bun 1.4.4 in `docker run --cpus N oven/bun:1.4.4-slim`
+   // (readers blocked at once on FIFOs; see the PR) and on macOS.
+   const bun = (cpus: number, uvThreadpoolSize?: string, gomaxprocs?: string) =>
+      computeNativePoolSize({ uvThreadpoolSize, gomaxprocs, bunCpus: cpus });
+   const node = (uvThreadpoolSize?: string, gomaxprocs?: string) =>
+      computeNativePoolSize({
+         uvThreadpoolSize,
+         gomaxprocs,
+         bunCpus: undefined,
+      });
+
+   it("under Bun is its CPU count, with a floor of 2", () => {
+      expect(bun(18)).toBe(18);
+      expect(bun(3)).toBe(3);
+      expect(bun(1)).toBe(2);
    });
 
-   it("is the CPU count under Bun and 4 under Node otherwise", () => {
-      for (const unset of [undefined, "", "0", "-2", "1.5", "lots"]) {
-         expect(computeNativePoolSize(unset, true, () => 6)).toBe(6);
-         expect(computeNativePoolSize(unset, false, () => 6)).toBe(4);
+   it("under Bun is UV_THREADPOOL_SIZE, then GOMAXPROCS, each when an integer of at least 2", () => {
+      expect(bun(2, "16")).toBe(16);
+      expect(bun(3, "2")).toBe(2);
+      expect(bun(3, "+6")).toBe(6);
+      expect(bun(3, "5", "8")).toBe(5);
+      expect(bun(2, undefined, "3")).toBe(3);
+      expect(bun(3, "1", "8")).toBe(8);
+      for (const ignored of ["1", "0", "abc", "6.5", "", "-2"]) {
+         expect(bun(3, ignored)).toBe(3);
+         expect(bun(3, undefined, ignored)).toBe(3);
+      }
+   });
+
+   it("under Node is UV_THREADPOOL_SIZE clamped to 1..1024, else 4, and never GOMAXPROCS", () => {
+      expect(node("16")).toBe(16);
+      expect(node("1")).toBe(1);
+      expect(node("0")).toBe(1);
+      expect(node("5000")).toBe(1024);
+      expect(node(undefined, "8")).toBe(4);
+      for (const unset of [undefined, "", "abc", "6.5"]) {
+         expect(node(unset)).toBe(4);
       }
    });
 
@@ -103,11 +132,12 @@ describe("the wait for a session, apart from the run", () => {
 
    it("is about zero with no contention, and the rest is the run", async () => {
       const session = fakeSession();
+      let bodyStart = 0;
       const { timing, result } = withStatementTiming(() =>
-         withStatementGate(
-            session,
-            () => new Promise((resolve) => setTimeout(resolve, 40)),
-         ),
+         withStatementGate(session, () => {
+            bodyStart = performance.now();
+            return new Promise((resolve) => setTimeout(resolve, 40));
+         }),
       );
       await result;
       const duration = performance.now() - timing.startedAt;
@@ -115,7 +145,10 @@ describe("the wait for a session, apart from the run", () => {
       // Nothing queued ahead: the wait is the gate's bookkeeping alone.
       expect(fields.sessionInFlight).toBe(0);
       expect(fields.gateWaitMs).toBeLessThan(fields.execMs);
-      expect(fields.gateWaitMs).toBeLessThan(20);
+      // The wait ended at the grant, before the body began.
+      expect(timing.startedAt + fields.gateWaitMs).toBeLessThanOrEqual(
+         bodyStart,
+      );
       expect(fields.gateWaitMs + fields.execMs).toBeCloseTo(duration, 6);
    });
 

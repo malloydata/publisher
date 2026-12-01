@@ -1753,7 +1753,7 @@ Three kinds of setting are exceptions, and the registry marks them:
 Variables Publisher does not own keep their names and stay outside the registry: `NODE_ENV`,
 `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` (which the Docker image sets to its RDS CA bundle), `OTEL_*`,
 `GOOGLE_APPLICATION_CREDENTIALS`, libpq's `PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGSERVICE`,
-`PGHOSTADDR`, `PGCHANNELBINDING`, `PGGSSENCMODE`, `PGREQUIREAUTH`, `PGSSLCRL`, `PGSSLCRLDIR` and `PGSSLMINPROTOCOLVERSION` (which Publisher's Postgres connection setup also reads), the `ADBC_*` variables the Docker image's driver shim reads, and `UV_THREADPOOL_SIZE` (the size of the native pool DuckDB's blocking calls run on, which `statement_usage` reports as `native_pool`).
+`PGHOSTADDR`, `PGCHANNELBINDING`, `PGGSSENCMODE`, `PGREQUIREAUTH`, `PGSSLCRL`, `PGSSLCRLDIR` and `PGSSLMINPROTOCOLVERSION` (which Publisher's Postgres connection setup also reads), the `ADBC_*` variables the Docker image's driver shim reads, and `UV_THREADPOOL_SIZE` and `GOMAXPROCS` (which size the native pool DuckDB's blocking calls run on, reported by `statement_usage` as `native_pool`).
 
 #### Types, read the same way from every source
 

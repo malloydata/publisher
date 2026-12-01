@@ -275,11 +275,11 @@ export const getDuckDBThreads = (): string | undefined => {
 };
 
 /**
- * Sessions each DuckLake storage destination serves reads on at once, all on
- * its one DuckDB instance (`PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`); 1 is
- * the behaviour before the pool. See docs/configuration.md.
+ * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` as given; undefined for the
+ * derived default, which destination_sessions.ts computes from the native
+ * pool. See docs/configuration.md.
  */
-export const getDuckDBSessionsPerDestination = (): number =>
+export const getDuckDBSessionsPerDestination = (): number | undefined =>
    settings.get("duckdb.sessionsPerDestination");
 
 /**

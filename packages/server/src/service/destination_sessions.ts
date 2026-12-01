@@ -15,9 +15,38 @@
  * destination added later raises the sum further.
  */
 
-import { getDuckDBSessionsPerDestination } from "../config";
+import {
+   getDuckDBSessionsPerDestination,
+   getMaxConcurrentQueries,
+} from "../config";
 import { logger } from "../logger";
-import { nativePoolSize } from "../settings/registry/storage";
+import { nativePoolSize } from "./statement_timing";
+
+/**
+ * `duckdb.sessionsPerDestination`'s default: half the native pool, so one busy
+ * destination leaves workers for the others, sandboxes and builds; capped by
+ * `query.maxConcurrent` when that is on (0 is no cap); never below 1.
+ */
+export function defaultSessionsPerDestination(
+   nativePool: number,
+   maxConcurrent: number,
+): number {
+   const half = Math.max(1, Math.floor(nativePool / 2));
+   return maxConcurrent > 0 ? Math.max(1, Math.min(half, maxConcurrent)) : half;
+}
+
+/**
+ * Sessions each DuckLake storage destination serves reads on at once:
+ * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`, else the derived default over
+ * the native pool statement_timing.ts detects. 1 is the behaviour before
+ * the pool.
+ */
+export function sessionsPerDestination(): number {
+   return (
+      getDuckDBSessionsPerDestination() ??
+      defaultSessionsPerDestination(nativePoolSize(), getMaxConcurrentQueries())
+   );
+}
 
 interface Registration {
    generation: object;
@@ -36,20 +65,20 @@ export interface DestinationSessionLimits {
 
 function currentLimits(): DestinationSessionLimits {
    return {
-      sessionsPerDestination: getDuckDBSessionsPerDestination(),
+      sessionsPerDestination: sessionsPerDestination(),
       nativePool: nativePoolSize(),
    };
 }
 
 /** The sessions summed over every registered destination. */
 export function destinationSessionSum(
-   sessionsPerDestination = getDuckDBSessionsPerDestination(),
+   perDestination = sessionsPerDestination(),
 ): number {
    let destinations = 0;
    for (const { destinations: count } of registrations.values()) {
       destinations += count;
    }
-   return destinations * sessionsPerDestination;
+   return destinations * perDestination;
 }
 
 /**

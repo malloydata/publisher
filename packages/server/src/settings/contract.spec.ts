@@ -5,11 +5,9 @@ import { describe, expect, it } from "bun:test";
 import os from "os";
 import path from "path";
 import { REGISTRY, Settings } from ".";
-import {
-   availableCpus,
-   defaultSessionsPerDestination,
-   nativePoolSize,
-} from "./registry/storage";
+import { availableCpus } from "./registry/storage";
+import { defaultSessionsPerDestination } from "../service/destination_sessions";
+import { nativePoolSize } from "../service/statement_timing";
 import { assertServerApis } from "../server_apis";
 import { getServerApiSettings } from "../config";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";

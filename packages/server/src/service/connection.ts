@@ -50,11 +50,7 @@ import os from "os";
 import path from "path";
 import type { Client, PoolClient, PoolConfig } from "pg";
 import { components } from "../api";
-import {
-   ConnectionOrigin,
-   getDuckDBSessionsPerDestination,
-   getPostgresPoolMax,
-} from "../config";
+import { ConnectionOrigin, getPostgresPoolMax } from "../config";
 import {
    BadRequestError,
    ConnectionNotFoundError,
@@ -151,6 +147,7 @@ import { DestinationSessionPool } from "./destination_session_pool";
 import {
    forgetDestinationSessions,
    noteDestinationSessions,
+   sessionsPerDestination as destinationSessionsPerDestination,
 } from "./destination_sessions";
 import { openProxy, type ProxyEndpoint } from "./proxy";
 import { quoteIdentifier } from "./quoting";
@@ -1644,7 +1641,7 @@ export function buildEnvironmentMalloyConfig(
 ): EnvironmentMalloyConfig {
    const poolSize =
       origin === "storage-destination"
-         ? (sessionsPerDestination ?? getDuckDBSessionsPerDestination())
+         ? (sessionsPerDestination ?? destinationSessionsPerDestination())
          : 1;
    const assembled = assembleEnvironmentConnections(
       connections,

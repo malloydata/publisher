@@ -37,7 +37,10 @@ import {
 import { toMalloyConfig } from "../../src/service/model_runtime";
 import { prepareAndRun } from "../../src/service/query_execution";
 import { registerDestinationGeneration } from "../../src/service/served_copy_metering";
-import { nativePoolSize } from "../../src/service/statement_timing";
+import {
+   nativePoolSize,
+   sessionQueueDepthForTests,
+} from "../../src/service/statement_timing";
 // Installs the statement gate, as the server does at startup.
 import "../../src/service/connection";
 
@@ -134,8 +137,12 @@ describe.skipIf(process.platform === "win32")(
             });
             await isHeld;
             const reads = Array.from({ length: READS }, () => servedRead());
-            // Long enough for every read to compile and reach the gate.
-            await new Promise((resolve) => setTimeout(resolve, 200));
+            // Every read compiled and queued behind the holder.
+            const deadline = Date.now() + 60_000;
+            while (sessionQueueDepthForTests(destination) < READS + 1) {
+               if (Date.now() > deadline) throw new Error("reads never queued");
+               await new Promise((resolve) => setTimeout(resolve, 5));
+            }
             release();
             await holder;
             const runs = await Promise.all(reads);

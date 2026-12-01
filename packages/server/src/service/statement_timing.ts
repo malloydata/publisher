@@ -16,7 +16,8 @@
  *
  * `meterStatement` (statement_usage.ts) opens a {@link StatementTiming} around
  * the statement's body; the gate writes into it from inside that async
- * context. A run that issues several statements sums them.
+ * context. A run that issues several statements sums them, and acquires made
+ * in parallel inside one run add up their waits, capped at the duration.
  *
  * Every id here is a per-process counter: it names no path, connection
  * string, catalog or credential, and is comparable only between records of
@@ -25,10 +26,6 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { externalEnv } from "../settings";
-import {
-   availableCpus,
-   nativePoolSize as registryNativePoolSize,
-} from "../settings/registry/storage";
 import { duckDBInstanceId } from "./duckdb_lockdown";
 
 /** What the gate observed while one metered statement ran. */
@@ -62,7 +59,12 @@ export interface StatementTimingFields {
 
 const current = new AsyncLocalStorage<StatementTiming>();
 
-/** Runs `body` with a fresh {@link StatementTiming} the gate writes into. */
+/**
+ * Runs `body` with a fresh {@link StatementTiming} the gate writes into. A
+ * `meterStatement` nested inside another opens its own store, which shadows
+ * the outer one for its body: the inner record gets those waits, the outer
+ * does not.
+ */
 export function withStatementTiming<T>(body: () => Promise<T>): {
    timing: StatementTiming;
    result: Promise<T>;
@@ -77,10 +79,13 @@ export function withStatementTiming<T>(body: () => Promise<T>): {
 
 /**
  * The record's fields once the statement settled, `durationMs` after
- * `timing.startedAt`. `gate_wait_ms` is the time before the first gate request
- * (the connection lookup) plus every request-to-grant; `exec_ms` is the rest,
- * so the two add up to `duration_ms`. Undefined when the run took no gate: a
- * connection that is not DuckDB, or a gate that is off.
+ * `timing.startedAt`. `gate_wait_ms` is everything before the first gate
+ * request (the connection lookup, a re-prepare, a cold open) plus each gate
+ * wait, capped at the duration; `exec_ms` is the rest, so the two add up to
+ * `duration_ms`. For a single statement `exec_ms` runs from grant to settle;
+ * a run of several also counts the JavaScript between them and the building
+ * of its result. Undefined when the run took no gate: a connection that is
+ * not DuckDB, or a gate that is off.
  */
 export function timingFields(
    timing: StatementTiming,
@@ -111,6 +116,11 @@ const sessionIds = new WeakMap<object, number>();
 let lastSessionId = 0;
 /** Blocking native DuckDB calls in flight, process-wide. */
 let nativeCalls = 0;
+
+/** Statements queued at or holding `connection`'s gate; for a test to wait on. */
+export function sessionQueueDepthForTests(connection: object): number {
+   return sessionLoad.get(connection) ?? 0;
+}
 
 function sessionId(connection: object): number {
    let id = sessionIds.get(connection);
@@ -181,9 +191,10 @@ function instanceOf(connection: object): number | undefined {
 }
 
 /**
- * Counts `call` as a blocking native call in flight until it settles. A lower
- * bound: `instance.connect()`, the row fetch db-duckdb makes after `run`
- * returns, and raw `.run` calls outside `runDuckDBQuery` are not counted.
+ * Counts `call` as a blocking native call in flight until it settles.
+ * Approximate: a wrapped `runDuckDBQuery` counts its run and its row fetch
+ * (`getRowObjectsJson`) as one call, and `instance.connect()` and raw `.run`
+ * calls outside `runDuckDBQuery` (instance sharing, lockdown) are not counted.
  */
 export async function nativeCall<T>(call: () => Promise<T>): Promise<T> {
    nativeCalls++;
@@ -199,25 +210,48 @@ export async function nativeCall<T>(call: () => Promise<T>): Promise<T> {
 let nativePool: number | undefined;
 
 /**
- * The size of the pool every blocking `@duckdb/node-api` call runs on:
- * `UV_THREADPOOL_SIZE` when it is a positive integer, else the CPUs available
- * under Bun (its native pool's default), else 4 under Node (libuv's). Read
- * once: Bun and libuv size the pool from the environment at start.
+ * The size of the pool every blocking `@duckdb/node-api` call runs on, as the
+ * runtime sizes it. Read once: Bun and libuv size the pool from the
+ * environment at start.
  */
 export function nativePoolSize(): number {
-   return (nativePool ??= computeNativePoolSize(
-      externalEnv("UV_THREADPOOL_SIZE"),
-      process.versions.bun !== undefined,
-      availableCpus,
-   ));
+   return (nativePool ??= computeNativePoolSize({
+      uvThreadpoolSize: externalEnv("UV_THREADPOOL_SIZE"),
+      gomaxprocs: externalEnv("GOMAXPROCS"),
+      bunCpus:
+         process.versions.bun !== undefined
+            ? (globalThis.navigator?.hardwareConcurrency ?? 1)
+            : undefined,
+   }));
 }
 
-/** {@link nativePoolSize}'s rule, for a test. */
-export function computeNativePoolSize(
-   uvThreadpoolSize: string | undefined,
-   isBun: boolean,
-   cpus: () => number,
-): number {
-   // One rule with the setting default and the boot log (settings/registry/storage.ts).
-   return registryNativePoolSize({ uvThreadpoolSize, bun: isBun, cpus });
+/** An unsigned integer as the runtime reads one (`6` and `+6`, not `6.5`). */
+function integerOf(value: string | undefined): number | undefined {
+   return value !== undefined && /^\+?\d+$/.test(value)
+      ? Number(value)
+      : undefined;
+}
+
+/**
+ * {@link nativePoolSize}'s rule. Under Bun (`bunCpus` its CPU count,
+ * `navigator.hardwareConcurrency`, which follows a cgroup CPU quota rounded
+ * down): `UV_THREADPOOL_SIZE` when it is an integer of at least 2, else
+ * `GOMAXPROCS` on the same terms, else the CPU count with a floor of 2; a
+ * value below 2 is ignored, not applied. Measured on Bun 1.4.4 (Linux, under
+ * `docker --cpus`, and macOS). Under Node, libuv's: `UV_THREADPOOL_SIZE`
+ * clamped to 1..1024, else 4; Node does not read `GOMAXPROCS`.
+ */
+export function computeNativePoolSize(env: {
+   uvThreadpoolSize: string | undefined;
+   gomaxprocs: string | undefined;
+   bunCpus: number | undefined;
+}): number {
+   const uv = integerOf(env.uvThreadpoolSize);
+   if (env.bunCpus === undefined) {
+      return uv === undefined ? 4 : Math.min(1024, Math.max(1, uv));
+   }
+   if (uv !== undefined && uv >= 2) return uv;
+   const go = integerOf(env.gomaxprocs);
+   if (go !== undefined && go >= 2) return go;
+   return Math.max(2, Math.floor(env.bunCpus));
 }

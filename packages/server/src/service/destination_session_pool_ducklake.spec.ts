@@ -13,7 +13,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import sinon from "sinon";
 import type { components } from "../api";
-import { nativePoolSize } from "../settings/registry/storage";
+import { nativePoolSize } from "./statement_timing";
 import {
    DESTINATION,
    loseCatalog,

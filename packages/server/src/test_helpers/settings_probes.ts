@@ -10,7 +10,6 @@ import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
    getDuckDBMemoryLimit,
-   getDuckDBSessionsPerDestination,
    getDuckDBThreads,
    getDuckDBTempDirectory,
    getDuckLakeRowGroupSizeBytes,
@@ -58,6 +57,7 @@ import {
 } from "../retrieval/config";
 import { callerHeaderName } from "../service/access_record";
 import { catalogAdminConfig } from "../service/catalog_admin";
+import { sessionsPerDestination } from "../service/destination_sessions";
 import { formatReadinessLine } from "../service/environment_store";
 import { allowUnverifiedHostKey } from "../service/proxy";
 import { settings } from "../settings";
@@ -158,7 +158,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckDBThreads();
    },
-   "duckdb.sessionsPerDestination": () => getDuckDBSessionsPerDestination(),
+   "duckdb.sessionsPerDestination": () => sessionsPerDestination(),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();

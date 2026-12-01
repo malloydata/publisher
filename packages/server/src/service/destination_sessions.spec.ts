@@ -4,10 +4,56 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../logger";
 import {
+   defaultSessionsPerDestination,
    forgetDestinationSessions,
    noteDestinationSessions,
    resetDestinationSessionsForTesting,
 } from "./destination_sessions";
+import { computeNativePoolSize } from "./statement_timing";
+
+describe("the sessions-per-destination default", () => {
+   /** Over the native pool statement_timing.ts detects (PR A's rule). */
+   const sessions = (
+      uvThreadpoolSize: string | undefined,
+      runtime: "bun" | "node",
+      maxConcurrent: number,
+      cpus = 6,
+   ) =>
+      defaultSessionsPerDestination(
+         computeNativePoolSize({
+            uvThreadpoolSize,
+            gomaxprocs: undefined,
+            bunCpus: runtime === "bun" ? cpus : undefined,
+         }),
+         maxConcurrent,
+      );
+
+   it("is half the native pool under Bun, for each UV_THREADPOOL_SIZE", () => {
+      expect(sessions("16", "bun", 0)).toBe(8);
+      expect(sessions("4", "bun", 0)).toBe(2);
+      // Unset: the CPUs.
+      expect(sessions(undefined, "bun", 0)).toBe(3);
+      expect(sessions(undefined, "bun", 0, 4)).toBe(2);
+   });
+
+   it("is 2 under Node, whose pool is 4", () => {
+      expect(sessions(undefined, "node", 0)).toBe(2);
+      expect(sessions("16", "node", 0)).toBe(8);
+   });
+
+   it("is capped by query.maxConcurrent only when that is above 0", () => {
+      expect(sessions("16", "bun", 0)).toBe(8);
+      expect(sessions("16", "bun", 32)).toBe(8);
+      expect(sessions("16", "bun", 3)).toBe(3);
+      expect(sessions("16", "bun", 1)).toBe(1);
+   });
+
+   it("is never below 1", () => {
+      expect(sessions("1", "node", 0)).toBe(1);
+      expect(defaultSessionsPerDestination(0, 0)).toBe(1);
+      expect(defaultSessionsPerDestination(1, 1)).toBe(1);
+   });
+});
 
 describe("the destination sessions boot warning", () => {
    const limits = { sessionsPerDestination: 4, nativePool: 8 };
