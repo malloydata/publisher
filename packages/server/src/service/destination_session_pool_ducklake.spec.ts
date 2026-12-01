@@ -23,7 +23,13 @@ import {
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { isManagedConnection, managedSchemasOf } from "./connection_type";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
-import { duckDBInstanceId, isInstanceLocked } from "./duckdb_lockdown";
+import { instanceSecretRenewers } from "./cloud_storage_secret";
+import { hardCloseOutcome } from "./duckdb_hard_close";
+import {
+   duckDBInstanceId,
+   duckDBInstanceOf,
+   isInstanceLocked,
+} from "./duckdb_lockdown";
 
 type ApiConnection = components["schemas"]["Connection"];
 type Env = ReturnType<typeof buildEnvironmentMalloyConfig>;
@@ -213,6 +219,10 @@ describe("a storage destination's session pool", () => {
       const pool = await members(first, 3);
       await first.releaseConnections();
       for (const member of pool) expect(member.closed).toBe(true);
+      // And each member's native connection is freed now, not at GC.
+      for (const member of pool) {
+         expect(hardCloseOutcome(member)).toBe("disconnected");
+      }
 
       const second = destinationEnv(root, 3);
       try {
@@ -221,6 +231,198 @@ describe("a storage destination's session pool", () => {
          expect(next.every((m) => !m.closed)).toBe(true);
       } finally {
          await second.releaseConnections();
+      }
+   });
+
+   describe("a join in flight", () => {
+      const managed = { ...DESTINATION, managed: true } as ApiConnection;
+
+      /**
+       * A managed destination of 3 whose next member's join is parked on its
+       * own search path statement (a session setting each member issues).
+       * Resolves once a join is parked, with the primary and the parked
+       * member, and the release that lets it go on.
+       */
+      async function parkedJoin(reopened?: (name: string) => void): Promise<{
+         env: Env;
+         stateOf: ReturnType<typeof stubDuckLake>["stateOf"];
+         primary: Lake;
+         parked: Lake;
+         letGo: () => void;
+      }> {
+         let primary: Lake | undefined;
+         let parked: Lake | undefined;
+         let letGo!: () => void;
+         const gate = new Promise<void>((r) => (letGo = r));
+         let onParked!: () => void;
+         const parkedSignal = new Promise<void>((r) => (onParked = r));
+         const { stateOf } = stubDuckLake({
+            beforeRead: async (sql, connection) => {
+               if (
+                  primary &&
+                  connection !== primary &&
+                  sql.startsWith("SET search_path")
+               ) {
+                  parked = connection as Lake;
+                  onParked();
+                  await gate;
+               }
+            },
+         });
+         const env = destinationEnv(root, 3, managed, reopened);
+         primary = await lookup(env);
+         // The second lookup checks the locked instance and starts the joins.
+         expect(await lookup(env)).toBe(primary);
+         await parkedSignal;
+         return { env, stateOf, primary, parked: parked!, letGo };
+      }
+
+      it("closes the member a release left joining, and the release waits for it", async () => {
+         const { env, primary, parked, letGo } = await parkedJoin();
+         let released = false;
+         const release = env.releaseConnections().then(() => {
+            released = true;
+         });
+         await sleep(50);
+         // The release waits out the join rather than leave its member open.
+         expect(released).toBe(false);
+         letGo();
+         await release;
+         expect(primary.closed).toBe(true);
+         expect(parked.closed).toBe(true);
+         expect(hardCloseOutcome(parked)).toBe("disconnected");
+      });
+
+      it("closes the member an eviction left joining, and answers from a fresh pool", async () => {
+         const reopened: string[] = [];
+         const { env, stateOf, primary, parked, letGo } = await parkedJoin(
+            (n) => reopened.push(n),
+         );
+         try {
+            await loseCatalog(primary, stateOf(primary));
+            await expect(
+               primary.runSQL("SELECT count(*) FROM credible.main.t"),
+            ).rejects.toBeInstanceOf(DuckLakeCatalogUnavailableError);
+            // The lookup that evicts waits for the parked join to close.
+            // Read now: a closed connection's share key names the fresh one.
+            const oldId = duckDBInstanceId(primary);
+            let letGoCalled = false;
+            let early = false;
+            const healing = lookup(env).then((c) => {
+               early = !letGoCalled;
+               return c;
+            });
+            await sleep(50);
+            letGoCalled = true;
+            letGo();
+            const healed = await healing;
+            expect(early).toBe(false);
+            expect(healed).not.toBe(primary);
+            expect(healed).not.toBe(parked);
+            expect(duckDBInstanceId(healed)).not.toBe(oldId);
+            expect(reopened).toEqual(["credible"]);
+            expect(parked.closed).toBe(true);
+            // The late member never serves.
+            for (let i = 0; i < 6; i++) {
+               expect(await lookup(env)).not.toBe(parked);
+            }
+         } finally {
+            letGo();
+            await env.releaseConnections();
+         }
+      });
+   });
+
+   it("waits for a draining generation's holder before evicting a pool that lost its catalog", async () => {
+      const { stateOf } = stubDuckLake({});
+      const reopened: string[] = [];
+      const env = destinationEnv(root, 3, DESTINATION, (n) => reopened.push(n));
+      try {
+         const pool = await members(env, 3);
+         // The first lookup answers with the primary.
+         const primary = pool[0]!;
+         // Another generation's connection holds the instance.
+         const shareKey = (primary as unknown as { shareKey: string }).shareKey;
+         const activeDB = (
+            DuckDBConnection.activeDBs as Record<
+               string,
+               { connections: unknown[] }
+            >
+         )[shareKey];
+         const draining = {};
+         activeDB.connections.push(draining);
+         await loseCatalog(primary, stateOf(primary));
+         await expect(
+            pool[1].runSQL("SELECT count(*) FROM credible.main.t"),
+         ).rejects.toBeInstanceOf(DuckLakeCatalogUnavailableError);
+         for (let i = 0; i < 3; i++) {
+            await expect(lookup(env)).rejects.toBeInstanceOf(
+               DuckLakeCatalogUnavailableError,
+            );
+         }
+         // Not evicted while the other holder keeps the instance.
+         expect(reopened).toEqual([]);
+         for (const member of pool) expect(member.closed).toBeFalsy();
+
+         // The holder released: the pool is evicted whole and reopened.
+         activeDB.connections = activeDB.connections.filter(
+            (c) => c !== draining,
+         );
+         const healed = await lookup(env);
+         expect(pool).not.toContain(healed);
+         expect(reopened).toEqual(["credible"]);
+         for (const member of pool) expect(member.closed).toBe(true);
+      } finally {
+         await env.releaseConnections();
+      }
+   });
+
+   it("gives each joining member the instance's storage-secret renewer", async () => {
+      let renewals = 0;
+      const renewedOn: DuckDBConnection[] = [];
+      const reads = new Map<string, number>();
+      stubDuckLake({
+         beforeRead: async (sql) => {
+            const which = /expiring_(\w)/.exec(sql)?.[1];
+            if (!which) return;
+            reads.set(which, (reads.get(which) ?? 0) + 1);
+            if (renewals === 0) {
+               throw new Error("ExpiredToken: The provided token has expired.");
+            }
+         },
+      });
+      const env = destinationEnv(root, 3);
+      try {
+         const primary = await lookup(env);
+         // What a credential-chain secret's attach registers for its instance.
+         let release!: () => void;
+         const held = new Promise<void>((r) => (release = r));
+         instanceSecretRenewers.set(
+            duckDBInstanceOf(primary)!,
+            async (target) => {
+               renewedOn.push(target);
+               await held;
+               renewals++;
+            },
+         );
+         const pool = await members(env, 3);
+         const [a, b] = pool.filter((m) => m !== primary);
+         // Neither member's renewer was set by hand: each took the
+         // instance's when it joined.
+         const both = Promise.all([
+            a!.runSQL("SELECT 1 AS expiring_a"),
+            b!.runSQL("SELECT 1 AS expiring_b"),
+         ]);
+         await sleep(50);
+         release();
+         await both;
+         expect(renewals).toBe(1);
+         expect(renewedOn).toHaveLength(1);
+         expect([a, b]).toContain(renewedOn[0] as Lake);
+         expect(reads.get("a")).toBe(2);
+         expect(reads.get("b")).toBe(2);
+      } finally {
+         await env.releaseConnections();
       }
    });
 
