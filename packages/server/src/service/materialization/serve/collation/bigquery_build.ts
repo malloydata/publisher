@@ -33,7 +33,9 @@ import {
  * table is known up front, each dataset those tables are in is read in its
  * own `INFORMATION_SCHEMA` instead, which a dataset's READER may read, up to
  * {@link MAX_DATASET_READS} of them. Author SQL, which may read any dataset,
- * is proved only project-wide. False whenever a
+ * is proved only project-wide: in each project a dry run of `sql` says it
+ * references, or, when the dry run cannot say (`BigQueryCatalog.sqlReads`),
+ * each project its text may name. False whenever a
  * read fails or is incomplete: the build's column contract then records its
  * strings compared `none`, which fails closed. Each such false tells
  * `onUnread` why and where ({@link BigQueryBuildUnread}), since a contract
@@ -148,7 +150,16 @@ async function bigqueryCollatedPaths(args: {
          return undefined;
       };
       if (tables === undefined) {
-         const projects = new Set([...job.projects, ...sqlProjects(sql)]);
+         // The projects a dry run says the SQL references replace those its
+         // text names, which a literal or a struct path can name falsely.
+         const reads = await cat.sqlReads(sql);
+         if (typeof reads !== "string" && "collated" in reads) {
+            return unknown({ reason: "collate_in_sql" });
+         }
+         const projects = new Set([
+            ...job.projects,
+            ...(typeof reads === "string" ? sqlProjects(sql) : reads.projects),
+         ]);
          const why = await unclean(projects);
          return why
             ? unknown(why)

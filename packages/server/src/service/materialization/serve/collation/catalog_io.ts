@@ -62,6 +62,34 @@ export interface CatalogIO {
     * call it. Absent on a stand-in I/O.
     */
    tableGet?(parts: readonly string[]): Promise<BigQueryTableResource>;
+   /**
+    * BigQuery: the query statistics of the job a dry run of `sql` makes
+    * (`jobs.insert` with `dryRun`, which reads no rows and bills no bytes),
+    * through the connection's own `dryRunSQLQuery`, so it runs in the
+    * connection's location as a live query does; undefined when the job
+    * holds none. Throws when the connection runs none. Absent on a stand-in
+    * I/O.
+    */
+   dryRun?(sql: string): Promise<DryRunStatistics | undefined>;
+   /**
+    * BigQuery: whether the connection prepends setup SQL to every statement,
+    * which makes a dry run a script that lists no table. Absent on a
+    * stand-in I/O.
+    */
+   hasSetupSQL?(): boolean;
+}
+
+/**
+ * A BigQuery dry run's query statistics, as the job reports them (each value
+ * unchecked): its statement type, the tables it references (each by its
+ * project), the routines it references, and its result schema.
+ */
+export interface DryRunStatistics {
+   readonly statementType?: unknown;
+   /** Each table's project; undefined: the job lists none. */
+   readonly referencedTables?: readonly { readonly project: unknown }[];
+   readonly referencedRoutines?: unknown;
+   readonly schema?: unknown;
 }
 
 /** One dialect's collation reads, each through a {@link CatalogIO}. */
@@ -417,6 +445,48 @@ export function catalogIO(connection: Connection): CatalogIO {
          return [...locations];
       },
       tableGet: (parts) => bigqueryTableGet(connection, parts),
+      async dryRun(sql) {
+         const c = connection as unknown as {
+            dryRunSQLQuery?: (sql: string) => Promise<{ metadata?: unknown }>;
+         };
+         if (typeof c.dryRunSQLQuery !== "function") {
+            throw new Error("no dry run");
+         }
+         const job = await c.dryRunSQLQuery.call(connection, sql);
+         const query = (
+            job?.metadata as {
+               statistics?: {
+                  query?: {
+                     statementType?: unknown;
+                     referencedTables?: unknown;
+                     referencedRoutines?: unknown;
+                     schema?: unknown;
+                  } | null;
+               } | null;
+            } | null
+         )?.statistics?.query;
+         if (query === null || typeof query !== "object") return undefined;
+         const tables = query.referencedTables;
+         return {
+            statementType: query.statementType,
+            ...(Array.isArray(tables)
+               ? {
+                    referencedTables: tables.map(
+                       (t: { projectId?: unknown } | null) => ({
+                          project: t?.projectId,
+                       }),
+                    ),
+                 }
+               : {}),
+            referencedRoutines: query.referencedRoutines,
+            schema: query.schema,
+         };
+      },
+      hasSetupSQL() {
+         const setup = (connection as unknown as { setupSQL?: unknown })
+            .setupSQL;
+         return typeof setup === "string" && setup.trim() !== "";
+      },
       jobContext() {
          const c = connection as unknown as {
             projectId?: unknown;
