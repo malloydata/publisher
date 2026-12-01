@@ -47,3 +47,31 @@ describe("stringPaths over a query-shaped source", () => {
       expect(stringPaths(deals, [["deal_id"]])).toEqual([["deal_id"]]);
    });
 });
+
+describe("stringPaths over a stored query-shaped source's stage output", () => {
+   const deals = {
+      type: "query_source",
+      query: { pipeline: [] },
+      fields: [
+         { name: "region", type: "string" },
+         { name: "is_deleted", type: "boolean" },
+         { name: "a.b", type: "boolean" },
+         { name: "a", fields: [{ name: "b", type: "boolean" }] },
+      ],
+   };
+
+   it("passes over a stage output listed as byte-exact, keeping the strings", () => {
+      expect(
+         stringPaths(deals, [["is_deleted"], ["region"]], [["is_deleted"]]),
+      ).toEqual([["region"]]);
+   });
+
+   it("still fails closed on one not listed", () => {
+      expect(stringPaths(deals, [["is_deleted"], ["region"]])).toBeUndefined();
+   });
+
+   it("keeps a name holding a dot apart from the path it spells", () => {
+      expect(stringPaths(deals, [["a.b"]], [["a", "b"]])).toBeUndefined();
+      expect(stringPaths(deals, [["a.b"]], [["a.b"]])).toEqual([]);
+   });
+});
