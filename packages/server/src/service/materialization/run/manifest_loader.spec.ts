@@ -164,6 +164,50 @@ describe("fetchManifestEntries", () => {
       expect(tableNameManifest).toEqual({ good: { tableName: "t1" } });
    });
 
+   describe("digest: the sha256 of the bytes as stored", () => {
+      const sha256 = (bytes: Uint8Array) =>
+         createHash("sha256").update(bytes).digest("hex");
+      const json = (builtAt: string) =>
+         JSON.stringify({ builtAt, entries: {} });
+
+      it("hashes the file's bytes, non-ASCII included", async () => {
+         const file = path.join(dir, "manifest.json");
+         const bytes = Buffer.from(json("2026-01-01T00:00:00Z — é ✓"), "utf8");
+         await fs.writeFile(file, bytes);
+         expect((await fetchManifestEntries(file)).digest).toBe(sha256(bytes));
+      });
+
+      it("refuses bytes that are not UTF-8, which a decode would change, rather than bind a digest no host can match", async () => {
+         const file = path.join(dir, "manifest.json");
+         // An invalid byte (0xFF) inside a JSON string: a lenient decode
+         // turns it into U+FFFD, so re-encoding the text gives other bytes.
+         const bytes = Buffer.concat([
+            Buffer.from('{"builtAt":"a', "utf8"),
+            Buffer.from([0xff]),
+            Buffer.from('b","entries":{}}', "utf8"),
+         ]);
+         await fs.writeFile(file, bytes);
+         const refused = await fetchManifestEntries(file).then(
+            () => undefined,
+            (err: unknown) => err,
+         );
+         expect(refused).toBeInstanceOf(ManifestUnusableError);
+         expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      });
+
+      it("reads a manifest that starts with a byte-order mark, its digest covering the mark", async () => {
+         const file = path.join(dir, "manifest.json");
+         const bytes = Buffer.concat([
+            Buffer.from([0xef, 0xbb, 0xbf]),
+            Buffer.from(json("2026-01-01T00:00:00Z"), "utf8"),
+         ]);
+         await fs.writeFile(file, bytes);
+         const fetched = await fetchManifestEntries(file);
+         expect(fetched.tableNameManifest).toEqual({});
+         expect(fetched.digest).toBe(sha256(bytes));
+      });
+   });
+
    it("returns empty maps when there are no entries", async () => {
       const file = await writeManifest({ entries: {} });
       expect(await fetchManifestEntries(file)).toEqual({
