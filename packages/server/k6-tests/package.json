@@ -9,20 +9,10 @@
     "typescript": "^5"
   },
   "dependencies": {
-    "@grafana/openapi-to-k6": "^0.3.2",
     "k6": "^0.0.0"
   },
   "scripts": {
-    "build": "bun run clean && bun run clone-malloy-samples && bun run generate-clients",
-    "clone-malloy-samples": "bunx git clone https://github.com/credibledata/malloy-samples.git ./packages",
-    "smoke-test": "k6 run smoke-test/smoke-test.ts",
-    "load-test-crud": "bun run load-test-crud-projects && bun run load-test-crud-connections && bun run load-test-crud-packages",
-    "load-test": "k6 run load-test/load-test.ts",
-    "load-test-crud-connections": "k6 run load-test/load-test-crud-connections.ts",
-    "load-test-crud-projects": "k6 run load-test/load-test-crud-projects.ts",
-    "load-test-crud-packages": "k6 run load-test/load-test-crud-packages.ts",
-    "generate-clients": "openapi-to-k6 ../../../api-doc.yaml ./clients --mode tags --disable-analytics --verbose",
-    "clean": "rm -rf ./clients && rm -rf ./packages && rm -rf ./results",
+    "clean": "rm -rf ./results",
     "perf": "bun perf/run.ts",
     "perf:loads": "bun perf/run.ts loads",
     "perf:queries": "bun perf/run.ts queries",
@@ -32,10 +22,5 @@
     "perf:gen-package": "bun perf/gen-package.ts",
     "perf:report": "bun perf/report.ts",
     "typecheck:perf": "tsc --noEmit -p perf"
-  },
-  "resolutions": {
-    "orval": "^7.21.0",
-    "handlebars": "^4.7.10",
-    "js-yaml": "^4.3.2"
   }
 }
