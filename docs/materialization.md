@@ -930,20 +930,30 @@ A reload or publish that refetches the schemas and then fails to compile (a colu
 reads was dropped, say) keeps the previous model serving, reported `stale`. It still reads the
 upstream tables again, and each source whose build names a column that changed or is gone stops
 serving its stored tables: its queries answer as live does, which for a dropped column is
-live's error. Sources whose columns did not change keep serving. An upstream table that read
-fails on is not taken as unchanged: each source that reads it stops serving its stored tables too,
-with the serve verdict `upstream_unread`, so a table built from an upstream nobody could read never
-answers from its last build. It serves again once a read of that upstream succeeds and finds it
-unchanged. There is no server timer or backoff: the read happens only when the host's calls drive
-one, at the package's next manifest bind (a `storage=`-only package's included) or rebind (a run's
-commit, or a poll of an unchanged manifest, which does not skip while one is withdrawn), or when a
-reload or publish plans the package afresh. The withdrawal is held across plan refreshes (a
-connection edit's), the one a failed reload or publish leaves included, until every file compiles
-again and the read succeeds; a file that compiles again while the read still fails stays withdrawn.
-A failure that cannot tell which tables
-withdraws every stored table of the file that did not recompile. The stale message, and the
-`model-recompile-failed` warning when a rebind keeps a file, name the changed tables, the tables
-that could not be read, and the sources that answer live.
+live's error. Sources whose columns did not change keep serving.
+
+An upstream table that read fails on (most often the database had no free session for it) keeps
+its sources serving their stored tables: the stale message says it could not be read
+(`upstream_unread`) and that they keep serving. Withdrawing them would send their queries to the
+database that just failed a read, and keep them there after it recovered. The read is retried in
+the background, with backoff, up to 10 times, and also at the package's next manifest bind or
+rebind: a read that finds the table unchanged ends it, and one that finds a column changed stops
+serving the stored tables as above. Freshness windows still apply at serve time. The cost is that
+a column change made while the upstream could not be read is served across until a read sees it.
+A busy reload that keeps its models does the same.
+
+A stored table is still withdrawn on an unread upstream in one case: a rebind kept a file whose
+recompile failed (most often a table it reads was dropped) and cannot read that file's upstream.
+Each source that reads it then stops serving, with the serve verdict `upstream_unread`, and a
+query that would have read it reports the table `NOT_SERVED` with code `upstream_unread`, not
+`STALE`. It serves again once a read of that upstream succeeds and finds it unchanged, at the
+package's next manifest bind (a `storage=`-only package's included) or rebind (a run's commit,
+or a poll of an unchanged manifest, which does not skip while one is withdrawn), or when a reload
+or publish plans the package afresh. The withdrawal is held across plan refreshes (a connection
+edit's) until every file compiles again and the read succeeds. A failure that cannot tell which
+tables withdraws every stored table of the file that did not recompile. The stale message, and
+the `model-recompile-failed` warning when a rebind keeps a file, name the changed tables, the
+tables that could not be read, and the sources that answer live.
 
 The same holds when the table did not move but its source did, and the address did not move with
 it (the type was read before the retype, with no reload since, or the source has no `reads`): a
@@ -1355,7 +1365,7 @@ A `live` verdict's `reason`:
 | `connection_cannot_hold_table` | Materialized in its own warehouse, on a connection whose type creates no tables.                                                                                                                                                                                                                                                                                                                                                                                              | Add `storage=` naming a configured destination, or drop the annotation.                                                                       |
 | `contract_missing`             | Its table is bound, but its manifest entry carries no column contract: it was built by an earlier release, its contract capture failed, or a host sent none. The bind cannot tell whether the table still holds what it was built to hold, so it is never served from. Non-terminal: a rebuild fixes it. The warning is `materialization-contract-missing`.                                                                                                                   | Rebuild the table. A host stores each entry's `contract` and sends it back.                                                                   |
 | `incompatible`                 | Its table is bound, but no longer holds what its contract records: a column gone, retyped or recollated, the destination's `default_collation` changed under a string column that declares none, the source now declaring another type (`declared_moved`), or an upstream it was built from changed under it (`upstream_altered`). `incompatibility` says which and names the columns. Non-terminal: a rebuild fixes it. The warning is `materialization-table-incompatible`. | Rebuild the table; a standalone run rebuilds it in full on its own.                                                                           |
-| `upstream_unread`              | Its table is bound, but it was withdrawn after a recompile, reload or publish failed, and the read of an upstream table it was built from failed (then, or at any read since), so whether that table changed is not known. Judges nothing about the table, and never counts it stale.                                                                                                                                                                                         | Restore the warehouse read: the next manifest bind or rebind reads it again and, unchanged, serves the table; or reload.                      |
+| `upstream_unread`              | Its table is bound, but it was withdrawn after a rebind kept a file whose recompile failed, and the read of an upstream table it was built from failed (then, or at any read since), so whether that table changed is not known. Judges nothing about the table, and never counts it stale. A refresh that cannot read an upstream keeps serving instead.                                                                                                       | Restore the warehouse read: the next manifest bind or rebind reads it again and, unchanged, serves the table; or reload.                      |
 | `types_unrecorded`             | Retained, no longer produced: a table with no recorded types is `contract_missing`.                                                                                                                                                                                                                                                                                                                                                                                           | —                                                                                                                                             |
 | `stale`                        | Its table is past its freshness window, and its fallback does not serve stale.                                                                                                                                                                                                                                                                                                                                                                                                | Run a build, widen the freshness window, or set its fallback to `stale_ok`.                                                                   |
 | `materialization_off`          | A `#(materialize)` source, which only the served copy reads, in a package none of whose model files has a served copy (every one is a notebook or a report).                                                                                                                                                                                                                                                                                                                  | —                                                                                                                                             |
