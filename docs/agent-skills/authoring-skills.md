@@ -282,8 +282,10 @@ machine with a warm page cache, the median of 5 reloads, the bench's default, in
 
 A walked file costs about 60 microseconds in the worker, so file count moves the time most. Keep a
 skill to the files an agent uses. The main thread's share is the structured-clone receive of the
-walk and the adoption of its rows, which grow with the number of files and inline Markdown
-bytes, not with their content: about 20 ms at the most a package may declare.
+walk and the adoption of its rows, which grow with the number of files, the inline Markdown
+bytes and each skill's frontmatter: about 20 ms at the most a package may declare. With every
+skill's frontmatter also at its 256-value cap, the longest event-loop task in the block-time spec
+measures about 64 ms on Linux.
 
 If the walk cannot finish (it throws, or a listed set or an instructions file exists but cannot be
 read), the package's models still load, one `skill-sets-unavailable` warning names the cause, and

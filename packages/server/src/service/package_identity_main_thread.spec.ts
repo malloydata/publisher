@@ -47,7 +47,7 @@ import {
    SKILL_SET_MARKDOWN_MAX_BYTES,
 } from "./skills/package_workflows";
 
-/** The longest any one task may hold the event loop while a cap-size package loads or reloads, ms: Linux CI measures 25-42 ms, and the synchronous walk this replaced ~800 ms on Linux. */
+/** The longest any one task may hold the event loop while a cap-size package loads or reloads, ms: Linux measures 25-42 ms, about 64 ms with every skill's frontmatter at its 256-value cap, and the synchronous walk this replaced ~800 ms. */
 const MAX_BLOCK_MS = 250;
 
 describe("loading and reloading a cap-size package", () => {
