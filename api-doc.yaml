@@ -976,10 +976,10 @@ paths:
         Executes a SQL statement against the specified database connection and returns the results.
         The results include data, metadata, and execution information.
 
-        Rows returned are capped at PUBLISHER_MAX_QUERY_ROWS (default 100,000).
+        Rows returned are capped at PUBLISHER_QUERY_MAX_ROWS (default 100,000).
         The cap is forwarded to the connector as a rowLimit on RunSQLOptions;
         queries that return more rows than the cap fail with HTTP 413 rather
-        than serializing the response. Set PUBLISHER_MAX_QUERY_ROWS=0 to
+        than serializing the response. Set PUBLISHER_QUERY_MAX_ROWS=0 to
         disable the cap. A caller-supplied rowLimit smaller than the cap is
         preserved; larger values are clamped down to cap+1.
 
@@ -1498,7 +1498,7 @@ paths:
         Executes a SQL statement against the specified database connection,
         resolved in the context of the named package, and returns the results.
 
-        Subject to the same PUBLISHER_MAX_QUERY_ROWS row cap as the
+        Subject to the same PUBLISHER_QUERY_MAX_ROWS row cap as the
         environment-level sqlQuery endpoint, and to the same single-SELECT
         rule on a DuckDB-backed connection: any other statement answers 400.
       parameters:
@@ -4721,14 +4721,14 @@ components:
           * Initialization or draining state (rolling updates, graceful
             shutdown).
           * Memory back-pressure — the publisher's RSS crossed the
-            high-water mark derived from PUBLISHER_MAX_MEMORY_BYTES and
+            high-water mark derived from PUBLISHER_MEMORY_MAX_BYTES and
             PUBLISHER_MEMORY_HIGH_WATER_FRACTION, so new queries are
             rejected until RSS drops below the low-water mark
             (PUBLISHER_MEMORY_LOW_WATER_FRACTION).
-          * Per-pod query concurrency cap reached — PUBLISHER_MAX_CONCURRENT_QUERIES
+          * Per-pod query concurrency cap reached — PUBLISHER_QUERY_MAX_CONCURRENT
             in-flight queries are already running on this pod.
         Clients should retry with backoff; under sustained pressure, scale
-        out, raise PUBLISHER_MAX_MEMORY_BYTES / PUBLISHER_MAX_CONCURRENT_QUERIES,
+        out, raise PUBLISHER_MEMORY_MAX_BYTES / PUBLISHER_QUERY_MAX_CONCURRENT,
         or refine the offending queries.
       content:
         application/json:
@@ -4738,8 +4738,8 @@ components:
       description: |
         The request was well-formed but the response is too large to return.
         Three cases, and the message says which:
-          * PUBLISHER_MAX_QUERY_ROWS (default 100000) exceeded: too many rows.
-          * PUBLISHER_MAX_RESPONSE_BYTES (default 50 MB) exceeded: the
+          * PUBLISHER_QUERY_MAX_ROWS (default 100000) exceeded: too many rows.
+          * PUBLISHER_QUERY_MAX_RESPONSE_BYTES (default 50 MB) exceeded: the
             JSON-serialized response measured over the cap. What is measured is
             the shape the request asked for, so on the model-query endpoint two
             requests differing only in compactJson reach this cap at different
@@ -5080,7 +5080,7 @@ components:
             initialized and ready to serve requests, draining when the
             server is going to shut down, and throttled when the server has hit
             its memory back-pressure limit and is rejecting new package loads and
-            queries to stay under PUBLISHER_MAX_MEMORY_BYTES (see the memory
+            queries to stay under PUBLISHER_MEMORY_MAX_BYTES (see the memory
             governor). Already-loaded packages remain serviceable while throttled;
             callers can treat a throttled server as unhealthy for new load.
             Only reported when the memory governor is enabled.
@@ -7906,7 +7906,7 @@ components:
             is decided by the same completed sync the search path gates on, not
             by whether cached rows happen to cover the current entity names.
             `error` = the index cannot serve now; `reason` and `lastError`
-            say why. A changed `EMBEDDING_MODEL` or a changed package moves a
+            say why. A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
             `ready` package back to `indexing`.
             `cooldown` and `too-many-entities` are deprecated. Earlier versions
             reported them as the `status` itself; they are now the `reason` of
@@ -8016,7 +8016,7 @@ components:
             one row for its name plus one per chunk of its documentation, so
             this exceeds `totalEntities` on a documented model and is not a
             count of entities. A vector stored under another embedding model or
-            `EMBEDDING_DIMENSIONS` is embedded again rather than counted.
+            `PUBLISHER_RETRIEVAL_EMBEDDING_DIMENSIONS` is embedded again rather than counted.
         totalRows:
           type: integer
           description: >-
@@ -9718,7 +9718,7 @@ components:
             name (`query_id` is reserved).
 
             Null when no metadata was attached — which is every query until a
-            deployment sets `PUBLISHER_QUERY_METADATA=on`, since query metadata
+            deployment sets `PUBLISHER_QUERY_METADATA_ENABLED=true`, since query metadata
             ships off by default.
         renderLogs:
           type: array
@@ -11109,7 +11109,7 @@ components:
         and optional setup SQL for anything they do not cover (e.g. ATTACH
         commands for external lakehouses). Setup SQL must be enabled with
         PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true and is refused under
-        EXTENSION_FETCH_POLICY=local-only. Database files, working directories,
+        PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only. Database files, working directories,
         filesystem/network policy, extension loading, temp directories, and
         resource knobs remain owned by Publisher.
       properties:

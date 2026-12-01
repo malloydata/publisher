@@ -11,9 +11,6 @@ export async function initializeSchema(
    const initialized = await db.isInitialized();
 
    if (force) {
-      logger.info(
-         "Reinitializing database schema: dropping and recreating every table but the retrieval caches",
-      );
       await dropAllTables(db);
    } else if (!initialized) {
       // A pre-rename `projects` schema would leave child tables on the old
@@ -188,6 +185,11 @@ async function createDeclaredTables(db: DuckDBConnection): Promise<void> {
       created_at TIMESTAMP NOT NULL,
       updated_at TIMESTAMP NOT NULL,
       host_owned BOOLEAN,
+      -- NULL, or 'hash_mismatch': the version's folder was missing and its
+      -- location no longer hashes to it. Terminal until it is placed again.
+      -- Declared last and nullable, so the column reconcile adds it to a
+      -- store that predates it.
+      restore_status VARCHAR,
       PRIMARY KEY (environment_id, package_name, version_id)
     )
   `);
@@ -1041,12 +1043,11 @@ async function dropAllTables(db: DuckDBConnection): Promise<void> {
       "entity_keyphrases",
    ];
 
-   logger.info("Dropping tables:", tables.join(", "));
+   logger.debug(`Dropping tables: ${tables.join(", ")}`);
 
    for (const table of tables) {
       try {
          await db.run(`DROP TABLE IF EXISTS ${table} `);
-         logger.info(`Dropped table: ${table}`);
       } catch (err) {
          logger.warn(` Warning: Could not drop table ${table}:`, err);
       }

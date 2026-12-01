@@ -37,21 +37,22 @@ const SCRIPT = path.join(REPO_ROOT, "scripts", "publish-packages.sh");
 
 // A synthetic empty-tree commit, so the skills diff against HEAD is "changed"
 // in any clone, shallow CI checkouts included. It is written to a temp object
-// store layered over the repo's, so the repo itself gains no objects.
+// store, so the repo itself gains no objects, and the script reads it as one
+// more alternate. The script keeps the repo's own object store and every
+// alternate the environment already names: a checkout can take objects from
+// one (a runner's shared object cache), and replacing it leaves the script
+// unable to read HEAD's trees ("fatal: unable to read tree").
 const GIT_OBJECTS = mkdtempSync(
   path.join(tmpdir(), "publish-packages-objects-"),
 );
+const INHERITED_ALTERNATES = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
 const GIT_ENV: Record<string, string> = {
-  GIT_OBJECT_DIRECTORY: GIT_OBJECTS,
-  GIT_ALTERNATE_OBJECT_DIRECTORIES: path.resolve(
-    REPO_ROOT,
-    Bun.spawnSync(["git", "rev-parse", "--git-path", "objects"], {
-      cwd: REPO_ROOT,
-    })
-      .stdout.toString()
-      .trim(),
-  ),
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: [INHERITED_ALTERNATES, GIT_OBJECTS]
+    .filter(Boolean)
+    .join(path.delimiter),
 };
+// Writes go to the temp store; a caller that reads the repo's own trees
+// (`headWithEdited`) names the repo's object store as an alternate.
 function gitOut(
   args: string[],
   stdin?: string,
@@ -61,7 +62,7 @@ function gitOut(
     cwd: REPO_ROOT,
     env: {
       ...process.env,
-      ...GIT_ENV,
+      GIT_OBJECT_DIRECTORY: GIT_OBJECTS,
       ...extraEnv,
       GIT_AUTHOR_NAME: "test",
       GIT_AUTHOR_EMAIL: "test@example.com",
@@ -79,20 +80,32 @@ afterAll(() => rmSync(GIT_OBJECTS, { recursive: true, force: true }));
 
 /** A commit whose tree is this checkout's HEAD with `file` changed: a published gitHead that differs from HEAD in that file alone. */
 function headWithEdited(file: string): string {
-  const env = { GIT_INDEX_FILE: path.join(GIT_OBJECTS, "edited.index") };
+  const repoObjects = path.resolve(
+    REPO_ROOT,
+    Bun.spawnSync(["git", "rev-parse", "--git-path", "objects"], {
+      cwd: REPO_ROOT,
+    })
+      .stdout.toString()
+      .trim(),
+  );
+  const env = {
+    GIT_INDEX_FILE: path.join(GIT_OBJECTS, "edited.index"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: [INHERITED_ALTERNATES, repoObjects]
+      .filter(Boolean)
+      .join(path.delimiter),
+  };
   gitOut(["read-tree", "HEAD"], undefined, env);
-  const blob = gitOut(["hash-object", "-w", "--stdin"], "// edited\n");
+  const blob = gitOut(["hash-object", "-w", "--stdin"], "// edited\n", env);
   gitOut(
     ["update-index", "--cacheinfo", `100644,${blob},${file}`],
     undefined,
     env,
   );
-  return gitOut([
-    "commit-tree",
-    gitOut(["write-tree"], undefined, env),
-    "-m",
-    "edited",
-  ]);
+  return gitOut(
+    ["commit-tree", gitOut(["write-tree"], undefined, env), "-m", "edited"],
+    undefined,
+    env,
+  );
 }
 
 // This checkout's own HEAD, used as a stand-in npm `gitHead` so the skills

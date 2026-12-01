@@ -104,6 +104,56 @@ describe("StorageManager.initialize when the interrupted-run sweep throws", () =
 });
 
 /**
+ * `--init` resets the store to the config. Its one info line has to say that
+ * a change made through the API is discarded, because it is.
+ */
+describe("StorageManager.initialize with reinit", () => {
+   let dir: string;
+   const restores: Array<() => void> = [];
+
+   beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "storage-manager-init-"));
+   });
+
+   afterEach(() => {
+      for (const restore of restores.splice(0)) restore();
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   it("discards an environment made through the API, and its info line says so", async () => {
+      const config = {
+         type: "duckdb" as const,
+         duckdb: { path: path.join(dir, "publisher.db") },
+      };
+      const first = new StorageManager(config);
+      await first.initialize();
+      await first.getRepository().createEnvironment({
+         name: "made-through-the-api",
+         path: "/tmp/env",
+         description: undefined,
+         metadata: undefined,
+      } as never);
+      await first.close();
+
+      const info = spyOn(logger, "info");
+      restores.push(() => info.mockRestore());
+      const second = new StorageManager(config);
+      await second.initialize(true);
+      try {
+         expect(await second.getRepository().listEnvironments()).toEqual([]);
+         const lines = (info.mock.calls as unknown[][]).map(([message]) =>
+            String(message),
+         );
+         expect(lines).toContain(
+            "--init: resetting stored state to the config. Environments, connections, storage destinations, packages and the theme are reloaded from it, so changes made through the API and not in the config are discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists.",
+         );
+      } finally {
+         await second.close();
+      }
+   });
+});
+
+/**
  * Simulated materialization makes no materialization write, so the boot
  * sweep leaves an earlier server's unsettled run as it was.
  */

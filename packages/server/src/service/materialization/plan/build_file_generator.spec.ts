@@ -32,9 +32,11 @@ import { incrementalPolicyRejections } from "./incremental_policy";
 import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
+   keyCollationReader,
    runKeyCheck,
 } from "../run/inline_uniqueness";
 import { rollingWindowsOf } from "../domain/read_time_terms";
+import { singleKeyColumn } from "../domain/table_plans";
 import { buildCopyText } from "./materialize_build_copy";
 import {
    buildSourceName,
@@ -516,14 +518,20 @@ source: orders is orders_raw extend {
          expect(plan.uniquenessChecks).toHaveLength(1);
          const [check] = plan.uniquenessChecks ?? [];
          expect(check.join).toBe("regions");
-         expect(check.keyColumn).toBe("code");
+         expect(check.keyColumns).toEqual(["code"]);
          expect(check.connectionName).toBe("duckdb");
          expect(check.sql).toContain("HAVING");
          // The check finds no duplicate here, and one when there is.
          const pkg = await packages.create("");
          const duckdb = await pkg.getMalloyConnection("duckdb");
          expect((await duckdb.runSQL(check.sql as string)).rows).toEqual([]);
-         await assertInlinedJoinsUnique(plan, duckdb);
+         await assertInlinedJoinsUnique(
+            plan,
+            duckdb,
+            undefined,
+            undefined,
+            keyCollationReader("duckdb", duckdb),
+         );
       },
       { timeout: 30000 },
    );
@@ -543,9 +551,15 @@ source: orders is orders_raw extend {
          const [plan] = generatedPlans(c);
          const pkg = await packages.create("");
          const duckdb = await pkg.getMalloyConnection("duckdb");
-         await expect(assertInlinedJoinsUnique(plan, duckdb)).rejects.toThrow(
-            /inlines the join_one 'regions'/,
-         );
+         await expect(
+            assertInlinedJoinsUnique(
+               plan,
+               duckdb,
+               undefined,
+               undefined,
+               keyCollationReader("duckdb", duckdb),
+            ),
+         ).rejects.toThrow(/holds a 'code' value more than once/);
          // A plan with no compiled check refuses, and says why.
          const unchecked = {
             ...plan,
@@ -600,7 +614,7 @@ source: orders is orders_raw extend {
          expect(
             plan.uniquenessChecks?.map((x) => [
                x.pairLevel,
-               x.keyColumn,
+               singleKeyColumn(x),
                x.recordOnly ?? false,
             ]),
          ).toEqual([
@@ -715,7 +729,7 @@ source: lines_picked is lines extend {
   join_many: picks on picks.line_id = line_id
 }
 source: lines_by_qty is lines extend {
-  dimension: qty_key is qty
+  dimension: qty_key is qty::"INTEGER"
   join_many: picks is picks_binned on picks.line_id = qty_key
 }
 #(materialize) storage="lake" inline=["lp.picks"]
@@ -994,7 +1008,7 @@ source: orders_one is ${orders} extend {
                ?.uniquenessChecks?.map((x) => [
                   x.pairLevel,
                   x.join,
-                  x.keyColumn,
+                  singleKeyColumn(x),
                   x.recordOnly ?? false,
                ]);
          expect(checksOf("orders_hop")).toEqual([
@@ -1229,7 +1243,7 @@ source: orders is orders_raw extend {
          expect(
             plan.uniquenessChecks?.map((x) => [
                x.pairLevel,
-               x.keyColumn,
+               singleKeyColumn(x),
                x.recordOnly ?? false,
             ]),
          ).toEqual([

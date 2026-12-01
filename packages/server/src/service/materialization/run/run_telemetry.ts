@@ -86,6 +86,7 @@ export {
    recordManifestBindDegraded,
    recordRebind,
    recordScheduledFire,
+   recordSchedulerFireSkipped,
    recordSharedAddressInstructions,
    recordStoredColumnTypeMismatch,
    recordTableCollision,
