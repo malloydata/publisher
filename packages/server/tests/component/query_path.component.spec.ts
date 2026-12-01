@@ -503,6 +503,7 @@ describe("the path report over a database rollup", () => {
             reason: "COUNT_SEMANTICS",
             // The rollup leg's reason: the count reads the rollup's rows.
             detail: expect.stringContaining("aggregates the rollup's rows"),
+            declineCode: "rollup_count_semantics",
          },
       ]);
    });
@@ -523,6 +524,7 @@ describe("the path report over a database rollup", () => {
             outcome: "skipped",
             reason: "GRAIN_TOO_COARSE",
             detail: expect.stringContaining("`amount`"),
+            declineCode: "rollup_grain_too_coarse",
          },
       ]);
    });
