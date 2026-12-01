@@ -84,7 +84,7 @@ describe("loading and reloading a cap-size package", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   /** Writes the cap package of `shape` and loads it twice: once to start the worker and warm the compiler and the page cache, then under the event-loop probe. */
+   /** Writes the cap package of `shape`, loads it once to start the worker and warm the compiler and the page cache, then loads it under the event-loop probe. On Linux it keeps the quietest of up to three probed loads: a block in the code holds every load, while a pause of the CI runner's own (317 ms to 1.8 s seen) lands in one. */
    async function loadUnderProbe(
       shape: Shape,
    ): Promise<{ pkg: Package; maxBlockMs: number }> {
@@ -95,6 +95,24 @@ describe("loading and reloading a cap-size package", () => {
       );
       await Package.create("env", "pkg", dir, malloyConfig);
 
+      let quietest = await probeOneLoad();
+      for (
+         let trial = 1;
+         trial < 3 &&
+         process.platform === "linux" &&
+         quietest.maxBlockMs >= MAX_BLOCK_MS;
+         trial++
+      ) {
+         const next = await probeOneLoad();
+         if (next.maxBlockMs < quietest.maxBlockMs) quietest = next;
+      }
+      return quietest;
+   }
+
+   async function probeOneLoad(): Promise<{
+      pkg: Package;
+      maxBlockMs: number;
+   }> {
       // The event loop's longest gap: a 10 ms timer's lateness, as the
       // main-thread regression probe measures it.
       let maxBlockMs = 0;
