@@ -390,6 +390,8 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
                t,
                skipReasonOf(storageDecision),
                storageDecision.callerDetail,
+               undefined,
+               declinedOf(storageDecision),
             );
          }
       }
@@ -427,7 +429,26 @@ interface PathTally {
       reason: SkipReason,
       detail?: string,
       code?: string,
+      declined?: Declined,
    ): void;
+}
+
+/** A candidate's `declineCode` and `comparison`, from the leg that declined it. */
+type Declined = Pick<ApiCandidate, "declineCode" | "comparison">;
+
+/**
+ * The leg's own decline code, when `decision` carries one the decline table
+ * lists, and the comparison it declined on, for the wire.
+ */
+function declinedOf(
+   decision: Pick<ConsideredVariant, "code" | "comparison">,
+): Declined {
+   return {
+      ...(decision.code !== undefined && declineOfCode(decision.code)
+         ? { declineCode: decision.code }
+         : {}),
+      ...(decision.comparison ? { comparison: decision.comparison } : {}),
+   };
 }
 
 /** A table's `origin` on the wire, when its mechanism is known. */
@@ -467,6 +488,7 @@ function pathTally(): PathTally {
       reason: SkipReason,
       detail?: string,
       code?: string,
+      declined?: Declined,
    ) => {
       if (!t.tableId) return;
       const candidate: ApiCandidate = {
@@ -477,6 +499,7 @@ function pathTally(): PathTally {
          reason,
          ...(code ? { code } : {}),
          ...(detail ? { detail } : {}),
+         ...declined,
       };
       tierOf.set(candidate, t.tier);
       considered.push(candidate);
@@ -554,7 +577,13 @@ function viewTableDecision(
       } else if (viewDecision?.reason === "row_level_gate") {
          skip(t, "ROW_LEVEL_GATE");
       } else if (viewDecision && viewDecision.reason !== "not_applicable") {
-         skip(t, skipReasonOf(viewDecision), viewDecision.callerDetail);
+         skip(
+            t,
+            skipReasonOf(viewDecision),
+            viewDecision.callerDetail,
+            undefined,
+            declinedOf(viewDecision),
+         );
       }
    }
    return undefined;
@@ -610,6 +639,7 @@ function storageTableDecisions(
                      ? input.servedCopyDetails?.get(t.binding?.tablePath ?? "")
                      : undefined),
                declineOfCode(decision.code)?.code,
+               declinedOf(decision),
             );
          }
       }
@@ -669,14 +699,20 @@ function storageTableDecisions(
    return storageAnswered;
 }
 
+/** One rollup's own decline, as the rollup leg explained it. */
+type MemberDecline = Pick<
+   ConsideredVariant,
+   "code" | "callerDetail" | "comparison"
+> & { code: string };
+
 /**
  * Each rollup's own decline, by synthesized source name, from every rollup
  * leg that tried it (the v1 and `#(rollup)` legs share the kind).
  */
 function rollupMemberDeclines(
    considered: readonly ConsideredVariant[],
-): ReadonlyMap<string, { code: string; callerDetail?: string }> {
-   const out = new Map<string, { code: string; callerDetail?: string }>();
+): ReadonlyMap<string, MemberDecline> {
+   const out = new Map<string, MemberDecline>();
    for (const c of considered) {
       if (c.kind !== "rollup" || !c.members) continue;
       for (const [name, member] of Object.entries(c.members)) {
@@ -696,7 +732,7 @@ function databaseRollupDecisions(
    tally: PathTally,
    tables: readonly TableState[],
    rollupDecision: ConsideredVariant | undefined,
-   memberDeclines: ReadonlyMap<string, { code: string; callerDetail?: string }>,
+   memberDeclines: ReadonlyMap<string, MemberDecline>,
    storageAnswered: boolean,
 ): boolean {
    const { markUsed, skip } = tally;
@@ -740,12 +776,20 @@ function databaseRollupDecisions(
                   ? memberDeclines.get(t.rollupName)
                   : undefined;
             if (own) {
-               skip(t, skipReasonOf(own), own.callerDetail);
+               skip(
+                  t,
+                  skipReasonOf(own),
+                  own.callerDetail,
+                  undefined,
+                  declinedOf(own),
+               );
             } else {
                skip(
                   t,
                   skipReasonOf(rollupDecision),
                   rollupDecision.callerDetail,
+                  undefined,
+                  declinedOf(rollupDecision),
                );
             }
          }

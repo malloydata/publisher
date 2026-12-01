@@ -1019,9 +1019,11 @@ describe("one served-copy outcome per source per compile", () => {
 
 // The annotation finding codes against the source that writes them: a code
 // is `<family>-<words>`, written as a string literal or, where pinned, built
-// by a template.
+// by a template. `stored-strings` is the family of the one bound-table
+// warning about how a stored table compares strings, so its code is read
+// here too and must be listed (it is set aside, below).
 const CODE_FAMILY =
-   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated)";
+   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|stored-strings)";
 
 /** The producers of the findings the metric counts: the readers and the planners. */
 const COUNTED_PRODUCER =
@@ -1058,6 +1060,7 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "materialize-extension-generation-unproven": RUN_CHECK,
    "persist-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
+   "stored-strings-compare-unknown": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
 };
 

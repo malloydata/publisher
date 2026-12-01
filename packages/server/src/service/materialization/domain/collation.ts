@@ -185,6 +185,137 @@ export function bigqueryColumnCollation(name: unknown): string {
       : `bigquery:${(name as string).trim()}`;
 }
 
+/**
+ * The collation identity a BigQuery dry run's result schema
+ * (`statistics.query.schema`) gives the output field at `path`: each
+ * segment matched by its exact name, else by the one name equal to it
+ * case-blind (BigQuery's names are case-insensitive), through a record's
+ * `fields`. A field naming no collation ({@link bigqueryNamesNoCollation})
+ * is `binary`, any other `bigquery:<name>`. A record is judged by its
+ * members, never by itself, since BigQuery reports a record's own
+ * collation as none whatever its members hold: it is collated when any
+ * member is, at any depth, and `binary` otherwise. Undefined when the path
+ * is not in the schema, which reads unknown.
+ */
+export function bigqueryResultIdentity(
+   schema: unknown,
+   path: readonly string[],
+): string | undefined {
+   let fields: unknown = (schema as { fields?: unknown } | null)?.fields;
+   let field: Record<string, unknown> | undefined;
+   for (const segment of path) {
+      if (!Array.isArray(fields)) return undefined;
+      const named = (fields as unknown[]).filter(
+         (f): f is Record<string, unknown> =>
+            f !== null && typeof f === "object",
+      );
+      field =
+         named.find((f) => f.name === segment) ??
+         ((folded) => (folded.length === 1 ? folded[0] : undefined))(
+            named.filter(
+               (f) =>
+                  typeof f.name === "string" &&
+                  f.name.toLowerCase() === segment.toLowerCase(),
+            ),
+         );
+      if (field === undefined) return undefined;
+      fields = field.fields;
+   }
+   if (field === undefined) return undefined;
+   return collatedMember(field, 0) ?? BINARY_COLLATION;
+}
+
+/** The first collation a result field or any member of it names, as an identity. */
+function collatedMember(
+   field: Record<string, unknown>,
+   depth: number,
+): string | undefined {
+   if (depth > 100) return "bigquery:unreadable";
+   if (!bigqueryNamesNoCollation(field.collation)) {
+      return bigqueryColumnCollation(field.collation);
+   }
+   if (!Array.isArray(field.fields)) return undefined;
+   for (const f of field.fields as unknown[]) {
+      if (f === null || typeof f !== "object") continue;
+      const found = collatedMember(f as Record<string, unknown>, depth + 1);
+      if (found !== undefined) return found;
+   }
+   return undefined;
+}
+
+/**
+ * Why a BigQuery dry run could not judge a query's string columns, so each
+ * one it leaves unjudged reads unknown (fail closed). A bounded value for a
+ * log line, never naming a project:
+ *
+ * - `no_dry_run`: the I/O runs none (a stand-in);
+ * - `setup_sql`: the connection prepends setup SQL, which makes a script of
+ *   every statement (no result schema, no table listed);
+ * - `dry_run_failed`: the dry run failed (a rate limit, a missing
+ *   `bigquery.jobs.create`, a table not found, a wildcard it cannot resolve);
+ * - `canary_failed`: the connection's dry run did not report a known
+ *   collation (`COLLATE('a', 'und:ci')`) as one, or reported a plain
+ *   literal under one, so an absent collation proves nothing there;
+ * - `no_statistics`, `not_select` (a script), `no_referenced_tables`,
+ *   `too_many_tables` (BigQuery documents a list of more than 50 as
+ *   incomplete), `routines` (a persistent function's body may read a table
+ *   not listed), `table_without_name`: the job does not say every table;
+ * - `referenced_table_unread`: a listed table's dataset could not be read,
+ *   or did not list it;
+ * - `referenced_table_unsupported`: a listed table is a wildcard table
+ *   (`events_*`) or not a base table (an external table, a materialized
+ *   view), whose catalog carries no collation to prove: settled, since a
+ *   rebuild reads the same;
+ * - `referenced_table_collated`: a listed table holds a collated column;
+ * - `column_missing`: a column asked for is not in the result schema.
+ */
+export type DryRunGap =
+   | "no_dry_run"
+   | "setup_sql"
+   | "dry_run_failed"
+   | "canary_failed"
+   | "no_statistics"
+   | "not_select"
+   | "no_referenced_tables"
+   | "too_many_tables"
+   | "routines"
+   | "table_without_name"
+   | "referenced_table_unread"
+   | "referenced_table_unsupported"
+   | "referenced_table_collated"
+   | "column_missing";
+
+/**
+ * Why a stored table's strings compare unknown, in the closed list a
+ * build's log and the `stored-strings-compare-unknown` warning carry: a
+ * {@link DryRunGap} folded to what an author can act on.
+ */
+export type StringsUnknownReason =
+   | "dry_run_failed"
+   | "dry_run_unverified"
+   | "dry_run_incomplete"
+   | "referenced_table_unread"
+   | "referenced_table_unsupported"
+   | "referenced_table_collated";
+
+/** A {@link DryRunGap} as a {@link StringsUnknownReason}. */
+export function stringsUnknownReason(gap: DryRunGap): StringsUnknownReason {
+   switch (gap) {
+      case "dry_run_failed":
+         return "dry_run_failed";
+      case "canary_failed":
+         return "dry_run_unverified";
+      case "referenced_table_unread":
+         return "referenced_table_unread";
+      case "referenced_table_unsupported":
+         return "referenced_table_unsupported";
+      case "referenced_table_collated":
+         return "referenced_table_collated";
+      default:
+         return "dry_run_incomplete";
+   }
+}
+
 /** A field of a BigQuery `tables.get` schema, as far as its type is read. */
 interface BigQueryTableGetField {
    name?: string;
@@ -313,6 +444,12 @@ export const DUCKDB_COLLATE_DEFINITIONS =
 export type BigQueryBuildUnreadReason =
    /** The build's SQL names a COLLATE, which no catalog read accounts for. */
    | "collate_in_sql"
+   /**
+    * Author SQL, judged column by column from a dry run of the build's SQL
+    * ({@link StringsUnknownReason}): its result schema, and the catalog of
+    * each table it references, left a string column unproved.
+    */
+   | StringsUnknownReason
    /** The connection names no project to read the catalog of. */
    | "no_job_project"
    /** A table the source reads is on another connection. */
@@ -336,14 +473,16 @@ export type BigQueryBuildUnreadReason =
 
 /**
  * Whether a BigQuery build's unproved read is one a rebuild may complete: a
- * read of the catalog that failed or did not list a table the build reads.
- * A project-wide read the caller was refused (`projectReadDenied`, a
+ * read of the catalog that failed or did not list a table the build reads,
+ * or a dry run that failed. A project-wide read the caller was refused (`projectReadDenied`, a
  * dataset-scoped account) fails the same on every build until a grant, so
  * the reasons it causes (`project_unread`: author SQL or a view, proved only
  * project-wide; `table_types_unread`: more datasets than are read one by
  * one) are settled, as is any reason no read can change (a `COLLATE` in the
  * SQL, a table no read can place, a project that holds a collated dataset,
- * no project to read).
+ * no project to read, a dry run whose collation report failed the canary or
+ * that cannot list every table, a referenced table holding a collated
+ * column).
  */
 export function bigqueryUnreadMayRead(unread: BigQueryBuildUnread): boolean {
    switch (unread.reason) {
@@ -354,7 +493,14 @@ export function bigqueryUnreadMayRead(unread: BigQueryBuildUnread): boolean {
       case "dataset_unread":
       case "dataset_table_not_listed":
       case "read_failed":
+      case "dry_run_failed":
+      case "referenced_table_unread":
          return true;
+      case "dry_run_unverified":
+      case "dry_run_incomplete":
+      case "referenced_table_unsupported":
+      case "referenced_table_collated":
+         return false;
       case "collate_in_sql":
       case "no_job_project":
       case "table_on_other_connection":

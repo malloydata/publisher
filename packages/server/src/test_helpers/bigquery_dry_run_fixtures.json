@@ -2,7 +2,8 @@
    "recorded": {
       "on": "2026-11-30",
       "how": "BigQuery REST v2 jobs.insert with configuration.dryRun=true, location US; no query ran and no table was made. Each response is trimmed to statistics.query (referencedTables, referencedRoutines, schema, statementType) and status; an error response is kept whole.",
-      "sql": "Each entry holds the SQL that was dry-run."
+      "sql": "Each entry holds the SQL that was dry-run.",
+      "probes": "Recorded 2026-12-01 the same way (dry runs only, nothing created): canary, the connection canary; customerProbe, collateProbe, structProbe and authorizedProbe, the probe SQL Publisher compiles for the spec models' .sql() sources over bigquery-public-data tables (one select of each string field); customerBuild, the customer source's build SQL; structSource, a source SQL whose STRUCT holds a COLLATE'd member beside a plain one."
    },
    "jobs": {
       "customer": {
@@ -631,6 +632,286 @@
                         },
                         {
                            "name": "word",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "canary": {
+         "sql": "SELECT COLLATE('a', 'und:ci') AS c, 'a' AS b",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "c",
+                           "type": "STRING",
+                           "mode": "NULLABLE",
+                           "collation": "und:ci"
+                        },
+                        {
+                           "name": "b",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "customerProbe": {
+         "sql": "SELECT \n   (base.`word`) as `probe_value_0`,\n   (base.`corpus`) as `probe_value_1`\nFROM (\n  SELECT word, corpus FROM ((SELECT \n   base.`corpus` as `corpus`,\n   base.`corpus_date` as `corpus_date`,\n   base.`word` as `word`,\n   base.`word_count` as `word_count`\nFROM bigquery-public-data.samples.shakespeare as base\n))\n  UNION ALL SELECT word, corpus FROM ((SELECT \n   base.`corpus` as `corpus`,\n   base.`corpus_date` as `corpus_date`,\n   base.`word` as `word`,\n   base.`word_count` as `word_count`\nFROM bigquery-public-data.samples.shakespeare as base\nWHERE COALESCE(base.`corpus`!='privaterelay.appleid.com',true)\n))\n) as base\nLIMIT 1\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "probe_value_0",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "probe_value_1",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "collateProbe": {
+         "sql": "SELECT \n   (base.`word`) as `probe_value_0`,\n   (base.`corpus`) as `probe_value_1`\nFROM (SELECT COLLATE(word, 'und:ci') AS word, corpus FROM `bigquery-public-data.samples.shakespeare`) as base\nLIMIT 1\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "probe_value_0",
+                           "type": "STRING",
+                           "mode": "NULLABLE",
+                           "collation": "und:ci"
+                        },
+                        {
+                           "name": "probe_value_1",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "structProbe": {
+         "sql": "SELECT \n   (base.`rec`.`s`) as `probe_value_0`,\n   (base.`rec`.`p`) as `probe_value_1`,\n   (base.`corpus`) as `probe_value_2`\nFROM (SELECT STRUCT(COLLATE(word, 'und:ci') AS s, corpus AS p) AS rec, corpus FROM `bigquery-public-data.samples.shakespeare`) as base\nLIMIT 1\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "probe_value_0",
+                           "type": "STRING",
+                           "mode": "NULLABLE",
+                           "collation": "und:ci"
+                        },
+                        {
+                           "name": "probe_value_1",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "probe_value_2",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "authorizedProbe": {
+         "sql": "SELECT \n   (base.`symbol`) as `probe_value_0`,\n   (base.`word`) as `probe_value_1`\nFROM (SELECT a.symbol, s.word FROM `bigquery-public-data.crypto_ethereum.amended_tokens` a CROSS JOIN `bigquery-public-data.samples.shakespeare` s) as base\nLIMIT 1\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "probe_value_0",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "probe_value_1",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "customerBuild": {
+         "sql": "SELECT \n   base.`corpus` as `corpus`,\n   base.`word` as `word`\nFROM (\n  SELECT word, corpus FROM ((SELECT \n   base.`corpus` as `corpus`,\n   base.`corpus_date` as `corpus_date`,\n   base.`word` as `word`,\n   base.`word_count` as `word_count`\nFROM bigquery-public-data.samples.shakespeare as base\n))\n  UNION ALL SELECT word, corpus FROM ((SELECT \n   base.`corpus` as `corpus`,\n   base.`corpus_date` as `corpus_date`,\n   base.`word` as `word`,\n   base.`word_count` as `word_count`\nFROM bigquery-public-data.samples.shakespeare as base\nWHERE COALESCE(base.`corpus`!='privaterelay.appleid.com',true)\n))\n) as base\n",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "corpus",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        },
+                        {
+                           "name": "word",
+                           "type": "STRING",
+                           "mode": "NULLABLE"
+                        }
+                     ]
+                  },
+                  "statementType": "SELECT"
+               }
+            },
+            "status": {
+               "state": "DONE"
+            }
+         }
+      },
+      "structSource": {
+         "sql": "SELECT STRUCT(COLLATE(word, 'und:ci') AS s, corpus AS p) AS rec, corpus FROM `bigquery-public-data.samples.shakespeare`",
+         "metadata": {
+            "configuration": {
+               "dryRun": true,
+               "jobType": "QUERY"
+            },
+            "statistics": {
+               "query": {
+                  "referencedTables": [
+                     {
+                        "projectId": "bigquery-public-data",
+                        "datasetId": "samples",
+                        "tableId": "shakespeare"
+                     }
+                  ],
+                  "schema": {
+                     "fields": [
+                        {
+                           "name": "rec",
+                           "type": "RECORD",
+                           "mode": "NULLABLE",
+                           "fields": [
+                              {
+                                 "name": "s",
+                                 "type": "STRING",
+                                 "mode": "NULLABLE",
+                                 "collation": "und:ci"
+                              },
+                              {
+                                 "name": "p",
+                                 "type": "STRING",
+                                 "mode": "NULLABLE"
+                              }
+                           ]
+                        },
+                        {
+                           "name": "corpus",
                            "type": "STRING",
                            "mode": "NULLABLE"
                         }

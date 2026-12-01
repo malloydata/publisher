@@ -163,6 +163,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_time_zone",
             "detail": "the query sets its own time zone and reads a time the rollup stored in the model's",
             "kind": "rollup",
             "origin": "rollup",
@@ -255,6 +256,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_time_zone",
             "detail": "the query sets its own time zone and reads a time the rollup stored in the model's",
             "kind": "rollup",
             "origin": "rollup",
@@ -431,6 +433,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_time_zone",
             "detail": "the query's source sets its own time zone, and the rollup was built in its base's",
             "kind": "rollup",
             "origin": "rollup",
@@ -708,6 +711,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_time_zone",
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "skipped",
