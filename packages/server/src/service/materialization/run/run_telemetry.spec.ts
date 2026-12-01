@@ -229,8 +229,7 @@ describe("run telemetry through the build loop", () => {
          "run-1",
          opts.mode ?? "orchestrated",
          "pkg",
-         Date.now(),
-         { environmentName: "acme___prod", version: "1.2.0" },
+         { environmentName: "analytics", version: "1.2.0" },
       );
       const result = await withRunTelemetry(telemetry, () =>
          (
@@ -317,7 +316,7 @@ describe("run telemetry through the build loop", () => {
          meta: {
             runId: "run-1",
             packageName: "pkg",
-            environmentName: "acme___prod",
+            environmentName: "analytics",
             version: "1.2.0",
             sourceEntityId: "a1aaaaaaaaaaaaaa",
             sourceName: "s1",
@@ -614,7 +613,13 @@ describe("run events", () => {
 
    it("logs run.started and run.finished with the spec's fields and levels", () => {
       const startedAt = Date.now() - 1200;
-      const run = new RunTelemetry("run-9", "orchestrated", "pkg", startedAt);
+      const run = new RunTelemetry(
+         "run-9",
+         "orchestrated",
+         "pkg",
+         {},
+         startedAt,
+      );
       run.started("orchestrator", 3);
       run.tally.built = 2;
       run.tally.failed = 1;
@@ -677,7 +682,7 @@ describe("a runtime timeout in a run's logs (N-09)", () => {
 
    it("carries the runtime's text beside its bare code", () => {
       expect(timedOut().code).toBe(23);
-      const run = new RunTelemetry("run-t", "auto", "pkg", Date.now());
+      const run = new RunTelemetry("run-t", "auto", "pkg");
       run.finished("failed", new Error("wrapped", { cause: timedOut() }));
       reportSourceFailed(
          {
@@ -704,7 +709,7 @@ describe("a runtime timeout in a run's logs (N-09)", () => {
    });
 
    it("carries no text for any other error", () => {
-      const run = new RunTelemetry("run-u", "auto", "pkg", Date.now());
+      const run = new RunTelemetry("run-u", "auto", "pkg");
       run.finished(
          "failed",
          Object.assign(new Error("SELECT 'x' failed"), { code: "XX000" }),

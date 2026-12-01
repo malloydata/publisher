@@ -1071,7 +1071,6 @@ export class MaterializationService {
          id,
          opts.buildInstructions !== undefined ? "orchestrated" : "auto",
          packageName,
-         Date.now(),
          { environmentName, version: opts.version },
       );
       // Every source event of the run, however deep, belongs to this run.

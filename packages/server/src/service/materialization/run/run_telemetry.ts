@@ -171,14 +171,14 @@ export class RunTelemetry {
       readonly runId: string,
       readonly mode: MaterializationMode,
       readonly packageName: string,
-      /** When the run started, which its duration is measured from. */
-      readonly startedAtMs: number = Date.now(),
       /**
        * Where the run builds: its environment, and the package version it
        * builds (absent on an unversioned package). On every run and build
        * event, so a log pipeline can attribute a build without the run record.
        */
       readonly where: RunLocation = {},
+      /** When the run started, which its duration is measured from. */
+      readonly startedAtMs: number = Date.now(),
    ) {}
 
    /** The fields every run and build event of this run carries. */

@@ -1294,10 +1294,10 @@ _Unchanged._ `publisher_materialization_runs_total`, `…_run_duration_ms`, `…
 
 | Event | Level | Fields | Emitted at |
 | --- | --- | --- | --- |
-| `materialization.run.started` | info | `runId`, `mode`, `trigger` (`schedule`, `api`, `auto`, `orchestrator`), `sourceCount` | `runBuild`, after the claim |
-| `materialization.run.finished` | info (warn if `partial`, error if `failed`) | `runId`, `generationId`, `outcome`, `durationMs`, `built`, `reused`, `refused`, `failed` | `runBuild`, after commit or failure |
+| `materialization.run.started` | info | `runId`, `packageName`, `environmentName`, `version` (on a versioned package), `mode`, `trigger` (`schedule`, `api`, `auto`, `orchestrator`), `sourceCount` | `runBuild`, after the claim |
+| `materialization.run.finished` | info (warn if `partial`, error if `failed`) | `runId`, `packageName`, `environmentName`, `version` (on a versioned package), `generationId`, `outcome`, `durationMs`, `built`, `reused`, `refused`, `failed` | `runBuild`, after commit or failure |
 | `materialization.build.finished` | info | `runId`, `packageName`, `environmentName`, `version` (on a versioned package), `sourceEntityId`, `kind`, `tier`, `method`, `durationMs`, `rows`, `bytesRead` (whenever the warehouse reported it, 0 included; absent means not reported), `destinationName` (a `storage=` build), `physicalTable` (the Publisher-made name only) | per source, on success |
-| `materialization.build.failed` | warn for `deterministic`, `transient` and `billed_read_lost`; error for `unclassified` | the finished fields, plus `failureClass`, `code` (the refusal or error code), `destination` (the configured name) | per source, on failure |
+| `materialization.build.failed` | warn for `deterministic`, `transient` and `billed_read_lost`; error for `unclassified` | the finished fields, plus `failureClass`, `code` (the refusal or error code), `destinationName` (the configured name) | per source, on failure |
 | `served_copy.bind.summary` | info | `modelHash`, `bound`, `declined`, `compileMs` | once per model load |
 | `served_copy.bind.declined` | warn | `modelHash`, `sourceEntityId`, `reason` (the bind vocabulary) | once per declined source per load |
 | `query.route.fallback` | warn | `queryHash`, `leg`, `reason` (`RUN_FAILED`), `errorClass` | once per `queryHash` per process (an LRU of hashes) |
