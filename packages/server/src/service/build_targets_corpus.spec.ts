@@ -33,12 +33,12 @@ import {
 import { afterAll, describe, expect, it } from "bun:test";
 import {
    addressSQL,
-   addressText,
    buildSQLOf,
    compilerBuildId,
    computeSourceEntityId,
    plannedSources,
 } from "./materialization/plan/build_plan";
+import { addressText } from "./materialization/plan/addressing";
 import {
    closeCorpus,
    type CorpusModel,

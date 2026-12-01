@@ -198,7 +198,7 @@ describe("computeServeVerdicts", () => {
       ]);
    });
 
-   it("reads a served-copy source from its fresh database table when its storage table is stale, and a rollup from its storage binding", () => {
+   it("reads a served-copy source, and a rollup, from its fresh database table when its storage table is stale", () => {
       const persisted = plan("orders");
       const rollup = plan("orders_rollup_1", { origin: "rollup" });
       const both = {
@@ -213,8 +213,8 @@ describe("computeServeVerdicts", () => {
       const verdicts = computeServeVerdicts(facts([persisted, rollup], both));
       expect(verdicts.map((v) => [v.sourceName, v.tier, v.verdict])).toEqual([
          ["orders", "database", "serves"],
-         // A rollup's leg reads its storage binding, stale or not.
-         ["orders_rollup_1", "storage", "live"],
+         // A rollup's leg reads the fresh twin, as the served copy does.
+         ["orders_rollup_1", "database", "serves"],
       ]);
       // A fresh storage table is still the one read.
       const [fresh] = computeServeVerdicts(
@@ -651,6 +651,39 @@ describe("reachableSourceIDs", () => {
          reason: "served_copy",
          notServedIn: NOT_READ.notServedIn,
       });
+   });
+
+   it("says what each unwarned reason means, and points at a warning only when one names a reason", () => {
+      const judged = (reasons: string[]) =>
+         computeServeVerdicts(
+            facts([plan("orders")], {
+               boundEntityIds: new Set(["entity-orders"]),
+               materialize: () => undefined,
+               servedCopyOutcome: () => ({
+                  serves: false,
+                  notServedIn: [{ model: "m.malloy", reasons }],
+               }),
+            }),
+         )[0];
+      const ungrafted = judged(["inherited_gate"]);
+      expect(ungrafted).toMatchObject({
+         verdict: "live",
+         reason: "served_copy",
+      });
+      expect(ungrafted.message).toContain("answered live, under that gate");
+      expect(ungrafted.message).not.toContain("whose own table answers");
+      expect(ungrafted.message).not.toContain("warning");
+      expect(ungrafted.message).not.toContain("Publisher defect");
+      expect(ungrafted.fixes).toEqual([
+         "Declare the gate on the source itself, so the served copy keeps it where it serves the source from its table.",
+      ]);
+      const byDesign = judged(["through_base"]);
+      expect(byDesign.message).toContain("by design");
+      expect(byDesign.message).not.toContain("Publisher defect");
+      expect(judged(["not_rerooted"]).message).toContain("Publisher defect");
+      expect(judged(["column_types"]).message).toContain(
+         "served-copy-not-served warning on each model says why",
+      );
    });
 
    it("keeps a source another model serves serves, naming the models that do not", () => {

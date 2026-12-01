@@ -215,6 +215,42 @@
       ]
     }
   },
+  "PackageVersionError PACKAGE_NOT_VERSIONED": {
+    "class": "PackageVersionError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "version refused: PACKAGE_NOT_VERSIONED",
+        "reason": "PACKAGE_NOT_VERSIONED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "version refused: PACKAGE_NOT_VERSIONED",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "PACKAGE_NOT_VERSIONED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "version refused: PACKAGE_NOT_VERSIONED",
+      "suggestions": [
+        "This is not transient: retrying fails the same way until the package's versions change.",
+        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+      ],
+      "reason": "PACKAGE_NOT_VERSIONED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "PackageVersionError VERSION_IS_LATEST": {
     "class": "PackageVersionError",
     "http": {
@@ -459,6 +495,37 @@
         "Retry in a few seconds: the build plan is being re-derived after a connection change."
       ],
       "reason": "BUILD_PLAN_REFRESHING",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "VersionRegistryUnboundError": {
+    "class": "VersionRegistryUnboundError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written."
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+      "suggestions": [
+        "Retry once the environment is added; if it persists, the server log says why its database row was not written."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "Environment acme has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.",
+      "suggestions": [
+        "Retry once the environment is added; if it persists, the server log says why its database row was not written."
+      ],
       "logs": [
         [
           "warn",

@@ -1,15 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
    getEmbeddingConfig,
    getEmbeddingSettings,
    getLlmSettings,
    parseRetrievalConfig,
 } from "../config";
-import { logger } from "../logger";
-import { RETIRED_EGRESS_WARNING, setRetrievalConfig } from "./config";
+import { setRetrievalConfig } from "./config";
 import {
    _clearEmbeddingProviderForTests,
    embeddingConfigured,
@@ -136,7 +135,7 @@ describe("retrieval.llm validation", () => {
    });
 });
 
-describe("retrieval.embedding validation, and the retired retrieval.egress", () => {
+describe("retrieval.embedding validation, and the retired blocks", () => {
    it("accepts provider, model, dimensions and both prefixes", () => {
       expect(
          parseRetrievalConfig({
@@ -183,36 +182,26 @@ describe("retrieval.embedding validation, and the retired retrieval.egress", () 
       ).not.toThrow();
    });
 
-   it("a retired egress block, whatever it says, loads, is ignored and warns", () => {
-      const warn = spyOn(logger, "warn").mockImplementation(
-         (() => logger) as never,
-      );
-      try {
-         for (const egress of [
-            { preset: "default" },
-            { preset: "full" },
-            { preset: "wide", code: true },
-            null,
-         ]) {
-            warn.mockClear();
-            // Parsing is silent: the file is read more than once at boot.
-            const parsed = parseRetrievalConfig({ egress });
-            expect(parsed).toEqual({ egressIgnored: true });
-            expect(warn).not.toHaveBeenCalled();
-            // Installing it, once at boot, warns.
-            setRetrievalConfig(parsed);
-            expect(warn).toHaveBeenCalledTimes(1);
-            expect(warn).toHaveBeenCalledWith(RETIRED_EGRESS_WARNING);
-         }
-         warn.mockClear();
-         setRetrievalConfig(
-            parseRetrievalConfig({ embedding: { dimensions: 512 } }),
-         );
-         expect(warn).not.toHaveBeenCalled();
-      } finally {
-         setRetrievalConfig(undefined);
-         warn.mockRestore();
+   it("a retired indexing or egress block, whatever it says, loads and is not read", () => {
+      // The settings layer warns about the retired key (settings.spec.ts).
+      for (const retired of [
+         { egress: { preset: "full" } },
+         { egress: { preset: "wide", code: true } },
+         { egress: null },
+         { indexing: { maxEntities: 20000 } },
+         { indexing: { maxEntities: "lots" } },
+         { indexing: 5 },
+      ]) {
+         expect(parseRetrievalConfig(retired)).toEqual({});
       }
+      expect(
+         parseRetrievalConfig({
+            indexing: { maxEntities: 20000 },
+            embedding: { dimensions: 512 },
+         }),
+      ).toEqual({
+         embedding: { dimensions: 512, queryPrefix: "", documentPrefix: "" },
+      });
    });
 });
 

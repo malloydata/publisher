@@ -14,9 +14,9 @@ import {
 import type { PackagePlan } from "../service/materialization/domain/package_plan";
 import {
    CompiledBuildPlan,
-   setTestAddressForTarget,
    plannedSources,
 } from "../service/materialization/plan/build_plan";
+import { setTestAddressForTarget } from "../service/materialization/plan/addressing";
 import type { WorkerBuildPlan } from "../package_load/protocol";
 import type {
    PersistSourceGateOutcome,
@@ -461,7 +461,7 @@ export function okWorkerPlan(
       ok: true,
       packagePlan,
       durationMs: 1,
-      digestSkipped: [],
+      diagnostics: [],
    };
 }
 
@@ -473,7 +473,7 @@ export function failedWorkerPlan(
       ok: false,
       error,
       durationMs: 1,
-      digestSkipped: [],
+      diagnostics: [],
       eligibilityRefused: {},
    };
 }

@@ -288,7 +288,10 @@ async function chainedRows(model: CorpusModel): Promise<ChainedRow[]> {
    const digests = Object.fromEntries(
       [...model.connections.keys()].map((n) => [n, `${n}-digest`]),
    );
-   const facts = chainedPlanFacts(parts.tables, digests, undefined, undefined);
+   const facts = chainedPlanFacts({
+      tables: parts.tables,
+      connectionDigests: digests,
+   });
 
    // Each storage= source, with what it reaches.
    // Each storage= source the entry model reaches, as v1 walked each model.

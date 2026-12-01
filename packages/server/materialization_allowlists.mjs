@@ -8,7 +8,7 @@
 // src/service/materialization/layer_rules.spec.ts fail on an entry whose
 // violation is gone (delete it) and on a violation no entry names (fix it).
 
-/** Import-direction pairs (R5 to R10, H5), "<importer> -> <module>": step. */
+/** Import-direction pairs (R5 to R11, H5), "<importer> -> <module>": step. */
 export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // R8: plan/, run/ and serve/ never import one another. run/ enters plan/
    // through run_plan.ts alone.
@@ -89,24 +89,10 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    "service/query_serving.ts -> service/materialization/text/source_map": "2n",
    "service/skills/package_skills.ts -> service/materialization/run/cron_evaluator":
       "2n",
-   // H5: logger and metrics only in run/, the facade and the query pipeline.
-   "service/materialization/plan/build_plan.ts -> logger": "2o",
-   "service/materialization/plan/build_plan.ts -> materialization_metrics":
-      "2o",
-   "service/materialization/plan/build_plan_compile.ts -> logger": "2o",
-   "service/materialization/plan/build_plan_compile.ts -> materialization_metrics":
-      "2o",
-   "service/materialization/plan/eligibility_collect.ts -> logger": "2o",
    // H6: plan/, serve/, domain/ and text/ read no setting; the shell reads
    // the switches once and passes them down (2q, the domain model's switches).
    "service/materialization/plan/addressing.ts -> config": "2q",
-   "service/materialization/plan/materialization_eligibility.ts -> config":
-      "2q",
-   "service/materialization/plan/rollup_plan.ts -> config": "2q",
-   "service/materialization/serve/rollup_variants.ts -> config": "2q",
-   "service/materialization/plan/materialize_compile.ts -> logger": "2o",
-   "service/materialization/plan/persist_source_fields.ts -> logger": "2o",
-   "service/materialization/plan/rollup_compile.ts -> logger": "2o",
+   // H5: logger and metrics only in run/, the facade and the query pipeline.
    "service/materialization/serve/rollup_variants.ts -> logger": "2o",
    "service/materialization/serve/served_copy_serve.ts -> logger": "2o",
    "service/materialization/serve/view_variants.ts -> logger": "2o",
@@ -118,8 +104,47 @@ export const MATERIALIZATION_HEADER_ALLOWLIST = {};
 /** H2: ticket numbers, phase or step labels and dates in comments. None is allowed. */
 export const MATERIALIZATION_HISTORY_ALLOWLIST = {};
 
-/** H4: exports no other file imports, "<file>#<name>": step. */
+/** H4: exports with no production use, "<file>#<name>": step. None is allowed. */
 export const MATERIALIZATION_UNIMPORTED_EXPORTS = {};
+
+/**
+ * H4's test seams, "<file>#<name>": why. An export here exists only so specs
+ * can reach module state (a hook, a counter, an override); production code
+ * neither imports nor uses it. Keep it short: a real function a spec tests
+ * through its export needs no entry, and dead code is deleted, not listed.
+ */
+export const MATERIALIZATION_TEST_SEAMS = {
+   // Hooks and overrides on module state.
+   "service/materialization/plan/addressing.ts#forceUnkeyableForTests":
+      "forces a source unkeyable, a shape no fixture reaches",
+   "service/materialization/plan/addressing.ts#setTestAddressForTarget":
+      "pins a target's address so a spec can collide two",
+   "service/materialization/run/column_contract_capture.ts#fakeContractReadsForTests":
+      "replaces the contract capture's catalog reads",
+   "service/materialization/serve/join_rollup.ts#allowGivenTermJoinsForTests":
+      "lets the join branch over a given term run in specs",
+   "service/materialization/serve/source_capability.ts#setCapabilityWaitMsForTests":
+      "shortens the capability probe's wait",
+   // Counters only specs read.
+   "service/materialization/serve/query_walks.ts#queryWalks":
+      "how many IR walks a query took, read by specs",
+   "service/materialization/serve/query_walks.ts#clearQueryWalks":
+      "resets that count between specs",
+   "service/materialization/serve/scope_facts.ts#takeScopeFactWalksForTesting":
+      "the scope-fact walks a query took, read by specs",
+   // Spec and harness entry points over production code.
+   "service/materialization/plan/build_plan_compile.ts#computePackageBuildPlan":
+      "computeLoadPlan's package plan alone, for specs and the r4 and conformance harnesses",
+   "service/materialization/run/column_contract_capture.ts#captureTableContract":
+      "the contract of a table the conformance runner's stand-in build wrote",
+   // Oracles and closed sets a spec holds production to.
+   "service/materialization/domain/live_float4.ts#float4AsLiveExact":
+      "the exact oracle float4AsLive's fast path is checked against",
+   "service/materialization/plan/materialize_plan.ts#GENERATOR_KEYS":
+      "the generator's keys, held equal to the reader's closed set",
+   "service/materialization/domain/source_decline.ts#SOURCE_DECLINE_REASONS":
+      "every decline reason, held equal to the metric's label values",
+};
 /** Annotation payload reads outside plan/declaration.ts, per file. */
 export const RATCHET_ANNOTATION_READS = {};
 /** Reads of `_modelDef`, `_query`, `_sourceDef` or `_explore` outside governance/ir, per file. */
@@ -142,16 +167,11 @@ export const RATCHET_DIALECT_LITERALS = {
       count: 3,
       step: "table",
    },
-   // The dialect table's evidence: one key per row.
-   "service/materialization/domain/dialect_evidence.ts": {
-      count: 9,
-      step: "table",
-   },
    // The SQL half of the dialect table: its comparisons of a narrowed
    // DialectName, CURRENT_SCHEMA_SQL's two keys and type, DuckDB's own
    // literal in duckdbNameMatch, and Snowflake's in its query-tag and cost
    // statements.
-   "service/materialization/run/warehouse_sql.ts": { count: 22, step: "table" },
+   "service/materialization/run/warehouse_sql.ts": { count: 17, step: "table" },
    // READ_ONLY_DIALECTS: a capability kept as a deny-list, so an unknown
    // dialect is not refused.
    "service/materialization/plan/materialization_eligibility.ts": {
@@ -226,7 +246,7 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
       step: "table",
    },
    // the SQL half of the dialect table: comparisons on a dialect that shares a type's spelling.
-   "service/materialization/run/warehouse_sql.ts": { count: 19, step: "table" },
+   "service/materialization/run/warehouse_sql.ts": { count: 14, step: "table" },
    // a read option named after the destination, not a branch.
    "service/materialization/serve/storage_bindings.ts": {
       count: 1,
@@ -254,11 +274,6 @@ export const RATCHET_CONNECTION_TYPE_LITERALS = {
    },
    // the dialect table, whose keys share a type's spelling.
    "service/materialization/domain/dialect.ts": { count: 15, step: "table" },
-   // the dialect table's evidence, keyed the same way.
-   "service/materialization/domain/dialect_evidence.ts": {
-      count: 7,
-      step: "table",
-   },
    // PASSTHROUGH_SOURCE_TYPES, data the registry agrees with.
    "service/materialization/domain/source_connection_type.ts": {
       count: 7,
@@ -289,13 +304,6 @@ export const RATCHET_LONG_FUNCTIONS = {};
 /** Switch reads outside config.ts, the facade and the query pipeline, per file. */
 export const RATCHET_SWITCH_READS = {
    "service/materialization/plan/addressing.ts": { count: 1, step: "2q" },
-   "service/materialization/plan/materialization_eligibility.ts": {
-      count: 4,
-      step: "2q",
-   },
-   "service/materialization/plan/rollup_plan.ts": { count: 2, step: "2q" },
-   "service/materialization/serve/rollup_variants.ts": { count: 1, step: "2q" },
-   "service/materialization/serve_verdicts.ts": { count: 1, step: "2q" },
 };
 /**
  * Tier decisions outside domain/placement.ts, per file: a tier read off a
@@ -312,12 +320,10 @@ export const RATCHET_TIER_DECISIONS = {
    },
    "service/materialization/plan/refusal_key.ts": { count: 1, step: "2q" },
    "service/materialization/plan/rollup_plan.ts": { count: 2, step: "2q" },
-   "service/materialization/run/instructed_build.ts": { count: 2, step: "2q" },
    "service/materialization/run/materialization_service.ts": {
-      count: 2,
+      count: 1,
       step: "2q",
    },
-   "service/materialization/run/run_instructions.ts": { count: 3, step: "2q" },
    "service/materialization/run/source_build.ts": { count: 1, step: "2q" },
    "service/materialization/serve/leg.ts": { count: 4, step: "2q" },
    "service/materialization/serve/query_path.ts": { count: 3, step: "2q" },
@@ -341,13 +347,7 @@ export const RATCHET_TABLE_IDENTITY = {
 export const RATCHET_STORED_TYPE_PATTERNS = {
    "service/materialization/domain/admission.ts": { count: 1, step: "2r" },
    "service/materialization/domain/gate_policy.ts": { count: 1, step: "2r" },
-   "service/materialization/serve/bind.ts": { count: 1, step: "2r" },
    "service/materialization/serve/leg.ts": { count: 1, step: "2r" },
-   "service/materialization/serve/rollup_variants.ts": { count: 1, step: "2r" },
-   "service/materialization/serve/served_copy_serve.ts": {
-      count: 2,
-      step: "2r",
-   },
 };
 /**
  * SQL and connection reads in serve/, per file: the collation probe (behind

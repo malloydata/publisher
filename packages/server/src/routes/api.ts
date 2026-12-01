@@ -288,7 +288,12 @@ function registerEnvironmentRoutes(
    app.patch(
       env,
       apiRoute(async (req) => {
-         const environment = await environmentStore.updateEnvironment(req.body);
+         // The environment the URL names, which a gateway authorizes by;
+         // a body naming another is refused (updateEnvironment).
+         const environment = await environmentStore.updateEnvironment(
+            req.params.environmentName,
+            req.body ?? {},
+         );
          return environment.serialize();
       }),
    );
@@ -417,11 +422,11 @@ function registerConnectionRoutes(
             ),
          ),
       );
-      // Metadata only, never a row; a stats read may count, so it is
-      // admission-controlled like a query.
+      // Metadata only, never a row; a stats read may count, and every one
+      // loads a catalog, so it holds a query slot like a query, taken in the
+      // controller once the connection is known.
       app.get(
          `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
-         querySlots.middleware,
          apiRoute((req, res) =>
             connectionController.getTableStats(
                req.params.environmentName,
@@ -433,6 +438,9 @@ function registerConnectionRoutes(
                {
                   identity: accessIdentityOf(req.headers),
                   signal: disconnectSignal(res),
+                  // Held for the read, from the shared pool.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
                },
             ),
          ),

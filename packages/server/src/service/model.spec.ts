@@ -29,6 +29,11 @@ import { Model, ModelType } from "./model";
 import { ModelServing } from "./model_serving";
 import { logger } from "../logger";
 import { ServedCopyServe } from "./materialization/serve/served_copy_serve";
+import {
+   destinationOfAlias,
+   servedCopyAlias,
+} from "./materialization/serve/served_copy_config";
+import { meteringReaders } from "./query_metadata";
 import { installSettings } from "../test_helpers/settings_env";
 
 /**
@@ -893,7 +898,12 @@ describe("service/model", () => {
       function routedModel(opts: {
          shapeBindings: unknown[];
          packageBindings?: unknown[];
-         storageFailsAt: "prepare" | "run";
+         /** Where the stored run fails; `never` answers from storage. */
+         storageFailsAt: "prepare" | "run" | "never";
+         /** The connection name the stored run's statement carries. */
+         storageConnectionName?: string;
+         /** The connection name the live run's statement carries. */
+         liveConnectionName?: string;
          liveRunFails?: boolean;
          /** What the failing run rejects with, in place of the defaults. */
          failWith?: Error;
@@ -953,18 +963,28 @@ describe("service/model", () => {
                   ? sinon.stub().rejects(storageErr)
                   : sinon.stub().resolves({
                        resultExplore: { limit: 0 },
-                       connectionName: "lake",
+                       connectionName: opts.storageConnectionName ?? "lake",
                     }),
             run:
                opts.storageFailsAt === "run"
                   ? sinon.stub().rejects(storageErr)
-                  : sinon.stub().resolves({}),
+                  : sinon.stub().resolves(
+                       opts.storageFailsAt === "never"
+                          ? {
+                               _queryResult: { data: { rawData: [] } },
+                               totalRows: 1,
+                               data: { value: [], rowCount: 1 },
+                               connectionName:
+                                  opts.storageConnectionName ?? "lake",
+                            }
+                          : {},
+                    ),
          };
          const fakeResult = {
             _queryResult: { data: { rawData: [] } },
             totalRows: 1,
             data: { value: [] },
-            connectionName: "live_pg",
+            connectionName: opts.liveConnectionName ?? "live_pg",
          };
          const liveRun = opts.liveRunFails
             ? sinon.stub().rejects(opts.failWith ?? new Error("warehouse down"))
@@ -981,7 +1001,7 @@ describe("service/model", () => {
             getPreparedQuery: preparedQueryStub(),
             getPreparedResult: sinon.stub().resolves({
                resultExplore: { limit: opts.livePreparedLimit ?? 0 },
-               connectionName: "live_pg",
+               connectionName: opts.liveConnectionName ?? "live_pg",
             }),
             run: liveRun,
             ...preparedQuery,
@@ -1169,7 +1189,7 @@ describe("service/model", () => {
             query: "run: daily -> x",
             queryMetadataInput: {
                environment: "acme___prod",
-               meteredConnection: () => true,
+               meteredSource: (connection: string) => ({ connection }),
             },
          });
 
@@ -1194,6 +1214,121 @@ describe("service/model", () => {
          });
       });
 
+      describe("a read served from a storage destination (hosted shape)", () => {
+         // Hosted: a destination `credible` and a managed connection view
+         // `credible` share the name by design. The served read's statement
+         // carries the destination's served-copy alias; a live statement
+         // carries the connection's name.
+         const alias = servedCopyAlias("credible");
+         const ducklake = (metadataSchema: string) => ({
+            ducklakeConnection: { catalog: { metadataSchema } },
+         });
+         const metering = (connectionManaged: boolean) => ({
+            environment: "acme___prod",
+            ...meteringReaders({
+               getApiConnection: (name: string) => {
+                  if (name !== "credible") throw new Error("not a connection");
+                  return {
+                     managed: connectionManaged,
+                     ...ducklake("view_catalog"),
+                  };
+               },
+               getStorageDestination: (name: string) => {
+                  if (name !== "credible") throw new Error("not a destination");
+                  return ducklake("lake_catalog");
+               },
+               storageDestinationOfServedAlias: destinationOfAlias,
+            }),
+         });
+         const usageRecords = async (
+            model: Model,
+            queryMetadataInput: ReturnType<typeof metering>,
+         ) => {
+            const info = sinon.stub(logger, "info");
+            try {
+               await model.runQuery(unrecordedAudit(), {
+                  query: "run: daily -> x",
+                  queryMetadataInput,
+               });
+               return info
+                  .getCalls()
+                  .map(
+                     (c) =>
+                        c.args as unknown as [unknown, Record<string, unknown>],
+                  )
+                  .filter(([message]) => message === "statement_usage")
+                  .map(([, record]) => record);
+            } finally {
+               info.restore();
+            }
+         };
+
+         it("records a served read once, under the destination's name and catalog, never the alias", async () => {
+            const { model, liveRun } = routedModel({
+               shapeBindings: [binding("daily", "live")],
+               storageFailsAt: "never",
+               storageConnectionName: alias,
+               liveConnectionName: "credible",
+            });
+            const records = await usageRecords(model, metering(true));
+            expect(liveRun.called).toBe(false);
+            expect(records).toHaveLength(1);
+            expect(records[0]).toMatchObject({
+               connection: "credible",
+               catalog: "lake_catalog",
+               surface: "serve",
+               status: "ok",
+            });
+            expect(JSON.stringify(records)).not.toContain(
+               "__publisher_storage_",
+            );
+         });
+
+         it("records each statement of a stored-then-live answer once, under its own source", async () => {
+            // The stored statement fails and the live retry answers: the stored
+            // one under the destination, the live one under the managed
+            // connection of the same name, each with its own catalog.
+            const { model } = routedModel({
+               shapeBindings: [binding("daily", "live")],
+               storageFailsAt: "run",
+               storageConnectionName: alias,
+               liveConnectionName: "credible",
+            });
+            const records = await usageRecords(model, metering(true));
+            expect(records).toHaveLength(2);
+            expect(records[0]).toMatchObject({
+               connection: "credible",
+               catalog: "lake_catalog",
+               status: "error",
+            });
+            expect(records[1]).toMatchObject({
+               connection: "credible",
+               catalog: "view_catalog",
+               status: "ok",
+            });
+            expect(records[0].statement_id).not.toBe(records[1].statement_id);
+            expect(JSON.stringify(records)).not.toContain(
+               "__publisher_storage_",
+            );
+         });
+
+         it("records the live part of a stored-then-live answer only when its connection is managed", async () => {
+            const { model } = routedModel({
+               shapeBindings: [binding("daily", "live")],
+               storageFailsAt: "run",
+               storageConnectionName: alias,
+               liveConnectionName: "credible",
+            });
+            const records = await usageRecords(model, metering(false));
+            expect(records).toHaveLength(1);
+            expect(records[0]).toMatchObject({
+               connection: "credible",
+               catalog: "lake_catalog",
+               status: "error",
+            });
+         });
+      });
+
       it("meters a statement whose result a cap refuses, once, without bytes_out", async () => {
          // The answer is refused after the statement ran (report() throws, as a
          // row or byte cap does), so no response is serialized, and the
@@ -1215,7 +1350,7 @@ describe("service/model", () => {
                query: "run: daily -> x",
                queryMetadataInput: {
                   environment: "acme___prod",
-                  meteredConnection: () => true,
+                  meteredSource: (connection: string) => ({ connection }),
                },
             })
             .catch((e: unknown) => e);
@@ -1668,6 +1803,9 @@ describe("service/model", () => {
          expect(success?.["malloy.model.query.served_from"]).toBe(
             "live_fallback",
          );
+         // What it was measured on follows from served_from and mode, so it
+         // stays off the histogram (the span carries it).
+         expect(success).not.toHaveProperty("malloy.model.query.measured_on");
       });
 
       it("maps a failure of the live retry like any other query failure", async () => {

@@ -1,0 +1,118 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The package runner's build (package_runner.ts, `buildAll`) stamps each
+ * table's declared freshness on its manifest entry as a standalone run does
+ * (freshness_stamp.ts), so a fixture's table lapses past its window and a
+ * freshness probe through the runner answers as a server would: past the
+ * window, `fallback="live"` answers live and `fallback="stale_ok"` keeps
+ * the table; a table that declares no window never lapses.
+ */
+
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setSystemTime,
+} from "bun:test";
+import {
+   freshLoadPool,
+   loadFixture,
+   type LoadedFixture,
+   type Outcome,
+} from "../../../src/test_helpers/conformance/package_runner";
+
+const MODEL = `##! experimental.persistence
+source: raw is duckdb.sql("""
+  SELECT * FROM (VALUES ('a', 1.0), ('a', 2.0), ('b', 4.0)) AS t(cat, amt)
+""")
+
+#@ persist name="db_live" freshness.window="1h" freshness.fallback="live"
+source: db_live is raw -> { group_by: cat; aggregate: total is amt.sum() }
+
+#@ persist name="st_live" storage="lake" freshness.window="1h" freshness.fallback="live"
+source: st_live is raw -> { group_by: cat; aggregate: total is amt.sum() }
+
+#@ persist name="st_ok" storage="lake" freshness.window="1h" freshness.fallback="stale_ok"
+source: st_ok is raw -> { group_by: cat; aggregate: total is amt.sum() }
+
+#@ persist name="plain" storage="lake"
+source: plain is raw -> { group_by: cat; aggregate: total is amt.sum() }
+`;
+
+const SOURCES = ["db_live", "st_live", "st_ok", "plain"] as const;
+const query = (s: string) =>
+   `run: ${s} -> { group_by: cat; aggregate: t is total.sum(); order_by: cat }`;
+
+function servedBy(o: Outcome): string {
+   if ("error" in o) throw new Error(o.error);
+   return o.answer.servedBy;
+}
+
+describe("the package runner stamps declared freshness", () => {
+   let fixture: LoadedFixture;
+   let builtBefore: number;
+   let builtAfter: number;
+
+   beforeAll(async () => {
+      await freshLoadPool();
+      const loader = await loadFixture({ "m.malloy": MODEL });
+      builtBefore = Date.now();
+      fixture = await loader.bind();
+      builtAfter = Date.now();
+      expect(fixture.buildErrors).toEqual({});
+   });
+
+   afterAll(async () => {
+      setSystemTime();
+      await fixture?.dispose();
+      await freshLoadPool();
+   });
+
+   it("stamps a storage= entry's window, fallback and anchor; none on a table that declares none", () => {
+      const byName = Object.fromEntries(
+         Object.values(fixture.stored).map((e) => [e.sourceName, e]),
+      );
+      expect(byName.st_ok).toMatchObject({
+         freshnessWindowSeconds: 3600,
+         freshnessFallback: "stale_ok",
+      });
+      const anchor = Date.parse(String(byName.st_ok.dataAsOf));
+      expect(anchor).toBeGreaterThanOrEqual(builtBefore - 1000);
+      expect(anchor).toBeLessThanOrEqual(builtAfter);
+      expect(byName.plain).toBeDefined();
+      for (const key of [
+         "dataAsOf",
+         "freshnessWindowSeconds",
+         "freshnessFallback",
+      ]) {
+         expect(byName.plain).not.toHaveProperty(key);
+      }
+   });
+
+   it("answers every source from its table inside its window, and lapses each past it as its fallback says", async () => {
+      for (const s of SOURCES) {
+         expect({
+            s,
+            by: servedBy(await fixture.run("m.malloy", query(s))),
+         }).toEqual({
+            s,
+            by: "materialized",
+         });
+      }
+      setSystemTime(new Date(builtAfter + 2 * 3600_000));
+      const past: Record<string, string> = {};
+      for (const s of SOURCES) {
+         past[s] = servedBy(await fixture.run("m.malloy", query(s)));
+      }
+      expect(past).toEqual({
+         db_live: "live",
+         st_live: "live",
+         st_ok: "materialized",
+         plain: "materialized",
+      });
+   });
+});

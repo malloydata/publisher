@@ -23,6 +23,7 @@ import type { Package } from "../../src/service/package";
 import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
 
 const MODEL = `##! experimental.persistence
 source: orders is duckdb.sql("""
@@ -168,6 +169,8 @@ describe("the access record's copy of the path report", () => {
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
       // The served copy answers a v1 database table (the v1 cutover).
+      // How the table came to be, and what the answer was measured on;
+      // never the SQL that read it.
       expect(audit.path).toEqual({
          servedBy: {
             kind: "materialized",
@@ -175,6 +178,8 @@ describe("the access record's copy of the path report", () => {
             tier: "database",
             tableId: entityIdOf(pkg, "daily"),
             via: "served_copy",
+            mode: "local",
+            measuredOn: "table",
          },
          considered: [
             {
@@ -241,6 +246,9 @@ describe("the path report over database #@ persist", () => {
          tableId: entityIdOf(pkg, "daily"),
          dataAsOf: "2026-11-01T00:00:00.000Z",
          via: "served_copy",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_daily"),
       });
       expect(report.considered).toEqual([
          {
@@ -432,7 +440,7 @@ describe("the path report reading the serve verdicts", () => {
 describe("the path report over a database rollup", () => {
    async function builtRollup(): Promise<{ pkg: Package; rollupId: string }> {
       const pkg = await loadPackage(ROLLUP_MODEL);
-      const [rollupId] = [...pkg.materialization().getPreaggregateEntityIds()];
+      const [rollupId] = [...rollupEntityIds(pkg)];
       const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (s) => s.sourceEntityId === rollupId,
       );
@@ -465,6 +473,9 @@ describe("the path report over a database rollup", () => {
          origin: "rollup",
          tableId: rollupId,
          tier: "database",
+         mode: "local",
+         measuredOn: "table",
+         tableSql: expect.stringContaining("built_rollup"),
       });
       expect(report.considered).toEqual([
          {
@@ -689,9 +700,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       it(`answers live when the only fresh table is a rollup [${mode}]`, async () => {
          await underMode(mode);
          const pkg = await loadPackage(STRIP_ROLLUP_MODEL);
-         const [rollupId] = [
-            ...pkg.materialization().getPreaggregateEntityIds(),
-         ];
+         const [rollupId] = [...rollupEntityIds(pkg)];
          const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
             (s) => s.sourceEntityId === rollupId,
          );

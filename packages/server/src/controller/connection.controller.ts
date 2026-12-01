@@ -32,7 +32,7 @@ import { errorCodeOf } from "../error_code";
 import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
-import { assertSafePackageName } from "../path_safety";
+import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
 import { redactConnectionSecretShapes } from "../pg_helpers";
 import { runWithQueryTimeout } from "../query_timeout";
 import {
@@ -51,6 +51,7 @@ import {
 import {
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
+   validateReservedAttachNames,
 } from "../service/connection_config";
 import { managedSchemas } from "../service/connection_type";
 import {
@@ -97,6 +98,7 @@ import {
    type QueryMetadata,
 } from "../service/query_metadata";
 import type { Environment } from "../service/environment";
+import type { QuerySlotHandle } from "../query_concurrency";
 import type { ConnectionAdmin } from "../service/environment_ports";
 import { isStreamingConnection, streamSqlWithBudget } from "../stream_helpers";
 import {
@@ -141,6 +143,13 @@ function validateAdminAuthoredConnection(
 
    try {
       validateDuckdbApiSurface(connectionConfig);
+      // The path's name is the one stored (a create refuses a body naming
+      // another, and an update stores under the path's), so it is the one
+      // checked: a body may omit its own.
+      validateReservedAttachNames({
+         ...connectionConfig,
+         name: connectionName,
+      });
    } catch (error) {
       throw new BadRequestError((error as Error).message);
    }
@@ -500,8 +509,9 @@ function mergedCollations(
 /** How a caller asks for a metadata operation, beyond the table it names. */
 export interface TableMetadataOptions {
    /**
-    * False: a connection whose stats are counted (DuckDB) answers
-    * `unsupported` rather than count. The REST route counts; the MCP table
+    * False: a connection whose stats are counted (DuckDB) answers DuckDB's
+    * row-group estimate, banded, rather than count, or `unsupported` for a
+    * table DuckDB does not store itself. The REST route counts; the MCP table
     * tier does not.
     */
    countRows?: boolean;
@@ -509,6 +519,11 @@ export interface TableMetadataOptions {
    identity?: AccessIdentity;
    /** Aborted when the caller goes away. */
    signal?: AbortSignal;
+   /**
+    * Takes the query slot a stats read holds while it runs (the REST route's
+    * pool), throwing at the cap.
+    */
+   admit?: () => QuerySlotHandle;
 }
 
 export class ConnectionController {
@@ -1124,9 +1139,11 @@ export class ConnectionController {
     * managed connection the path is held to the schemas it may read, as the
     * table's own read is, before anything runs; the read holds a DuckDB path
     * to the locked gate's refusal and to the relations the catalog lists. It
-    * runs under the query timeout. Never a row; on a connection whose stats
-    * count (DuckDB), the count reads the table, so that answer writes an
-    * access record, `ungated` as raw SQL's does.
+    * runs under the query timeout, holding a query slot (`options.admit`).
+    * Never a row; on a connection whose stats count (DuckDB), the count reads
+    * the table, so that answer writes an access record, `ungated` as raw
+    * SQL's does. A DuckLake connection reads only its catalog's metadata
+    * tables, so it writes no access record; it holds a slot like the rest.
     */
    public async getTableStats(
       environmentName: string,
@@ -1146,62 +1163,76 @@ export class ConnectionController {
          environment,
          connectionName,
       );
-      const forwarded = await withDatabaseAccessClassified(() =>
-         forwardedTableStats(connection, schemaName, tablePath),
-      );
-      if (forwarded) return forwarded;
-      const malloyConnection = await this.getMalloyConnection(
-         environmentName,
-         connectionName,
-         packageName,
-         versionId,
-      );
-      const dialect = malloyConnection.dialectName;
-      const resolved = metadataTablePath(
-         connection,
-         connectionName,
-         schemaName,
-         tablePath,
-         dialect,
-      );
-      await this.assertManagedScopeOf(
-         environment,
-         connectionName,
-         resolved,
-         dialect,
-      );
-      const read = () =>
-         runWithQueryTimeout(
-            (signal) =>
-               withDatabaseAccessClassified(() =>
-                  readTableStats({
-                     connection: malloyConnection,
-                     connectionType: connection.type,
-                     tablePath: resolved,
-                     signal,
-                     ...(options.countRows === false
-                        ? { countRows: false }
-                        : {}),
-                  }),
-               ),
-            getQueryTimeoutMs(),
-            options.signal,
+      // Held from here, once the connection is known, for every connection:
+      // a DuckLake catalog read runs no query on the lake, but it loads the
+      // metadata database every reader and writer of the lake shares.
+      const slot = options.admit?.();
+      try {
+         const forwarded = await withDatabaseAccessClassified(() =>
+            forwardedTableStats(connection, schemaName, tablePath),
          );
-      if (options.countRows === false || !statsCountRows(dialect)) {
-         return read();
+         if (forwarded) return forwarded;
+         const malloyConnection = await this.getMalloyConnection(
+            environmentName,
+            connectionName,
+            packageName,
+            versionId,
+         );
+         const dialect = malloyConnection.dialectName;
+         const resolved = metadataTablePath(
+            connection,
+            connectionName,
+            schemaName,
+            tablePath,
+            dialect,
+         );
+         await this.assertManagedScopeOf(
+            environment,
+            connectionName,
+            resolved,
+            dialect,
+         );
+         const read = () =>
+            runWithQueryTimeout(
+               (signal) =>
+                  withDatabaseAccessClassified(() =>
+                     readTableStats({
+                        connection: malloyConnection,
+                        connectionType: connection.type,
+                        tablePath: resolved,
+                        signal,
+                        ...(options.countRows === false
+                           ? { countRows: false }
+                           : {}),
+                        ducklakeMetadataSchema:
+                           connection.ducklakeConnection?.catalog
+                              ?.metadataSchema,
+                     }),
+                  ),
+               getQueryTimeoutMs(),
+               options.signal,
+            );
+         if (
+            options.countRows === false ||
+            !statsCountRows(dialect, connection.type)
+         ) {
+            return await read();
+         }
+         return await withAccessRecord(
+            {
+               environment: environmentName,
+               package: packageName ?? "",
+               connection: connectionName,
+               adHoc: true,
+               decision: "ungated",
+               ...options.identity,
+            },
+            options.signal,
+            read,
+         );
+      } finally {
+         slot?.release();
       }
-      return withAccessRecord(
-         {
-            environment: environmentName,
-            package: packageName ?? "",
-            connection: connectionName,
-            adHoc: true,
-            decision: "ungated",
-            ...options.identity,
-         },
-         options.signal,
-         read,
-      );
    }
 
    /** On a managed connection, refuse `tablePath` outside the schemas it may read. */
@@ -1566,7 +1597,7 @@ export class ConnectionController {
             // connector, not just streaming ones.
             recordQueryCapExceeded("rows", "connection_sql");
             throw new PayloadTooLargeError(
-               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`,
+               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
             );
          }
 
@@ -1742,6 +1773,7 @@ export class ConnectionController {
       // any ATTACH is tried.
       try {
          validateConnectionSqlFields(connectionConfig);
+         validateReservedAttachNames(connectionConfig);
       } catch (error) {
          throw new BadRequestError((error as Error).message);
       }
@@ -1791,6 +1823,10 @@ export class ConnectionController {
       if (!connectionConfig || typeof connectionConfig !== "object") {
          throw new BadRequestError("Connection configuration is required");
       }
+      // Before anything else: the connection created is the one the URL
+      // names, so every check below reads the name that is stored.
+      assertBodyNamesPath("connection", connectionName, connectionConfig);
+      connectionConfig = { ...connectionConfig, name: connectionName };
 
       if (!connectionConfig.type) {
          throw new BadRequestError("Connection type is required");

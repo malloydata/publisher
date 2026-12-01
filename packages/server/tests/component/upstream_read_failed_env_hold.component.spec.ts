@@ -27,6 +27,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { ModelCompilationError } from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
@@ -78,6 +79,7 @@ for (const failure of ["reload", "publish"] as const) {
       let pkg: Package;
       const fault = { on: false };
       let failedWith = "";
+      let failedError: unknown;
       let served: Package;
 
       const ask = async (query: string): Promise<Answer> => {
@@ -123,7 +125,7 @@ for (const failure of ["reload", "publish"] as const) {
 
       const rebind = (ifChanged: boolean) =>
          pkg.reloadAllModels(
-            pkg.materialization().boundDatabaseEntries() ?? {},
+            pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
             { ifChanged },
          );
 
@@ -231,18 +233,19 @@ for (const failure of ["reload", "publish"] as const) {
             fs.rmSync(broken);
          } else {
             try {
-               await env.installPackage(
-                  PKG,
-                  async (staging) =>
-                     writePackageFiles(
-                        staging,
-                        { "m.malloy": MODEL },
-                        { manifest: { name: PKG, description: "fixture" } },
-                     ),
-                  () => "refused by the test's validator",
+               await env.installPackage(PKG, async (staging) =>
+                  writePackageFiles(
+                     staging,
+                     {
+                        "m.malloy": MODEL,
+                        "broken.malloy": "source: nope is \n",
+                     },
+                     { manifest: { name: PKG, description: "fixture" } },
+                  ),
                );
             } catch (e) {
                failedWith = (e as Error).message;
+               failedError = e;
             }
          }
          served = await env.getPackage(parsePackageName(PKG), false);
@@ -258,6 +261,10 @@ for (const failure of ["reload", "publish"] as const) {
 
       it(`failed the ${failure}, and keeps the previous package serving`, () => {
          expect(failedWith).not.toBe("");
+         if (failure !== "reload") {
+            // The install's tree does not compile.
+            expect(failedError).toBeInstanceOf(ModelCompilationError);
+         }
          expect(served).toBe(pkg);
       });
 

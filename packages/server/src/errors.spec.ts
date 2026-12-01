@@ -14,6 +14,7 @@ import {
    ConnectionFailedError,
    ConnectionPoolExhaustedError,
    databaseBusyMarker,
+   databaseRefusedRead,
    noFreeDatabaseSessionMessage,
    InvalidArgumentError,
    MaterializationEligibilityError,
@@ -1008,5 +1009,54 @@ describe("databaseBusyMarker", () => {
       ]) {
          expect(databaseBusyMarker(message)).toBeUndefined();
       }
+   });
+});
+
+describe("databaseRefusedRead", () => {
+   it("reads again what the database refused at once, or a session it dropped", () => {
+      for (const message of [
+         "sorry, too many clients already",
+         "remaining connection slots are reserved for non-replication superuser connections",
+         "Too many connections",
+         'too many connections for role "reader"',
+         'too many connections for database "warehouse"',
+         "the database system is starting up",
+         "no more connections allowed (max_client_conn)",
+         "User 'reader'@'%' already has more than 'max_user_connections' active connections",
+         "(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15",
+         "Error fetching schema for etl.persons: (EMAXCONNSESSION) max clients reached",
+         "Connection terminated unexpectedly",
+      ]) {
+         expect(databaseRefusedRead(message)).toBe(true);
+      }
+   });
+
+   it("does not read again what already waited, what would fail the same way, or what the package must fix", () => {
+      for (const message of [
+         noFreeDatabaseSessionMessage("pg", 10, 30),
+         "canceling statement due to statement timeout",
+         "(ECHECKOUTTIMEOUT) checkout timeout",
+         // The same read takes the same locks again.
+         "out of shared memory",
+         'relation "Too many connections" does not exist',
+         'relation "etl.persons" does not exist',
+         'password authentication failed for user "reader"',
+         undefined,
+         "",
+      ]) {
+         expect(databaseRefusedRead(message)).toBe(false);
+      }
+   });
+
+   it("calls a pooler's refusals busy, and a dropped session not", () => {
+      expect(databaseBusyMarker("(EMAXCONNSESSION) max clients")).toBe(
+         "(EMAXCONNSESSION)",
+      );
+      expect(databaseBusyMarker("(ECHECKOUTTIMEOUT) checkout timeout")).toBe(
+         "(ECHECKOUTTIMEOUT)",
+      );
+      expect(
+         databaseBusyMarker("Connection terminated unexpectedly"),
+      ).toBeUndefined();
    });
 });

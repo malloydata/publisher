@@ -689,6 +689,34 @@ function upstreamTypeNamed(
 }
 
 /**
+ * `types` kept only for the columns the stored tables a build read in place
+ * of its source (the tables it stacked on) copied exactly: each column some
+ * table's contract lists under its name, and every contract that lists it
+ * records gate-exact. A table with no contract, or one that does not list a
+ * column, leaves that column with no type, so its own gate reads as not
+ * exact. The real build and the simulated one both apply it to a stacked
+ * `storage=` table's upstream types.
+ */
+export function gateExactThrough(
+   types: ReadonlyMap<string, UpstreamType> | undefined,
+   contracts: readonly (ColumnContract | undefined)[],
+): ReadonlyMap<string, UpstreamType> | undefined {
+   if (!types || contracts.some((c) => c === undefined)) return undefined;
+   const kept = new Map<string, UpstreamType>();
+   for (const [name, type] of types) {
+      const listed = contracts.flatMap((c) =>
+         (c?.columns ?? []).filter(
+            (col) => col.name.toLowerCase() === name.toLowerCase(),
+         ),
+      );
+      if (listed.length > 0 && listed.every((col) => col.gateExact)) {
+         kept.set(name, type);
+      }
+   }
+   return kept.size > 0 ? kept : undefined;
+}
+
+/**
  * The contract a build records for a table it wrote, from the table as its
  * holding engine reads it now ({@link StoredTableFacts}, the read a bind
  * makes, so a table straight out of a build always passes its own check)
@@ -827,19 +855,8 @@ export function liveCompare(live: Collation | undefined): ContractCompare {
 
 /**
  * The weakest `compare` over the string columns of the stored tables a
- * build read; `none` when any of them has no contract. A table with no
- * string column reads `exact`.
- */
-export function weakestStringCompare(
-   upstreams: readonly (ColumnContract | undefined)[],
-): ContractCompare {
-   return weakestStringVerdict(
-      upstreams.map((contract) => ({ contract, sourceEntityId: "" })),
-   ).compare;
-}
-
-/**
- * {@link weakestStringCompare}, with how it was obtained: a `none` is
+ * build read (`none` when any of them has no contract; a table with no
+ * string column reads `exact`), with how it was obtained: a `none` is
  * `unread` when every `none` it takes is one a rebuild of its table may
  * read otherwise ({@link stringVerdictUnread}, or a table with no contract,
  * which its next build rebuilds), naming those tables and the ones their
@@ -890,13 +907,17 @@ export function weakestStringVerdict(
    return { compare, from: "unread", unreadUpstreams: [...unread].sort() };
 }
 
-/** Why a stored table no longer matches its contract. */
-export type IncompatibleCode =
-   | "column_gone"
-   | "column_retyped"
-   | "collation_changed"
-   /** A `.sql()` or substituted table's source now declares another type. */
-   | "declared_moved";
+/**
+ * Why a stored table no longer matches its contract: `declared_moved` is a
+ * `.sql()` or substituted table whose source now declares another type.
+ */
+export const INCOMPATIBLE_CODES = [
+   "column_gone",
+   "column_retyped",
+   "collation_changed",
+   "declared_moved",
+] as const;
+export type IncompatibleCode = (typeof INCOMPATIBLE_CODES)[number];
 
 /** A table as a bind reads it now (`ObservedColumns`, with its collations). */
 interface ObservedTable {

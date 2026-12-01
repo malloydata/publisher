@@ -35,15 +35,7 @@ export function createDuckDBRepository(
          environments.createEnvironment(environment),
       updateEnvironment: (id, updates) =>
          environments.updateEnvironment(id, updates),
-      async deleteEnvironment(id) {
-         await ledger.deleteByEnvironmentId(id);
-         await materializations.deleteByEnvironmentId(id);
-         await connections.deleteConnectionsByEnvironmentId(id);
-         await destinations.deleteByEnvironmentId(id);
-         await versions.deleteByEnvironmentId(id);
-         await packages.deletePackagesByEnvironmentId(id);
-         await environments.deleteEnvironment(id);
-      },
+      deleteEnvironment: (id) => environments.deleteEnvironmentCascade(id),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),
@@ -51,16 +43,9 @@ export function createDuckDBRepository(
          packages.getPackageByName(environmentId, name),
       createPackage: (pkg) => packages.createPackage(pkg),
       updatePackage: (id, updates) => packages.updatePackage(id, updates),
-      async deletePackage(id) {
-         const pkg = await packages.getPackageById(id);
-         if (pkg) {
-            await ledger.deleteByPackage(pkg.environmentId, pkg.name);
-            await materializations.deleteByPackage(pkg.environmentId, pkg.name);
-            await versions.deleteByPackage(pkg.environmentId, pkg.name);
-         }
-         await packages.deletePackage(id);
-      },
-      deletePackageRecord: (id) => packages.deletePackage(id),
+      deletePackage: (id) => versions.deletePackage(id),
+      setPackageDescription: (environmentId, name, description) =>
+         packages.setPackageDescription(environmentId, name, description),
       async hasPackageRunState(environmentId, packageName) {
          return (
             (await materializations.hasAnyForPackage(
@@ -78,8 +63,8 @@ export function createDuckDBRepository(
          versions.listByEnvironment(environmentId),
       getVersion: (environmentId, packageName, versionId) =>
          versions.get(environmentId, packageName, versionId),
-      commitPublish: (version, promote) =>
-         versions.commitPublish(version, promote),
+      commitPublish: (version, promote, options) =>
+         versions.commitPublish(version, promote, options),
       hasRunRecordsClearedByPublish: (environmentId, packageName, versionId) =>
          versions.hasRunRecordsClearedByPublish(
             environmentId,
@@ -114,6 +99,18 @@ export function createDuckDBRepository(
          ),
       markVersionHostOwned: (environmentId, packageName, versionId) =>
          versions.markHostOwned(environmentId, packageName, versionId),
+      setVersionRestoreStatus: (
+         environmentId,
+         packageName,
+         versionId,
+         status,
+      ) =>
+         versions.setRestoreStatus(
+            environmentId,
+            packageName,
+            versionId,
+            status,
+         ),
       deleteVersion: (environmentId, packageName, versionId) =>
          versions.delete(environmentId, packageName, versionId),
       deletePackageIfNoVersions: (environmentId, packageName) =>

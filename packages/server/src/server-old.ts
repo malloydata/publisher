@@ -141,7 +141,11 @@ export function registerLegacyRoutes(
    app.patch(
       `${LEGACY_API_PREFIX}/projects/:projectName`,
       apiRoute(async (req) => {
-         const environment = await environmentStore.updateEnvironment(req.body);
+         // As /api/v0: only the environment the URL names.
+         const environment = await environmentStore.updateEnvironment(
+            req.params.projectName,
+            req.body ?? {},
+         );
          return environment.serialize();
       }),
    );
@@ -258,7 +262,6 @@ export function registerLegacyRoutes(
       // whose connectionUri is a `/projects/...` one forwards to.
       app.get(
          `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
-         querySlots.middleware,
          apiRoute((req, res) =>
             connectionController.getTableStats(
                req.params.projectName,
@@ -270,6 +273,9 @@ export function registerLegacyRoutes(
                {
                   identity: accessIdentityOf(req.headers),
                   signal: disconnectSignal(res),
+                  // Held for the read, from the shared pool.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
                },
             ),
          ),

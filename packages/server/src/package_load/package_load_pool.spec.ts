@@ -33,12 +33,15 @@ import * as path from "path";
 import {
    DEFAULT_PACKAGE_LOAD_SCHEMA_CACHE_BYTES,
    PackageLoadPool,
+   REFUSED_READ_RETRY,
+   type RefusedReadRetry,
    __setPackageLoadPoolForTests,
    getPackageLoadSchemaCacheBytes,
    getPackageLoadWorkerCount,
    handleWorkerLog,
 } from "./package_load_pool";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
+import { observeUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { PackageLoadProtocolError } from "./protocol_decode";
 import { failsFirstStartMarker } from "./test_fixtures/fails_first_start_marker";
 import { DatabaseBusyError, internalErrorToHttpError } from "../errors";
@@ -46,6 +49,7 @@ import { loadOutcomeOrThrow } from "../service/package_load_gates";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
 import { writeTempPackage } from "../test_helpers/temp_package";
+import { metricsAreSuppressed, withoutMetrics } from "../telemetry";
 
 // ──────────────────────────────────────────────────────────────────────
 // getPackageLoadWorkerCount — env var parsing
@@ -575,7 +579,11 @@ describe("PackageLoadPool (work for the main thread)", () => {
     */
    async function setUp(
       hold: (tables: string[]) => Promise<void>,
-      options: { jobTimeoutMs?: number; mainThreadWorkBudgetMs?: number } = {},
+      options: {
+         jobTimeoutMs?: number;
+         mainThreadWorkBudgetMs?: number;
+         refusedReadRetry?: RefusedReadRetry;
+      } = {},
    ) {
       const pool = new PackageLoadPool(1, undefined, options);
       const { malloyConfig, duckdb } = memoryDuckdbConfig();
@@ -587,7 +595,7 @@ describe("PackageLoadPool (work for the main thread)", () => {
          await hold(paths);
          return fetch(tables, fetchOptions);
       };
-      const load = (computeBuildPlan: boolean) =>
+      const load = (computeBuildPlan: boolean, refreshSchemas = false) =>
          pool.loadPackage({
             packagePath: tempDir,
             packageName: "pkg",
@@ -595,6 +603,7 @@ describe("PackageLoadPool (work for the main thread)", () => {
             malloyConfig,
             defaultConnectionName: "duckdb",
             computeBuildPlan,
+            ...(refreshSchemas ? { refreshSchemas } : {}),
          });
       const tearDown = async () => {
          await pool.shutdown();
@@ -648,10 +657,9 @@ describe("PackageLoadPool (work for the main thread)", () => {
       }
    });
 
-   it("logs a job's entries on this thread as they are written, so a job that times out keeps them", async () => {
-      // A malformed `#@ persist` tag is reported while the worker collects
-      // the plan; the other model waits on a table forever, so the job times
-      // out after that report.
+   it("hands on what a timed-out job's plan had found, since the plan never comes back", async () => {
+      // The malformed tag is a finding of one model's plan; the other model
+      // waits on a table forever, so the job times out after it.
       fs.writeFileSync(
          path.join(tempDir, "malformed.malloy"),
          `##! experimental.persistence
@@ -669,27 +677,60 @@ source: t is base -> { group_by: a }
             tables.includes("never_answered")
                ? new Promise<void>(() => {})
                : Promise.resolve(),
-         // Room for a fresh worker to start and report the malformed tag
-         // before the stuck model times the job out; 1.5s was not enough on
-         // Windows CI.
+         // Room for a fresh worker to start and send the finding before the
+         // stuck model times the job out (1.5s was not enough on Windows CI).
          { jobTimeoutMs: 5000 },
       );
+      const handed: { codes: string[]; packageName: string }[] = [];
+      const previous = observeUnreturnedPlanFindings(
+         (diagnostics, packageName) =>
+            handed.push({ codes: diagnostics.map((d) => d.code), packageName }),
+      );
+      try {
+         await expect(load(true)).rejects.toThrow(/timed out/);
+         expect(handed).toEqual([
+            { codes: ["persist_annotation_unparseable"], packageName: "pkg" },
+         ]);
+      } finally {
+         if (previous) observeUnreturnedPlanFindings(previous);
+         await tearDown();
+      }
+   });
+
+   it("returns what the plan's derivation found with the plan, for this thread to log", async () => {
+      // A malformed `#@ persist` tag is a finding of the worker's plan
+      // collection: returned with the plan, never logged in the worker, so
+      // the main thread logs it once with the package's name.
+      fs.writeFileSync(
+         path.join(tempDir, "malformed.malloy"),
+         `##! experimental.persistence
+source: base is duckdb.sql("select 1 as a")
+#@ persist name="t" (
+source: t is base -> { group_by: a }
+`,
+      );
+      const { tearDown, load } = await setUp(() => Promise.resolve());
       const { logger } = await import("../logger");
       const logSpy = spyOn(logger, "log");
       try {
-         await expect(load(true)).rejects.toThrow(/timed out/);
-         // winston folds the entry's `message` field into its message, as it
-         // does for the same call on this thread. (The console format colours
-         // `level` in place, so the entry is found by its message.)
-         const reported = logSpy.mock.calls
-            .map(([entry]) => entry as unknown as Record<string, unknown>)
-            .find((entry) =>
-               String(entry.message).startsWith("Persist annotation issue"),
-            );
-         expect(reported).toMatchObject({
-            packagePath: tempDir,
-            modelPath: "malformed.malloy",
+         const outcome = await load(true);
+         expect(outcome.buildPlan?.diagnostics).toContainEqual({
+            code: "persist_annotation_unparseable",
+            level: "debug",
+            message: "Persist annotation issue",
+            fields: {
+               modelPath: "malformed.malloy",
+               code: "persist-unparseable",
+               severity: "error",
+            },
          });
+         expect(
+            logSpy.mock.calls
+               .map(([entry]) => entry as unknown as Record<string, unknown>)
+               .some((entry) =>
+                  String(entry.message).startsWith("Persist annotation issue"),
+               ),
+         ).toBe(false);
       } finally {
          logSpy.mockRestore();
          await tearDown();
@@ -903,6 +944,158 @@ source: orders is duckdb.table('shared_t') extend {
          duckdb.fetchSchemaForTables = realFetch;
          await tearDown();
       }
+   }, 30_000);
+
+   /**
+    * Four models, each over its own table, and a fifth over SQL, and a
+    * connection that answers each table's and the SQL's first `refusals`
+    * reads with `message`, then reads it. Retries wait at most 4 ms. `refresh` loads
+    * as a reload does, reading every schema again. Returns how many times
+    * each table, and the SQL, was read.
+    */
+   async function loadRefused(
+      message: string,
+      refusals: number,
+      refresh = false,
+   ) {
+      for (let i = 0; i < 4; i++) {
+         fs.writeFileSync(
+            path.join(tempDir, `m${i}.malloy`),
+            `source: s${i} is duckdb.table('refused_t${i}')\n`,
+         );
+      }
+      fs.writeFileSync(
+         path.join(tempDir, "m4.malloy"),
+         `source: q is duckdb.sql("select 4 as a")\n`,
+      );
+      const { duckdb, load, tearDown } = await setUp(() => Promise.resolve(), {
+         jobTimeoutMs: 60_000,
+         refusedReadRetry: {
+            ...REFUSED_READ_RETRY,
+            baseDelayMs: 1,
+            maxDelayMs: 4,
+         },
+      });
+      for (let i = 0; i < 4; i++) {
+         await duckdb.runSQL(
+            `create or replace table refused_t${i} as select ${i} as a`,
+         );
+      }
+      const realFetch = duckdb.fetchSchemaForTables.bind(duckdb);
+      const reads = new Map<string, number>();
+      duckdb.fetchSchemaForTables = async (tables, options) => {
+         const refused: Record<string, string> = {};
+         const readable: Record<string, string> = {};
+         for (const [key, p] of Object.entries(tables)) {
+            const n = (reads.get(p) ?? 0) + 1;
+            reads.set(p, n);
+            if (n <= refusals) refused[key] = message;
+            else readable[key] = p;
+         }
+         const read = await realFetch(readable, options);
+         return {
+            schemas: read.schemas,
+            errors: { ...read.errors, ...refused },
+         };
+      };
+      const realSqlFetch = duckdb.fetchSchemaForSQLStruct.bind(duckdb);
+      duckdb.fetchSchemaForSQLStruct = async (sentence, options) => {
+         const n = (reads.get("sql") ?? 0) + 1;
+         reads.set("sql", n);
+         if (n <= refusals) return { error: message };
+         return realSqlFetch(sentence, options);
+      };
+      try {
+         const outcome = await loadOutcomeOrThrow(load(false, refresh)).then(
+            (o) => ({ ok: o }),
+            (err: unknown) => ({ err }),
+         );
+         return { outcome, reads };
+      } finally {
+         duckdb.fetchSchemaForTables = realFetch;
+         duckdb.fetchSchemaForSQLStruct = realSqlFetch;
+         await tearDown();
+      }
+   }
+
+   const REFUSED =
+      "Error fetching schema for refused: (EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15";
+
+   for (const refresh of [false, true]) {
+      it(`reads again a table or SQL the database refused at once, and loads once it reads${refresh ? ", on a load that reads every schema again" : ""}`, async () => {
+         const { logger } = await import("../logger");
+         const warnSpy = spyOn(logger, "warn");
+         let retryLogs: Record<string, unknown>[];
+         let result: Awaited<ReturnType<typeof loadRefused>>;
+         try {
+            result = await loadRefused(REFUSED, 2, refresh);
+            retryLogs = (warnSpy.mock.calls as unknown as unknown[][])
+               .filter(([message]) =>
+                  String(message).includes("refused a schema read; retrying"),
+               )
+               .map(([, meta]) => meta as Record<string, unknown>);
+         } finally {
+            warnSpy.mockRestore();
+         }
+         const { outcome, reads } = result;
+         expect("ok" in outcome).toBe(true);
+         const ok = (
+            outcome as { ok: { models: { compilationError?: unknown }[] } }
+         ).ok;
+         expect(ok.models).toHaveLength(5);
+         for (const model of ok.models) {
+            expect(model.compilationError).toBeUndefined();
+         }
+         // Two refusals, then the read that answers.
+         expect([...reads.values()]).toEqual([3, 3, 3, 3, 3]);
+         // One warn per retry, naming the connection, the attempt and the wait.
+         expect(retryLogs.length).toBeGreaterThan(0);
+         for (const meta of retryLogs) {
+            expect(meta.connection).toBe("duckdb");
+            expect([1, 2]).toContain(meta.attempt as number);
+            expect(meta.retryInMs).toBeLessThanOrEqual(4);
+            expect(String(meta.error)).toContain("EMAXCONNSESSION");
+         }
+      }, 30_000);
+   }
+
+   it("stops a load as busy after three retries of a refused read, never more", async () => {
+      const { outcome, reads } = await loadRefused(REFUSED, Infinity);
+      const err = (outcome as { err?: unknown }).err;
+      expect(err).toBeInstanceOf(DatabaseBusyError);
+      expect(
+         internalErrorToHttpError(err as Error, { log: false }).status,
+      ).toBe(503);
+      // The first read and three retries; a load stopped as busy reads no more.
+      expect(Math.max(...reads.values())).toBe(4);
+   }, 30_000);
+
+   it("does not read again a table whose read already waited", async () => {
+      const { outcome, reads } = await loadRefused(
+         "Connection 'duckdb' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         Infinity,
+      );
+      expect((outcome as { err?: unknown }).err).toBeInstanceOf(
+         DatabaseBusyError,
+      );
+      expect(Math.max(...reads.values())).toBe(1);
+   }, 30_000);
+
+   it("fails a dropped session as before once its retries are spent, not as busy", async () => {
+      const { outcome, reads } = await loadRefused(
+         "Error fetching schema for refused: Connection terminated unexpectedly",
+         Infinity,
+      );
+      expect("ok" in outcome).toBe(true);
+      const ok = (
+         outcome as {
+            ok: { models: { compilationError?: { message: string } }[] };
+         }
+      ).ok;
+      expect(ok.models[0].compilationError?.message).toContain(
+         "Connection terminated unexpectedly",
+      );
+      expect(Math.max(...reads.values())).toBe(4);
    }, 30_000);
 
    it("still fails a load whose table is missing as a compile error, not as a busy database", async () => {
@@ -1411,5 +1604,30 @@ describe("PackageLoadPool (protocol checks)", () => {
       expect(
          internalErrorToHttpError(error as Error, { log: false }).status,
       ).toBe(500);
+   });
+});
+
+// ──────────────────────────────────────────────────────────────────────
+// A worker is never made inside a withoutMetrics scope
+// ──────────────────────────────────────────────────────────────────────
+
+describe("PackageLoadPool spawning inside withoutMetrics", () => {
+   it("makes the worker outside the suppressed scope, so its later messages are metered (Node delivers them in its constructor's context)", async () => {
+      const pool = new PackageLoadPool(1);
+      const seen: boolean[] = [];
+      const internals = pool as unknown as {
+         spawnWorkerMetered: () => unknown;
+         spawnWorker: () => unknown;
+      };
+      internals.spawnWorkerMetered = () => {
+         seen.push(metricsAreSuppressed());
+         return {};
+      };
+      await withoutMetrics(async () => {
+         expect(metricsAreSuppressed()).toBe(true);
+         internals.spawnWorker();
+         expect(metricsAreSuppressed()).toBe(true);
+      });
+      expect(seen).toEqual([false]);
    });
 });

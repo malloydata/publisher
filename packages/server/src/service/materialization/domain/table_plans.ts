@@ -279,8 +279,22 @@ export interface MaterializeColumn {
 export interface InlineUniquenessCheck {
    /** The join's name on the materialized source. */
    join: string;
-   /** The joined source's column the join is keyed on. */
-   keyColumn: string;
+   /**
+    * The joined source's columns the join is keyed on, distinct, in the
+    * order its condition names them: one for a single key, several for an
+    * inlined join_one keyed by a conjunction of equalities. A pair table's
+    * checks always carry one ({@link singleKeyColumn}).
+    */
+   keyColumns: readonly string[];
+   /**
+    * An inlined join_one's string key columns, each as the two tables'
+    * columns the join compares (paths as the sources declare them): a build
+    * reads both columns' collations and fails unless they are one, since
+    * the check groups the joined column under its own collation and the
+    * join's `=` under the one both sides resolve to. Absent when no key
+    * column is a string.
+    */
+   collationKeys?: readonly InlineCollationKey[];
    /** The generated query's name in the build companion. */
    queryName: string;
    /** The joined source's declaration, which the check groups. */
@@ -309,6 +323,42 @@ export interface InlineUniquenessCheck {
     * count through the path over the leaf's key only where that check passed.
     */
    recordOnly?: true;
+}
+
+/**
+ * One string key column of an inlined join_one, as a build proves its two
+ * sides compare under one collation. `instance` (DuckDB, whose column
+ * collations are not readable): every string in the instance compares
+ * bytes, since it sets no `default_collation` and no definition it holds
+ * names a `COLLATE` (the sources' own SQL names none, checked at plan).
+ * `column` (Postgres, BigQuery): the two tables' columns, whose
+ * collations are read from their catalogs and must be one.
+ */
+export type InlineCollationKey =
+   | { column: string; scope: "instance" }
+   | {
+        /** The joined column the key names (`j.<column>`). */
+        column: string;
+        scope: "column";
+        joinedTable: string;
+        joinedColumn: string;
+        /** The materialized source's own table and column. */
+        joiningTable: string;
+        joiningColumn: string;
+     };
+
+/**
+ * The one key column of a check that has one:a pair table's level or leaf
+ * check, whose key is a declared primary key. Throws for a key of several
+ * columns, so no reader that needs one column quietly takes the first.
+ */
+export function singleKeyColumn(check: InlineUniquenessCheck): string {
+   if (check.keyColumns.length !== 1) {
+      throw new Error(
+         `the check ${check.queryName} has ${check.keyColumns.length} key columns, not one`,
+      );
+   }
+   return check.keyColumns[0];
 }
 
 /** What a caller sets that a left-out dimension's value depends on. */
@@ -441,7 +491,7 @@ export interface ChainMode {
    /**
     * Set when the parent is a pair table (an inlined join_many, or several
     * inlined paths): the build re-roots the parent on its join put back
-    * (plan/pair_reroot.ts), so the extension reads one row per parent. The
+    * (text/pair_reroot.ts), so the extension reads one row per parent. The
     * re-root counts each level by its key, so the build relies on the leaf
     * checks `leafKeys` names (`ColumnContract.keys`, as
     * `pairLeafContractKeys` writes them) having passed on the parent's
@@ -1087,6 +1137,13 @@ export interface StoredInDestination {
       sourceID: string;
       handle: string;
       columns: readonly { name: string; type: string }[];
+      /**
+       * For a pair table (re-rooted with its join put back,
+       * text/pair_reroot.ts): the contract keys of the leaf key checks the
+       * build relies on, as {@link OverStoredBase.pairLeafKeys}. A run
+       * refuses unless the upstream's table records each as passed.
+       */
+      pairLeafKeys?: readonly string[];
    }[];
 }
 
@@ -1145,6 +1202,32 @@ export function pairLeafContractKeys(plan: MaterializePlan): string[] {
       const leaf = pairLeafPath(p);
       return contractKeyName("leaf", leaf.names.join("."), leaf.keyColumn);
    });
+}
+
+/**
+ * The row flag of a level between the source and the leaf of a path of more
+ * than one hop: `__child_row` for the path's first join, `__child_row_2` for
+ * its second, and so on. True on one row per distinct row of that level (the
+ * keys from the source down to it), a childless row's null-extended row
+ * included; past a block's own last hop, true on every row.
+ */
+export function pairLevelRowColumn(level: number): string {
+   return level === 1 ? "__child_row" : `__child_row_${level}`;
+}
+
+/**
+ * The stored key column of each level of a pair's path, the source's first:
+ * the source's primary key, then each joined source's key as stored
+ * (`items__item_id`, `items__options__option_id`).
+ */
+export function pairKeyColumns(pair: MaterializePair): string[] {
+   const names = [pair.join];
+   const keys = [pair.parentKey, `${pair.join}__${pair.childKey}`];
+   for (const hop of pair.hops ?? []) {
+      names.push(hop.join);
+      keys.push(`${names.join("__")}__${hop.key}`);
+   }
+   return keys;
 }
 
 /**

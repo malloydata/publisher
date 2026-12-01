@@ -15,7 +15,11 @@
  */
 
 import type { ExtensionParent } from "./incremental_apply";
-import { splitSourceID, type StoredInDestination } from "../domain/table_plans";
+import {
+   pairLeafContractKeys,
+   splitSourceID,
+   type StoredInDestination,
+} from "../domain/table_plans";
 import {
    plannedModelDefOf,
    sourceDefOf,
@@ -39,9 +43,9 @@ import { errorCodeOf } from "../../../error_code";
 import {
    recordStoredColumnTypeMismatch,
    recordChainedStorageBuild,
-   recordStoredTypeFallback,
+   recordBuildColumnsLeftOut,
    recordEligibilityRefused,
-} from "../../../materialization_metrics";
+} from "./run_telemetry";
 import { errMessage } from "../../../utils";
 import type { ApiConnection } from "../../model";
 import type { QueryMetadata } from "../../query_metadata";
@@ -78,6 +82,7 @@ import {
    stringReadsRefusal,
    stringReadsVerdict,
    unstoredReadRefusal,
+   warehouseReachRefusal,
 } from "../domain/string_reads";
 import type {
    DroppedTable,
@@ -112,7 +117,7 @@ import {
    type StackedIncrementalRefresh,
    type StorageIncrementalRefresh,
 } from "./materialization_build_session";
-import { BilledReadNotCapturedError } from "./passthrough/bigquery";
+import { BilledReadNotCapturedError } from "./billed_read_error";
 import { dropStorageTable } from "./storage_admin";
 import { backupSuffix } from "./build_table_names";
 import {
@@ -135,7 +140,7 @@ import {
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
-import { STORAGE_DIALECT } from "../domain/dialect";
+import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import {
    type ColumnContract,
    contractDefect,
@@ -147,6 +152,8 @@ import type { ChainBuildRequest } from "../domain/chain_build";
 import type { Collation } from "../domain/collation";
 import { storageContract } from "./column_contract_capture";
 import { ContractCaptureFailedError } from "../../../errors";
+import { assertPairLeafKeysPassed, pairLeafRefusal } from "./pair_leaf_gate";
+import { pairRerootJoins } from "../text/pair_reroot";
 import {
    storageBuildReadsConnectionType,
    unreadableSourceConnectionMessage,
@@ -236,12 +243,6 @@ export interface StorageBuildRequest {
     * ({@link upstreamReuseFromManifest}).
     */
    baseReuse?: Pick<ManifestEntry, "upstreamReuse">;
-   /**
-    * Statements that drop this package's own leftover `name=` view at the
-    * name, run first in the transaction that creates the table
-    * (leftover_name_views.ts), so a failed build leaves the view.
-    */
-   replacesView?: string[];
    /** See SourceBuildOptions.storedBase. */
    storedBase?: StoredRollupBase;
    /** See SourceBuildOptions.storedInDestination. */
@@ -342,9 +343,6 @@ async function buildFromWarehouse(
             environmentPath: environment.getEnvironmentPath(),
             queryMetadata,
             incremental: refresh,
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
             ...(params.signal ? { signal: params.signal } : {}),
          });
       // A same-catalog build reads and writes only the store, so its seconds
@@ -454,6 +452,12 @@ function refuseAfterStackFailure(
       destinationConnection,
    } = ctx;
    const { persistSource } = params;
+   // A pair upstream whose leaf key check failed or is not recorded
+   // (leafChecked): refused as its type, as the database build is.
+   if (err instanceof SchemaIncompatibleError) {
+      recordChainedStorageBuild("strict_refused");
+      throw err;
+   }
    // Redact: a failed read-write ATTACH or CTAS can echo the SQL,
    // catalog `password=` included, into the run `error` or the log.
    const safeDetail = redactConnectionSecrets(
@@ -537,6 +541,68 @@ function refuseAfterStackFailure(
    throw err instanceof ChainedPackageStaleError
       ? new ChainedPackageStaleError(message)
       : new ChainedShapeNotCarriedError(message);
+}
+
+/**
+ * The stored upstreams a chained build's text may re-root (`upstreams`),
+ * judged by the pair-table leaf gate (pair_leaf_gate.ts): the text re-roots
+ * a pair table with its join put back, which relies on the leaf key check its
+ * build recorded. One the build reads (one of its `stops`) without that record refuses
+ * the build (`schema_incompatible`); one it does not read is left out of the
+ * text, so no path through another source reaches it unchecked. Every other
+ * upstream is kept.
+ */
+function leafChecked(
+   downstream: string,
+   upstreams: readonly Binding[],
+   run: {
+      stops: readonly { sourceID: string }[];
+      currentEntries: Record<string, ManifestEntry | undefined>;
+      planFacts: ChainedPlanFacts;
+   },
+): Binding[] {
+   const { stops, currentEntries, planFacts } = run;
+   const isStop = (id: string) => stops.some((s) => s.sourceID === id);
+   return upstreams.filter((b) => {
+      const plan = pairPlanOf(b.sourceIDs ?? [], planFacts);
+      if (!plan) return true;
+      const leafKeys = pairLeafContractKeys(plan);
+      const entry = currentEntries[b.virtualHandle];
+      if ((b.sourceIDs ?? []).some(isStop) || isStop(plan.sourceID)) {
+         assertPairLeafKeysPassed(downstream, plan.sourceName, leafKeys, entry);
+         return true;
+      }
+      return (
+         pairLeafRefusal(downstream, plan.sourceName, leafKeys, entry) ===
+         undefined
+      );
+   });
+}
+
+/**
+ * The `#(materialize)` pair-table plan (an inlined join_many) one of
+ * `sourceIDs` names, by its build source's sourceID or its author's.
+ */
+function pairPlanOf(
+   sourceIDs: readonly string[],
+   planFacts: ChainedPlanFacts,
+): MaterializePlan | undefined {
+   const plans = planFacts.materializePlans ?? {};
+   return sourceIDs
+      .flatMap((id) => [
+         plans[id],
+         ...Object.values(plans).filter((p) => p.sourceID === id),
+      ])
+      .find((p) => p !== undefined && (p.pair || p.pairBlocks));
+}
+
+/** The joins `sourceID`'s pair table holds, for the build's reach. */
+function pairJoinsHeld(
+   sourceID: string,
+   planFacts: ChainedPlanFacts,
+): ReadonlySet<string> | undefined {
+   const plan = pairPlanOf([sourceID], planFacts);
+   return plan ? new Set(pairRerootJoins(plan)) : undefined;
 }
 
 /**
@@ -628,8 +694,12 @@ function storedParentsReached(
    // Stored tables the downstream reads, directly or transitively. One absent
    // from this destination's parents is named here, before any compile, which
    // would report only "undefined object".
-   const reached = reachPersisted(lift, persistSource.name, (_name, sourceID) =>
-      planFacts.persistSourceIds.has(sourceID),
+   const reached = reachPersisted(
+      lift,
+      persistSource.name,
+      (_name, sourceID) => planFacts.persistSourceIds.has(sourceID),
+      // A pair table's join is read from the table, with the join put back.
+      (sourceID) => pairJoinsHeld(sourceID, planFacts),
    );
    // The stops that are upstreams: one sharing the root's address is the
    // table being built (a persisted extension and its base), not a parent.
@@ -677,9 +747,12 @@ function storedParentsReached(
  * or undefined when it may: the destination compares strings byte-exact, so
  * each string the build compares (its plan's `stringReads`) must compare as
  * live does by the contract each upstream's build recorded, which may be
- * this run's own (string_reads.ts). Nothing is probed.
+ * this run's own (string_reads.ts). Nothing is probed. Its words offer a
+ * binary collation as the fix only for an upstream whose dialect reads
+ * collations, from that source's def in `persistSource`'s model.
  */
 function stackCollationRefusal(
+   persistSource: PersistSource,
    stringReads: StringReads | undefined,
    upstreams: readonly {
       sourceIDs: readonly string[];
@@ -691,7 +764,31 @@ function stackCollationRefusal(
       const contract = parseContract(entry?.contract);
       for (const id of sourceIDs) contracts.set(id, contract);
    }
-   return stringReadsRefusal(stringReads, contracts);
+   const map = SourceMap.of(plannedModelDefOf(persistSource));
+   return stringReadsRefusal(
+      stringReads,
+      contracts,
+      (id) =>
+         capabilitiesOf(
+            (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect,
+         ).stringCollation,
+   );
+}
+
+/**
+ * The words for a build refused by {@link stackCollationRefusal}
+ * (`collation`), after the rule that it is never recomputed from raw: a
+ * string read from no stored upstream as itself, any other as a string the
+ * byte-exact destination cannot compare as live does.
+ */
+function stringReadsRefusalText(
+   stringReads: StringReads | undefined,
+   collation: string,
+): string {
+   return (
+      unstoredReadRefusal(stringReads) ??
+      `the destination compares strings byte-exact: ${collation}`
+   );
 }
 
 /**
@@ -852,27 +949,22 @@ export class StorageBuildStrategy
    /**
     * Drop the table on an isolated read-write session on its destination
     * (see {@link dropStorageTable}), and in the same session its backup
-    * name, which an earlier release's `name=` view replacement used.
+    * name, which an earlier release's build could leave after a crash.
     */
    async drop(site: StorageSite, table: DroppedTable): Promise<void> {
-      try {
-         await dropStorageTable({
-            destinationName: site.destinationName,
-            destinationConnection: site.destinationConnection,
-            physicalTableName: table.physicalTableName,
-            environmentPath: site.environmentPath,
-            ...(table.leftoversOf !== undefined
-               ? {
-                    alsoDrop: [
-                       `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
-                    ],
-                 }
-               : {}),
-         });
-      } catch (err) {
-         if (!table.onDropFailed) throw err;
-         await table.onDropFailed(err);
-      }
+      await dropStorageTable({
+         destinationName: site.destinationName,
+         destinationConnection: site.destinationConnection,
+         physicalTableName: table.physicalTableName,
+         environmentPath: site.environmentPath,
+         ...(table.leftoversOf !== undefined
+            ? {
+                 alsoDrop: [
+                    `${table.physicalTableName}${backupSuffix(table.leftoversOf)}`,
+                 ],
+              }
+            : {}),
+      });
    }
 
    /**
@@ -1252,7 +1344,6 @@ export class StorageBuildStrategy
                        environment,
                        physicalTableName,
                        planFacts,
-                       params.replacesView,
                        ctx.stackedRefresh,
                     )
                   : (
@@ -1270,9 +1361,6 @@ export class StorageBuildStrategy
                           instruction.sourceEntityId,
                        lift,
                        {
-                          ...(params.replacesView
-                             ? { replacesView: params.replacesView }
-                             : {}),
                           ...(params.stringReads
                              ? { stringReads: params.stringReads }
                              : {}),
@@ -1329,14 +1417,18 @@ export class StorageBuildStrategy
       assertUpstreamVerdictsRead(persistSource, params.stringReads, [
          { sourceIDs: [base.baseSourceID], entry: base.entry },
       ]);
-      const collation = stackCollationRefusal(params.stringReads, [
-         { sourceIDs: [base.baseSourceID], entry: base.entry },
-      ]);
+      const collation = stackCollationRefusal(
+         persistSource,
+         params.stringReads,
+         [{ sourceIDs: [base.baseSourceID], entry: base.entry }],
+      );
       if (collation !== undefined) {
-         throw refused(
-            unstoredReadRefusal(params.stringReads) ??
-               `it compares a string by a collation the destination cannot ` +
-                  `reproduce: ${collation}`,
+         // Ends in what the author can do, so the recompute rule comes first.
+         throw new ChainedShapeNotCarriedError(
+            `'${persistSource.name}' was not built over its base ` +
+               `'${base.baseName}''s table in '${destinationName}': a ` +
+               `downstream is never built by recomputing its upstreams from ` +
+               `raw, and ${stringReadsRefusalText(params.stringReads, collation)}`,
          );
       }
       const text = environment.chainBuildText(
@@ -1391,9 +1483,6 @@ export class StorageBuildStrategy
                   virtualMap: text.virtualMap,
                   physicalTableName,
                   environmentPath: environment.getEnvironmentPath(),
-                  ...(params.replacesView
-                     ? { replacesView: params.replacesView }
-                     : {}),
                }),
          );
          recordChainedStorageBuild("parent_reuse");
@@ -1427,9 +1516,8 @@ export class StorageBuildStrategy
       rootAddress: string,
       lift: ReturnType<typeof authorModelLiftContext>,
       /** See StorageBuildRequest's fields of the same names. */
-      options: { replacesView?: string[]; stringReads?: StringReads } = {},
+      options: { stringReads?: StringReads } = {},
    ): Promise<StorageBuildResult> {
-      const { replacesView } = options;
       const { upstreams, currentEntries } = storedUpstreamsIn(
          destinationName,
          builtEntries,
@@ -1453,10 +1541,8 @@ export class StorageBuildStrategy
       if (reached.raw) {
          throw new MaterializationEligibilityError({
             message:
-               `'${persistSource.name}' reads the source warehouse ` +
-               `(${reached.rawLeaves.join(", ")}) through ` +
-               `${reached.rawVia.map((n) => `'${n}'`).join(", ")}, which no ` +
-               `stored table can stand in for`,
+               `'${persistSource.name}' ` +
+               warehouseReachRefusal(reached.rawReaches),
          });
       }
       if (upstreams.length === 0) {
@@ -1504,7 +1590,6 @@ export class StorageBuildStrategy
                ),
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
             }),
          );
       }
@@ -1541,20 +1626,28 @@ export class StorageBuildStrategy
          options.stringReads,
          readEntries,
       );
-      const collation = stackCollationRefusal(options.stringReads, readEntries);
+      const collation = stackCollationRefusal(
+         persistSource,
+         options.stringReads,
+         readEntries,
+      );
       // No build over the parents gives live's rows: refused, never
       // recomputed from raw.
       if (collation !== undefined) {
+         // The run's wrapper says it is never recomputed from raw.
+         const unstored = unstoredReadRefusal(options.stringReads);
          throw new MaterializationEligibilityError({
             message:
-               `'${persistSource.name}' compares a string over its stored ` +
-               `upstreams (${stops.map((p) => `'${p.name}'`).join(", ")}) ` +
-               `that the destination, byte-exact, would compare otherwise ` +
-               `than its source does: ${collation}`,
+               `'${persistSource.name}' was not built over its stored upstreams ` +
+               `(${stops.map((p) => `'${p.name}'`).join(", ")})` +
+               (unstored === undefined
+                  ? ` in a destination that compares strings byte-exact: ${collation}`
+                  : `: ${unstored}`),
          });
       }
       const byAddress = new Map<string, Record<string, string[] | undefined>>();
-      for (const b of upstreams) {
+      const checked = { stops, currentEntries, planFacts };
+      for (const b of leafChecked(persistSource.name, upstreams, checked)) {
          const names = byAddress.get(b.virtualHandle) ?? {};
          names[b.sourceName] = b.sourceIDs;
          byAddress.set(b.virtualHandle, names);
@@ -1597,7 +1690,6 @@ export class StorageBuildStrategy
                virtualMap: text.virtualMap,
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
             }),
          );
       } catch (err) {
@@ -1674,6 +1766,15 @@ export class StorageBuildStrategy
                   `it is; a later build proves it or refuses it at plan.`,
             );
          }
+         // A pair table is read with its join put back, which relies on the
+         // leaf key check its build recorded: refused before anything is
+         // written when it failed or is not recorded (pair_leaf_gate.ts).
+         assertPairLeafKeysPassed(
+            persistSource.name,
+            name,
+            u.pairLeafKeys ?? [],
+            entry,
+         );
          handles.set(
             u.handle,
             quoteManifestTablePath(
@@ -1690,17 +1791,17 @@ export class StorageBuildStrategy
       }
       assertUpstreamContracts(persistSource.name, params.stringReads, judged);
       assertUpstreamVerdictsRead(persistSource, params.stringReads, judged);
-      const collation = stackCollationRefusal(params.stringReads, judged);
+      const collation = stackCollationRefusal(
+         persistSource,
+         params.stringReads,
+         judged,
+      );
       if (collation !== undefined) {
-         const unstored = unstoredReadRefusal(params.stringReads);
          throw new ChainedShapeNotCarriedError(
             `'${persistSource.name}' was not built over its upstreams' ` +
-               `tables in '${destinationName}': ` +
-               (unstored ??
-                  `it compares a string by a collation the destination ` +
-                     `cannot reproduce (${collation})`) +
-               `, and a view or query is never built by recomputing its ` +
-               `upstreams from raw`,
+               `tables in '${destinationName}': a view or query is never ` +
+               `built by recomputing its upstreams from raw, and ` +
+               stringReadsRefusalText(params.stringReads, collation),
          );
       }
       return await withReadFrom(
@@ -1721,9 +1822,6 @@ export class StorageBuildStrategy
             virtualMap: new Map([[stored.connection, handles]]),
             physicalTableName: ctx.physicalTableName,
             environmentPath: environment.getEnvironmentPath(),
-            ...(params.replacesView
-               ? { replacesView: params.replacesView }
-               : {}),
          }),
       );
    }
@@ -1748,8 +1846,6 @@ export class StorageBuildStrategy
       environment: BuildEnvironment,
       physicalTableName: string,
       planFacts: ChainedPlanFacts,
-      /** See StorageBuildRequest.replacesView. */
-      replacesView?: string[],
       /** An incremental extension's delta over the parent's table. */
       incremental?: StackedIncrementalRefresh,
    ): Promise<StorageBuildResult> {
@@ -1845,7 +1941,6 @@ export class StorageBuildStrategy
                ]),
                physicalTableName,
                environmentPath: environment.getEnvironmentPath(),
-               ...(replacesView ? { replacesView } : {}),
                ...(parentDestination !== destinationName
                   ? {
                        readOnly: [
@@ -1998,7 +2093,7 @@ function reportLeftOutColumns(
    if (leftOut.length === 0) return;
    for (const c of leftOut) {
       const mapped = duckdbTypeToMalloyType(c.type);
-      recordStoredTypeFallback(
+      recordBuildColumnsLeftOut(
          "unmapped" in mapped ? mapped.unmapped : "unrecognized",
       );
    }

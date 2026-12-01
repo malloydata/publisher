@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { instructionTier, readTier, servedCopyReadsTier } from "./placement";
+import {
+   freshTwinReadsDatabase,
+   instructionTier,
+   readTier,
+   servedCopyReadsTier,
+} from "./placement";
 
 describe("the tier an instruction builds into", () => {
    it("is its destination's when it names one, else the database", () => {
@@ -26,7 +31,6 @@ describe("the tier a query reads a source bound in both tiers in", () => {
       const both = {
          storageBound: true,
          databaseBound: true,
-         servedCopy: true,
          declaredStorage: false,
       };
       const rows = (
@@ -48,17 +52,22 @@ describe("the tier a query reads a source bound in both tiers in", () => {
       });
    });
 
-   it("reads the storage table on every other leg", () => {
+   it("is the same on every other leg: a stale storage table gives way to a fresh database twin", () => {
       expect(
          readTier({
             storageBound: true,
-            storageFresh: true,
+            storageFresh: false,
             databaseBound: true,
             databaseFresh: true,
-            servedCopy: false,
             declaredStorage: false,
          }),
-      ).toBe("storage");
+      ).toBe("database");
+      expect(freshTwinReadsDatabase({ state: "stale" }, true)).toBe(true);
+      expect(freshTwinReadsDatabase({ state: "stale" }, false)).toBe(false);
+      // `stale_ok` reads the storage table: it is not given up.
+      expect(freshTwinReadsDatabase({ state: "stale_ok" }, true)).toBe(false);
+      expect(freshTwinReadsDatabase({ state: "fresh" }, true)).toBe(false);
+      expect(freshTwinReadsDatabase(undefined, true)).toBe(false);
    });
 
    it("follows the database table where the served copy dropped the storage one", () => {
@@ -66,7 +75,6 @@ describe("the tier a query reads a source bound in both tiers in", () => {
          storageBound: true,
          storageFresh: true,
          databaseBound: true,
-         servedCopy: true,
          servedCopyOnDatabase: true,
          declaredStorage: false,
       };

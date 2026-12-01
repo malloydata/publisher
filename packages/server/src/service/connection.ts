@@ -14,6 +14,7 @@ import {
    recordedAttachments,
    type RecordedAttachment,
    serializeAttachRun,
+   withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import "@malloydata/db-duckdb/native";
 import "@malloydata/db-mysql";
@@ -47,7 +48,7 @@ import { createHash } from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import type { PoolConfig } from "pg";
+import type { Client, PoolClient, PoolConfig } from "pg";
 import { components } from "../api";
 import { ConnectionOrigin, getPostgresPoolMax } from "../config";
 import {
@@ -62,7 +63,12 @@ import { logAxiosError, logger } from "../logger";
 import { redactConnectionSecretShapes, redactPgSecrets } from "../pg_helpers";
 import { assertSafePackageName } from "../path_safety";
 import {
+   assertAttachableCatalogName,
+   reservedCatalogNameRefusal,
+} from "./reserved_catalog_names";
+import {
    assembleEnvironmentConnections,
+   attachesUnderItsName,
    EnvironmentConnectionMetadata,
    removeUndefined,
 } from "./connection_config";
@@ -535,6 +541,22 @@ async function attachDatabasesToDuckDB(
 
          for (const attachedDb of attachedDatabases) {
             const name = attachedDb.name || "";
+            const reserved = attachesUnderItsName(attachedDb.type)
+               ? reservedCatalogNameRefusal(
+                    name,
+                    `The attached database name on connection "${connectionName}"`,
+                 )
+               : undefined;
+            if (reserved !== undefined) {
+               // Never attached: an attach under a DuckDB-reserved catalog
+               // name can damage a shared instance. Skipped rather than
+               // failing the connection, because a config written before the
+               // API refused these names must keep loading: a `temp` or
+               // `memory` entry used to be skipped as already attached (it is
+               // DuckDB's own catalog), and its connection worked.
+               logger.error(`${reserved} It is not attached.`);
+               continue;
+            }
             const digest = attachmentDigest(attachedDb);
             try {
                const recorded = held.get(name);
@@ -1047,6 +1069,15 @@ const CATALOG_NOT_CREATED_YET =
    /creating a new DuckLake is explicitly disabled|DuckLake .*does not exist/i;
 
 /**
+ * Whether `error`, from a destination's lookup, says its catalog does not
+ * exist yet: no build has created it, and serving never creates one.
+ */
+export function isCatalogNotCreatedYet(error: unknown): boolean {
+   const message = error instanceof Error ? error.message : String(error);
+   return CATALOG_NOT_CREATED_YET.test(message);
+}
+
+/**
  * `base` for a compile that never runs SQL, such as the dry-run preview of a
  * stored source's views. Malloy learns a connection's dialect by looking the
  * connection up, and looking up a DuckLake destination attaches its catalog,
@@ -1249,6 +1280,66 @@ export class EnvironmentPooledPostgresConnection extends PooledPostgresConnectio
          // Identifies these sessions in the database's pg_stat_activity.
          application_name: "malloy-publisher",
       };
+   }
+
+   /**
+    * A session from the pool, shaped as the client Malloy's `.sql()` schema
+    * read (`fetchSelectSchema`) asks `getClient()` for. The base opens a
+    * session of its own there, outside the pool and past its session cap.
+    * Nothing else in a pooled connection calls `getClient()`. `end()`
+    * destroys the session, as `maxUses: 1` would. The read runs the
+    * connection's setup SQL again on the pooled session, which already ran
+    * it: harmless, as the setup only sets session settings.
+    *
+    * Any member besides `connect` and `end` is the held session's, so a
+    * later db-postgres that calls more of the client (`on`, say) reaches a
+    * real one instead of a stub. This override goes away once db-postgres's
+    * `PooledPostgresConnection` reads a `.sql()` schema through its own pool.
+    */
+   protected async getClient(): Promise<Client> {
+      const pool = await this.getPool();
+      let held: PoolClient | undefined;
+      const own: Record<PropertyKey, unknown> = {
+         connect: async () => {
+            held = await pool.connect();
+            // pg-pool drops its own listener while a session is checked out;
+            // an unheard `error` (the database ending the session between
+            // two of the read's queries) would end the process.
+            held.on("error", () => undefined);
+         },
+         end: async () => {
+            held?.release(true);
+            held = undefined;
+         },
+      };
+      return new Proxy(own, {
+         get: (target, prop) => {
+            if (prop in target) return target[prop];
+            // Before connect there is no session: undefined, so a call fails
+            // loudly, and `await` does not take this for a promise.
+            if (held === undefined) return undefined;
+            const value = Reflect.get(held, prop) as unknown;
+            return typeof value === "function" ? value.bind(held) : value;
+         },
+      }) as unknown as Client;
+   }
+
+   /**
+    * One session from this connection's pool, held across several statements:
+    * the one exception to `maxUses: 1` (a session per query), for the
+    * collation reads of a package load (`serve/collation/catalog_io.ts`). It
+    * counts against the pool limit and waits like a query does. `waiting()`
+    * is how many queries are queued for a session now, so the holder can give
+    * its session back to them between statements. Give it back with
+    * `client.release(true)`, which destroys it.
+    */
+   public async heldSession(): Promise<{
+      client: PoolClient;
+      waiting: () => number;
+   }> {
+      const pool = await this.getPool();
+      const client = await this.withTlsHint(() => pool.connect());
+      return { client, waiting: () => pool.waitingCount };
    }
 
    // The base class runs every pool checkout through withTlsHint, so this is
@@ -1551,6 +1642,31 @@ export function buildEnvironmentMalloyConfig(
       return closePromise;
    }
 
+   // The first configured connection, which a lookup naming none resolves to
+   // (Malloy's managed lookup).
+   const defaultConnectionName = Object.keys(assembled.pojo.connections)[0];
+   /**
+    * Build `name`'s connection inside its DuckDB isolation scope: this
+    * environment's (or destination root's) connections never share a DuckDB
+    * instance with another's, whatever db-duckdb's share key digests
+    * (duckdb_instance_sharing.ts).
+    */
+   function inIsolationScope<T>(name: string | undefined, build: () => T): T {
+      const resolved = name ?? defaultConnectionName;
+      return withDuckDBIsolationScope(
+         {
+            owner:
+               origin === "storage-destination" ? "destination" : "environment",
+            root: environmentPath,
+            kind:
+               (resolved !== undefined
+                  ? assembled.metadata.get(resolved)?.apiConnection.type
+                  : undefined) ?? "unknown",
+         },
+         build,
+      );
+   }
+
    const malloyConfig = new MalloyConfig(assembled.pojo, {
       config: contextOverlay({ rootDirectory: environmentPath }),
       // Resolves bigquery `authClient: {gcpImpersonation}` references (see
@@ -1567,7 +1683,7 @@ export function buildEnvironmentMalloyConfig(
          !isDuckDBConnection(connection) ||
          // Declaring none still detaches what an earlier generation attached.
          (metadata.attachedDatabases.length === 0 &&
-            !mayHoldAttachments(connectionName))
+            !mayHoldAttachments(connection, connectionName))
       ) {
          return;
       }
@@ -1794,11 +1910,17 @@ export function buildEnvironmentMalloyConfig(
       name: string,
       metadata: EnvironmentConnectionMetadata,
    ): Promise<DuckLakeConnection> {
+      // Before anything opens or looks: `SHOW DATABASES` always lists DuckDB's
+      // own catalogs, so the already-attached check below would answer a
+      // reserved name as attached and never reach the attach's own refusal.
+      assertAttachableCatalogName(name);
       for (let attempt = 0; ; attempt++) {
          let connectionPromise = duckLakeCache.get(name);
          if (!connectionPromise) {
             const entry = assembled.pojo.connections[name];
-            const built = buildDuckLakeConnection(metadata, entry);
+            const built = inIsolationScope(name, () =>
+               buildDuckLakeConnection(metadata, entry),
+            );
             ownDuckDBConnection(malloyConfig, built);
             connectionPromise = Promise.resolve(built);
             duckLakeCache.set(name, connectionPromise);
@@ -1937,7 +2059,9 @@ export function buildEnvironmentMalloyConfig(
                let connectionPromise = azureDuckDBCache.get(name!);
                if (!connectionPromise) {
                   const entry = assembled.pojo.connections[name!];
-                  const built = buildAzureDuckDBConnection(metadata, entry);
+                  const built = inIsolationScope(name, () =>
+                     buildAzureDuckDBConnection(metadata, entry),
+                  );
                   ownDuckDBConnection(malloyConfig, built);
                   connectionPromise = Promise.resolve(built);
                   azureDuckDBCache.set(name!, connectionPromise);
@@ -1970,7 +2094,11 @@ export function buildEnvironmentMalloyConfig(
                return connection;
             }
 
-            const connection = await base.lookupConnection(name);
+            // Malloy's registry builds a DuckDB or MotherDuck connection
+            // inside this lookup, so the scope reaches its constructor.
+            const connection = await inIsolationScope(name, () =>
+               base.lookupConnection(name),
+            );
             // This generation's lookup created it, so releasing the generation
             // hard-closes it.
             ownDuckDBConnection(malloyConfig, connection);

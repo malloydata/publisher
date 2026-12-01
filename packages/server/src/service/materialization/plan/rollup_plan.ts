@@ -20,7 +20,7 @@
  *       aggregate: flight_count__partial is count()
  *     }
  *
- * and Malloy's own persistence planner builds on v1's pipeline. The serve side
+ * and Malloy's own persistence planner builds it. The serve side
  * (serve/rollup_variants.ts) offers it to the router as a variant.
  *
  * - **On the measure.** A declaration belongs to the source that wrote it:
@@ -83,9 +83,10 @@ import {
    timezoneOf,
 } from "../../governance/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
-import { gateSwitches } from "../../../config";
 import { tableKeepsGates } from "../domain/gate_policy";
 import {
+   gateKindName,
+   gateKindsName,
    gateRefusalReason,
    type GateRefusalReason,
 } from "../domain/gate_refusal";
@@ -123,6 +124,12 @@ import {
    type RefusalKey,
 } from "../../annotation_reader";
 import type { RefusedReason } from "../domain/types";
+import {
+   boundInvocationReason,
+   unkeyableInChain,
+   unboundParameterNamesOf,
+   unboundParameterReason,
+} from "./persist_source_fields";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { storedMalloyType } from "../stored_column_types";
 import {
@@ -230,16 +237,13 @@ function rollupsServeGatedBases(
    own: boolean,
    lockOnly: boolean,
 ): boolean {
-   return tableKeepsGates(
-      {
-         kind: "rollup",
-         tier: placement.storage === undefined ? "database" : "storage",
-         v1: false,
-         baseGateProven: true,
-         gate: baseGateOf(own, lockOnly),
-      },
-      gateSwitches(),
-   );
+   return tableKeepsGates({
+      kind: "rollup",
+      tier: placement.storage === undefined ? "database" : "storage",
+      declaredByPersist: false,
+      baseGateProven: true,
+      gate: baseGateOf(own, lockOnly),
+   });
 }
 
 /**
@@ -292,22 +296,19 @@ function isRollupVariantPlan(plan: unknown): plan is RollupVariantPlan {
 export function rollupGateEnforcedAtRead(plan: unknown): boolean {
    if (typeof plan !== "object" || plan === null) return false;
    const variant = isRollupVariantPlan(plan);
-   return tableKeepsGates(
-      {
-         kind: "rollup",
-         tier:
-            (plan as { storage?: unknown }).storage === undefined
-               ? "database"
-               : "storage",
-         v1: !variant,
-         baseGateProven: variant && plan.baseGated === true,
-         gate: baseGateOf(
-            variant && plan.baseGateOwn === true,
-            variant && plan.baseGateLocksOnly === true,
-         ),
-      },
-      gateSwitches(),
-   );
+   return tableKeepsGates({
+      kind: "rollup",
+      tier:
+         (plan as { storage?: unknown }).storage === undefined
+            ? "database"
+            : "storage",
+      declaredByPersist: !variant,
+      baseGateProven: variant && plan.baseGated === true,
+      gate: baseGateOf(
+         variant && plan.baseGateOwn === true,
+         variant && plan.baseGateLocksOnly === true,
+      ),
+   });
 }
 
 /**
@@ -714,10 +715,9 @@ export function planSourceRollups(
    }
 
    // One table has one freshness: measures at one grain and placement that
-   // declare different ones are malformed, and the rollup is not planned. A
-   // conflict among v1 lines alone is v1 validation's to report
-   // (`conflicting_freshness`); one that a `#(rollup)` takes part in,
-   // which v1 validation does not see, is reported here.
+   // declare different ones are malformed, and the rollup is not planned.
+   // Every such conflict is reported here, whether `#(rollup)` measures,
+   // `#@ preaggregate` lines or both declare it.
    const plans: RollupVariantPlan[] = [];
    const baseFreshness = declaredBaseFreshness(def);
    for (const group of groups.values()) {
@@ -990,6 +990,13 @@ interface RollupFacts {
    joinsRead(path: readonly string[]): string[] | undefined;
    /** The base's dialect. */
    dialect: string | undefined;
+   /**
+    * The base's unbound parameters (unreadable: one named so). A base with
+    * one is never rolled up.
+    */
+   unboundParameters: string[];
+   /** The base extends a bound invocation it cannot be keyed over (readsBoundArgument). */
+   readsBoundArgument: boolean;
    unservable(
       reason: RefusedReason,
       decl: Declaration,
@@ -1140,8 +1147,22 @@ function rollupFactsOf(
       joinsRead,
       dialect: typeof def.dialect === "string" ? def.dialect : undefined,
       compositeRowFilter: rowFilterOnComposite(def, map.model()),
+      unboundParameters: unboundParametersOf(def),
+      readsBoundArgument: unkeyableInChain(map, node.sourceID) !== undefined,
       unservable,
    };
+}
+
+/**
+ * {@link RollupFacts.unboundParameters} of a base. Fail-closed: a parameter
+ * surface that cannot be read reads as one unbound parameter.
+ */
+function unboundParametersOf(def: unknown): string[] {
+   try {
+      return unboundParameterNamesOf(def);
+   } catch {
+      return ["(unreadable)"];
+   }
 }
 
 /**
@@ -1173,6 +1194,21 @@ function declarationRefusal(
          sourceName,
          measure: decl.measure,
       };
+   }
+   // A source with an unbound parameter is never stored, read or not.
+   if (facts.unboundParameters.length > 0) {
+      return unservable(
+         "free_parameter",
+         decl,
+         unboundParameterReason(sourceName, facts.unboundParameters),
+      );
+   }
+   if (facts.readsBoundArgument) {
+      return unservable(
+         "bound_invocation_unkeyable",
+         decl,
+         boundInvocationReason(sourceName),
+      );
    }
    const timeRead = facts.windowed
       ? "the source's rows read the current time (a `where:` with `now` or a relative time filter such as `f'last 7 days'`, a rolling window)"
@@ -1282,7 +1318,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         "the source reads a row-level gate (`#(access_filter)`) declared on a composite source, which live refuses every caller, so no rollup of it is read",
+         `the source reads a row-level gate (\`${gateKindName(gate.reason.base)}\`) declared on a composite source, which live refuses every caller, so no rollup of it is read`,
       );
    }
    // Row 21: a gated base's rollup is built only where a query can read
@@ -1298,7 +1334,8 @@ function declarationRefusal(
       return unservable(
          gate.reason.base,
          decl,
-         `the source's row-level gate (\`#(access_filter)\` or \`#(authorize)\`) ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
+         // malloy-text: a warning message for a person, not Malloy
+         `the source's ${gate.baseKinds ?? `\`${gateKindName(gate.reason.base)}\``} gate ${notOwnGate(gate)}, and a rollup keeps only its base's own gate, so its table would cost a build no query reads`,
       );
    }
    // A gate on a source the base joins is not the base's to graft: the
@@ -1307,7 +1344,7 @@ function declarationRefusal(
       return unservable(
          gate.reason.joined,
          decl,
-         "a source it joins has a row-level gate, which a rollup cannot re-apply to its rows",
+         `a source it joins has ${gate.joinedKinds ? `an ${gate.joinedKinds}` : "a"} gate, which a rollup cannot re-apply to its rows`,
       );
    }
    // Access filters: a gate's fields must be in the grain for its rows to be
@@ -1322,7 +1359,7 @@ function declarationRefusal(
          gate.reason.base,
          decl,
          // malloy-text: a warning message for a person, not Malloy
-         `the source's access filter reads ${ungated.map((g) => `\`${g}\``).join(", ")}, which the grain does not keep, so the rollup's rows could not be filtered per caller`,
+         `the source's \`${gateKindName(gate.reason.base)}\` gate reads ${ungated.map((g) => `\`${g}\``).join(", ")}, which the grain does not keep, so the rollup's rows could not be filtered per caller`,
       );
    }
    return undefined;
@@ -1865,6 +1902,10 @@ function gateFieldNames(
    lockOnly: boolean;
    /** The refusal name for the base's own gates, and for its joins' ({@link gateRefusalReason}). */
    reason: { base: GateRefusalReason; joined: GateRefusalReason };
+   /** Every kind of the base's own gates, quoted, as a message names them ({@link gateKindsName}). */
+   baseKinds?: string;
+   /** Every kind of its joined sources' gates, quoted, likewise. */
+   joinedKinds?: string;
 } {
    const dimensions = new Set<string>();
    const unkeepable = new Set<string>();
@@ -1946,6 +1987,11 @@ function gateFieldNames(
          base: gateRefusalReason(entries.map((e) => e.route)),
          joined: gateRefusalReason(joinedRoutes),
       },
+      baseKinds: gateKindsName(
+         entries.map((e) => e.route),
+         true,
+      ),
+      joinedKinds: gateKindsName(joinedRoutes, true),
       lockOnly: locksReadNoRowField(entries, dimensions, unkeepable),
       own:
          entries.length > 0 &&
@@ -1983,7 +2029,7 @@ function notOwnGate(gate: {
  * Whether a rollup at `decl`'s placement is read past its base's locks as a
  * lock-only base's ({@link locksReadNoRowField}). On `storage=`, only when
  * the base re-applies no given-reading `where:` of its own: the router counts
- * such a term's columns as gate columns (`serve/gate_reads.ts`), so an entry
+ * such a term's columns as gate columns (`reads/gate_reads.ts`), so an entry
  * point with one is not a lock-only answer there and every query would
  * answer live. In the database, the router keeps any answer, so the terms do not
  * matter.

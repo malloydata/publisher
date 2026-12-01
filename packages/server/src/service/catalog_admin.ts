@@ -63,6 +63,7 @@ import { canonicalSha } from "./package_revision";
 import { redactPgSecrets } from "../pg_helpers";
 import { errMessage } from "../utils";
 import { quoteIdentifier } from "./quoting";
+import { reservedCatalogNameRefusal } from "./reserved_catalog_names";
 import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
 import { withStatementUsage } from "./statement_usage";
@@ -78,7 +79,6 @@ import {
    LoadRefusalError,
    PostApplyError,
    checkFilesPresent,
-   copyStorageTable,
    flushCommittedLoad,
    loadStorageTable,
    mergeStorageTable,
@@ -157,7 +157,7 @@ const loadFilesLost = (
 };
 
 /**
- * Runs one heavy load or copy: this process holds one slot for them, and a busy
+ * Runs one heavy load or table write: this process holds one slot for them, and a busy
  * slot is refused (503 `LOAD_BUSY`), not queued, so the caller retries, possibly
  * on another replica.
  */
@@ -425,6 +425,7 @@ export class CatalogAdmin {
    }
 
    async getCatalog(name: string): Promise<Catalog> {
+      attachableCatalogName(name, "catalog");
       const catalog = await this.withCatalogDatabase(async (pg) => {
          await this.requireCatalog(pg, name);
          return this.describe(pg, name);
@@ -449,7 +450,7 @@ export class CatalogAdmin {
       schemas?: unknown;
    }): Promise<Catalog> {
       refuseUnderSimulation("creating a catalog");
-      const name = identifier(request.name, "name");
+      const name = attachableCatalogName(request.name, "name");
       if (typeof request.dataPath !== "string" || !request.dataPath.trim()) {
          throw badRequest(
             "'dataPath' is required: where the catalog's files live.",
@@ -684,10 +685,9 @@ export class CatalogAdmin {
    }
 
    /**
-    * Creates or replaces a table from a source: one object under the catalog's
-    * data path, or a table of a catalog in the same catalog database (a
-    * migration's copy). `ifAbsent` refuses a table that exists (the
-    * `If-None-Match: *` precondition). Returns the table and whether it is new.
+    * Creates or replaces a table from one object under the catalog's data path.
+    * `ifAbsent` refuses a table that exists (the `If-None-Match: *`
+    * precondition). Returns the table and whether it is new.
     */
    async putTable(
       name: string,
@@ -697,24 +697,18 @@ export class CatalogAdmin {
       ifAbsent: boolean,
    ): Promise<{ table: CatalogTable; created: boolean }> {
       refuseUnderSimulation("writing a catalog table");
+      // Before the load slot, so a reserved name never waits for one.
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       this.refuseDestinationSchema(name, schema);
       const source = tableSource(request.source);
       // Taken first, as a load takes it, so a busy server refuses before reading anything.
       const created = await withLoadSlot(async () => {
-         const { owner, sourceOwner } = await this.withCatalogDatabase(
-            async (pg) => {
-               await this.requireCatalog(pg, name);
-               const owner = await this.schemaOwner(pg, name);
-               if (source.kind !== "table")
-                  return { owner, sourceOwner: undefined };
-               return {
-                  owner,
-                  sourceOwner: await this.copySource(pg, name, owner, source),
-               };
-            },
-         );
+         const owner = await this.withCatalogDatabase(async (pg) => {
+            await this.requireCatalog(pg, name);
+            return this.schemaOwner(pg, name);
+         });
          // A schema that does not exist answers 404 (SCHEMA_NOT_FOUND) here,
          // before anything is read.
          const existing = await this.listTables(name, schema);
@@ -734,36 +728,19 @@ export class CatalogAdmin {
                   connection: name,
                   // The admin API addresses a catalog by its own name.
                   catalog: name,
-                  surface: source.kind === "table" ? "copy" : "load",
+                  surface: "load",
                },
                () =>
-                  source.kind === "table"
-                     ? copyStorageTable({
-                          destinationName: name,
-                          destinationConnection: this.connection(name, owner),
-                          schemaName: schema,
-                          tableName: table,
-                          source: {
-                             catalogName: source.catalog,
-                             connection: this.connection(
-                                source.catalog,
-                                sourceOwner,
-                             ),
-                             schemaName: source.schema,
-                             tableName: source.table,
-                          },
-                          mode,
-                       })
-                     : loadStorageTable({
-                          destinationName: name,
-                          destinationConnection: this.connection(name, owner),
-                          schemaName: schema,
-                          tableName: table,
-                          uri: source.uri,
-                          format: source.format,
-                          options: source.options,
-                          mode,
-                       }),
+                  loadStorageTable({
+                     destinationName: name,
+                     destinationConnection: this.connection(name, owner),
+                     schemaName: schema,
+                     tableName: table,
+                     uri: source.uri,
+                     format: source.format,
+                     options: source.options,
+                     mode,
+                  }),
                (r) => r.rowCount,
             );
          } catch (error) {
@@ -782,22 +759,13 @@ export class CatalogAdmin {
                ? mapped
                : (this.tooLarge(mapped, "Write less") ?? mapped);
          }
-         logger.info(
-            source.kind === "table"
-               ? "Copied a table into a DuckLake catalog"
-               : "Loaded a table into a DuckLake catalog",
-            {
-               catalog: name,
-               schema,
-               table,
-               ...(source.kind === "table"
-                  ? {
-                       source: `${source.catalog}.${source.schema}.${source.table}`,
-                    }
-                  : { format: source.format }),
-               created: !exists,
-            },
-         );
+         logger.info("Loaded a table into a DuckLake catalog", {
+            catalog: name,
+            schema,
+            table,
+            format: source.format,
+            created: !exists,
+         });
          return !exists;
       });
       return { table: await this.getTable(name, schema, table), created };
@@ -810,6 +778,7 @@ export class CatalogAdmin {
       table: string,
    ): Promise<void> {
       refuseUnderSimulation("dropping a catalog table");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const owner = await this.withCatalogDatabase(async (pg) => {
@@ -867,6 +836,7 @@ export class CatalogAdmin {
       olderThan: Date,
    ): Promise<{ snapshotsExpired: number; filesDeleted: number }> {
       refuseUnderSimulation("expiring a catalog's snapshots");
+      attachableCatalogName(name, "catalog");
       const { owner, filesOlderThan } = await this.withCatalogDatabase(
          async (pg) => {
             await this.requireCatalog(pg, name);
@@ -1089,7 +1059,7 @@ export class CatalogAdmin {
       { load: Load; created: true } | { load: LoadNoOp; created: false }
    > {
       refuseUnderSimulation("loading a catalog table");
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       refuseReserved(schema, TABLE_SCHEMA_HINT);
@@ -1365,7 +1335,7 @@ export class CatalogAdmin {
       table: string,
       id: string,
    ): Promise<LoadRead> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const wanted = id.toLowerCase();
@@ -1397,7 +1367,7 @@ export class CatalogAdmin {
       limit: number,
       after?: string,
    ): Promise<{ items: LoadRead[]; nextCursor?: string }> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
       const below = after === undefined ? undefined : decodeCursor(after);
@@ -1556,7 +1526,7 @@ export class CatalogAdmin {
       mode: "read" | "write",
       fn: (session: DuckDBConnection) => Promise<T>,
    ): Promise<T> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       const owner = await this.withCatalogDatabase(async (pg) => {
          await this.requireCatalog(pg, name);
          return this.schemaOwner(pg, name);
@@ -1612,76 +1582,6 @@ export class CatalogAdmin {
       }
    }
 
-   /**
-    * Checks a copy's source before anything attaches or is metered: the source
-    * catalog and its live table exist, the configured role can act as the
-    * source's owner, and the copy would not write an encrypted catalog's rows
-    * into an unencrypted one. Returns the role the source attaches as.
-    */
-   private async copySource(
-      pg: (sql: string) => Promise<Record<string, unknown>[]>,
-      name: string,
-      owner: string | undefined,
-      source: { catalog: string; schema: string; table: string },
-   ): Promise<string | undefined> {
-      const same = source.catalog === name;
-      let sourceOwner = owner;
-      if (!same) {
-         // Ownership first, from pg_namespace: a catalog owned by a role this
-         // one cannot act as would otherwise read as missing, since
-         // information_schema lists only tables the role has a privilege on.
-         // USAGE, not MEMBER: the reads below run as this role without SET
-         // ROLE, which a member granted INHERIT FALSE cannot make.
-         const found = (await pg(
-            "SELECT pg_get_userbyid(nspowner) AS owner, current_user AS me, " +
-               "pg_has_role(current_user, nspowner, 'USAGE') AS member " +
-               `FROM pg_namespace WHERE nspname = ${pgLiteral(source.catalog)}`,
-         )) as { owner: string; me: string; member: unknown }[];
-         const row = found[0];
-         if (!row) {
-            throw sourceNotFound(
-               `Source catalog '${source.catalog}' does not exist.`,
-            );
-         }
-         if (row.member !== true) {
-            throw new CatalogAdminError(
-               409,
-               "CATALOG_OWNER_UNSUPPORTED",
-               `Source catalog '${source.catalog}' is owned by a role this server's catalog role cannot act as.`,
-            );
-         }
-         if (!(await this.catalogExists(pg, source.catalog))) {
-            throw sourceNotFound(
-               `Source catalog '${source.catalog}' does not exist.`,
-            );
-         }
-         sourceOwner = row.owner === row.me ? undefined : row.owner;
-      }
-      const catalog = pgIdent(source.catalog);
-      const live = await pg(
-         `SELECT 1 FROM ${catalog}.ducklake_table t JOIN ${catalog}.ducklake_schema s ` +
-            "ON t.schema_id = s.schema_id " +
-            `WHERE s.schema_name = ${pgLiteral(source.schema)} ` +
-            `AND t.table_name = ${pgLiteral(source.table)} ` +
-            "AND s.end_snapshot IS NULL AND t.end_snapshot IS NULL",
-      );
-      if (live.length === 0) {
-         throw sourceNotFound(
-            `Source table '${source.schema}.${source.table}' does not exist in catalog '${source.catalog}'.`,
-         );
-      }
-      if (!same) {
-         const from = await this.metadata(pg, source.catalog);
-         const to = await this.metadata(pg, name);
-         if (from.encrypted === "true" && to.encrypted !== "true") {
-            throw badRequest(
-               `Source catalog '${source.catalog}' is encrypted and '${name}' is not; a copy would write its rows unencrypted.`,
-            );
-         }
-      }
-      return sourceOwner;
-   }
-
    private async catalogExists(
       pg: (sql: string) => Promise<Record<string, unknown>[]>,
       name: string,
@@ -1697,7 +1597,7 @@ export class CatalogAdmin {
       pg: (sql: string) => Promise<Record<string, unknown>[]>,
       name: string,
    ): Promise<void> {
-      identifier(name, "catalog");
+      attachableCatalogName(name, "catalog");
       if (!(await this.catalogExists(pg, name))) throw notFound(name);
    }
 
@@ -1817,35 +1717,17 @@ async function rows(
 
 const q = (name: string) => quoteIdentifier(name, "duckdb");
 
-/**
- * A table write's source, validated: an object to read, or a catalog's table.
- * The `table` kind exists for one migration, moving an orchestrator's tables out
- * of its legacy per-organization catalogs into per-database ones without
- * rebuilding them, and can be removed (with copyStorageTable) once those legacy
- * catalogs are dropped.
- */
-type TableSource =
-   | { kind: "object"; uri: string; format: LoadFormat; options: LoadOptions }
-   | { kind: "table"; catalog: string; schema: string; table: string };
+/** A table write's source, validated: one object under the catalog's data path. */
+interface TableSource {
+   uri: string;
+   format: LoadFormat;
+   options: LoadOptions;
+}
 
 function tableSource(value: unknown): TableSource {
    const source = value as Record<string, unknown> | undefined;
    if (!source || typeof source !== "object") {
       throw badRequest("'source' is required.");
-   }
-   if ("catalog" in source || "table" in source || "schema" in source) {
-      if ("uri" in source || "format" in source || "options" in source) {
-         throw badRequest(
-            "'source' is either an object ({uri, format}) or a table ({catalog, schema, table}), not both.",
-         );
-      }
-      onlyKeys(source, ["catalog", "schema", "table"]);
-      return {
-         kind: "table",
-         catalog: identifier(source.catalog, "source.catalog"),
-         schema: identifier(source.schema, "source.schema"),
-         table: identifier(source.table, "source.table"),
-      };
    }
    onlyKeys(source, ["uri", "format", "options"]);
    if (typeof source.uri !== "string") {
@@ -1861,7 +1743,6 @@ function tableSource(value: unknown): TableSource {
       }
    }
    return {
-      kind: "object",
       uri: source.uri,
       format: source.format as LoadFormat,
       options,
@@ -2219,10 +2100,6 @@ function destroyConnection(client: Client): void {
    ).connection?.stream?.destroy();
 }
 
-function sourceNotFound(message: string): CatalogAdminError {
-   return new CatalogAdminError(404, "SOURCE_NOT_FOUND", message);
-}
-
 function identifier(value: unknown, what: string): string {
    if (typeof value !== "string" || !IDENT.test(value)) {
       throw badRequest(
@@ -2230,6 +2107,17 @@ function identifier(value: unknown, what: string): string {
       );
    }
    return value;
+}
+
+/**
+ * A catalog name the admin API attaches as: a plain identifier, and not a
+ * catalog name DuckDB reserves. Refused before any Postgres lookup.
+ */
+function attachableCatalogName(value: unknown, what: string): string {
+   const name = identifier(value, what);
+   const refusal = reservedCatalogNameRefusal(name, `'${what}'`);
+   if (refusal !== undefined) throw badRequest(refusal);
+   return name;
 }
 
 /** A schema name the admin API may create: lowercase and not reserved. */

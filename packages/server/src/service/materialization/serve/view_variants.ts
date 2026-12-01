@@ -90,6 +90,7 @@ import {
    type Pinned,
    storageLookupOf,
 } from "../domain/binding";
+import { freshTwinReadsDatabase } from "../domain/placement";
 import type { MaterializedTableCatalog } from "./query_path";
 import { fieldNotes, noteSource } from "../text/field_notes";
 import { TIMEFRAMES } from "./served_copy";
@@ -102,6 +103,8 @@ import {
    storedColumnReadPlan,
 } from "../stored_column_types";
 import { STORAGE_DIALECT } from "../domain/dialect";
+
+import { reportedVariantCompile } from "./compile_timing";
 
 type VirtualMap = Map<string, Map<string, string>>;
 
@@ -432,11 +435,19 @@ export class PersistedViewServe {
          plan.storage !== undefined,
       );
       // No storage destination is configured: a database table bound beside
-      // the storage one answers, as with the storage tier removed.
-      const lookup = !storageServes && bound ? undefined : stored;
+      // the storage one answers, as with the storage tier removed. A stale
+      // storage table gives way to a fresh database twin, as on the served
+      // copy.
+      const databaseFresh =
+         tableId !== undefined && freshManifest?.entries[tableId] !== undefined;
+      const lookup =
+         (!storageServes && bound) ||
+         freshTwinReadsDatabase(stored, databaseFresh)
+            ? undefined
+            : stored;
       // The storage table read in its place, named by the path report.
       const databaseId =
-         !lookup && stored && stored.state !== "not_built"
+         !lookup && !storageServes && stored && stored.state !== "not_built"
             ? { ...withId, storageTwinNotServed: true as const }
             : withId;
       if (lookup) {
@@ -559,7 +570,9 @@ export class PersistedViewServe {
       return this.compiled.get(
          key,
          (scope) =>
-            this.compile(plan, localName, table).then((v) => ({
+            reportedVariantCompile("view", () =>
+               this.compile(plan, localName, table),
+            ).then((v) => ({
                ...v,
                cacheScope: `persisted_view\u0000${scope}\u0000${plan.buildSourceID}\u0000${localName}`,
             })),

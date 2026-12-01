@@ -17,7 +17,6 @@ a later publish leaves latest where it is.
 
 ## Publisher
 
-- PUBLISHER_PACKAGE_VERSIONING: on
 - PUBLISHER_VERSION_PROMOTION: explicit
 
 ## Model anchor/anchor.malloy

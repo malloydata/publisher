@@ -28,7 +28,11 @@
  */
 
 import { metrics } from "@opentelemetry/api";
-import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
+import {
+   DataPointType,
+   MeterProvider,
+   MetricReader,
+} from "@opentelemetry/sdk-metrics";
 
 /**
  * The simplest possible MetricReader implementation: a no-op that
@@ -76,6 +80,12 @@ export interface MetricsHarness {
    ): Promise<{ count: number; sum: number; boundaries: number[] }>;
    /** The attribute set of every data point recorded for the named metric. */
    collectAttributes(name: string): Promise<Record<string, unknown>[]>;
+   /**
+    * Every counter's sum and every histogram's count recorded so far, by
+    * `<name>{<attributes as JSON>}`: a snapshot of the whole registry, for a
+    * spec that asserts some work recorded nothing at all.
+    */
+   collectAll(): Promise<Record<string, number>>;
    shutdown(): Promise<void>;
 }
 
@@ -156,6 +166,26 @@ export async function startMetricsHarness(): Promise<MetricsHarness> {
                   ),
                ),
          );
+      },
+      async collectAll(): Promise<Record<string, number>> {
+         const result = await reader.collect();
+         const out: Record<string, number> = {};
+         for (const scope of result.resourceMetrics.scopeMetrics) {
+            for (const metric of scope.metrics) {
+               // A gauge is observed, not recorded: left out.
+               if (metric.dataPointType === DataPointType.GAUGE) continue;
+               for (const dp of metric.dataPoints) {
+                  const value =
+                     typeof dp.value === "number"
+                        ? dp.value
+                        : (dp.value as { count?: number }).count;
+                  if (typeof value !== "number") continue;
+                  const key = `${metric.descriptor.name}${JSON.stringify(dp.attributes ?? {})}`;
+                  out[key] = (out[key] ?? 0) + value;
+               }
+            }
+         }
+         return out;
       },
       async collectGauge(name: string): Promise<number | undefined> {
          const result = await reader.collect();

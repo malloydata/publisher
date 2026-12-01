@@ -83,13 +83,15 @@ export interface Setting<K extends string = string, T = unknown> {
    readonly shortFlags?: readonly string[];
    /** No flag; never logged, reported, or echoed in an error. */
    readonly secret: boolean;
-   /** No flag, though no secret: the design gives it none (`packageVersioning`). */
+   /** No flag, though no secret: the design gives it none (`modelPage`). */
    readonly noFlag?: true;
    /**
-    * No file key: a variable and a flag only, so a config file that travels
-    * between servers cannot carry it (`materialize.simulate`). Unlike a
-    * launch setting, it does not decide which file is read. Startup ignores
-    * one found in the file, and says so.
+    * No file key: a variable and a flag only (a variable only, with
+    * `noFlag`). `materialize.simulate`, so a config file that travels
+    * between servers cannot carry it; `snowflake.applicationName`, because a
+    * C library in the process reads the variable too. Unlike a launch
+    * setting, it does not decide which file is read. Startup ignores one
+    * found in the file, and says so.
     */
    readonly fileForbidden?: true;
    /**

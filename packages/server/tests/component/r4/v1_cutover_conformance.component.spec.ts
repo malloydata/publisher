@@ -45,12 +45,10 @@ describe("the dry run's verdicts", () => {
       try {
          const pkg = (await loader.bind({ includeRollups: true })).pkg;
          const verdicts = await pkg.previewServeVerdicts();
-         // The deprecated names carry the same values, this release only.
+         // The deprecated cutoverPath / cutoverReason names are gone.
          for (const v of verdicts) {
-            expect([v.cutoverPath, v.cutoverReason]).toEqual([
-               v.servePath,
-               v.servePathReason,
-            ]);
+            expect(v).not.toHaveProperty("cutoverPath");
+            expect(v).not.toHaveProperty("cutoverReason");
          }
          return Object.fromEntries(
             verdicts.map((v) => [
@@ -135,114 +133,14 @@ source: inherited is rows_base -> { select: id, region, amount }
 });
 
 /**
- * The v1 cutover's dry run (6e) against what actually serves under the
- * cutover. For every fixture shape (storage and database v1 variants), a
- * source reported `live` must never be answered by the served copy. The
- * preview bindings for v1 storage= sources must equal the bindings the bind
- * derives from the built table. And the dry run names the rollup leg for
- * every v1 `#@ preaggregate` rollup, but never for a storage= rollup over an
- * access-filtered source, which is never built or read under the cutover.
+ * The v1 cutover's dry run (6e) against what actually serves: a preview
+ * binding for a v1 storage= source equals the binding the bind derives from
+ * the built table, and a gated storage= rollup is never named the rollup
+ * leg unless it serves. That the dry run never says live for a source the
+ * served copy answers is checked over every conformance shape in
+ * r4/conformance, on the fixtures it has already loaded.
  */
 describe("the dry run against what serves", () => {
-   describe("dry-run cutover path vs what serves: every shape", () => {
-      it("matches for every shape", async () => {
-         const saidLiveServed: string[] = [];
-         const saidServedNeverServed: string[] = [];
-         const rollupNeverRollup: string[] = [];
-         for (const shape of SHAPES) {
-            for (const variant of ["storage", "database"] as Variant[]) {
-               if (shape.variants && !shape.variants.includes(variant))
-                  continue;
-               const restore = withSwitch("cutover");
-               await freshLoadPool();
-               let loader;
-               try {
-                  loader = await loadFixture({
-                     ...DATA_FILES,
-                     ...renderFiles(shape, variant),
-                  });
-               } catch {
-                  restore();
-                  continue;
-               }
-               try {
-                  const fixture = await loader.bind({ includeRollups: true });
-                  const verdicts = await fixture.pkg.previewServeVerdicts();
-                  const byName = new Map<string, string[]>();
-                  for (const v of verdicts) {
-                     byName.set(v.sourceName, [
-                        ...(byName.get(v.sourceName) ?? []),
-                        `${v.servePath}:${v.servePathReason ?? ""}:${v.origin ?? ""}`,
-                     ]);
-                  }
-                  const servedRoots = new Map<string, boolean>();
-                  const rolledRoots = new Map<string, boolean>();
-                  const entry = Object.keys(shape.files)[0];
-                  for (const q of shape.queries) {
-                     const root = /run:\s*([A-Za-z_][\w]*)/.exec(q.malloy)?.[1];
-                     if (!root) continue;
-                     const out = await fixture.run(
-                        q.model ?? entry,
-                        q.malloy,
-                        q.givens as never,
-                     );
-                     const served =
-                        !("error" in out) && out.answer.via === "served_copy";
-                     const rolled =
-                        !("error" in out) && out.answer.servedBy === "rollup";
-                     servedRoots.set(
-                        root,
-                        (servedRoots.get(root) ?? false) || served,
-                     );
-                     rolledRoots.set(
-                        root,
-                        (rolledRoots.get(root) ?? false) || rolled,
-                     );
-                     const said = byName.get(root);
-                     if (
-                        said &&
-                        served &&
-                        said.every((s) => s.startsWith("live"))
-                     ) {
-                        saidLiveServed.push(
-                           `${shape.name}/${variant}/${q.name}: ${root} said ${said.join(",")}`,
-                        );
-                     }
-                  }
-                  for (const [root, served] of servedRoots) {
-                     const said = byName.get(root);
-                     if (!said) continue;
-                     if (
-                        !served &&
-                        said.some((s) => s.startsWith("served_copy"))
-                     ) {
-                        saidServedNeverServed.push(
-                           `${shape.name}/${variant}: ${root} said ${said.join(",")}`,
-                        );
-                     }
-                  }
-                  for (const v of verdicts) {
-                     if (v.servePath === "rollup") {
-                        const anyRolled = [...rolledRoots.values()].some(
-                           Boolean,
-                        );
-                        if (!anyRolled) {
-                           rollupNeverRollup.push(
-                              `${shape.name}/${variant}: ${v.sourceName}`,
-                           );
-                        }
-                     }
-                  }
-               } finally {
-                  restore();
-                  await loader.dispose();
-               }
-            }
-         }
-         expect(saidLiveServed).toEqual([]);
-      }, 900_000);
-   });
-
    describe("dry-run cutover path vs what serves: preview bindings", () => {
       for (const [shapeName, source, query] of [
          [

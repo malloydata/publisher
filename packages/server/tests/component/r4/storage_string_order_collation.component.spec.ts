@@ -430,7 +430,7 @@ const SHAPES: Shape[] = [
    {
       name: "rollup: ordered by the string",
       query: "run: r -> { group_by: cat; aggregate: rn; order_by: cat }",
-      want: { live: "ROW_LEVEL_GATE" },
+      want: { live: "COMPARISON_SEMANTICS" },
    },
    // A view over a `storage=` #(materialize) source is built over that
    // source's table in its destination. Before that table is bound, the
@@ -461,7 +461,7 @@ const SHAPES: Shape[] = [
    {
       name: "persisted query: a later stage ordered by the string",
       query: "run: q_by_cat -> { select: cat, n; order_by: cat }",
-      want: { live: "MISSING_FIELD" },
+      want: { live: "COMPARISON_SEMANTICS" },
    },
 ];
 

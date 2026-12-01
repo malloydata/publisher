@@ -25,9 +25,9 @@ import {
    resolveQueryMetadata,
    resolvePackageConnections,
    sourceBuildsOf,
-   sourcesInBuildOrder,
    type SourceBuild,
 } from "./materialization/plan/build_plan";
+import { sourcesInBuildOrder } from "./materialization/domain/compiled_build_plan";
 import { computePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 import { MaterializationEligibilityError } from "../errors";
 import {
@@ -182,7 +182,7 @@ source: open is base -> { group_by: category }
                build,
                persistTables({ "a@m": a, "b@m": b }),
             ),
-         ].map((src) => src.name),
+         ].map(({ source }) => source.name),
       ).toEqual(["a", "b"]);
    });
 });
@@ -751,6 +751,26 @@ describe("resolveFreshness", () => {
       expect(resolveFreshness(source, null)).toEqual({
          window: "12h",
          fallback: "fail",
+      });
+   });
+
+   it("reads a rollup's own declaration in place of its generated source's tag, over the model and package", () => {
+      // The generated `#@ persist` line of a rollup declares none of its own.
+      const source = fakeSource({
+         name: "s",
+         sourceEntityId: "bid",
+         freshnessSchedule: { freshness: { window: "1h", fallback: "fail" } },
+         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
+      });
+      const pkg = { schedule: null, freshness: { window: "24h" } };
+      expect(resolveFreshness(source, pkg, { window: "2h" })).toEqual({
+         window: "2h",
+         fallback: "stale_ok",
+      });
+      // A rollup that declares nothing takes the model's and package's.
+      expect(resolveFreshness(source, pkg, {})).toEqual({
+         window: "24h",
+         fallback: "stale_ok",
       });
    });
 });

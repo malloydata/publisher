@@ -42,7 +42,7 @@ import { identifier, stringLiteral } from "../../malloy_text";
 import type { TermUse } from "../domain/read_time_terms";
 import { givenReadTerms, type SourceDefLike } from "./build_file_generator";
 import { leftOutWindowTerms } from "./rolling_window";
-import { pairRerootBase, pairRerootJoins } from "./pair_reroot";
+import { pairRerootBase, pairRerootJoins } from "../text/pair_reroot";
 import {
    dropJoinDefinition,
    intoFirstExtend,
@@ -618,7 +618,7 @@ function rerootOnBuildSource(
  * The join_ones a parent's table stores inline (`inline=`), each with its
  * stored columns and the join's modifier, as {@link inlinedJoinStatements}
  * writes their records. A pair table's join_manys are not: its re-root puts
- * each back as a join over the table's own rows (plan/pair_reroot.ts).
+ * each back as a join over the table's own rows (text/pair_reroot.ts).
  */
 function parentJoinRecords(parent: RerootParent): InlinedJoinText[] {
    const out: InlinedJoinText[] = [];

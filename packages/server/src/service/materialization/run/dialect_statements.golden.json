@@ -1,16 +1,4 @@
 {
-  "relationProbeSupported": {
-    "duckdb": true,
-    "postgres": true,
-    "standardsql": true,
-    "snowflake": true,
-    "databricks": true,
-    "trino": true,
-    "presto": false,
-    "mysql": false,
-    "sqlserver": true,
-    "unknown_dialect": false
-  },
   "sqlString": {
     "duckdb": "'it''s \\ here'",
     "postgres": "'it''s \\ here'",
@@ -83,62 +71,6 @@
     "sqlserver": "DECLARE @schema sysname = SCHEMA_NAME();\nIF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 1 AND major_id = OBJECT_ID(N'\"orders\"') AND minor_id = 0 AND name = N'MS_Description')\n   EXEC sys.sp_updateextendedproperty @name = N'MS_Description', @value = N'malloy-publisher:table owner=env%2Fpkg%27s', @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = N'orders';\nELSE\n   EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'malloy-publisher:table owner=env%2Fpkg%27s', @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = N'orders';",
     "unknown_dialect": "COMMENT ON TABLE \"orders\" IS 'malloy-publisher:table owner=env%2Fpkg%27s'"
   },
-  "viewReadsSql.one": {
-    "duckdb": {
-      "answer": "definition",
-      "sql": "SELECT sql AS definition, schema_name AS view_schema FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('orders') AND database_name = current_database() AND schema_name = current_schema()"
-    },
-    "postgres": {
-      "answer": "reads",
-      "sql": "SELECT row_to_json(p) AS \"row\" FROM (SELECT (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = to_regclass('\"orders\"') AND d.refobjid = to_regclass('\"target\"')) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = to_regclass('\"orders\"') AND d.refobjid <> to_regclass('\"target\"') AND d.refobjid <> to_regclass('\"orders\"') AND EXISTS (SELECT 1 FROM pg_catalog.pg_class rc WHERE rc.oid = d.refobjid AND rc.relkind IN ('r', 'v', 'm', 'p', 'f')))) AS reads) AS p"
-    },
-    "standardsql": {
-      "refused": "a BigQuery name needs a dataset-qualified name, not 'orders'"
-    },
-    "snowflake": {
-      "answer": "definition",
-      "sql": "SELECT VIEW_DEFINITION AS \"definition\", TABLE_SCHEMA AS \"view_schema\" FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = CURRENT_SCHEMA() AND TABLE_NAME = 'orders'"
-    },
-    "databricks": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM information_schema.views WHERE table_schema = current_schema() AND table_name = lower('orders')"
-    },
-    "trino": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM information_schema.views WHERE table_schema = current_schema AND table_name = lower('orders')"
-    },
-    "presto": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'presto'"
-    },
-    "mysql": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'mysql'"
-    },
-    "sqlserver": {
-      "answer": "reads",
-      "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d WHERE d.referencing_id = OBJECT_ID(N'\"orders\"') AND d.referenced_id = OBJECT_ID(N'\"target\"')) AND NOT EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d WHERE d.referencing_id = OBJECT_ID(N'\"orders\"') AND (d.referenced_id IS NULL OR d.referenced_id <> OBJECT_ID(N'\"target\"'))) THEN 1 ELSE 0 END AS reads"
-    },
-    "unknown_dialect": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'unknown_dialect'"
-    }
-  },
-  "dropViewSql.one": {
-    "duckdb": "DROP VIEW IF EXISTS \"orders\"",
-    "postgres": "DROP VIEW IF EXISTS \"orders\"",
-    "standardsql": "DROP VIEW IF EXISTS `orders`",
-    "snowflake": "DROP VIEW IF EXISTS \"orders\"",
-    "databricks": "DROP VIEW IF EXISTS `orders`",
-    "trino": "DROP VIEW IF EXISTS \"orders\"",
-    "presto": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'presto'"
-    },
-    "mysql": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'mysql'"
-    },
-    "sqlserver": "DROP VIEW IF EXISTS \"orders\"",
-    "unknown_dialect": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'unknown_dialect'"
-    }
-  },
   "relationProbeSql.two": {
     "duckdb": "SELECT 'VIEW' AS kind, comment, database_name AS location_database, schema_name AS location_schema, view_name AS location_name FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('orders''x') AND ((lower(database_name) = lower('Sales Data') AND schema_name = 'main') OR (database_name = current_database() AND lower(schema_name) = lower('Sales Data'))) UNION ALL SELECT 'TABLE' AS kind, comment, database_name AS location_database, schema_name AS location_schema, table_name AS location_name FROM duckdb_tables() WHERE lower(table_name) = lower('orders''x') AND ((lower(database_name) = lower('Sales Data') AND schema_name = 'main') OR (database_name = current_database() AND lower(schema_name) = lower('Sales Data')))",
     "postgres": "SELECT row_to_json(p) AS \"row\" FROM (SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END AS kind, obj_description(c.oid, 'pg_class') AS comment, current_database() AS location_database, n.nspname AS location_schema, c.relname AS location_name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('\"Sales Data\".\"orders''x\"')) AS p",
@@ -182,63 +114,6 @@
     "mysql": "ALTER TABLE `Sales Data`.`orders'x` COMMENT = 'malloy-publisher:table owner=env%2Fpkg%27s'",
     "sqlserver": "DECLARE @schema sysname = N'Sales Data';\nIF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 1 AND major_id = OBJECT_ID(N'\"Sales Data\".\"orders''x\"') AND minor_id = 0 AND name = N'MS_Description')\n   EXEC sys.sp_updateextendedproperty @name = N'MS_Description', @value = N'malloy-publisher:table owner=env%2Fpkg%27s', @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = N'orders''x';\nELSE\n   EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'malloy-publisher:table owner=env%2Fpkg%27s', @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = N'orders''x';",
     "unknown_dialect": "COMMENT ON TABLE \"Sales Data\".\"orders'x\" IS 'malloy-publisher:table owner=env%2Fpkg%27s'"
-  },
-  "viewReadsSql.two": {
-    "duckdb": {
-      "answer": "definition",
-      "sql": "SELECT sql AS definition, schema_name AS view_schema FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('orders''x') AND ((lower(database_name) = lower('Sales Data') AND schema_name = 'main') OR (database_name = current_database() AND lower(schema_name) = lower('Sales Data')))"
-    },
-    "postgres": {
-      "answer": "reads",
-      "sql": "SELECT row_to_json(p) AS \"row\" FROM (SELECT (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = to_regclass('\"Sales Data\".\"orders''x\"') AND d.refobjid = to_regclass('\"Sales Data\".\"target\"')) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = to_regclass('\"Sales Data\".\"orders''x\"') AND d.refobjid <> to_regclass('\"Sales Data\".\"target\"') AND d.refobjid <> to_regclass('\"Sales Data\".\"orders''x\"') AND EXISTS (SELECT 1 FROM pg_catalog.pg_class rc WHERE rc.oid = d.refobjid AND rc.relkind IN ('r', 'v', 'm', 'p', 'f')))) AS reads) AS p"
-    },
-    "standardsql": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM `Sales Data`.INFORMATION_SCHEMA.VIEWS WHERE table_name = 'orders\\'x'"
-    },
-    "snowflake": {
-      "answer": "definition",
-      "sql": "SELECT VIEW_DEFINITION AS \"definition\", TABLE_SCHEMA AS \"view_schema\" FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = 'Sales Data' AND TABLE_NAME = 'orders''x'"
-    },
-    "databricks": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM information_schema.views WHERE table_schema = lower('Sales Data') AND table_name = lower('orders\\'x')"
-    },
-    "trino": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM information_schema.views WHERE table_schema = lower('Sales Data') AND table_name = lower('orders''x')"
-    },
-    "presto": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'presto'"
-    },
-    "mysql": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'mysql'"
-    },
-    "sqlserver": {
-      "answer": "reads",
-      "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d WHERE d.referencing_id = OBJECT_ID(N'\"Sales Data\".\"orders''x\"') AND d.referenced_id = OBJECT_ID(N'\"Sales Data\".\"target\"')) AND NOT EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d WHERE d.referencing_id = OBJECT_ID(N'\"Sales Data\".\"orders''x\"') AND (d.referenced_id IS NULL OR d.referenced_id <> OBJECT_ID(N'\"Sales Data\".\"target\"'))) THEN 1 ELSE 0 END AS reads"
-    },
-    "unknown_dialect": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'unknown_dialect'"
-    }
-  },
-  "dropViewSql.two": {
-    "duckdb": "DROP VIEW IF EXISTS \"Sales Data\".\"orders'x\"",
-    "postgres": "DROP VIEW IF EXISTS \"Sales Data\".\"orders'x\"",
-    "standardsql": "DROP VIEW IF EXISTS `Sales Data`.`orders'x`",
-    "snowflake": "DROP VIEW IF EXISTS \"Sales Data\".\"orders'x\"",
-    "databricks": "DROP VIEW IF EXISTS `Sales Data`.`orders'x`",
-    "trino": "DROP VIEW IF EXISTS \"Sales Data\".\"orders'x\"",
-    "presto": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'presto'"
-    },
-    "mysql": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'mysql'"
-    },
-    "sqlserver": "DROP VIEW IF EXISTS \"Sales Data\".\"orders'x\"",
-    "unknown_dialect": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'unknown_dialect'"
-    }
   },
   "relationProbeSql.three": {
     "duckdb": "SELECT 'VIEW' AS kind, comment, database_name AS location_database, schema_name AS location_schema, view_name AS location_name FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('Orders') AND lower(database_name) = lower('cat') AND lower(schema_name) = lower('sch') UNION ALL SELECT 'TABLE' AS kind, comment, database_name AS location_database, schema_name AS location_schema, table_name AS location_name FROM duckdb_tables() WHERE lower(table_name) = lower('Orders') AND lower(database_name) = lower('cat') AND lower(schema_name) = lower('sch')",
@@ -288,64 +163,6 @@
     "sqlserver": "DECLARE @schema sysname = SCHEMA_NAME();\nIF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 1 AND major_id = OBJECT_ID(N'\"cat\".\"sch\".\"Orders\"') AND minor_id = 0 AND name = N'MS_Description')\n   EXEC sys.sp_updateextendedproperty @name = N'MS_Description', @value = N'malloy-publisher:table owner=env%2Fpkg%27s', @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = N'Orders';\nELSE\n   EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'malloy-publisher:table owner=env%2Fpkg%27s', @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = N'Orders';",
     "unknown_dialect": "COMMENT ON TABLE \"cat\".\"sch\".\"Orders\" IS 'malloy-publisher:table owner=env%2Fpkg%27s'"
   },
-  "viewReadsSql.three": {
-    "duckdb": {
-      "answer": "definition",
-      "sql": "SELECT sql AS definition, schema_name AS view_schema FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('Orders') AND lower(database_name) = lower('cat') AND lower(schema_name) = lower('sch')"
-    },
-    "postgres": {
-      "answer": "reads",
-      "sql": "SELECT row_to_json(p) AS \"row\" FROM (SELECT (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = to_regclass('\"cat\".\"sch\".\"Orders\"') AND d.refobjid = to_regclass('\"cat\".\"sch\".\"target\"')) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = to_regclass('\"cat\".\"sch\".\"Orders\"') AND d.refobjid <> to_regclass('\"cat\".\"sch\".\"target\"') AND d.refobjid <> to_regclass('\"cat\".\"sch\".\"Orders\"') AND EXISTS (SELECT 1 FROM pg_catalog.pg_class rc WHERE rc.oid = d.refobjid AND rc.relkind IN ('r', 'v', 'm', 'p', 'f')))) AS reads) AS p"
-    },
-    "standardsql": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM `cat`.`sch`.INFORMATION_SCHEMA.VIEWS WHERE table_name = 'Orders'"
-    },
-    "snowflake": {
-      "answer": "definition",
-      "sql": "SELECT VIEW_DEFINITION AS \"definition\", TABLE_SCHEMA AS \"view_schema\" FROM \"cat\".INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = 'sch' AND TABLE_NAME = 'Orders'"
-    },
-    "databricks": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM `cat`.information_schema.views WHERE table_schema = lower('sch') AND table_name = lower('Orders')"
-    },
-    "trino": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM \"cat\".information_schema.views WHERE table_schema = lower('sch') AND table_name = lower('Orders')"
-    },
-    "presto": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'presto'"
-    },
-    "mysql": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'mysql'"
-    },
-    "sqlserver": {
-      "refused": "a SQL Server name takes at most a schema, not 'cat.sch.Orders'"
-    },
-    "unknown_dialect": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'unknown_dialect'"
-    }
-  },
-  "dropViewSql.three": {
-    "duckdb": "DROP VIEW IF EXISTS \"cat\".\"sch\".\"Orders\"",
-    "postgres": "DROP VIEW IF EXISTS \"cat\".\"sch\".\"Orders\"",
-    "standardsql": "DROP VIEW IF EXISTS `cat`.`sch`.`Orders`",
-    "snowflake": "DROP VIEW IF EXISTS \"cat\".\"sch\".\"Orders\"",
-    "databricks": "DROP VIEW IF EXISTS `cat`.`sch`.`Orders`",
-    "trino": "DROP VIEW IF EXISTS \"cat\".\"sch\".\"Orders\"",
-    "presto": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'presto'"
-    },
-    "mysql": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'mysql'"
-    },
-    "sqlserver": {
-      "refused": "a SQL Server name takes at most a schema, not 'cat.sch.Orders'"
-    },
-    "unknown_dialect": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'unknown_dialect'"
-    }
-  },
   "relationProbeSql.hostile": {
     "duckdb": "SELECT 'VIEW' AS kind, comment, database_name AS location_database, schema_name AS location_schema, view_name AS location_name FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('t`''x') AND lower(database_name) = lower('p`j\\') AND lower(schema_name) = lower('d\"s\\`') UNION ALL SELECT 'TABLE' AS kind, comment, database_name AS location_database, schema_name AS location_schema, table_name AS location_name FROM duckdb_tables() WHERE lower(table_name) = lower('t`''x') AND lower(database_name) = lower('p`j\\') AND lower(schema_name) = lower('d\"s\\`')",
     "postgres": "SELECT row_to_json(p) AS \"row\" FROM (SELECT CASE c.relkind WHEN 'v' THEN 'VIEW' ELSE 'TABLE' END AS kind, obj_description(c.oid, 'pg_class') AS comment, current_database() AS location_database, n.nspname AS location_schema, c.relname AS location_name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = to_regclass('\"p`j\\\".\"d\"\"s\\`\".\"t`''x\"')) AS p",
@@ -393,74 +210,6 @@
     "mysql": "ALTER TABLE `p``j\\`.`d\"s\\```.`t``'x` COMMENT = 'malloy-publisher:table owner=env%2Fpkg%27s'",
     "sqlserver": "DECLARE @schema sysname = SCHEMA_NAME();\nIF EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 1 AND major_id = OBJECT_ID(N'\"p`j\\\".\"d\"\"s\\`\".\"t`''x\"') AND minor_id = 0 AND name = N'MS_Description')\n   EXEC sys.sp_updateextendedproperty @name = N'MS_Description', @value = N'malloy-publisher:table owner=env%2Fpkg%27s', @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = N't`''x';\nELSE\n   EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'malloy-publisher:table owner=env%2Fpkg%27s', @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = N't`''x';",
     "unknown_dialect": "COMMENT ON TABLE \"p`j\\\".\"d\"\"s\\`\".\"t`'x\" IS 'malloy-publisher:table owner=env%2Fpkg%27s'"
-  },
-  "viewReadsSql.hostile": {
-    "duckdb": {
-      "answer": "definition",
-      "sql": "SELECT sql AS definition, schema_name AS view_schema FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('t`''x') AND lower(database_name) = lower('p`j\\') AND lower(schema_name) = lower('d\"s\\`')"
-    },
-    "postgres": {
-      "answer": "reads",
-      "sql": "SELECT row_to_json(p) AS \"row\" FROM (SELECT (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = to_regclass('\"p`j\\\".\"d\"\"s\\`\".\"t`''x\"') AND d.refobjid = to_regclass('\"p`j\\\".\"d\"\"s\\`\".\"target\"')) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = to_regclass('\"p`j\\\".\"d\"\"s\\`\".\"t`''x\"') AND d.refobjid <> to_regclass('\"p`j\\\".\"d\"\"s\\`\".\"target\"') AND d.refobjid <> to_regclass('\"p`j\\\".\"d\"\"s\\`\".\"t`''x\"') AND EXISTS (SELECT 1 FROM pg_catalog.pg_class rc WHERE rc.oid = d.refobjid AND rc.relkind IN ('r', 'v', 'm', 'p', 'f')))) AS reads) AS p"
-    },
-    "standardsql": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM `p\\`j\\\\`.`d\"s\\\\\\``.INFORMATION_SCHEMA.VIEWS WHERE table_name = 't`\\'x'"
-    },
-    "snowflake": {
-      "answer": "definition",
-      "sql": "SELECT VIEW_DEFINITION AS \"definition\", TABLE_SCHEMA AS \"view_schema\" FROM \"p`j\\\".INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA = 'd\"s\\\\`' AND TABLE_NAME = 't`''x'"
-    },
-    "databricks": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM `p``j\\`.information_schema.views WHERE table_schema = lower('d\"s\\\\`') AND table_name = lower('t`\\'x')"
-    },
-    "trino": {
-      "answer": "definition",
-      "sql": "SELECT view_definition AS definition, table_schema AS view_schema FROM \"p`j\\\".information_schema.views WHERE table_schema = lower('d\"s\\`') AND table_name = lower('t`''x')"
-    },
-    "presto": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'presto'"
-    },
-    "mysql": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'mysql'"
-    },
-    "sqlserver": {
-      "refused": "a SQL Server name takes at most a schema, not 'p`j\\.d\"s\\`.t`'x'"
-    },
-    "unknown_dialect": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'unknown_dialect'"
-    }
-  },
-  "dropViewSql.hostile": {
-    "duckdb": "DROP VIEW IF EXISTS \"p`j\\\".\"d\"\"s\\`\".\"t`'x\"",
-    "postgres": "DROP VIEW IF EXISTS \"p`j\\\".\"d\"\"s\\`\".\"t`'x\"",
-    "standardsql": "DROP VIEW IF EXISTS `p\\`j\\\\`.`d\"s\\\\\\``.`t\\`'x`",
-    "snowflake": "DROP VIEW IF EXISTS \"p`j\\\".\"d\"\"s\\`\".\"t`'x\"",
-    "databricks": "DROP VIEW IF EXISTS `p``j\\`.`d\"s\\```.`t``'x`",
-    "trino": "DROP VIEW IF EXISTS \"p`j\\\".\"d\"\"s\\`\".\"t`'x\"",
-    "presto": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'presto'"
-    },
-    "mysql": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'mysql'"
-    },
-    "sqlserver": {
-      "refused": "a SQL Server name takes at most a schema, not 'p`j\\.d\"s\\`.t`'x'"
-    },
-    "unknown_dialect": {
-      "refused": "Publisher cannot read a relation's comment in dialect 'unknown_dialect'"
-    }
-  },
-  "replaceOwnViewStatements": {
-    "duckdb": [
-      "SELECT error('the name= view \"sch\".\"v\" changed while the build checked it') FROM (SELECT 1 FROM duckdb_views() WHERE NOT internal AND lower(view_name) = lower('v') AND ((lower(database_name) = lower('sch') AND schema_name = 'main') OR (database_name = current_database() AND lower(schema_name) = lower('sch'))) AND sql = 'CREATE VIEW v AS SELECT * FROM t__m1;' HAVING count(*) = 0) g",
-      "DROP VIEW IF EXISTS \"sch\".\"v\""
-    ],
-    "postgres": [
-      "DO $guard$ BEGIN IF to_regclass('\"sch\".\"v\"') IS NOT NULL THEN EXECUTE 'LOCK TABLE ' || '\"sch\".\"v\"' || ' IN ACCESS EXCLUSIVE MODE'; END IF; IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = to_regclass('\"sch\".\"v\"') AND c.relkind = 'v' AND obj_description(c.oid, 'pg_class') = 'malloy-publisher:name-view owner=env%2Fpkg' AND (EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = c.oid AND d.refobjid = to_regclass('\"sch\".\"t__m1\"')) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_rewrite r ON r.oid = d.objid WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refclassid = 'pg_catalog.pg_class'::regclass AND r.ev_class = c.oid AND d.refobjid <> to_regclass('\"sch\".\"t__m1\"') AND d.refobjid <> c.oid AND EXISTS (SELECT 1 FROM pg_catalog.pg_class rc WHERE rc.oid = d.refobjid AND rc.relkind IN ('r', 'v', 'm', 'p', 'f'))))) THEN RAISE EXCEPTION 'the name= view % changed while the build checked it', '\"sch\".\"v\"'; END IF; END $guard$",
-      "DROP VIEW IF EXISTS \"sch\".\"v\""
-    ]
   },
   "incrementalDialects": {
     "sourceRange": "postgres, snowflake, standardsql (BigQuery)",
@@ -1174,62 +923,6 @@
       "ALTER TABLE \"sch\".\"orders__m1\" RENAME TO \"orders__m1__backup\"",
       "ALTER TABLE \"sch\".\"orders__m1__staging\" RENAME TO \"orders__m1\"",
       "DROP TABLE IF EXISTS \"sch\".\"orders__m1__backup\""
-    ]
-  },
-  "swapIntoPlaceReplacingAView": {
-    "duckdb": [
-      "BEGIN TRANSACTION;\nDROP VIEW IF EXISTS sch.orders;\nDROP TABLE IF EXISTS \"sch\".\"orders\";\nALTER TABLE \"sch\".\"orders__staging\" RENAME TO \"orders\";\nCOMMIT;"
-    ],
-    "postgres": [
-      "DROP VIEW IF EXISTS sch.orders;\nDROP TABLE IF EXISTS \"sch\".\"orders\";\nALTER TABLE \"sch\".\"orders__staging\" RENAME TO \"orders\";"
-    ],
-    "standardsql": [
-      "DROP VIEW IF EXISTS sch.orders",
-      "ALTER TABLE `sch`.`orders` RENAME TO `orders__backup`",
-      "ALTER TABLE `sch`.`orders__staging` RENAME TO `orders`",
-      "DROP TABLE IF EXISTS `sch`.`orders__backup`"
-    ],
-    "snowflake": [
-      "DROP VIEW IF EXISTS sch.orders",
-      "ALTER TABLE \"sch\".\"orders\" RENAME TO \"sch\".\"orders__backup\"",
-      "ALTER TABLE \"sch\".\"orders__staging\" RENAME TO \"sch\".\"orders\"",
-      "DROP TABLE IF EXISTS \"sch\".\"orders__backup\""
-    ],
-    "databricks": [
-      "DROP VIEW IF EXISTS sch.orders",
-      "ALTER TABLE `sch`.`orders` RENAME TO `orders__backup`",
-      "ALTER TABLE `sch`.`orders__staging` RENAME TO `orders`",
-      "DROP TABLE IF EXISTS `sch`.`orders__backup`"
-    ],
-    "trino": [
-      "DROP VIEW IF EXISTS sch.orders",
-      "ALTER TABLE \"sch\".\"orders\" RENAME TO \"sch\".\"orders__backup\"",
-      "ALTER TABLE \"sch\".\"orders__staging\" RENAME TO \"sch\".\"orders\"",
-      "DROP TABLE IF EXISTS \"sch\".\"orders__backup\""
-    ],
-    "presto": [
-      "DROP VIEW IF EXISTS sch.orders",
-      "ALTER TABLE \"sch\".\"orders\" RENAME TO \"orders__backup\"",
-      "ALTER TABLE \"sch\".\"orders__staging\" RENAME TO \"orders\"",
-      "DROP TABLE IF EXISTS \"sch\".\"orders__backup\""
-    ],
-    "mysql": [
-      "DROP VIEW IF EXISTS sch.orders",
-      "ALTER TABLE `sch`.`orders` RENAME TO `sch`.`orders__backup`",
-      "ALTER TABLE `sch`.`orders__staging` RENAME TO `sch`.`orders`",
-      "DROP TABLE IF EXISTS `sch`.`orders__backup`"
-    ],
-    "sqlserver": [
-      "DROP VIEW IF EXISTS sch.orders",
-      "ALTER TABLE \"sch\".\"orders\" RENAME TO \"orders__backup\"",
-      "ALTER TABLE \"sch\".\"orders__staging\" RENAME TO \"orders\"",
-      "DROP TABLE IF EXISTS \"sch\".\"orders__backup\""
-    ],
-    "unknown_dialect": [
-      "DROP VIEW IF EXISTS sch.orders",
-      "ALTER TABLE \"sch\".\"orders\" RENAME TO \"orders__backup\"",
-      "ALTER TABLE \"sch\".\"orders__staging\" RENAME TO \"orders\"",
-      "DROP TABLE IF EXISTS \"sch\".\"orders__backup\""
     ]
   },
   "swapIntoPlace.failsFirst": {

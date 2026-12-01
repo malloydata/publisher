@@ -120,23 +120,6 @@ beforeEach(async () => {
    env = await Environment.create(ENV_NAME, envPath, []);
    env.bindVersions(repo, ENV_ID, {
       downloaderFor: (_packageName, location) => copyFrom(location),
-      ensurePackageRecord: async (packageName, description) => {
-         const existing = await repo.getPackageByName(ENV_ID, packageName);
-         if (!existing) {
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description: description ?? undefined,
-               manifestPath: "",
-            });
-            return true;
-         }
-         return false;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    });
    // The store installs this resolver (bindVersionRegistry), over the same
    // registry query.
@@ -212,36 +195,15 @@ describe("a publish carrying a manifestLocation", () => {
       expect(downloads).toEqual([]);
       expect(await repo.getVersion(ENV_ID, PKG, "2.0.0")).toBeNull();
    });
-
-   it("is refused under simulation for an install with versioning off, before the download", async () => {
-      useSettings({ ...SIMULATE, PUBLISHER_PACKAGE_VERSIONING: "off" });
-      await expectRefused(() =>
-         controller.addPackage(ENV_NAME, {
-            name: "unv",
-            location: source("unv"),
-            manifestLocation: MANIFEST,
-         }),
-      );
-      expect(downloads).toEqual([]);
-      expect(env.getPackageStatus("unv")).toBeUndefined();
-   });
-
-   it("still installs with versioning off under simulation when it carries none", async () => {
-      useSettings({ ...SIMULATE, PUBLISHER_PACKAGE_VERSIONING: "off" });
-      await controller.addPackage(ENV_NAME, {
-         name: "unv",
-         location: source("unv"),
-      });
-      expect(env.getPackageStatus("unv")).toBeDefined();
-   });
 });
 
 describe("deleting an unversioned package", () => {
+   // An unversioned package installed from a location, as an earlier
+   // release with versioning off left one; a publish today makes a version.
    async function installUnversioned(): Promise<void> {
-      useSettings({ PUBLISHER_PACKAGE_VERSIONING: "off" });
-      await controller.addPackage(ENV_NAME, {
-         name: "unv",
-         location: source("unv"),
+      const location = source("unv");
+      await env.installPackage("unv", copyFrom(location), {
+         update: { location },
       });
       await repo.createPackage({
          environmentId: ENV_ID,
@@ -323,12 +285,15 @@ describe("reloading a package installed with a manifestLocation in its publisher
    const MANIFEST = testFileURL("nonexistent", "simulation", "manifest.json");
 
    it("reinstalls under simulation, serving live with the simulation-manifest-bound warning", async () => {
-      useSettings({ PUBLISHER_PACKAGE_VERSIONING: "off" });
-      await controller.addPackage(ENV_NAME, {
-         name: "m1",
-         location: source("m1", undefined, { manifestLocation: MANIFEST }),
+      // Installed from a location, as an earlier release with versioning off
+      // left it.
+      const location = source("m1", undefined, {
+         manifestLocation: MANIFEST,
       });
-      useSettings({ ...SIMULATE, PUBLISHER_PACKAGE_VERSIONING: "off" });
+      await env.installPackage("m1", copyFrom(location), {
+         update: { location },
+      });
+      useSettings(SIMULATE);
       const reloaded = await controller.reloadPackage(ENV_NAME, "m1");
       expect(reloaded.mode).toBe("reinstalled");
       const pkg = await env.getPackage(parsePackageName("m1"));

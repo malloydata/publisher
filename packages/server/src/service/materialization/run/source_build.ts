@@ -30,7 +30,7 @@ import { logger } from "../../../logger";
 import {
    recordChainedStorageBuild,
    recordUpstreamReadUnchecked,
-} from "../../../materialization_metrics";
+} from "./run_telemetry";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
 import {
    buildSQLOf,
@@ -799,12 +799,6 @@ export interface SourceBuildOptions {
    /** The default knows nothing; only test seams rely on it. */
    planFacts?: ChainedPlanFacts;
    /**
-    * Statements that drop this package's own leftover `name=` view at the
-    * table's name, run first in the build's own transaction (DuckDB,
-    * Postgres; leftover_name_views.ts).
-    */
-   replacesView?: string[];
-   /**
     * A `storage=` rollup's base stored in its destination, which the run
     * holds current and fresh enough (instructed_build.ts): the build groups
     * that table's rows in the destination, and reads the warehouse only
@@ -877,7 +871,6 @@ export async function buildSource(
       incremental,
       contentSourceEntityId,
       planFacts = NO_PLAN_FACTS,
-      replacesView,
       storedBase,
       storedInDestination,
       stringReads,
@@ -994,7 +987,6 @@ export async function buildSource(
          planFacts,
          lift,
          ...(extensionParent ? { extensionParent } : {}),
-         ...(replacesView ? { replacesView } : {}),
          ...(storedBase ? { storedBase } : {}),
          ...(storedInDestination ? { storedInDestination } : {}),
          ...(stringReads ? { stringReads } : {}),
@@ -1036,7 +1028,6 @@ export async function buildSource(
          sourceEntityId: contentSourceEntityId,
          ...(extensionParent ? { parent: extensionParent } : {}),
       }),
-      ...(replacesView ? { replacesView } : {}),
       ...(signal ? { signal } : {}),
    };
    const built = await DATABASE.build(request);

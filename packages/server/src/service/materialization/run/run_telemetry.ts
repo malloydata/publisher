@@ -17,16 +17,17 @@
  * name is left off too: only a name Publisher made is logged.
  *
  * Surface: {@link RunTelemetry} and {@link withRunTelemetry} around a run, the
- * `report*` functions per source, and the label helpers. Read by the service,
- * the instructed build and the run lifecycle.
+ * `report*` functions per source, the label helpers, and every other counter
+ * a run records, re-exported: the rest of `run/` imports no metric itself.
  */
 
-import type { RunPlan } from "./run_plan";
 import { instructionTier } from "../domain/placement";
 import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
+import type { EligibilityRefusals } from "../domain/package_plan";
+import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
    type BuildKind,
    type BuildMethod,
@@ -37,11 +38,20 @@ import {
    recordBuildDuration,
    recordBuildOutcome,
    recordBuildReadBytes,
+   recordConnectionDigestSkipped,
+   recordDropTables as recordDropTablesMetric,
+   recordStorageTableRetained as recordStorageTableRetainedMetric,
+   type DropOccasion,
+   recordEligibilityRefused,
    recordMaterializationRun,
+   recordPlanFinding,
+   recordPlanOmissions,
 } from "../../../materialization_metrics";
+import type { BuildPlan as WireBuildPlan } from "../domain/types";
 import {
    isPersistedQuerySourceID,
    PERSISTED_VIEW_COMPANION_SUFFIX,
+   type TablePlan,
 } from "../domain/table_plans";
 import {
    type BuildInstruction,
@@ -50,8 +60,38 @@ import {
    type ManifestEntry,
    type SourceFailure,
 } from "../domain/types";
-import type { BuildRetryable } from "./build_failure_class";
-import { BilledReadNotCapturedError } from "./passthrough/bigquery";
+import { BilledReadNotCapturedError } from "./billed_read_error";
+
+/**
+ * Whether a failed build may be retried (`BuildRetryable`,
+ * build_failure_class.ts), restated so every run module this one is read by
+ * can be: run/ counts through here, so it imports no run module back.
+ */
+type BuildRetryable = boolean | undefined;
+
+/** The run's planned tables (`RunPlan.tables`), as a build's kind reads them. */
+type PlannedTables = { tables: Readonly<Record<string, TablePlan>> };
+
+// The run's other counters. run/ counts through this module alone (lint row
+// H7), so what a run emits is read in one place.
+export {
+   recordAttributionSkipped,
+   recordAutoLoadOutcome,
+   recordBuildColumnsLeftOut,
+   recordChainedStorageBuild,
+   recordContractCapture,
+   recordEligibilityRefused,
+   recordIncrementalStep,
+   recordKeyCheck,
+   recordManifestBindDegraded,
+   recordRebind,
+   recordScheduledFire,
+   recordSchedulerFireSkipped,
+   recordSharedAddressInstructions,
+   recordStoredColumnTypeMismatch,
+   recordTableCollision,
+   recordUpstreamReadUnchecked,
+} from "../../../materialization_metrics";
 
 /** What started a run, on `materialization.run.started`. */
 export const RUN_TRIGGERS = [
@@ -86,7 +126,7 @@ export function runTriggerOf(args: {
  * by its generated companion's sourceID, else as `persist`.
  */
 export function buildKindOf(
-   compiled: Pick<RunPlan, "tables">,
+   compiled: PlannedTables,
    sourceID: string | undefined,
 ): BuildKind {
    if (sourceID === undefined) return "persist";
@@ -104,7 +144,7 @@ export function buildKindOf(
  * a kind; an address the plan does not list is left to the caller.
  */
 export function buildKindsByAddress(
-   compiled: Pick<RunPlan, "tables">,
+   compiled: PlannedTables,
    plan: Pick<BuildPlan, "sources"> | null | undefined,
 ): Map<string, BuildKind> {
    const kinds = new Map<string, BuildKind>();
@@ -418,6 +458,138 @@ export function reportSourceRefused(
          ...(reason ? { reason } : {}),
       },
    );
+}
+
+/**
+ * Log a build plan derivation's findings (`domain/plan_diagnostic.ts`), each
+ * at its level with its message and fields and the package's name, and count
+ * a skipped connection digest. The one place a plan's findings are logged,
+ * whichever thread derived the plan: the facade's load, a run's own plan
+ * (`run_plan.ts`), and a finding a run's direct read of a source reports.
+ * `packageName` defaults to the current run's.
+ */
+export function reportPlanDiagnostics(
+   diagnostics: readonly PlanDiagnostic[],
+   packageName: string | undefined = currentRun.getStore()?.packageName,
+): void {
+   for (const { code, level, message, fields } of diagnostics) {
+      recordPlanFinding(code);
+      if (code === "connection_digest_skipped") recordConnectionDigestSkipped();
+      logger[level](message, {
+         ...(packageName !== undefined ? { packageName } : {}),
+         ...fields,
+      });
+   }
+}
+
+/** Record each eligibility refusal a derivation counted, once per adopted plan. */
+export function recordEligibilityRefusals(counts: EligibilityRefusals): void {
+   for (const [reason, count] of Object.entries(counts)) {
+      for (let i = 0; i < (count ?? 0); i++) {
+         recordEligibilityRefused(reason as keyof EligibilityRefusals);
+      }
+   }
+}
+
+/** Record each source and file an adopted plan left out, once per adopted plan. */
+export function recordOmissions(
+   plan: Pick<WireBuildPlan, "omittedSources" | "omittedFiles"> | null,
+): void {
+   recordPlanOmissions([
+      ...(plan?.omittedSources ?? []),
+      ...(plan?.omittedFiles ?? []),
+   ]);
+}
+
+/**
+ * Which reclaim pass ran (`materialization.reclaim.finished`'s `pass`): a
+ * failed run's tables (`failed_run`), a run's retired tables
+ * (`retired_runs`), the tables a readable name replaced (`renamed`), an
+ * archived version's (`version_archived`), the reclaim a version owed
+ * (`owed`), a deleted version's (`version_deleted`), and the sweep at
+ * startup (`startup`).
+ */
+export type ReclaimPass =
+   | "failed_run"
+   | "retired_runs"
+   | "renamed"
+   | "version_archived"
+   | "owed"
+   | "version_deleted"
+   | "startup";
+
+interface ReclaimTally {
+   dropped: number;
+   failed: number;
+   kept: number;
+   retained: number;
+}
+
+const currentReclaim = new AsyncLocalStorage<ReclaimTally>();
+
+/**
+ * Run one reclaim pass, then log what it did as
+ * `materialization.reclaim.finished` (info; warn when a drop failed): the
+ * tables it dropped, failed to drop, kept and retained, and how long it
+ * took. A pass that touched no table logs nothing. A pass run inside
+ * another is counted in the outer one.
+ */
+export async function withReclaimReport<T>(
+   pass: ReclaimPass,
+   fields: {
+      environmentName?: string;
+      packageName?: string;
+      runId?: string;
+      versionId?: string;
+   },
+   fn: () => Promise<T>,
+): Promise<T> {
+   if (currentReclaim.getStore()) return fn();
+   const tally: ReclaimTally = { dropped: 0, failed: 0, kept: 0, retained: 0 };
+   const startedAt = Date.now();
+   try {
+      return await currentReclaim.run(tally, fn);
+   } finally {
+      const { dropped, failed, kept, retained } = tally;
+      if (dropped + failed + kept + retained > 0) {
+         logger[failed > 0 ? "warn" : "info"](
+            "materialization.reclaim.finished",
+            {
+               pass,
+               ...fields,
+               dropped,
+               failed,
+               kept,
+               retained,
+               durationMs: Date.now() - startedAt,
+            },
+         );
+      }
+   }
+}
+
+/** Record a best-effort table drop, and count it in the reclaim pass it is in. */
+export function recordDropTables(
+   outcome: "success" | "failure",
+   tier: BuildTier,
+   occasion: DropOccasion,
+): void {
+   const tally = currentReclaim.getStore();
+   if (tally) tally[outcome === "success" ? "dropped" : "failed"]++;
+   recordDropTablesMetric(outcome, tier, occasion);
+}
+
+/** Record a table a failed run retained, and count it in its reclaim pass. */
+export function recordStorageTableRetained(): void {
+   const tally = currentReclaim.getStore();
+   if (tally) tally.retained++;
+   recordStorageTableRetainedMetric();
+}
+
+/** Count a table a reclaim pass decided to keep. */
+export function reportReclaimKept(): void {
+   const tally = currentReclaim.getStore();
+   if (tally) tally.kept++;
 }
 
 /** A source the run carried forward instead of building: counted only. */

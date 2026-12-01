@@ -11,6 +11,7 @@ import {
    AgentNotFoundError,
    BadRequestError,
    BuildPlanRefreshingError,
+   VersionRegistryUnboundError,
    BuildPlanUnavailableError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
@@ -147,6 +148,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_NOT_FOUND: true,
    VERSION_CONFLICT: true,
    PACKAGE_IS_VERSIONED: true,
+   PACKAGE_NOT_VERSIONED: true,
    VERSION_IS_LATEST: true,
    VERSION_IS_LAST_ACTIVE: true,
    VERSION_BUILDING: true,
@@ -168,6 +170,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "BuildPlanRefreshingError",
       () => new BuildPlanRefreshingError("build plan is being re-derived"),
+   ],
+   [
+      "VersionRegistryUnboundError",
+      () => new VersionRegistryUnboundError("acme"),
    ],
    [
       "NotImplementedError",

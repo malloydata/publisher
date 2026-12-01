@@ -5,7 +5,8 @@
  * The package facade's public surface, listed: every public method and
  * getter of `PackageMaterialization`. A name added here is a new door into
  * the module, so it is a reviewed change; a name the class no longer has
- * fails until it is deleted from the list, so the surface only shrinks.
+ * fails until it is deleted from the list. It does not stop the list
+ * growing.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -55,22 +56,14 @@ function publicMembersOf(file: string, className: string): string[] {
 const FACADE_SURFACE = [
    "annotationFindingWarnings",
    "applyLoadBuildPlan",
-   "asOfBuildWarnings",
+   "applySimulation",
    "bind",
    "bindCompiled",
-   "gateJoinFreshnessWarnings",
    "incompatibleTables",
    "holdCarriedToContracts",
    "bindingState",
-   "boundDatabaseEntries",
-   "boundIncrementalEntries",
-   "boundLateRows",
-   "boundParentReads",
-   "boundStorageColumns",
-   "boundStorageContract",
-   "boundTableContract",
+   "boundTables",
    "chainBuildText",
-   "dataInliningWarnings",
    "databaseTableUnreadWarnings",
    "dispose",
    "findingRefusalWarnings",
@@ -79,10 +72,7 @@ const FACADE_SURFACE = [
    "formatInvalidPersistencePolicy",
    "getBuildManifestEntries",
    "getBuildPlan",
-   "getFreshBuildManifest",
    "getFreshCompilerManifest",
-   "getPreaggregateEntityIds",
-   "incrementalCheckWarnings",
    "hasBoundTableNameManifest",
    "hasStorageServeBindings",
    "hasUnreadDatabaseTables",
@@ -91,9 +81,7 @@ const FACADE_SURFACE = [
    "isBuildPlanStale",
    "isBuildPlanUnavailable",
    "isHostOwned",
-   "keptTableWarnings",
    "lastBuildPlanRefreshFailedTransiently",
-   "lateRowWarnings",
    "loadGateText",
    "markBuildPlanStale",
    "markHostOwned",
@@ -105,7 +93,6 @@ const FACADE_SURFACE = [
    "materializationDigest",
    "materializationMode",
    "materializationSummary",
-   "nativeSchemaWarnings",
    "nearMissLines",
    "noteIncrementalCheck",
    "noteRunOutcome",
@@ -121,15 +108,19 @@ const FACADE_SURFACE = [
    "readStorageColumns",
    "recordStringCapabilitiesAtLoad",
    "refreshBuildPlan",
+   "refusalsPlannedBy",
+   "missingContainers",
    "repeatedJoinOneKeyWarnings",
    "reportIncompatible",
    "serveVerdicts",
+   "servingSummary",
    "servedCopyWarnings",
    "setDeploymentFacts",
    "setKeptTables",
    "setServeDestinationConfig",
    "setServeDestinationSchema",
    "setUnprovenGenerations",
+   "simulatedBuild",
    "simulationManifestWarnings",
    "snapshot",
    "storedColumnTypeWarnings",
@@ -137,6 +128,7 @@ const FACADE_SURFACE = [
    "upstreamStringCapability",
    "verdictWarnings",
    "verdicts",
+   "warnings",
    "whenBuildPlanCurrent",
    "wireServingResolvers",
 ];

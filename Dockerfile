@@ -112,10 +112,10 @@ COPY packages/server/adbc-shim/ /src/adbc-shim/
 RUN echo "${ADBC_HEADER_SHA256}  /src/adbc-shim/adbc.h" | sha256sum -c - && \
     gcc -O2 -Wall -Wextra -shared -fPIC -o /out/libadbc_driver_snowflake.so /src/adbc-shim/shim.c -ldl && \
     gcc -O2 -Wall -Wextra -o /tmp/selftest /src/adbc-shim/selftest.c -ldl && \
-    /tmp/selftest /out/libadbc_driver_snowflake.so && \
+    /tmp/selftest /out/libadbc_driver_snowflake.so /src/adbc-shim/application_names.txt && \
     mkdir -p /tmp/stub && \
     gcc -O2 -Wall -Wextra -I/src/adbc-shim -shared -fPIC -o /tmp/stub/libadbc_driver_snowflake.real.so /src/adbc-shim/stub_driver.c && \
-    ADBC_REAL_DRIVER=/tmp/stub/libadbc_driver_snowflake.real.so /tmp/selftest /out/libadbc_driver_snowflake.so
+    ADBC_REAL_DRIVER=/tmp/stub/libadbc_driver_snowflake.real.so /tmp/selftest /out/libadbc_driver_snowflake.so /src/adbc-shim/application_names.txt
 
 # The workspace manifests prod-deps installs from, with every release's version
 # bump pinned out: nothing installs by the version (app takes the sdk as
@@ -202,6 +202,15 @@ COPY packages/sdk/package.json ./packages/sdk/package.json
 # prod-deps, which installs into the same cache in parallel.
 RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
     bun install
+
+# The SDK build generates its API client with openapi-generator, whose npm wrapper
+# downloads the generator's JAR (the version packages/sdk/openapitools.json names,
+# ~32 MB) from Maven Central the first time it runs. Fetched here, in a layer keyed
+# on that file and the install above, so a build reuses it instead of downloading
+# it again: Maven Central rate-limits busy addresses, such as a CI provider's
+# shared ones, and a 429 there fails the build.
+COPY packages/sdk/openapitools.json ./packages/sdk/openapitools.json
+RUN cd packages/sdk && bunx openapi-generator-cli version
 
 # Build SDK first
 COPY packages/sdk/ ./packages/sdk/
@@ -307,9 +316,13 @@ RUN chown root:root /home && chmod 0700 /home/bun
 # one upstream file under its own name):
 #
 #   libadbc_driver_snowflake.so       the shim (packages/server/adbc-shim/), which
-#                                     forwards every call to the real driver and
+#                                     forwards every call to the real driver,
 #                                     sets the two statement options that bound
-#                                     the driver's read-ahead — see its README
+#                                     the driver's read-ahead, and sets the client
+#                                     application name before each database init
+#                                     (PUBLISHER_SNOWFLAKE_APPLICATION_NAME) — see
+#                                     its README, including why the name outlives
+#                                     the read-ahead issues the shim waits on
 #   libadbc_driver_snowflake.real.so  the upstream driver, unmodified
 #
 # The shim finds the real driver beside itself, so both go wherever the
@@ -340,7 +353,7 @@ RUN --mount=type=bind,from=adbc-driver,source=/out,target=/tmp/adbc \
     real=$(find /home/bun/.duckdb/extensions -name libadbc_driver_snowflake.real.so | wc -l) && \
     test "$ext" -gt 0 && test "$shim" -eq "$ext" && test "$real" -eq "$ext"
 
-# ADBC-SHIM operator note. The shim is opt-in: with neither variable set it is a pure pass-through and
+# ADBC-SHIM operator note. The shim is opt-in: with none of its three variables set it is a pure pass-through and
 # the driver behaves exactly as upstream ships it. To bound how far the driver
 # reads ahead of the consumer, set at deploy time:
 #
@@ -354,6 +367,11 @@ RUN --mount=type=bind,from=adbc-driver,source=/out,target=/tmp/adbc \
 #   ADBC_PREFETCH_CONCURRENCY       streams downloaded in parallel (driver
 #                                   default 5). The throughput knob, not the
 #                                   memory one — lowering it costs wall time.
+#
+# The shim also reads PUBLISHER_SNOWFLAKE_APPLICATION_NAME, the client application
+# name every Snowflake session reports (a Snowflake partner's connection
+# identifier; the server sets it on snowflake-sdk sessions too). Unset sets
+# nothing. The driver reports it as "[ADBC][Go-<version>]<name>".
 #
 # Deliberately not defaulted here, like PUBLISHER_DUCKLAKE_*: an image upgrade
 # must not change what the driver does until an operator asks it to.

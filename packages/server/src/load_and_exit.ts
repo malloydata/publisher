@@ -116,19 +116,24 @@ export function sweepStaleRoots(
 const EXIT_SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as const;
 
 /**
- * Remove `root` however the run ends: on SIGHUP, SIGINT or SIGTERM it is
- * removed synchronously and the process exits 128 + the signal's number, as
- * a shell reports it; on an uncaught exception it is removed and the process
- * exits with the mode's crash code. On any other exit it is removed too.
- * Returns the uninstaller for the normal path, which removes the root itself.
+ * Remove the root `root()` names however the run ends: on SIGHUP, SIGINT or
+ * SIGTERM it is removed synchronously and the process exits 128 + the
+ * signal's number, as a shell reports it; on an uncaught exception it is
+ * removed and the process exits with the mode's crash code. On any other exit
+ * it is removed too. Install it BEFORE the root is created, with `root()`
+ * answering undefined until then, so a signal in between still exits 128 + n
+ * rather than killing the process unhandled. Returns the uninstaller for the
+ * normal path, which removes the root itself.
  */
 export function guardTempRoot(
-   root: string,
+   root: () => string | undefined,
    mode: Pick<TemporaryLoadMode, "name" | "errorLine" | "crashCode">,
 ): () => void {
    const remove = () => {
+      const dir = root();
+      if (dir === undefined) return;
       try {
-         fs.rmSync(root, { recursive: true, force: true });
+         fs.rmSync(dir, { recursive: true, force: true });
       } catch {
          // Exiting either way; the next run's sweep removes what is left.
       }
@@ -180,13 +185,13 @@ export async function withTemporaryLoad<T>(
    body: (store: EnvironmentStore) => Promise<T>,
 ): Promise<T> {
    let root: string | undefined;
-   let unguard = () => {};
+   // Guarded before the root exists, so no signal finds it unguarded.
+   const unguard = guardTempRoot(() => root, mode);
    try {
       sweepStaleRoots(mode.prefix);
       root = fs.mkdtempSync(
          path.join(os.tmpdir(), `${mode.prefix}${process.pid}-`),
       );
-      unguard = guardTempRoot(root, mode);
       Settings.install(pinnedLoadSettings(loaded, root, configPath));
       const { prepareBoot } = await import("./main_server");
       const { assertDuckDBResourceConfig } = await import("./config");
