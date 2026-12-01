@@ -67,13 +67,14 @@ vulnerabilities:
   # generate-clients` fails under both 0.3.2 and 0.4.1 with "Cannot read properties of
   # undefined" and writes no files. k6-tests/package.json resolves orval to the newest
   # 7.x, which clears the one finding (@orval/core CVE-2026-23947) that 7.x does fix.
-  # Renewed 2026-12-01 to 2027-03-01: https://github.com/grafana/openapi-to-k6/pull/156,
-  # the upstream move to orval 8 these entries tracked, closed without merging; 0.4.1 is
-  # still the latest @grafana/openapi-to-k6 and still declares `orval: ^7.5.0`; and
-  # forcing orval 8.51.0 (npm `latest` that day) fails `bun run generate-clients` the same
-  # way, writing no files, while 7.x writes all 16. These entries retire when an
-  # @grafana/openapi-to-k6 release admits orval 8.21.0+ and k6-tests moves to it, or when
-  # k6-tests drops @grafana/openapi-to-k6.
+  # Renewed 2026-12-01 to 2027-03-01. grafana/openapi-to-k6 was archived on 2026-11-07:
+  # its README says it is no longer maintained and points to grafana/xk6-subcommand-openapi.
+  # orval ^8 and faker ^10 landed on its `main` but were never released, so 0.4.1
+  # (`orval: ^7.5.0`) is its last release and no release will ever admit the fix. Forcing
+  # orval 8.51.0 (npm `latest` that day) fails `bun run generate-clients` the same way,
+  # writing no files, while 7.x writes all 16. These entries retire when k6-tests moves to
+  # grafana/xk6-subcommand-openapi (or another generator on orval 8.21.0+), or drops
+  # @grafana/openapi-to-k6. The expiry forces that decision.
   #
   # @grafana/openapi-to-k6 is the only path to orval in this repository. It generates
   # the clients the k6 smoke and load tests use, and is not part of the Publisher
@@ -230,8 +231,9 @@ vulnerabilities:
       through an attacker-controlled template passed to faker.helpers.fake, which
       @grafana/openapi-to-k6 never calls: dist/generator/k6ScriptBuilder.js uses only
       faker.word, faker.number and faker.datatype to fill sample values. Build-time
-      codegen only; not part of the Publisher server or its image. Fix is 10.5.0 and
-      no @grafana/openapi-to-k6 release admits 10.x; retires with the orval entries.
+      codegen only; not part of the Publisher server or its image. Fix is 10.5.0, and
+      @grafana/openapi-to-k6 is archived with no release admitting 10.x; retires with
+      the orval entries.
   # HIGH, runtime. extract-zip 2.0.1 is the latest release and neither CVE has a fix.
   # Both need a symlink entry in the archive, and unzipEnvironment in
   # packages/server/src/service/environment_store.ts refuses any archive containing
