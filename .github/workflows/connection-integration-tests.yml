@@ -319,6 +319,23 @@ jobs:
           cd packages/server
           bun test --timeout 120000 ./src/service/ducklake_attach_race_postgres.spec.ts
 
+      # The same destination specs with one session per destination, the
+      # behaviour before the session pool, which the setting restores: every
+      # other run takes the derived default, so this keeps size 1 tested.
+      - name: Run the DuckLake destination specs at one session per destination
+        env:
+          PUBLISHER_TEST_POSTGRES_URL: "postgresql://postgres:postgres@localhost:5432/malloy_test"
+          PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "1"
+        run: |
+          cd packages/server
+          bun test --timeout 120000 \
+            ./src/service/ducklake_attach_race.spec.ts \
+            ./src/service/ducklake_attach_race_postgres.spec.ts \
+            ./src/service/storage_destinations.spec.ts \
+            ./src/service/storage_destination_compile.spec.ts \
+            ./src/service/storage_destination_tables.spec.ts \
+            ./src/service/destination_session_pool_ducklake.spec.ts
+
       # Each metered statement's statement_usage record, read from a real
       # server's log: one per statement, and bytes_out equal to the bytes of the
       # result it returned, on a managed DuckLake connection over this Postgres.

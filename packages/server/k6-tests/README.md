@@ -25,6 +25,7 @@ bun run perf:queries    # query latency/throughput per query class
 bun run perf:mixed      # queries at a fixed rate while packages load
 bun run perf:all        # all three, one server boot
 bun run perf:baseline   # the full baseline run
+bun run perf:destination --cpus 4 --catalog-latency-ms 2   # storage-destination concurrency sweep (needs Docker)
 bun run typecheck:perf  # typecheck the harness
 ```
 
