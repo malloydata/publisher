@@ -916,9 +916,10 @@ query: for a database table, one catalog query per schema or dataset
 per table, at most four at once, each bounded by 15 seconds; for a `storage=` table, its
 destination's `DESCRIBE` on a read-only session of its own, every table of one destination inside
 one read-only transaction (one catalog snapshot). Each statement is bounded by 15 seconds and the
-whole read by 30: a statement past either bound is interrupted, the bind stops waiting at 30 seconds
-even for a catalog that does not answer (the session closes behind it once the statement ends), and
-the tables it did not read are unread. A rebind of the manifest already bound, holding the same entries, with nothing
+whole read by 30. Past either bound the bind stops waiting and asks DuckDB to interrupt the
+statement, and the tables it did not read are unread. A catalog read blocked in Postgres may keep
+running until the catalog answers, and its session closes behind it then; until it has, a later bind
+opens no new session on that destination, and its tables answer live until a retry reads them. A rebind of the manifest already bound, holding the same entries, with nothing
 changed since (no other bind, reload or re-derived plan, no change to the configuration of a storage
 destination its entries name, no table unread or found incompatible, and no source kept serving over
 an upstream a refresh could not read),
