@@ -2364,12 +2364,19 @@ export class BindingLifecycle implements BoundTables {
             (b.sourceIDs ?? []).includes(String(d?.sourceID ?? "")),
          );
          const [modelName, def] = declared ?? [undefined, undefined];
-         const gap =
+         const read =
             modelName === undefined
                ? undefined
                : recordedStringCapabilities(
                     model?.stringCapabilityRuntime(),
-                 )?.sources.get(modelName)?.gap;
+                 )?.sources.get(modelName);
+         const gap = read?.gap;
+         // The top-level columns the dry run named a collation for.
+         const collated = [...(read?.fields ?? [])].flatMap(([key, f]) =>
+            !key.includes("\u0000") && f.identity?.startsWith("bigquery:")
+               ? [key]
+               : [],
+         );
          tables.push({
             sourceEntityId: b.virtualHandle,
             sourceName: source.name,
@@ -2379,6 +2386,7 @@ export class BindingLifecycle implements BoundTables {
             ...(typeof def?.primaryKey === "string"
                ? { primaryKey: def.primaryKey }
                : {}),
+            ...(collated.length > 0 ? { collated } : {}),
             ...(gap !== undefined
                ? {
                     gap:

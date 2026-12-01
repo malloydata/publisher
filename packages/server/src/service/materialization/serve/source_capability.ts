@@ -38,10 +38,10 @@
  *   which carries the view's column collations. Anything the dry run cannot
  *   say (setup SQL, a script, 50 or more tables, a routine, a failed dry
  *   run, a column not in the schema) leaves the field absent: unknown.
- *   The probe compiles with no build manifest, so a persisted `%{}`
- *   upstream is judged by its inline SQL; the lookup holds one live reads
- *   from its bound table to that table's own contract
- *   (`admission_lookup.ts`).
+ *   The probe compiles with no build manifest, so a persisted source the
+ *   query reaches (a `%{}` embed, a join at any depth) is judged by its own
+ *   SQL; the lookup holds each one live reads from its bound table to that
+ *   table's own contract (`admission_lookup.ts`).
  *
  * A field past the join bound, one Malloy cannot select alone (a measure),
  * and anything a read failed on is absent, which a lookup reads as unknown:

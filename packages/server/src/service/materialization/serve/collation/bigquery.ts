@@ -636,12 +636,21 @@ export class BigQueryCatalog {
     * Whether every table in `tables` is a base table (`TABLE_TYPES`) its own
     * dataset's catalog lists holding no collated column or `STRUCT` field,
     * each dataset read once in its own `INFORMATION_SCHEMA` (which a
-    * dataset's READER may read); else why not.
+    * dataset's READER may read); else why not: a wildcard table, or one the
+    * catalog lists as another type (an external table, a materialized
+    * view), is `referenced_table_unsupported`, which a rebuild reads the
+    * same; a read that fails, or does not list the table, is unread.
     */
    async referencedTablesClean(
       tables: readonly ReferencedTable[],
-   ): Promise<true | "referenced_table_unread" | "referenced_table_collated"> {
+   ): Promise<
+      | true
+      | "referenced_table_unread"
+      | "referenced_table_unsupported"
+      | "referenced_table_collated"
+   > {
       for (const t of tables) {
+         if (t.table.includes("*")) return "referenced_table_unsupported";
          let listed: ReadonlyMap<string, DatasetTable>;
          try {
             listed = await this.datasetTables(`${t.project}.${t.dataset}`);
@@ -649,8 +658,9 @@ export class BigQueryCatalog {
             return "referenced_table_unread";
          }
          const table = listed.get(t.table);
-         if (table === undefined || !TABLE_TYPES.has(table.type)) {
-            return "referenced_table_unread";
+         if (table === undefined) return "referenced_table_unread";
+         if (!TABLE_TYPES.has(table.type)) {
+            return "referenced_table_unsupported";
          }
          if (table.collated.size > 0) return "referenced_table_collated";
       }

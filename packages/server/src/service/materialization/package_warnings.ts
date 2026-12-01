@@ -1215,6 +1215,10 @@ const STRINGS_UNKNOWN_TEXT: Readonly<
       why: "the catalog of a table its source's SQL reads could not be read in that table's own dataset",
       fix: "Let the connection's account read the `INFORMATION_SCHEMA` of each dataset the source's SQL reads; the next bind reads it again.",
    },
+   referenced_table_unsupported: {
+      why: "a table its source's SQL reads is a wildcard table or not a base table (an external table, a materialized view), whose catalog carries no column collation to prove",
+      fix: "Read base tables in the source's SQL; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
+   },
    referenced_table_collated: {
       why: "a table its source's SQL reads holds a collated column",
       fix: "Remove the collation from the tables the source reads; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
@@ -1230,8 +1234,9 @@ const NAMED_COLUMNS = 5;
 
 /**
  * One warning per stored (`storage=`) table whose contract records every
- * string column, or a string column of its source's primary key, compared
- * `none` for a reason that is not a collation: its build could not read
+ * string column (but those the bind knows are collated), or a string column
+ * of its source's primary key, compared `none` for a reason that is not a
+ * collation: its build could not read
  * them (`compareFrom: unread`), or the bind's read of its source left them
  * unknown (`gap`). A destination compares strings byte for byte, so every
  * query that groups, filters or orders by them is answered live. A column
@@ -1255,11 +1260,19 @@ export function storedStringsCompareUnknownWarnings(
       primaryKey?: string;
       /** Why the bind's read of the source left its strings unknown. */
       gap?: StringsUnknownReason;
+      /**
+       * The columns the bind's dry run knows are collated: known, never
+       * "not known", so never listed or counted.
+       */
+      collated?: readonly string[];
    }[],
 ): ApiPackageWarning[] {
    const out: ApiPackageWarning[] = [];
    for (const t of tables) {
-      const strings = t.contract.columns.filter((c) => c.collation !== null);
+      const known = new Set(t.collated ?? []);
+      const strings = t.contract.columns.filter(
+         (c) => c.collation !== null && !known.has(c.name),
+      );
       if (strings.length === 0) continue;
       const unknown = strings.filter(
          (c) =>
@@ -1267,6 +1280,7 @@ export function storedStringsCompareUnknownWarnings(
             (c.compareFrom === "unread" || t.gap !== undefined),
       );
       const key = unknown.find((c) => c.name === t.primaryKey);
+      if (unknown.length === 0) continue;
       if (unknown.length < strings.length && key === undefined) continue;
       const reason: StoredStringsUnknownReason = t.gap ?? "contract_unread";
       const text = STRINGS_UNKNOWN_TEXT[reason];

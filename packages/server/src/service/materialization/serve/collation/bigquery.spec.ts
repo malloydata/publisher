@@ -1721,10 +1721,11 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
       reads: GateReads,
       /** The bind the query is pinned to, made over this model's sourceIDs. */
       bind?: (sourceID: (name: string) => string) => object,
+      model = SQL_MODEL,
    ) {
       const { connection, sent, dryRuns } = stubBigQuery(catalog);
       const runtime = new SingleConnectionRuntime({ connection });
-      const materializer = runtime.loadModel(SQL_MODEL);
+      const materializer = runtime.loadModel(model);
       const modelDef = (await materializer.getModel())._modelDef;
       const fellBack: DryRunFallbackTold[] = [];
       recordStringCapabilities(
@@ -2164,7 +2165,8 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
             )
          ).decline,
       ).toEqual({
-         refusal: "an embedded persisted upstream stored under a collation",
+         refusal:
+            "a persisted source live reads from its bound table, stored under a collation",
          comparison: { compare: "unread", why: "strings_unread" },
       });
       expect(
@@ -2173,7 +2175,192 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
                makeSnapshot([binding(id("s1"))]),
             )
          ).decline?.refusal,
-      ).toBe("an embedded persisted upstream with no contract recorded");
+      ).toBe(
+         "a persisted source live reads from its bound table, with no contract recorded",
+      );
+   });
+
+   /**
+    * A dry run of a probe this file recorded no job for: a `SELECT` over the
+    * public table, each column it selects a STRING under no collation (as
+    * the recorded probes of the same shapes are).
+    */
+   const standIn = (sql: string): DryRunJob => ({
+      metadata: {
+         statistics: {
+            query: {
+               statementType: "SELECT",
+               referencedTables: [
+                  {
+                     projectId: "bigquery-public-data",
+                     datasetId: "samples",
+                     tableId: "shakespeare",
+                  },
+               ],
+               schema: {
+                  fields: [
+                     ...new Set(
+                        [...sql.matchAll(/\bas\s+`([^`]+)`/gi)].map(
+                           (m) => m[1],
+                        ),
+                     ),
+                  ].map((name) => ({ name, type: "STRING" })),
+               },
+            },
+         },
+      },
+   });
+   const withStandIn = (over: Partial<Catalog> = {}) =>
+      base({ dryRun: (sql) => recordedFor(sql) ?? standIn(sql), ...over });
+
+   /**
+    * Live substitutes a bound table for every persisted source the query
+    * reaches, through a join as through a `%{}` embed (Malloy's
+    * `persistedTableFor`), while the probe compiles with no manifest.
+    */
+   it("judges a persisted source a join reaches, at any depth, by its bound table's contract", async () => {
+      const JOINS = `${SQL_MODEL}
+source: jw is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples.shakespeare\`""") extend {
+  join_one: up is s1 on word = up.word
+}
+source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples.shakespeare\`""") extend {
+  join_one: j is jw on word = j.word
+}
+`;
+      const bound =
+         (collation: string | null) => (id: (name: string) => string) =>
+            makeSnapshot(
+               [
+                  {
+                     kind: "materialized",
+                     tier: "database",
+                     sourceName: "s1",
+                     sourceIDs: [id("s1")],
+                     virtualHandle: "up",
+                     tablePath: "proj.ds.s1_copy",
+                  } as never,
+               ],
+               {},
+               undefined,
+               undefined,
+               new Map([
+                  [
+                     "up",
+                     parseContract({
+                        v: 1,
+                        dialect: "standardsql",
+                        columns: [
+                           { name: "word", nativeType: "STRING", collation },
+                        ],
+                     })!,
+                  ],
+               ]),
+            );
+      for (const query of [
+         "run: jw -> { group_by: word }",
+         "run: jw2 -> { group_by: word }",
+      ]) {
+         const served = await judge(
+            withStandIn(),
+            query,
+            readsOf("word"),
+            bound(null),
+            JOINS,
+         );
+         expect(served.decline).toBeUndefined();
+         const refused = await judge(
+            withStandIn(),
+            query,
+            readsOf("word"),
+            bound("bigquery:und:ci"),
+            JOINS,
+         );
+         expect(refused.decline).toEqual({
+            refusal:
+               "a persisted source live reads from its bound table, stored under a collation",
+            comparison: { compare: "unread", why: "strings_unread" },
+         });
+      }
+   });
+
+   it("settles a wildcard or an external referenced table, which no catalog read can prove", async () => {
+      const wildcard = structuredClone(DRY_RUNS.customerProbe) as {
+         metadata: {
+            statistics: { query: { referencedTables: unknown[] } };
+         };
+      };
+      wildcard.metadata.statistics.query.referencedTables = [
+         {
+            projectId: "bigquery-public-data",
+            datasetId: "noaa_gsod",
+            tableId: "gsod193*",
+         },
+      ];
+      for (const catalog of [
+         base({
+            dryRun: answeringAs("customerProbe", wildcard as DryRunJob),
+         }),
+         base({ types: { "samples.shakespeare": "EXTERNAL" } }),
+      ]) {
+         const { decline, fellBack } = await judge(
+            catalog,
+            GROUP_WORD,
+            readsOf("word"),
+         );
+         expect(decline?.comparison?.why).toBe("strings_unread");
+         expect(fellBack.filter((f) => f.sourceName === "words")).toEqual([
+            {
+               connectionName: "bq",
+               sourceName: "words",
+               reason: "referenced_table_unsupported",
+            },
+         ]);
+      }
+      // A build records it settled: a rebuild reads the same.
+      expect(
+         bigqueryUnreadMayRead({ reason: "referenced_table_unsupported" }),
+      ).toBe(false);
+      const built = await build(
+         base({ types: { "samples.shakespeare": "EXTERNAL" } }),
+         "words",
+      );
+      expect(built.told).toEqual(["referenced_table_unsupported"]);
+   });
+
+   /**
+    * A comparison's field is named to the caller only when the caller can
+    * see it through the entry point: a field the source keeps private (one
+    * only its row scope reads, say) is left out, and the decline still says
+    * how it compares and why.
+    */
+   it("names no field the caller cannot see through the entry point", async () => {
+      const SCOPED = `${SQL_MODEL}
+source: scoped is words extend {
+  private dimension: secret is corpus
+  where: secret != 'x'
+}
+`;
+      const { decline } = await judge(
+         // `secret` is private, so its probe does not compile: unread.
+         withStandIn(),
+         "run: scoped -> { group_by: word }",
+         readsOf("secret"),
+         undefined,
+         SCOPED,
+      );
+      expect(decline?.comparison).toEqual({
+         compare: "unread",
+         why: "strings_unread",
+      });
+      for (const reason of [
+         "row_scope_comparison",
+         "query_filter_comparison",
+         "result_order_comparison",
+      ] as const) {
+         expect(
+            admissionCallerDetail(reason, decline!.comparison),
+         ).not.toContain("secret");
+      }
    });
 
    it("names the compared field in the caller's detail, never a table, dataset, project or connection", async () => {

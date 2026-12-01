@@ -130,6 +130,40 @@ describe("storedStringsCompareUnknownWarnings", () => {
       ).toEqual([]);
    });
 
+   it("never lists a column the bind's dry run knows is collated as not known", () => {
+      const [w] = storedStringsCompareUnknownWarnings([
+         table({
+            gap: "dry_run_incomplete",
+            collated: ["region"],
+            contract: {
+               columns: [column("region", "none"), column("actor", "none")],
+            },
+         }),
+      ]);
+      expect(w.message).toContain("its string column `actor`");
+      expect(w.message).not.toContain("`region`");
+      // Only collated strings: nothing is unknown, so no warning.
+      expect(
+         storedStringsCompareUnknownWarnings([
+            table({
+               gap: "dry_run_incomplete",
+               collated: ["region", "actor"],
+               contract: {
+                  columns: [column("region", "none"), column("actor", "none")],
+               },
+            }),
+         ]),
+      ).toEqual([]);
+   });
+
+   it("tells a wildcard or external table apart, and not to grant a read that cannot help", () => {
+      const [w] = storedStringsCompareUnknownWarnings([
+         table({ gap: "referenced_table_unsupported" }),
+      ]);
+      expect(w.reason).toBe("referenced_table_unsupported");
+      expect(w.message).not.toContain("INFORMATION_SCHEMA");
+   });
+
    it("names five columns and counts the rest, and never a project", () => {
       const names = ["a", "b", "c", "d", "e", "f", "g"];
       const [w] = storedStringsCompareUnknownWarnings([

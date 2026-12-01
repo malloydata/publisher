@@ -175,6 +175,32 @@ function refused(
    };
 }
 
+/**
+ * `path` when the caller can see it through the entry point, which a
+ * decline may then name: each segment a field of the compiled entry source
+ * (or of the join or record before it) that carries no access modifier
+ * (`private`, `internal`). A field only the source's own row scope reads,
+ * kept private or curated out of the entry point, is not named: the decline
+ * still says how it compares and why.
+ */
+function visiblePath(
+   entry: Entry,
+   path: readonly string[],
+): readonly string[] | undefined {
+   let fields = (entry.struct as { fields?: unknown }).fields;
+   for (const segment of path) {
+      if (!Array.isArray(fields)) return undefined;
+      const field = (fields as Record<string, unknown>[]).find(
+         (f) => (f?.as ?? f?.name) === segment,
+      );
+      if (field === undefined || field.accessModifier !== undefined) {
+         return undefined;
+      }
+      fields = field.fields;
+   }
+   return path;
+}
+
 /** How a field judged `collation` compares, as a decline names it. */
 function compareOf(collation: Collation): ComparisonCompare {
    return collation === "deterministic"
@@ -414,7 +440,7 @@ function fieldRefusal(
             `\`${path.join(".")}\` compares under a ${collation} collation`,
             read ? "collation_mismatch" : "strings_unread",
             read && collation === "unknown" ? "none" : compareOf(collation),
-            path,
+            visiblePath(entry, path),
          );
       }
    }
@@ -426,7 +452,7 @@ function fieldRefusal(
             `one value combines columns under different collations (${group.map((p) => p.join(".")).join(", ")})`,
             unreadAt ? "strings_unread" : "collation_mismatch",
             unreadAt ? "unread" : "none",
-            unreadAt ?? group[0],
+            visiblePath(entry, unreadAt ?? group[0]),
          );
       }
    }
@@ -440,8 +466,8 @@ function fieldRefusal(
  * a given compares binary: BigQuery has no session default collation, and
  * the canary proves a plain literal reports none). Unknown for an entry
  * point that is not a named source, a scope from elsewhere, or a path the
- * dry run did not judge; and when live reads a persisted `%{}` upstream of
- * the source from its bound table ({@link embeddedUpstreamRefusal}).
+ * dry run did not judge; and when live reads a persisted source the query
+ * reaches from its bound table ({@link boundUpstreamRefusal}).
  */
 function bigqueryFieldRefusal(
    entry: Entry,
@@ -452,7 +478,7 @@ function bigqueryFieldRefusal(
    const unread = (why: string) => refused(why, "strings_unread", "unread");
    if (entry.entryName === undefined) return unread("no named entry point");
    if (!reads.entryPathsComplete) return unread("a scope from elsewhere");
-   const upstream = embeddedUpstreamRefusal(entry, snapshot);
+   const upstream = boundUpstreamRefusal(entry, snapshot);
    if (upstream !== undefined) return unread(upstream);
    return fieldRefusal(entry, reads, need);
 }
@@ -460,64 +486,59 @@ function bigqueryFieldRefusal(
 /**
  * Why live may compare a BigQuery source's strings otherwise than the
  * bind's dry run judged them: the probe compiles with no build manifest, so
- * a persisted upstream the source embeds (`%{}`) is judged by its inline
- * SQL, while live reads it from its bound database table. Such an upstream
- * is judged by that table's own contract instead: every string column it
- * records must be stored byte-wise. Undefined when none is bound, or each
- * one bound records only byte-wise strings.
+ * every persisted source the query reaches is judged by its own SQL, while
+ * live reads each one bound at the database tier from its bound table
+ * instead, wherever it is reached: a `%{}` embed, a join at any depth, the
+ * entry point itself (Malloy substitutes a bound table for any persistent
+ * struct). Each such source is judged by its table's own contract instead:
+ * every string column it records must be stored byte-wise. Undefined when
+ * none is bound, or each one bound records only byte-wise strings.
  */
-function embeddedUpstreamRefusal(
+function boundUpstreamRefusal(
    entry: Entry,
    snapshot: Snapshot | undefined,
 ): string | undefined {
-   const embedded = embeddedSourceIDs(entry.struct);
-   if (embedded.size === 0) return undefined;
+   const reached = reachedSourceIDs(entry.struct);
+   if (reached.size === 0) return undefined;
    for (const b of snapshot?.bindings ?? []) {
       if (b.tier !== "database" || snapshot?.withdrawn?.has(b.virtualHandle)) {
          continue;
       }
-      if (!(b.sourceIDs ?? []).some((id) => embedded.has(id))) continue;
+      if (!(b.sourceIDs ?? []).some((id) => reached.has(id))) continue;
       const contract = snapshot?.contracts?.get(b.virtualHandle);
       if (contract === undefined) {
-         return "an embedded persisted upstream with no contract recorded";
+         return "a persisted source live reads from its bound table, with no contract recorded";
       }
       if (
          contract.columns.some(
             (c) => c.collation !== null && c.collation !== BINARY_COLLATION,
          )
       ) {
-         return "an embedded persisted upstream stored under a collation";
+         return "a persisted source live reads from its bound table, stored under a collation";
       }
    }
    return undefined;
 }
 
 /**
- * The source IDs of every source a `%{}` embed in `node`'s author SQL reads
- * (its `selectSegments`' queries, at any depth): what live may read from a
- * bound table in place of its inline SQL.
+ * The source ID of every struct in `node`, the entry point's compiled
+ * source, at any depth: its own, each join's and each nested join's, each
+ * `%{}` embed's and each query-shaped base's. A superset of what live may
+ * read from a bound table, which fails closed.
  */
-function embeddedSourceIDs(
+function reachedSourceIDs(
    node: unknown,
    out = new Set<string>(),
    depth = 0,
-   inEmbed = false,
 ): Set<string> {
    if (depth > 200) return out;
    if (Array.isArray(node)) {
-      for (const n of node) embeddedSourceIDs(n, out, depth + 1, inEmbed);
+      for (const n of node) reachedSourceIDs(n, out, depth + 1);
    } else if (node !== null && typeof node === "object") {
       const record = node as Record<string, unknown>;
-      if (inEmbed && typeof record.sourceID === "string") {
-         out.add(record.sourceID);
-      }
-      for (const [k, v] of Object.entries(record)) {
-         embeddedSourceIDs(
-            v,
-            out,
-            depth + 1,
-            inEmbed || k === "selectSegments",
-         );
+      if (typeof record.sourceID === "string") out.add(record.sourceID);
+      for (const v of Object.values(record)) {
+         reachedSourceIDs(v, out, depth + 1);
       }
    }
    return out;

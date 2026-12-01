@@ -261,7 +261,11 @@ function collatedMember(
  *   incomplete), `routines` (a persistent function's body may read a table
  *   not listed), `table_without_name`: the job does not say every table;
  * - `referenced_table_unread`: a listed table's dataset could not be read,
- *   or did not list it as a table;
+ *   or did not list it;
+ * - `referenced_table_unsupported`: a listed table is a wildcard table
+ *   (`events_*`) or not a base table (an external table, a materialized
+ *   view), whose catalog carries no collation to prove: settled, since a
+ *   rebuild reads the same;
  * - `referenced_table_collated`: a listed table holds a collated column;
  * - `column_missing`: a column asked for is not in the result schema.
  */
@@ -277,6 +281,7 @@ export type DryRunGap =
    | "routines"
    | "table_without_name"
    | "referenced_table_unread"
+   | "referenced_table_unsupported"
    | "referenced_table_collated"
    | "column_missing";
 
@@ -290,6 +295,7 @@ export type StringsUnknownReason =
    | "dry_run_unverified"
    | "dry_run_incomplete"
    | "referenced_table_unread"
+   | "referenced_table_unsupported"
    | "referenced_table_collated";
 
 /** A {@link DryRunGap} as a {@link StringsUnknownReason}. */
@@ -301,6 +307,8 @@ export function stringsUnknownReason(gap: DryRunGap): StringsUnknownReason {
          return "dry_run_unverified";
       case "referenced_table_unread":
          return "referenced_table_unread";
+      case "referenced_table_unsupported":
+         return "referenced_table_unsupported";
       case "referenced_table_collated":
          return "referenced_table_collated";
       default:
@@ -490,6 +498,7 @@ export function bigqueryUnreadMayRead(unread: BigQueryBuildUnread): boolean {
          return true;
       case "dry_run_unverified":
       case "dry_run_incomplete":
+      case "referenced_table_unsupported":
       case "referenced_table_collated":
          return false;
       case "collate_in_sql":
