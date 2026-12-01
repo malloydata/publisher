@@ -4128,7 +4128,7 @@ describe("environment connection lookup for a connection the environment does no
             );
          expect(missing).toBeInstanceOf(UnconfiguredConnectionError);
          expect((missing as Error).message).toBe(
-            'No connection named "bq_demo" found in config; this environment has "present"',
+            `No connection named "bq_demo" found in config; the connections configured here are "present", and each package's own "duckdb"`,
          );
          expect(
             await config.malloyConfig.connections.lookupConnection("present"),

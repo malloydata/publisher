@@ -958,8 +958,8 @@ export class UnconfiguredConnectionError extends Error {
             (known === undefined
                ? ""
                : known.length === 0
-                 ? "; this environment has no connections"
-                 : `; this environment has ${known.map((k) => `"${k}"`).join(", ")}`),
+                 ? `; none is configured here besides each package's own "duckdb"`
+                 : `; the connections configured here are ${known.map((k) => `"${k}"`).join(", ")}, and each package's own "duckdb"`),
          options,
       );
    }

@@ -21,8 +21,11 @@ import {
 } from "../package_load/package_load_pool";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
+import { testFileURL } from "../test_helpers/test_file_url";
+import { MalloyError } from "@malloydata/malloy";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { Environment } from "./environment";
+import { explainUnresolvedTables } from "./unresolved_table_problem";
 
 const ORDERS = `
 source: orders is bq_demo.table('bigquery-public-data.thelook_ecommerce.orders') extend { primary_key: order_id }
@@ -159,8 +162,51 @@ describe("a package load whose connection cannot be opened", () => {
       expect(problems).toHaveLength(1);
       expect(problems[0].code).toBe("failed-to-fetch-table-schema");
       expect(problems[0].message).toBe(
-         `No connection named "nosuch_connection" found in config; this environment has "bq_demo"`,
+         `No connection named "nosuch_connection" found in config; the connections configured here are "bq_demo", and each package's own "duckdb"`,
       );
+   });
+});
+
+describe("compile_model at scope append over a saved model whose connection does not exist", () => {
+   let rootDir: string;
+   let env: Environment;
+
+   beforeAll(async () => {
+      rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "unresolved-append-"));
+      const envPath = path.join(rootDir, "env");
+      fs.mkdirSync(envPath, { recursive: true });
+      env = await Environment.create("testEnv", envPath, []);
+      // The package's other model compiles; the one appended to does not.
+      await env.installPackage("pkg", async (stagingPath) =>
+         writePackageFiles(stagingPath, {
+            "ok.malloy": `source: ok_source is duckdb.sql("select 1 as id")\n`,
+         }),
+      );
+      fs.writeFileSync(path.join(envPath, "pkg", "broken.malloy"), UNKNOWN);
+   });
+
+   afterAll(() => {
+      fs.rmSync(rootDir, { recursive: true, force: true });
+   });
+
+   it("names it in the refusal of the base", async () => {
+      let message = "";
+      try {
+         await env.compileSource(
+            "pkg",
+            "broken.malloy",
+            "source: more is other extend { dimension: two is 2 }\n",
+            false,
+            undefined,
+            "append",
+         );
+      } catch (error) {
+         message = (error as Error).message;
+      }
+      expect(message).toContain(
+         `No connection named "nosuch_connection" found in config`,
+      );
+      expect(message).not.toContain(BARE);
    });
 });
 
@@ -199,6 +245,48 @@ describe("compile_model on a model whose connection does not exist", () => {
          expect(errors[0].message).toStartWith(
             `No connection named "nosuch_connection" found in config`,
          );
+      });
+   }
+});
+
+describe("the lookup's error, as the caller reads it", () => {
+   const url = testFileURL("pkg", "orders.malloy");
+   const text = "source: orders is bq_demo.table('t')\n";
+   const unresolved = () =>
+      new MalloyError(`Error(s) compiling model:\nline 1: ${BARE}`, [
+         {
+            message: BARE,
+            code: "failed-to-fetch-table-schema",
+            severity: "error",
+            at: {
+               url,
+               range: {
+                  start: { line: 0, character: 18 },
+                  end: { line: 0, character: 36 },
+               },
+            },
+         },
+      ]);
+   const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJlLXZhbHVl";
+
+   for (const [what, quoted] of [
+      ["a bearer header", `Authorization: Bearer ${jwt}`],
+      ["a bare JWT", `token ${jwt} was refused`],
+      ["an accessToken key", `{"accessToken":"${jwt}"}`],
+      ["a password in a URL", "https://alice:s3cr3t@remote.example/api"],
+   ] as const) {
+      it(`masks ${what}`, async () => {
+         const explained = (await explainUnresolvedTables(
+            unresolved(),
+            async () => {
+               throw new Error(`lookup failed: ${quoted}`);
+            },
+            (u) => (u === url ? text : undefined),
+         )) as MalloyError;
+         const shown = explained.problems[0].message + explained.message;
+         expect(shown).toContain("lookup failed");
+         expect(shown).not.toContain(jwt);
+         expect(shown).not.toContain("s3cr3t");
       });
    }
 });

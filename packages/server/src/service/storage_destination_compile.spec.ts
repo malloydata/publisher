@@ -216,7 +216,7 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
       // refused, and the connections it lists are the tenant's, not the
       // destination.
       expect(why).toContain(
-         `No connection named "${DESTINATION_NAME}" found in config; this environment has "${SHARED_NAME}"`,
+         `No connection named "${DESTINATION_NAME}" found in config; the connections configured here are "${SHARED_NAME}", and each package's own "duckdb"`,
       );
       expect(why).toContain(
          `${DESTINATION_NAME}.table('org_abc.orders__g000')`,

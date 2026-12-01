@@ -15,7 +15,11 @@ import { redactConnectionSecretShapes } from "../pg_helpers";
  */
 const UNRESOLVED_TABLE_MESSAGE = "import reference failure";
 
-/** `name.table(` at the start of the reference, the name plain or backquoted. */
+/**
+ * `name.table(` at the start of the reference, the name plain or backquoted.
+ * Only the reference's first line is read, so a reference split across lines
+ * (`name\n  .table(`) keeps the bare text.
+ */
 const TABLE_CALL = /^(?:`([^`]+)`|([A-Za-z_][A-Za-z_0-9]*))\s*\.\s*table\s*\(/;
 
 /**
@@ -46,8 +50,10 @@ export async function explainUnresolvedTables(
             // A driver can quote its config back, and this text reaches the
             // caller where before nothing did.
             (cause: unknown) =>
-               redactConnectionSecretShapes(
-                  cause instanceof Error ? cause.message : String(cause),
+               redactTokens(
+                  redactConnectionSecretShapes(
+                     cause instanceof Error ? cause.message : String(cause),
+                  ),
                ),
          );
          lookups.set(name, failure);
@@ -79,6 +85,20 @@ export async function explainUnresolvedTables(
    );
    explained.stack = error.stack;
    return explained;
+}
+
+/**
+ * A bearer header and a bare JWT, which `redactConnectionSecretShapes` (made
+ * for config shapes, `key=value` and JSON keys) leaves as they are. A proxy's
+ * token is a JWT, and an HTTP client can quote its request headers.
+ */
+export function redactTokens(text: string): string {
+   return text
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+      .replace(
+         /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g,
+         "[REDACTED]",
+      );
 }
 
 function isUnresolvedTable(problem: LogMessage): boolean {
