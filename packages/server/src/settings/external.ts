@@ -25,6 +25,10 @@ export type ExternalVariable =
    | "PGSSLCRL"
    | "PGSSLCRLDIR"
    | "PGSSLMINPROTOCOLVERSION"
+   // Sizes the runtime's native worker pool (libuv's under Node, Bun's own
+   // under Bun), on which every blocking DuckDB call runs. Read once by the
+   // runtime at process start; Publisher reads it only to know the size.
+   | "UV_THREADPOOL_SIZE"
    // Set by GitHub Actions; check mode then also prints workflow commands.
    | "GITHUB_ACTIONS";
 

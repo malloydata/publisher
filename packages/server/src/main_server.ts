@@ -52,6 +52,7 @@ import { setRetrievalConfig } from "./retrieval/config";
 import { checkHeapConfiguration } from "./heap_check";
 import { meterQuerySlots, QuerySlots } from "./query_concurrency";
 import { RetrievalRegistry } from "./retrieval/registry";
+import { nativePoolSize } from "./settings/registry/storage";
 import { RetrievalService } from "./retrieval/service";
 import { QueryUseCase } from "./usecases/query";
 import { getModelForQuery } from "./mcp/handler_utils";
@@ -271,6 +272,13 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
    }
+   // Every blocking DuckDB call waits on this one process-wide pool, so it
+   // caps how many statements run at once across every instance.
+   logger.info(
+      `Native worker pool: ${nativePoolSize()} (UV_THREADPOOL_SIZE=${
+         externalEnv("UV_THREADPOOL_SIZE") ?? "unset"
+      }, ${process.versions.bun ? "Bun" : "Node"})`,
+   );
    // Retrieval and embedding settings are resolved once at boot, so a bad value
    // fails loudly with its fix rather than on the first question. The provider
    // getters read them back from module state. Logs name the host, never the key.

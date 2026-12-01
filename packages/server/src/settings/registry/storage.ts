@@ -3,6 +3,7 @@
 
 import fs from "fs";
 import os from "os";
+import { externalEnv } from "../external";
 import { setting } from "../setting";
 import { boolean, integer, oneOf, string } from "../types";
 
@@ -56,6 +57,33 @@ export function availableCpus(): number {
    const cpus = os.availableParallelism();
    const quota = cgroupQuota();
    return quota === undefined ? cpus : Math.min(cpus, quota);
+}
+
+/** libuv's own ceiling on `UV_THREADPOOL_SIZE`. */
+const MAX_NATIVE_POOL = 1024;
+
+/**
+ * How many blocking native calls the runtime runs at once: the worker pool
+ * every `@duckdb/node-api` statement waits on, shared by every DuckDB instance
+ * in the process. `UV_THREADPOOL_SIZE` when it is a positive integer (both
+ * runtimes read it, once, at process start); otherwise Bun sizes its pool to
+ * the CPUs it may use and Node's libuv to 4. Bun also reads `GOMAXPROCS`;
+ * Publisher does not, and the docs say to set `UV_THREADPOOL_SIZE` beside it.
+ */
+export function nativePoolSize({
+   uvThreadpoolSize = externalEnv("UV_THREADPOOL_SIZE"),
+   bun = process.versions.bun !== undefined,
+   cpus = availableCpus,
+}: {
+   uvThreadpoolSize?: string;
+   bun?: boolean;
+   cpus?: () => number;
+} = {}): number {
+   const set = uvThreadpoolSize?.trim();
+   if (set && /^\d+$/.test(set) && Number(set) > 0) {
+      return Math.min(Number(set), MAX_NATIVE_POOL);
+   }
+   return bun ? Math.max(1, cpus()) : 4;
 }
 
 /** The configuration design's `duckdb`, `ducklake`, `persist`, `materialization` table. */

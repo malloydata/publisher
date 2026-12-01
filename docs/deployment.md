@@ -231,3 +231,27 @@ first-boot package clones survive restarts. To use it:
 
 For env-var configuration, persistent `publisher_data/` volumes, and advanced options, see
 [`packages/server/README.docker.md`](../packages/server/README.docker.md).
+
+### The native worker pool
+
+Every blocking DuckDB call (a statement, a fetch) runs on the runtime's native worker pool, and the
+pool is process-wide: storage destinations, package sandboxes, materialization builds and the
+metadata store all share it. So it caps how many DuckDB statements the process runs at once. A
+statement over a storage destination spends most of its time waiting (catalog round trips,
+object-storage reads), so the pool, not the CPU, is usually what limits concurrent dashboard reads.
+
+`UV_THREADPOOL_SIZE` sizes it:
+
+- **The Docker image sets `UV_THREADPOOL_SIZE=16`.**
+- **Unset under Bun** (a clone, or an image that clears it), the pool is the CPUs the process may
+  use, cgroup quota included: 4 on a 4-CPU pod.
+- **Unset under Node** (`npx`), libuv's default of 4, whatever the CPUs.
+
+It must be in the process environment **when the server starts**. Bun and libuv read it once, when
+the pool is first used, so changing `process.env` afterwards is unreliable. In Kubernetes or
+Compose, set it in the container's environment; with `npx`, export it in the shell that runs it.
+
+Bun also sizes its pool from `GOMAXPROCS`. Publisher does not read that variable: if a deployment
+sets `GOMAXPROCS`, set `UV_THREADPOOL_SIZE` to match, so the size Publisher logs and plans with is
+the size the runtime uses. The server logs what it detected at boot (`Native worker pool: 16
+(UV_THREADPOOL_SIZE=16, Bun)`).
