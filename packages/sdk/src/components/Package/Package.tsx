@@ -15,7 +15,11 @@ import {
 } from "@mui/material";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Database, type AgentSummary } from "../../client";
+import {
+   Database,
+   type SkillSetSummary,
+   type WorkflowSummary,
+} from "../../client";
 import { useNarrowScreen } from "../../hooks/useNarrowScreen";
 import { useQueryWithApiError } from "../../hooks/useQueryWithApiError";
 import { AddButton } from "../buttons";
@@ -42,7 +46,6 @@ import ContentTypeIcon, {
 } from "./ContentTypeIcon";
 import { ItemRow } from "../ItemRow";
 import { Materializations } from "../Materializations";
-import { describeCron } from "../Materializations/cron";
 import { PackageSection } from "../PackageSection";
 import { draftKey } from "../DocumentCreate/documentPath";
 import {
@@ -68,6 +71,26 @@ const isRootReadme = (path: string | undefined) =>
    !!path &&
    !path.includes("/") &&
    documentSlug(path)?.toLowerCase() === "readme";
+
+/** An older Publisher with no route lists none; any other failure is the caller's to show. */
+const noneOn404 = async <T extends { data: unknown[] }>(
+   read: () => Promise<T>,
+): Promise<T> => {
+   try {
+      return await read();
+   } catch (e) {
+      if ((e as { response?: { status?: number } })?.response?.status === 404) {
+         return { data: [] } as unknown as T;
+      }
+      throw e;
+   }
+};
+
+/** A failed listing the page says so for; a 409 is the server's `skill-sets-unavailable` note, which the package's notes already carry. */
+const unreadable = (query: {
+   isError: boolean;
+   error: { status?: number } | null;
+}) => query.isError && query.error?.status !== 409;
 
 /** A report the package page asks its host to open, and how. */
 export interface OpenDocumentRequest {
@@ -211,11 +234,28 @@ export default function Package({
          ),
    });
 
-   // The package's agents, from their own route.
-   const agentsQuery = useQueryWithApiError({
-      queryKey: ["package-agents", environmentName, packageName, versionId],
+   // The package's skill sets and its workflows, each from its own route.
+   const skillSetsQuery = useQueryWithApiError({
+      queryKey: ["package-skill-sets", environmentName, packageName, versionId],
       queryFn: () =>
-         apiClients.agents.listAgents(environmentName, packageName, versionId),
+         noneOn404(() =>
+            apiClients.skillSets.listSkillSets(
+               environmentName,
+               packageName,
+               versionId,
+            ),
+         ),
+   });
+   const workflowsQuery = useQueryWithApiError({
+      queryKey: ["package-workflows", environmentName, packageName, versionId],
+      queryFn: () =>
+         noneOn404(() =>
+            apiClients.workflows.listWorkflows(
+               environmentName,
+               packageName,
+               versionId,
+            ),
+         ),
    });
 
    // One listing for both layouts, by path, shared with every other reader.
@@ -358,7 +398,8 @@ export default function Package({
    ]);
 
    const description = pkgQuery.data?.data?.description ?? "";
-   const agents = agentsQuery.data?.data ?? [];
+   const workflows = workflowsQuery.data?.data ?? [];
+   const skillSets = defaultFirst(skillSetsQuery.data?.data ?? []);
    const readmePath = (
       reports.find((r) => r.path === README_NOTEBOOK) ??
       reports.find((r) => isRootReadme(r.path))
@@ -522,6 +563,40 @@ export default function Package({
                      >
                         Could not list this package&apos;s reports, so any it
                         has are missing from this page.
+                     </Alert>
+                  </Box>
+               )}
+               {/* The Skill sets and Workflows sections hide when empty, so a
+                   failed read would look like a package that declares none. */}
+               {(unreadable(skillSetsQuery) || unreadable(workflowsQuery)) && (
+                  <Box sx={{ mb: 4 }}>
+                     <Alert
+                        severity="warning"
+                        action={
+                           <Button
+                              color="inherit"
+                              size="small"
+                              onClick={() => {
+                                 if (unreadable(skillSetsQuery)) {
+                                    void skillSetsQuery.refetch();
+                                 }
+                                 if (unreadable(workflowsQuery)) {
+                                    void workflowsQuery.refetch();
+                                 }
+                              }}
+                           >
+                              Retry
+                           </Button>
+                        }
+                     >
+                        Could not read this package&apos;s{" "}
+                        {[
+                           unreadable(skillSetsQuery) && "skill sets",
+                           unreadable(workflowsQuery) && "workflows",
+                        ]
+                           .filter(Boolean)
+                           .join(" and ")}
+                        , so any it has are missing from this page.
                      </Alert>
                   </Box>
                )}
@@ -715,14 +790,39 @@ export default function Package({
                   {models.length === 0 && <EmptyRow label="No models" />}
                </PackageSection>
 
-               {agents.length > 0 && (
+               {skillSets.length > 0 && (
                   <PackageSection
-                     title="Agents"
-                     count={agents.length}
-                     description="Declared in publisher.json. Name one in an agent session to work as it. Schedules are listed only; nothing runs them yet."
+                     title="Skill sets"
+                     count={skillSets.length}
+                     description="Folders of skills, declared in publisher.json. The default set's skills are offered to every session; a chat or a workflow picks the others."
                   >
-                     {agents.map((agent) => (
-                        <PackageAgentRow key={agent.name} agent={agent} />
+                     {skillSets.map((set) => (
+                        <PackageItemRow
+                           key={set.name}
+                           type="skillSet"
+                           label={set.name}
+                           {...(set.description
+                              ? { description: set.description }
+                              : {})}
+                           {...(set.name === DEFAULT_SKILL_SET
+                              ? { rightLabel: "Always on" }
+                              : {})}
+                        />
+                     ))}
+                  </PackageSection>
+               )}
+
+               {workflows.length > 0 && (
+                  <PackageSection
+                     title="Workflows"
+                     count={workflows.length}
+                     description="Declared in publisher.json. Name one in an agent session to run it with the skill sets it lists."
+                  >
+                     {workflows.map((workflow) => (
+                        <PackageWorkflowRow
+                           key={workflow.name}
+                           workflow={workflow}
+                        />
                      ))}
                   </PackageSection>
                )}
@@ -808,31 +908,36 @@ function PackageItemRow({
    );
 }
 
-function PackageAgentRow({ agent }: { agent: AgentSummary }) {
+/** The skill set whose skills every agent session is offered. */
+const DEFAULT_SKILL_SET = "default";
+
+/** The listing is in name order; the always-on set leads it. */
+function defaultFirst(sets: SkillSetSummary[]): SkillSetSummary[] {
+   return [
+      ...sets.filter((set) => set.name === DEFAULT_SKILL_SET),
+      ...sets.filter((set) => set.name !== DEFAULT_SKILL_SET),
+   ];
+}
+
+function PackageWorkflowRow({ workflow }: { workflow: WorkflowSummary }) {
    return (
       <>
          <PackageItemRow
-            type="agent"
-            label={agent.name ?? ""}
-            {...(agent.description ? { description: agent.description } : {})}
-            {...(agent.model && agent.model !== "inherit"
-               ? { rightLabel: agent.model }
+            type="workflow"
+            label={workflow.name}
+            {...(workflow.description
+               ? { description: workflow.description }
                : {})}
          />
-         {(agent.schedules ?? []).map((schedule) => {
-            const cron = describeCron(schedule.cron ?? "");
-            return (
-               <Typography
-                  key={`${schedule.cron}|${schedule.task}`}
-                  variant="caption"
-                  color="text.secondary"
-                  sx={{ display: "block", ml: 6, mb: 0.5 }}
-               >
-                  {cron.valid ? cron.description : schedule.cron} (UTC), task{" "}
-                  {schedule.task}. Not run yet.
-               </Typography>
-            );
-         })}
+         {workflow.skillSetNames.length > 0 && (
+            <Typography
+               variant="caption"
+               color="text.secondary"
+               sx={{ display: "block", ml: 6, mb: 0.5 }}
+            >
+               Skill sets: {workflow.skillSetNames.join(", ")}
+            </Typography>
+         )}
       </>
    );
 }
