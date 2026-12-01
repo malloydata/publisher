@@ -200,6 +200,50 @@ const ROWS: [string, Error | string, boolean][] = [
       false,
    ],
    ["no error at all", new Error("something else"), false],
+   // A host name with several addresses (`localhost`: ::1 and 127.0.0.1):
+   // node's connect raises an AggregateError, its message empty.
+   [
+      "refused connects to every address, the code on the aggregate",
+      Object.assign(
+         new AggregateError(
+            [
+               driverError("connect ECONNREFUSED ::1:1", {
+                  code: "ECONNREFUSED",
+               }),
+               driverError("connect ECONNREFUSED 127.0.0.1:1", {
+                  code: "ECONNREFUSED",
+               }),
+            ],
+            "",
+         ),
+         { code: "ECONNREFUSED" },
+      ),
+      true,
+   ],
+   [
+      "refused connects to every address, the codes only on its members",
+      new AggregateError(
+         [
+            driverError("connect ECONNREFUSED ::1:1", {
+               code: "ECONNREFUSED",
+            }),
+         ],
+         "",
+      ),
+      true,
+   ],
+   [
+      "pg: a client whose connection failed, used again",
+      new Error(
+         "Client has encountered a connection error and is not queryable",
+      ),
+      true,
+   ],
+   [
+      "schema read: a client whose connection failed",
+      "Error fetching schema for public.t: Client has encountered a connection error and is not queryable",
+      true,
+   ],
    // As a schema read reports them: text, the code dropped.
    [
       "schema read: too many clients",
