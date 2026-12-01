@@ -78,10 +78,11 @@ when another workspace still declares the old range, so move every declaring
 workspace, then check for leftover copies with the scan.
 
 Moving one copy can split a pair that must match. In `packages/server/k6-tests`,
-moving `@stoplight/spectral-core` gave it a nested `ajv` 8.20.0 while the hoisted
-`ajv-errors` still resolved the root `ajv` 8.17.1, and `bun run generate-clients`
-died with "Unexpected token ':'" in `ajv`'s compiled code. Unifying `ajv` the same
-way fixed it. Run the consumer after every refresh, not only at the end.
+back when it carried a client generator, moving `@stoplight/spectral-core` gave it a
+nested `ajv` 8.20.0 while the hoisted `ajv-errors` still resolved the root `ajv`
+8.17.1, and client generation died with "Unexpected token ':'" in `ajv`'s compiled
+code. Unifying `ajv` the same way fixed it. Run the consumer after every refresh, not
+only at the end.
 
 Two approaches that look equivalent and are not:
 
@@ -129,18 +130,20 @@ root workspaces. They fail the filesystem gate but never reach the image. Put `r
 consumes it; for `packages/server/k6-tests`:
 
 ```bash
-cd packages/server/k6-tests && bun install --frozen-lockfile && bun run generate-clients
+bun install --frozen-lockfile   # root first: perf/ imports @duckdb/node-api from it
+cd packages/server/k6-tests && bun install --frozen-lockfile && bun run typecheck:perf
 ```
 
-`bun run generate-clients` exits 0 even when it writes no files, so count the generated files. For a
-codegen tool, also diff the generated output against the previous version: orval 7.18 -> 7.21
-changed the generated clients from `import http from "k6/http"` to `import * as http from
+For a codegen tool, count the generated files (a generator can exit 0 having written none) and diff
+the output against the previous version. When `packages/server/k6-tests` still generated clients
+with orval, 7.18 -> 7.21 changed them from `import http from "k6/http"` to `import * as http from
 "k6/http"`, which was verified safe with a one-line `k6 run` script printing `typeof http.get`.
 
 Before accepting a finding here, confirm the fix is unreachable, not merely un-upgraded:
 `npm view <pkg> dist-tags`, `npm view <parent>@latest dependencies.<pkg>`, and a real attempt at
-forcing the fixed version through the consumer. The orval entries in `.trivyignore.yaml` are the
-worked example.
+forcing the fixed version through the consumer. The orval entries that `.trivyignore.yaml` carried
+until the generator behind them was retired were the worked example;
+`git log -S orval -- .trivyignore.yaml` finds them.
 
 ## Dockerfile / config findings (`DS-*`, `AVD-DS-*`)
 
