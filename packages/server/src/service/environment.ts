@@ -1755,6 +1755,7 @@ export class Environment {
          ...(binding && {
             manifestBindingStatus: binding.manifestBindingStatus,
             boundManifestUri: binding.boundManifestUri,
+            boundManifestDigest: binding.boundManifestDigest,
          }),
          ...materializationDigestOf(loaded),
       };
@@ -5235,7 +5236,7 @@ export class Environment {
       let applying = false;
       try {
          // Timed out to live, since binding runs before the package serves.
-         const { tableNameManifest, storageEntries } = await (fetched ??
+         const { tableNameManifest, storageEntries, digest } = await (fetched ??
             this.fetchManifestEntriesWithTimeout(manifestLocation));
          applying = true;
          // A table the host built once a container this plan refused for
@@ -5280,7 +5281,7 @@ export class Environment {
          // Unconditionally bound, even for a manifest that binds nothing:
          // reporting `unbound` would be permanent drift to a caller that
          // rebinds on anything but `bound`. Entry counts distinguish empty.
-         pkg.materialization().markManifestBound(manifestLocation);
+         pkg.materialization().markManifestBound(manifestLocation, digest);
          this.transientRetries.succeeded(
             transientKey("bind", packageName, pkg.getVersionId()),
          );

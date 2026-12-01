@@ -443,8 +443,8 @@ export class PackageMaterialization {
     * the entry count (a bind may carry no database entries); called after both
     * tiers apply.
     */
-   markManifestBound(uri: string): void {
-      this.binding.markManifestBound(uri);
+   markManifestBound(uri: string, digest?: string): void {
+      this.binding.markManifestBound(uri, digest);
       this.clearFailuresOfBoundTables();
    }
 

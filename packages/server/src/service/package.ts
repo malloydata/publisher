@@ -518,6 +518,7 @@ const COMPUTED_PACKAGE_FIELDS = [
    "manifestBindingStatus",
    "manifestEntryCount",
    "boundManifestUri",
+   "boundManifestDigest",
    "servedRevision",
    "sourceContentSha",
    "storageServeBindings",
@@ -2594,6 +2595,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | "manifestBindingStatus"
       | "manifestEntryCount"
       | "boundManifestUri"
+      | "boundManifestDigest"
       | "servedRevision"
       | "sourceContentSha"
       | "storageServeBindings"
@@ -2603,6 +2605,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          manifestBindingStatus: binding.manifestBindingStatus,
          manifestEntryCount: binding.manifestEntryCount,
          boundManifestUri: binding.boundManifestUri,
+         boundManifestDigest: binding.boundManifestDigest,
          servedRevision: this.servedRevision,
          sourceContentSha: this.sourceContentSha,
          ...(binding.storageServeBindings.length > 0 && {

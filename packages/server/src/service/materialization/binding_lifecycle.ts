@@ -479,6 +479,8 @@ export class BindingLifecycle implements BoundTables {
       "unbound";
    private manifestEntryCount = 0;
    private boundManifestUri: string | null = null;
+   /** The sha256 of the bound manifest's bytes ({@link markManifestBound}). */
+   private boundManifestDigest: string | null = null;
    /**
     * The declined bindings already warned of under the plan they were
     * judged by ({@link logDecline}); a new plan warns afresh.
@@ -571,6 +573,7 @@ export class BindingLifecycle implements BoundTables {
       manifestBindingStatus: "unbound" | "bound" | "bind_failed";
       manifestEntryCount: number;
       boundManifestUri: string | null;
+      boundManifestDigest: string | null;
       storageServeBindings: NonNullable<ApiPackage["storageServeBindings"]>;
    } {
       // While a commit compiles, queries read the snapshot from before it
@@ -584,12 +587,14 @@ export class BindingLifecycle implements BoundTables {
       manifestBindingStatus: "unbound" | "bound" | "bind_failed";
       manifestEntryCount: number;
       boundManifestUri: string | null;
+      boundManifestDigest: string | null;
       storageServeBindings: NonNullable<ApiPackage["storageServeBindings"]>;
    } {
       return {
          manifestBindingStatus: this.manifestBindingStatus,
          manifestEntryCount: this.manifestEntryCount,
          boundManifestUri: this.boundManifestUri,
+         boundManifestDigest: this.boundManifestDigest,
          storageServeBindings: this.storageBindings.map((b) => ({
             origin: originOfTable(b.kind, b.sourceIDs?.[0] ?? ""),
             sourceName: b.sourceName,
@@ -1003,8 +1008,9 @@ export class BindingLifecycle implements BoundTables {
    }
 
    /** Record that `uri`'s manifest is bound (see the facade's `markManifestBound`). */
-   markManifestBound(uri: string): void {
+   markManifestBound(uri: string, digest?: string): void {
       this.boundManifestUri = uri;
+      this.boundManifestDigest = digest ?? null;
       this.manifestBindingStatus = "bound";
    }
 
@@ -1017,6 +1023,7 @@ export class BindingLifecycle implements BoundTables {
     */
    markServingLive(): void {
       this.boundManifestUri = null;
+      this.boundManifestDigest = null;
       this.manifestBindingStatus = "unbound";
    }
 
@@ -1861,6 +1868,7 @@ export class BindingLifecycle implements BoundTables {
       this.manifestBindingStatus = count > 0 ? "bound" : "unbound";
       if (count === 0) {
          this.boundManifestUri = null;
+         this.boundManifestDigest = null;
       }
    }
 

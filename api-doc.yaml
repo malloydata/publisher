@@ -6296,6 +6296,20 @@ components:
             is a live reference regardless of `manifestBindingStatus` — see that
             field for the invariant a caller reclaiming superseded physical
             tables has to hold.
+        boundManifestDigest:
+          type: ["string", "null"]
+          readOnly: true
+          description: >-
+            The sha256 (lowercase hex) of the bound manifest's bytes, as this
+            server fetched them; null whenever `boundManifestUri` is null.
+            The identity of what is bound, where `boundManifestUri` is not: a host
+            that rewrites one manifest URI in place for every build sees the same
+            URI for two builds. To confirm that a bind it sent landed (one whose
+            response it did not get, say), a host checks `manifestBindingStatus`
+            is `bound` AND this equals the sha256 of the bytes it wrote. Reported
+            only once queries serve from the binding; a refused bind (a PATCH or
+            setManifest that does not apply) keeps reporting the binding from
+            before it, and serves it again, never the refused manifest's digest.
         storageServeBindings:
           type: array
           readOnly: true
@@ -6437,6 +6451,13 @@ components:
             The manifest URI actually bound to the served models; null when
             unbound. A non-null value is a live reference. See
             `PackageServingState.boundManifestUri`.
+        boundManifestDigest:
+          type: ["string", "null"]
+          description: >-
+            The sha256 (hex) of the bound manifest's bytes; null when
+            `boundManifestUri` is. What confirms a bind: `bound` and this equal
+            to the sha256 of the bytes the host wrote. See
+            `PackageServingState.boundManifestDigest`.
         materializationDigest:
           $ref: "#/components/schemas/MaterializationDigest"
           description: >-
@@ -6923,6 +6944,11 @@ components:
           readOnly: true
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestUri`) and the package's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+        boundManifestDigest:
+          type: ["string", "null"]
+          readOnly: true
+          description: >-
+            The sha256 (hex) of the bound manifest's bytes. Read it from `GET …/packages/{packageName}/status` (`PackageServingState.boundManifestDigest`) or the package's entry in `GET /status`; present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on.
         status:
           deprecated: true
           allOf:

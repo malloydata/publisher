@@ -17,6 +17,7 @@ import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { isUsableTableName as quotingIsUsableTableName } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
 import { Storage } from "@google-cloud/storage";
+import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import { fileURLToPath } from "url";
 import { components } from "../../../api";
@@ -40,6 +41,12 @@ export interface FetchedManifest {
    tableNameManifest: FreshnessManifest;
    /** `storage=` entries by sourceEntityId, kept whole for serve bindings. */
    storageEntries: Record<string, ManifestEntry>;
+   /**
+    * The sha256 (hex) of the manifest's bytes as fetched: what tells two
+    * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
+    * entries that were not fetched from a manifest.
+    */
+   digest?: string;
 }
 
 /**
@@ -190,7 +197,10 @@ export async function fetchManifestEntries(
       );
    }
 
-   return splitManifestEntries(entries ?? {}, uri);
+   return {
+      ...splitManifestEntries(entries ?? {}, uri),
+      digest: createHash("sha256").update(raw).digest("hex"),
+   };
 }
 
 /**
