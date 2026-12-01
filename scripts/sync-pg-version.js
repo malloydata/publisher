@@ -7,14 +7,22 @@
  * declares, so Publisher runs the exact Postgres driver Malloy's connector is
  * built and tested against.
  *
- * `pg` is not a direct dependency here; it comes in transitively via
- * @malloydata/db-postgres, which pins its own pg (an exact 8.7.3 as of 0.0.421).
- * Publisher never touches the pg Client/Pool API -- every Postgres connection
- * goes through Malloy's connector -- so there is no reason to force pg above the
- * connector's version. PR #786 added a root `resolutions.pg` (8.16.3) that rode
- * in incidentally with the theming family bump; this script keeps that
- * resolution in lockstep with the connector instead of leaving it a
- * hand-maintained constant, mirroring scripts/sync-duckdb-version.js.
+ * `pg` comes in through @malloydata/db-postgres, which pins its own pg (an exact
+ * 8.23.1 as of 0.0.440), and is also a direct dependency of packages/server.
+ * Publisher does use pg's own API beside Malloy's connector: connection.ts
+ * builds the PoolConfig the connector hands `new Pool(...)` and wraps a
+ * PoolClient as the connector's Client, postgres_conninfo.ts opens its own
+ * Client (connectPgClient, e.g. for a load's advisory lock), and
+ * catalog_admin.ts opens Clients for DuckLake catalog administration. Those calls must run
+ * against the same driver the connector is built and tested against, so the
+ * root `resolutions.pg` forces one pg for both. PR #786 added that resolution
+ * (8.16.3), riding in with the theming family bump; this script keeps it in
+ * lockstep with the connector instead of leaving it a hand-maintained
+ * constant, mirroring scripts/sync-duckdb-version.js.
+ *
+ * packages/server/package.json declares the same version as its direct `pg`
+ * dependency. This script does not check or rewrite that entry: when the
+ * resolution moves, move it by hand to the same version.
  *
  * Policy: PLAIN-TRACK. The resolution is set to exactly what
  * @malloydata/db-postgres declares. To move Publisher's pg, bump pg upstream in
