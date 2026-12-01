@@ -53,6 +53,7 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
+import { isTransientDatabaseMessage } from "../transient_database_errors";
 import { withMetrics } from "../telemetry";
 import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
@@ -1063,7 +1064,12 @@ export class PackageLoadPool {
       messages: readonly (string | undefined)[],
    ): boolean {
       if (ctx.databaseBusy) return true;
-      const detail = messages.find((m) => databaseBusyMarker(m) !== undefined);
+      // Busy, or any other transient failure (a session lost, a connect
+      // refused or timed out): the load stops with a 503 its caller retries,
+      // rather than compiling every model against a missing schema.
+      const detail =
+         messages.find((m) => databaseBusyMarker(m) !== undefined) ??
+         messages.find((m) => isTransientDatabaseMessage(m));
       if (detail === undefined) return false;
       if (ctx.kind !== "load") {
          if (!ctx.busyConnections?.has(connectionName)) {
@@ -1079,7 +1085,7 @@ export class PackageLoadPool {
             jobId: ctx.jobId,
             workerId: ctx.pw.id,
             connection: connectionName,
-            marker: databaseBusyMarker(detail),
+            marker: databaseBusyMarker(detail) ?? "transient",
          },
       );
       return true;
