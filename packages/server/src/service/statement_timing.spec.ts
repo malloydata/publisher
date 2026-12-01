@@ -105,15 +105,18 @@ describe("the native pool size", () => {
       }
    });
 
-   it("under Node is UV_THREADPOOL_SIZE clamped to 1..1024, else 4, and never GOMAXPROCS", () => {
+   it("under Node is UV_THREADPOOL_SIZE read as libuv's atoi reads it, clamped to 1..1024, else 4, and never GOMAXPROCS", () => {
       expect(node("16")).toBe(16);
       expect(node("1")).toBe(1);
       expect(node("0")).toBe(1);
       expect(node("5000")).toBe(1024);
+      // Measured on Node 24: empty and `abc` give 1, `6.5` gives 6.
+      expect(node(" 8")).toBe(8);
+      expect(node("6.5")).toBe(6);
+      expect(node("")).toBe(1);
+      expect(node("abc")).toBe(1);
+      expect(node(undefined)).toBe(4);
       expect(node(undefined, "8")).toBe(4);
-      for (const unset of [undefined, "", "abc", "6.5"]) {
-         expect(node(unset)).toBe(4);
-      }
    });
 
    it("is read once, as a positive integer", () => {
