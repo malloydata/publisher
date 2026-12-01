@@ -368,6 +368,39 @@ describe("boundManifestDigest, and a refused bind of a manifest rewritten in pla
          );
       });
 
+      it("moves the digest to a rewrite's bytes when only bytes outside the entries changed, though the rebind is skipped", async () => {
+         // The same entries, another builtAt: #2181's unchanged-rebind
+         // skip, whose key hashes the entries, not the bytes.
+         const rewritten = manifestText(
+            idOf(pkg),
+            "summary_a",
+            "2026-03-03T00:00:00Z",
+         );
+         expect(rewritten).not.toBe(build1);
+         await fs.writeFile(manifest, rewritten);
+         const reloads = spyOn(pkg, "reloadAllModels");
+         await env.getVersionService()!.setManifest("pkg", "1.0.0", manifest);
+         reloads.mockRestore();
+         expect(reloads).not.toHaveBeenCalled();
+         expect(pkg.getOperationalFields()).toMatchObject({
+            manifestBindingStatus: "bound",
+            boundManifestDigest: sha256(rewritten),
+         });
+         expect(await total(pkg)).toBe(42);
+         // And a refused bind after it restores the rewrite, from memory.
+         await fs.writeFile(manifest, build2);
+         const restore = failNextBind(env, pkg, "after");
+         await env
+            .getVersionService()!
+            .setManifest("pkg", "1.0.0", manifest)
+            .catch(() => undefined);
+         restore();
+         expect(pkg.getOperationalFields().boundManifestDigest).toBe(
+            sha256(rewritten),
+         );
+         expect(await total(pkg)).toBe(42);
+      });
+
       for (const point of ["before", "after"] as const) {
          it(`ends a refused setManifest (failing ${point} the new digest is recorded) serving the previous build, never bound with the new digest`, async () => {
             await fs.writeFile(manifest, build2);
