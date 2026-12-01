@@ -123,6 +123,13 @@ export interface GateReads {
    readonly entryPaths: readonly (readonly string[])[];
    readonly entryPathsComplete: boolean;
    /**
+    * Of {@link entryPaths}, those that read a column of a non-string scalar
+    * type as it is stored (no expression, no join), on a table-backed source
+    * or one whose own table the answer reads: no collation compares them.
+    * Absent: none known.
+    */
+   readonly byteExactEntryPaths?: readonly (readonly string[])[];
+   /**
     * Every comparison the row-level gates and scopes make is over values that
     * are not strings: each leaf of each expression is a field whose type is
     * known and not a string, a number, boolean, date or timestamp literal,
