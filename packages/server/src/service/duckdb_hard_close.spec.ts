@@ -937,7 +937,7 @@ describe("DuckDB instance death", () => {
       });
    });
 
-   it("a stream that opened a transaction on a catalog instance is abandoned, not disconnected, when it fails after a sibling's death closed its wrapper", async () => {
+   it("a stream in flight on a catalog instance is refused as retryable and held, not disconnected, when a sibling's death closes its wrapper", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const streaming = await openIn(dir);
@@ -1037,7 +1037,7 @@ describe("DuckDB instance death", () => {
                      undefined,
                      activeDB.instance,
                   ),
-                  cause: "catalog_transaction",
+                  cause: "catalog",
                },
             ]);
             expect(failingProbe.disconnects).toBe(0);
@@ -1114,7 +1114,7 @@ describe("DuckDB instance death", () => {
                      undefined,
                      activeDB.instance,
                   ),
-                  cause: "catalog_transaction",
+                  cause: "catalog",
                },
             ]);
             expect(failingProbe.disconnects).toBe(0);
@@ -1175,32 +1175,6 @@ describe("DuckDB instance death", () => {
          );
          await expect(retired.runSQL("BEGIN")).rejects.toThrow(/Binder/);
          await expect(retired.runSQL("COMMIT")).rejects.toThrow(/Binder/);
-         expect(await heldAtDeath(dir, retired)).toBe(true);
-      });
-   });
-
-   it("a fatal error never clears the transaction flag, whatever its text says", async () => {
-      await inTempDir(async (dir) => {
-         const retired = await openIn(dir);
-         // With invalidation off the instance outlives the FATAL error, so the flag still decides whether the retired handle is held.
-         (
-            retired as unknown as {
-               buildInstanceOptions(): Record<string, string>;
-            }
-         ).buildInstanceOptions = () => ({
-            disable_database_invalidation: "true",
-         });
-         failOn(retired, "Binder Error: refused", (sql) => sql === "BEGIN");
-         await expect(retired.runSQL("BEGIN")).rejects.toThrow(/Binder/);
-         failOn(
-            retired,
-            "FATAL Error: cannot commit - no transaction is active",
-            (sql) => sql === "COMMIT",
-         );
-         await expect(retired.runSQL("COMMIT")).rejects.toThrow(
-            /^FATAL Error:/,
-         );
-         expect(isDeadDuckDBInstance(activeDBOf(retired))).toBe(false);
          expect(await heldAtDeath(dir, retired)).toBe(true);
       });
    });
@@ -1282,7 +1256,7 @@ describe("DuckDB instance death", () => {
                      undefined,
                      catalogDB.instance,
                   ),
-                  cause: "catalog_transaction",
+                  cause: "catalog",
                },
                {
                   code: "duckdb_instance_abandoned",
@@ -1318,6 +1292,26 @@ describe("DuckDB instance death", () => {
          expect(failingProbe.disconnects).toBe(1);
          expect(siblingProbe.disconnects).toBe(1);
          expect(abandonedDuckDBInstanceCount()).toBe(0);
+      });
+   });
+
+   it("a dead instance that attached a catalog is abandoned with no transaction open, and its killer is never disconnected", async () => {
+      await inTempDir(async (dir) => {
+         const failing = await openIn(dir);
+         const activeDB = activeDBOf(failing);
+         await failing.runSQL("ATTACH ':memory:' AS x");
+         const probe = failOn(failing, INTERNAL_ERROR, (sql) =>
+            sql.includes("SELECT 2"),
+         );
+
+         await expect(failing.runSQL("SELECT 2")).rejects.toThrow(
+            /^INTERNAL Error:/,
+         );
+         expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+         expect(hardCloseOutcome(failing)).toBe("abandoned");
+         expect(probe.disconnects).toBe(0);
+         // No real invalidation happened, so the handle can go.
+         probe.disconnect();
       });
    });
 
@@ -1407,14 +1401,9 @@ describe("DuckDB instance death", () => {
 
    it("a successful BEGIN…COMMIT script leaves no transaction", async () => {
       await inTempDir(async (dir) => {
-         const connection = await openIn(dir);
-         await connection.runSQL("BEGIN; SELECT 1; COMMIT");
-         const probe = failOn(connection, INTERNAL_ERROR);
-         await expect(connection.runSQL("SELECT 2")).rejects.toThrow();
-         await retire(connection);
-         expect(hardCloseOutcome(connection)).toBe("disconnected");
-         expect(probe.disconnects).toBe(1);
-         expect(abandonedDuckDBInstanceCount()).toBe(0);
+         const retired = await openIn(dir);
+         await retired.runSQL("BEGIN; SELECT 1; COMMIT");
+         expect(await heldAtDeath(dir, retired)).toBe(false);
       });
    });
 
@@ -1561,7 +1550,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       expect(lockdown.firstDuckDBWord("/* open")).toBeUndefined();
    });
 
-   it("a handle retired mid-call with a transaction open is held when a sibling kills the instance", async () => {
+   it("a handle retired mid-call is held with its catalog instance when a sibling kills it", async () => {
       await inTempDir(async (dir) => {
          const retired = await openIn(dir);
          const sibling = await openIn(dir);
@@ -1671,11 +1660,11 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       });
    });
 
-   it("an orphaned handle that may hold a transaction abandons the instance", async () => {
+   it("an orphaned handle on a catalog instance is never disconnected: the instance is abandoned", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          await failing.runSQL("ATTACH ':memory:' AS x");
-         const orphan = await orphanIn(dir, true);
+         const orphan = await orphanIn(dir, false);
          const failingProbe = failOn(failing, INTERNAL_ERROR);
          await orphan.collected();
 
@@ -1684,7 +1673,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          expect(abandonedDuckDBInstanceCount()).toBe(1);
          expect(hardCloseOutcome(failing)).toBe("abandoned");
          expect(orphan.probe.disconnects + failingProbe.disconnects).toBe(0);
-         // No real invalidation happened, so the transaction can go.
+         // No real invalidation happened, so the handles can go.
          orphan.probe.disconnect();
          failingProbe.disconnect();
       });
@@ -1839,13 +1828,12 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       expect(handle.deref()).toBeDefined();
    });
 
-   it("an instance opened as a catalog (a MotherDuck path) abandons when a transaction is open at death", async () => {
+   it("an instance opened as a catalog (a MotherDuck path) is abandoned when it dies", async () => {
       await inTempDir(async (dir) => {
          const failing = await openIn(dir);
          const activeDB = activeDBOf(failing);
          // DuckDB attaches the catalog while opening, so no statement shows it: the bind says so.
          bindDuckDBHandle(failing, handleOf(failing), activeDB, true);
-         await failing.runSQL("BEGIN");
          const probe = failOn(failing, INTERNAL_ERROR, (sql) =>
             sql.includes("SELECT 2"),
          );
@@ -1855,7 +1843,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          );
          expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
          expect(probe.disconnects).toBe(0);
-         // No real invalidation happened, so the transaction can go.
+         // No real invalidation happened, so the handle can go.
          probe.disconnect();
       });
    });
@@ -1924,22 +1912,14 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       await inTempDir(async (dir) => {
          // The BEGIN is the streamed part, past a first part that does not start with it.
          const begun = await openIn(dir);
-         const begunDB = activeDBOf(begun);
-         await begun.runSQL("ATTACH ':memory:' AS x");
          await streamed(begun, "BEGIN");
-         const begunProbe = failOn(begun, INTERNAL_ERROR);
-         await expect(begun.runSQL("SELECT 2")).rejects.toThrow(
-            /^INTERNAL Error:/,
-         );
-         expect(await deadInstanceClosed(begunDB)).toBe("abandoned");
-         begunProbe.disconnect();
+         expect(await heldAtDeath(dir, begun)).toBe(true);
 
          // The ATTACH is the streamed part.
          fs.mkdirSync(path.join(dir, "attached"));
          const attached = await openIn(path.join(dir, "attached"));
          const attachedDB = activeDBOf(attached);
          await streamed(attached, "ATTACH ':memory:' AS y");
-         await attached.runSQL("BEGIN");
          const attachedProbe = failOn(attached, INTERNAL_ERROR, (sql) =>
             sql.includes("SELECT 2"),
          );

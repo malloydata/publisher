@@ -38,11 +38,13 @@
  * An INTERNAL or FATAL error invalidates the whole shared instance, not the
  * statement. This module marks that instance dead on the failing statement,
  * and at the disconnect decides per instance: every handle is disconnected and
- * the instance closed, except that disconnecting (or collecting) a handle with
- * a transaction open against a non-native catalog (DuckLake, Postgres, any
- * ATTACH, MotherDuck) aborts the process, so such an instance is abandoned, its
- * handles held for good. DuckDB's own storage rolls back cleanly, so a plain
- * instance is closed and its file reopens with the committed rows. The death
+ * the instance closed, except on an instance that ran any ATTACH or opened as
+ * MotherDuck, which is abandoned, its handles held for good. DuckDB 1.5.5 never
+ * frees one that died in a statement on a DuckLake, and disconnecting (or
+ * collecting) a handle with a transaction open on a DuckLake, or on a Postgres
+ * whose backend died, aborts the process. DuckDB's own storage rolls back
+ * cleanly, so a plain instance is closed and its file reopens with the
+ * committed rows. The death
  * also interrupts each call in flight on the instance and closes every wrapper
  * still bound to it, so it drains at once instead of waiting for each holder's
  * release.
@@ -144,7 +146,8 @@ let available = false;
 /**
  * Where a connection's hard close stands: skipped (still open, or no handle
  * yet), deferred (waiting for its calls to drain), disconnected, abandoned (its
- * instance died carrying a catalog, so the handle is kept), or failed.
+ * instance died carrying a catalog, or a handle on it failed to disconnect or
+ * close, so the handle is kept), or failed.
  */
 export type HardCloseOutcome =
    | "skipped"
@@ -352,7 +355,7 @@ const mayHoldTransaction = new WeakMap<object, boolean>();
 const invalidationOff = new WeakMap<object, boolean>();
 /** Wrappers that ran an ATTACH, one that did so before binding included: its instance carries the catalog once bound. */
 const attachingWrappers = new WeakSet<object>();
-/** Instances that attached a non-native catalog, or open as one; never cleared, since a dead instance cannot say what it held. */
+/** Instances that ran any ATTACH, or open as a catalog (MotherDuck); never cleared, since a dead instance cannot say what it held. */
 const carriesCatalog = new WeakSet<DuckDBActiveInstance>();
 
 /** How a dead instance ended: closed, or kept for good because it carries a catalog or its native state is unknown. */
@@ -655,12 +658,7 @@ function statementFailed(
       const instance = handleInstance.get(handle);
       const message = error instanceof Error ? error.message : String(error);
       const fatal = error instanceof Error && DUCKDB_FATAL_ERROR.test(message);
-      // A fatal error's own text proves nothing about the transaction.
-      if (
-         !fatal &&
-         transaction.effect === "closes" &&
-         NO_TRANSACTION.test(message)
-      ) {
+      if (transaction.effect === "closes" && NO_TRANSACTION.test(message)) {
          mayHoldTransaction.set(handle, false);
       } else if (transaction.opened) {
          mayHoldTransaction.set(handle, true);
@@ -719,10 +717,7 @@ function deadInstanceOf(handle: object): DeadInstance | undefined {
 }
 
 /** Why a dead instance is kept for good. */
-type AbandonCause =
-   | "catalog_transaction"
-   | "failed_disconnect"
-   | "failed_close";
+type AbandonCause = "catalog" | "failed_disconnect" | "failed_close";
 
 /** Keep `dead` and its handles for good, once; the instance past the cap fails liveness. */
 function abandon(dead: DeadInstance, cause: AbandonCause): void {
@@ -750,7 +745,7 @@ function mustAbandon(dead: DeadInstance): boolean {
          abandon(dead, "failed_disconnect");
       } else if (carriesCatalog.has(dead.instance)) {
          // DuckDB 1.5.5 never frees an instance whose dying statement read its catalog, BEGIN or not, and no text says which statement did.
-         abandon(dead, "catalog_transaction");
+         abandon(dead, "catalog");
       }
    }
    return dead.abandoned;

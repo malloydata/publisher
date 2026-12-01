@@ -1175,9 +1175,8 @@ describe("a DuckDB instance that died of a fatal error", () => {
       const dead = activeDBOf(a);
       const handle = handleOf(a);
       const run = handle.run.bind(handle);
-      // A transaction left open on the handle abandons an instance that attached a catalog.
+      // An instance that attached a catalog is abandoned when it dies, with no transaction open.
       await a.runSQL("ATTACH ':memory:' AS x");
-      await a.runSQL("BEGIN");
       await kill(a);
       try {
          expect(await deadInstanceClosed(dead)).toBe("abandoned");
@@ -1218,7 +1217,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          expect(logs).toContainEqual({
             code: "duckdb_instance_abandoned",
             instance,
-            cause: "catalog_transaction",
+            cause: "catalog",
          });
          expect(logs).toContainEqual({
             code: "duckdb_instance_unrecoverable",

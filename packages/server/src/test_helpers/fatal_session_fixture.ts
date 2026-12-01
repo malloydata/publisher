@@ -219,10 +219,10 @@ const ENCRYPTION = "encryption_config={footer_key: 'key128'}";
 type ServingKind = "duckdb" | "lake";
 
 /** Backdate the trigger's Parquet files: with no version tag, as on Windows, DuckDB reuses no metadata it cached for a file modified within 10 s. */
-function settle(path: string): void {
+function backdate(path: string): void {
    const past = new Date(Date.now() - 60_000);
    const files = statSync(path).isDirectory()
-      ? (readdirSync(path, { recursive: true }) as string[])
+      ? readdirSync(path, { recursive: true, encoding: "utf8" })
            .map((entry) => join(path, entry))
            .filter((file) => statSync(file).isFile())
       : [path];
@@ -243,7 +243,7 @@ async function writeEncryptedParquet(file: string): Promise<void> {
    } finally {
       instance.closeSync();
    }
-   settle(file);
+   backdate(file);
 }
 
 // TODO(duckdb-2.0): duckdb#24311 is closed by #24312 (no release named); once released, trigger with pg_terminate_backend on the catalog connection mid-transaction instead.
@@ -332,7 +332,7 @@ async function servingEnvironment(kind: ServingKind) {
    const table = kind === "lake" ? "lake.t" : "kept";
    await raw(`CREATE TABLE IF NOT EXISTS ${table}(id INTEGER)`);
    await raw(`INSERT INTO ${table} VALUES (1), (2), (3)`);
-   if (kind === "lake") settle(data);
+   if (kind === "lake") backdate(data);
    return { environment, lookup, first, parquet };
 }
 
@@ -423,7 +423,7 @@ async function store(txn: boolean) {
       `COPY (SELECT 1 + range AS id FROM range(3)) TO '${sqlPath(parquet)}' ` +
          "(FORMAT parquet, ENCRYPTION_CONFIG {footer_key: 'key128'})",
    );
-   settle(parquet);
+   backdate(parquet);
    await db.run("SET parquet_metadata_cache = true");
    await db.run("CREATE TABLE kept(id INTEGER)");
    await db.run("INSERT INTO kept VALUES (1), (2), (3)");
