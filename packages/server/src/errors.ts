@@ -5,8 +5,10 @@ import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { PUBLISHER_CONFIG_NAME } from "./constants";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
+import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
 import {
    causeChain,
+   hasDeterministicMarker,
    isConnectionFailure,
    isCredentialRejection,
    objectStoreRefusalUrl,
@@ -126,6 +128,10 @@ export type ErrorReason =
    // A gate that could not be decided answers the same; only the metrics and
    // the log tell the two apart.
    | "ACCESS_DENIED"
+   // 403: a `where:` the source inherits could not be verified to read the
+   // fields it was written against here (the model's own text, not a
+   // permission rule); the message gives the reason class, the log the rest.
+   | "INHERITED_FILTER_UNVERIFIED"
    // 422: a valid materialization declaration this server will not build;
    // the body's `refusalReason` is its `RefusedSource.reason`.
    | "MATERIALIZATION_REFUSED"
@@ -149,6 +155,24 @@ export type ErrorReason =
    // 409: the package's build plan could not be derived at load; a reload
    // derives it again, a retry does not.
    | "BUILD_PLAN_UNAVAILABLE"
+   // 409: the package's skill sets and workflows could not be read at load; a
+   // reload reads them again, a retry does not.
+   | "SKILL_SETS_UNAVAILABLE"
+   // 404: the manifest declares the workflow and the package refuses it; the
+   // message is the refusal.
+   | "WORKFLOW_NOT_SERVED"
+   // 404: the manifest declares no workflow of that name.
+   | "WORKFLOW_NOT_DECLARED"
+   // 404: the manifest declares the skill set and the package refuses it; the
+   // message is the refusal.
+   | "SKILL_SET_NOT_SERVED"
+   // 404: the manifest declares no skill set of that name.
+   | "SKILL_SET_NOT_DECLARED"
+   // 409: an index query (`queryClass: index`) on a source that declares a
+   // stored table with none ready; it is answered only from that table, so
+   // a retry once the table is built succeeds. The body's `unbuiltReason`
+   // says why it is not ready.
+   | "INDEX_SOURCE_UNBUILT"
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
    | "MANIFEST_BIND_FAILED"
@@ -167,6 +191,9 @@ export type ErrorReason =
    // 409: a create-only report write found a file at the path; another name
    // may be free.
    | "FILE_EXISTS"
+   // 409: simulated materialization is on (`materialize.simulate`), so the
+   // server makes no materialization write; a restart without it does.
+   | "SIMULATION_ACTIVE"
    // 502: the database answered with fewer rows than it reported, and no row
    // limit cut them (a BigQuery results page cut at its byte size).
    | "RESULT_TRUNCATED"
@@ -187,6 +214,7 @@ export type PackageVersionErrorReason =
    | "VERSION_NOT_FOUND"
    | "VERSION_CONFLICT"
    | "PACKAGE_IS_VERSIONED"
+   | "PACKAGE_NOT_VERSIONED"
    | "VERSION_IS_LATEST"
    | "VERSION_IS_LAST_ACTIVE"
    | "VERSION_BUILDING"
@@ -201,6 +229,7 @@ const PACKAGE_VERSION_ERROR_STATUS: Record<PackageVersionErrorReason, number> =
       VERSION_NOT_FOUND: 404,
       VERSION_CONFLICT: 409,
       PACKAGE_IS_VERSIONED: 409,
+      PACKAGE_NOT_VERSIONED: 409,
       VERSION_IS_LATEST: 409,
       VERSION_IS_LAST_ACTIVE: 409,
       VERSION_BUILDING: 409,
@@ -450,6 +479,8 @@ export interface HttpErrorAnswer {
       reason?: ErrorReason;
       /** With `MATERIALIZATION_REFUSED`: the refusal's `RefusedSource.reason`. */
       refusalReason?: string;
+      /** With `INDEX_SOURCE_UNBUILT`: why the source's table is not ready. */
+      unbuiltReason?: IndexSourceUnbuiltReason;
       problems?: ReturnType<typeof toQueryTextProblem>[];
    };
 }
@@ -501,6 +532,8 @@ export function internalErrorToHttpError(
    const answer = httpError(status, message, errorReason(error));
    const refusalReason = row.refusalReason?.(error);
    if (refusalReason !== undefined) answer.json.refusalReason = refusalReason;
+   const unbuiltReason = row.unbuiltReason?.(error);
+   if (unbuiltReason !== undefined) answer.json.unbuiltReason = unbuiltReason;
    return headers ? { ...answer, headers } : answer;
 }
 
@@ -526,6 +559,24 @@ function httpError(
    };
 }
 
+/**
+ * A publish to an environment whose version registry is not bound yet (its
+ * database row was not written): answered 503, since a publish from a
+ * location is always a version and this environment cannot record one now.
+ */
+export class VersionRegistryUnboundError extends Error {
+   get kind(): "version_registry_unbound" {
+      return "version_registry_unbound";
+   }
+
+   constructor(environmentName: string) {
+      super(
+         `Environment ${environmentName} has no version registry bound yet, so it cannot publish a package version. Retry once the environment is added; if it persists, check the server log for why its database row was not written.`,
+      );
+      this.name = "VersionRegistryUnboundError";
+   }
+}
+
 /** A loaded package whose build plan could not be derived at load. */
 export class BuildPlanUnavailableError extends Error {
    get kind(): "build_plan_unavailable" {
@@ -535,6 +586,18 @@ export class BuildPlanUnavailableError extends Error {
    constructor(message: string) {
       super(message);
       this.name = "BuildPlanUnavailableError";
+   }
+}
+
+/** 409: the package's skill sets and workflows could not be read at load; the models still serve and the sets and workflows are not absent, until it reloads. */
+export class SkillSetsUnavailableError extends Error {
+   get kind(): "skill_sets_unavailable" {
+      return "skill_sets_unavailable";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "SkillSetsUnavailableError";
    }
 }
 
@@ -735,9 +798,8 @@ export class DashboardNotFoundError extends Error {
 }
 
 /**
- * No skill with that name is in force for the package. Covers both a name
- * nothing defines and a reference file (`<skill>/<stem>`) that no served skill
- * carries.
+ * No skill with that name is in force for the package, or the skill holds no
+ * file at the path asked for.
  */
 export class SkillNotFoundError extends Error {
    get kind(): "skill_not_found" {
@@ -749,13 +811,38 @@ export class SkillNotFoundError extends Error {
    }
 }
 
-/** No agent with that name is served for the package, whether undeclared or dropped by validation. */
-export class AgentNotFoundError extends Error {
-   get kind(): "agent_not_found" {
-      return "agent_not_found";
+export type WorkflowNotFoundReason =
+   | "WORKFLOW_NOT_SERVED"
+   | "WORKFLOW_NOT_DECLARED";
+
+/** No workflow with that name is served for the package. `reason` says whether it was refused or never declared. */
+export class WorkflowNotFoundError extends Error {
+   get kind(): "workflow_not_found" {
+      return "workflow_not_found";
    }
 
-   constructor(message: string) {
+   constructor(
+      message: string,
+      readonly reason?: WorkflowNotFoundReason,
+   ) {
+      super(message);
+   }
+}
+
+export type SkillSetNotFoundReason =
+   | "SKILL_SET_NOT_SERVED"
+   | "SKILL_SET_NOT_DECLARED";
+
+/** No skill set with that name, or no file of it, is served for the package. `reason` says whether a missing set was refused or never declared, and is absent for a missing file. */
+export class SkillSetNotFoundError extends Error {
+   get kind(): "skill_set_not_found" {
+      return "skill_set_not_found";
+   }
+
+   constructor(
+      message: string,
+      readonly reason?: SkillSetNotFoundReason,
+   ) {
       super(message);
    }
 }
@@ -886,6 +973,21 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
 }
 
 /**
+ * The phrase every {@link ConnectionPoolExhaustedError} message carries, which
+ * a schema read reports only as text: {@link databaseBusyMarker} matches it.
+ */
+const NO_FREE_DATABASE_SESSION = "has no free database session";
+
+/** The message a {@link ConnectionPoolExhaustedError} for connection `name` carries. */
+export function noFreeDatabaseSessionMessage(
+   name: string,
+   max: number,
+   waitSeconds: number,
+): string {
+   return `Connection '${name}' ${NO_FREE_DATABASE_SESSION}: this server opens at most ${max} at a time for it, and none came free within ${waitSeconds} s. Retry once fewer queries are running on this connection.`;
+}
+
+/**
  * The database answered, but a row does not fit the schema Malloy declared for
  * the result, so the result could not be built (Malloy's wrapper threw on a
  * value of the wrong type). A 502 like any other database-side failure: the
@@ -921,6 +1023,25 @@ export class DestinationNotFoundError extends Error {
 
    constructor(message: string) {
       super(message);
+   }
+}
+
+/**
+ * A database build's table is placed, by its `name=`, in a container (a
+ * BigQuery dataset, a schema) its warehouse does not hold, or holds in
+ * another location than the connection declares. No build creates one, so
+ * the build stops before it writes anything: deterministic, 422. The plan
+ * refuses such a table as `container_not_found`; this is the build's own
+ * check, for a plan whose read failed or a container dropped since.
+ */
+export class ContainerNotFoundError extends Error {
+   get kind(): "container_not_found" {
+      return "container_not_found";
+   }
+
+   constructor(message: string) {
+      super(message);
+      this.name = "ContainerNotFoundError";
    }
 }
 
@@ -1241,6 +1362,60 @@ export class SchemaIncompatibleError extends Error {
 }
 
 /**
+ * A chained build compares strings over a stored upstream whose table records
+ * no column contract (built before contracts were recorded), so it cannot
+ * tell whether the destination compares those strings as the source does.
+ * The source fails with SourceFailure code `upstream_contract_insufficient`
+ * (non-terminal, not a refusal), naming the upstreams to rebuild in
+ * `staleUpstreams`; once they are rebuilt, it builds.
+ */
+export class UpstreamContractInsufficientError extends Error {
+   get kind(): "upstream_contract_insufficient" {
+      return "upstream_contract_insufficient";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "upstream_contract_insufficient";
+
+   constructor(
+      message: string,
+      /** The upstreams to rebuild, by content address (`sourceEntityId`). */
+      readonly staleUpstreams: readonly string[],
+   ) {
+      super(message);
+      this.name = "UpstreamContractInsufficientError";
+   }
+}
+
+/**
+ * A chained build compares a string over a stored upstream whose column
+ * contract records it compared unlike live only as the fallback of a catalog
+ * read that did not complete when that upstream was built (`compareFrom:
+ * unread`, or such a verdict recorded by a release before 0.18.5, before
+ * `compareFrom` was recorded). The source fails with SourceFailure code
+ * `upstream_contract_unread` (non-terminal, not a refusal), naming the
+ * upstreams to rebuild in `staleUpstreams`; a rebuild reads the catalog
+ * again, and once it records a verdict the build can use, it builds.
+ */
+export class UpstreamContractUnreadError extends Error {
+   get kind(): "upstream_contract_unread" {
+      return "upstream_contract_unread";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "upstream_contract_unread";
+
+   constructor(
+      message: string,
+      /** The upstreams to rebuild, by content address (`sourceEntityId`). */
+      readonly staleUpstreams: readonly string[],
+   ) {
+      super(message);
+      this.name = "UpstreamContractUnreadError";
+   }
+}
+
+/**
  * The config file exists but cannot be read (malformed JSON, a rejected shape,
  * an unset `${VAR}`). Unlike an absent file, which falls back to the bundled
  * default, this must not degrade to serving nothing while reporting healthy.
@@ -1302,6 +1477,26 @@ export class FrozenConfigError extends Error {
 }
 
 /**
+ * A materialization write refused because simulated materialization is on
+ * (`materialize.simulate`): 409 `SIMULATION_ACTIVE`. A simulating server is an
+ * authoring server and makes no materialization write on any path, so the
+ * request fails the same way until the server restarts without it.
+ */
+export class SimulationActiveError extends Error {
+   get kind(): "simulation_active" {
+      return "simulation_active";
+   }
+
+   /** `action` names the write as a gerund phrase ("deleting a version"). */
+   constructor(readonly action: string) {
+      super(
+         `${action.charAt(0).toUpperCase()}${action.slice(1)} is refused while simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE): this server makes no materialization write. To make it, restart the server with --no-materialize-simulate.`,
+      );
+      this.name = "SimulationActiveError";
+   }
+}
+
+/**
  * A request refused access to a source (403, `reason: ACCESS_DENIED`): an
  * unsatisfied `#(authorize)`, or a gate that could not apply at all. An
  * `#(access_filter)` matching no row is not this; that is a 200 with empty
@@ -1326,14 +1521,28 @@ export class AccessDeniedError extends Error {
     */
    readonly gate: "lock" | "row_filter";
 
+   /**
+    * Set when no gate refused: a `where:` the source inherits could not be
+    * verified on it (the inherited-filter guard), with why. The response's
+    * `reason` is then `INHERITED_FILTER_UNVERIFIED`.
+    */
+   readonly inheritedFilter?: InheritedFilterReason;
+
    constructor(
       message: string,
-      options?: { source?: string; gate?: "lock" | "row_filter" },
+      options?: {
+         source?: string;
+         gate?: "lock" | "row_filter";
+         inheritedFilter?: InheritedFilterReason;
+      },
    ) {
       super(message);
       this.name = "AccessDeniedError";
       if (options?.source !== undefined) this.source = options.source;
       this.gate = options?.gate ?? "lock";
+      if (options?.inheritedFilter !== undefined) {
+         this.inheritedFilter = options.inheritedFilter;
+      }
    }
 
    /**
@@ -1349,7 +1558,38 @@ export class AccessDeniedError extends Error {
          gate,
       });
    }
+
+   /**
+    * The inherited-filter guard's refusal for `source`: the same 403, saying
+    * which kind of check failed and that it is not a permission rule. Never
+    * the filter's text or the declaring file, which name the model's fields
+    * and layout; the server log carries those.
+    */
+   static inheritedFilterUnverified(
+      source: string,
+      reason: InheritedFilterReason,
+      /** `access_filter`: a row-level gate's condition the model's own text rebinds. */
+      kind: "where" | "access_filter" = "where",
+   ): AccessDeniedError {
+      const what = kind === "where" ? "a where:" : "a row-level access filter";
+      return new AccessDeniedError(
+         `Access denied for source "${source}": ${what} it inherits from a source it is built from could not be verified here (${INHERITED_FILTER_WHY[reason]}; reason: ${reason}). This is not a permission rule: the model's author can find the filter and the source that declares it in the server log.`,
+         { source, gate: "row_filter", inheritedFilter: reason },
+      );
+   }
 }
+
+/** Each inherited-filter reason class, as the caller is told it. */
+const INHERITED_FILTER_WHY: Record<InheritedFilterReason, string> = {
+   redefined_field:
+      "a field it reads is defined again on the way to this source, by rename:, except: or a new definition",
+   unrecorded_join: "it reads through a join whose inputs are not recorded",
+   unresolved_declaration:
+      "the source that declares it could not be found from this model",
+   resolution_bound:
+      "it is nested past the depth the check follows, or its proof leads back to itself",
+   check_failed: "the check itself failed unexpectedly",
+};
 
 /**
  * Caller-submitted query text that did not compile, with problem ranges in the
@@ -1422,6 +1662,60 @@ export class MaterializationNotFoundError extends Error {
 
    constructor(message: string) {
       super(message);
+   }
+}
+
+/**
+ * Why an index query's source has no ready stored table
+ * ({@link IndexSourceUnbuiltError}): `unbuilt` (none built yet, or none
+ * bound, the fallback when nothing more specific is known), `building` (a
+ * build is in progress), `failed` (its last build failed) or `refused` (the
+ * build plan refused the declaration). A client reads an absent value as
+ * `unbuilt`.
+ */
+export type IndexSourceUnbuiltReason =
+   | "unbuilt"
+   | "building"
+   | "failed"
+   | "refused";
+
+/** What each {@link IndexSourceUnbuiltReason} says, in the refusal's message. */
+const INDEX_SOURCE_UNBUILT_PHRASES: Record<IndexSourceUnbuiltReason, string> = {
+   unbuilt: "it has not been built yet, or is not bound to this version",
+   building: "a build of it is in progress",
+   failed: "its last build failed",
+   refused:
+      "this server's build plan refuses to build it (the package's refusedSources says why)",
+};
+
+/**
+ * An index query (`queryClass: index`) refused because the source it queries
+ * declares a stored table of its own (`#(materialize)`, or its own
+ * `#@ persist`) and no ready table of it is bound: an index query is answered
+ * from that table or not at all, never live against the warehouse. 409
+ * `INDEX_SOURCE_UNBUILT`, with `unbuiltReason`: the source's state refuses
+ * it, and the same query succeeds once the table is built. Raised only after
+ * every governance check has admitted the caller, so it never reveals a
+ * source the caller may not query. Names the source as the caller queried
+ * it, never a table, a path or a connection.
+ */
+export class IndexSourceUnbuiltError extends Error {
+   get kind(): "index_source_unbuilt" {
+      return "index_source_unbuilt";
+   }
+
+   constructor(
+      readonly sourceName: string,
+      readonly unbuiltReason: IndexSourceUnbuiltReason,
+   ) {
+      super(
+         `Source "${sourceName}" declares a stored table, and index queries on it are answered only from that table, which is not ready: ${INDEX_SOURCE_UNBUILT_PHRASES[unbuiltReason]}. ` +
+            `The query was not run against the warehouse. ` +
+            (unbuiltReason === "refused"
+               ? "It is answered once a change to the package or the server's settings lets the table be built."
+               : "Retry once the table is built."),
+      );
+      this.name = "IndexSourceUnbuiltError";
    }
 }
 
@@ -1617,6 +1911,147 @@ export class ServiceUnavailableError extends Error {
 }
 
 /**
+ * A package load read a table or SQL schema while its database was reachable
+ * but had no room for the read (every session this server may open was busy,
+ * or the database refused for lack of memory, connections or time), so the
+ * load stopped there: a 503 to retry later, never a compile error, since the
+ * package itself may be fine.
+ */
+export class DatabaseBusyError extends ServiceUnavailableError {
+   override get kind(): "database_busy" {
+      return "database_busy";
+   }
+
+   readonly connectionName: string;
+
+   constructor(connectionName: string, detail: string) {
+      super(
+         `Connection '${connectionName}' could not serve a schema read while this package loaded, so the load stopped instead of compiling without it: ${detail}`,
+      );
+      this.name = "DatabaseBusyError";
+      this.connectionName = connectionName;
+   }
+}
+
+/**
+ * How a database's own message starts when it refused a read at once for
+ * lack of sessions: one comes free within moments, so a load reads again
+ * ({@link databaseRefusedRead}) before calling the database busy.
+ */
+const DATABASE_REFUSED_MARKERS = [
+   // Postgres: max_connections reached, or the role's own connection limit.
+   "sorry, too many clients already",
+   "remaining connection slots are reserved",
+   "too many connections for role",
+   "too many connections for database",
+   // Postgres 57P03: the server is starting up, shutting down or recovering
+   // (a hot standby not yet consistent included), and accepts no session now.
+   "the database system is starting up",
+   "the database system is shutting down",
+   "the database system is in recovery mode",
+   "the database system is not yet accepting connections",
+   "the database system is not accepting connections",
+   // PgBouncer: its max_client_conn reached.
+   "no more connections allowed",
+   // MySQL: max_connections reached.
+   "Too many connections",
+   // A session-mode pooler in front of Postgres (Supavisor): every one of
+   // its sessions is taken.
+   "(EMAXCONNSESSION)",
+] as const;
+
+/**
+ * How a database's own message starts when it is reachable but has no
+ * capacity for a read right now, each a condition a later attempt can clear.
+ * A missing table, a refused credential or bad SQL is not here: those are the
+ * package's or the connection's to fix, and still fail the load as before.
+ * Matched only at the start of the driver's message, so a name or SQL that a
+ * deterministic error quotes (`relation "…" does not exist`) never matches.
+ */
+const DATABASE_BUSY_MARKERS = [
+   ...DATABASE_REFUSED_MARKERS,
+   // Not read again, each for its own reason. Postgres's lock table filled
+   // up: the same read takes the same locks again, on a database already
+   // struggling. The read already waited (the connection's
+   // statement_timeout, or the pooler's checkout wait): it would only wait
+   // again.
+   "out of shared memory",
+   "canceling statement due to statement timeout",
+   "(ECHECKOUTTIMEOUT)",
+] as const;
+
+/**
+ * A busy message that starts with a name, so a fixed start cannot match it:
+ * MySQL's 1203 (the server-wide `max_user_connections`) and 1226 (the same
+ * limit granted to one account, `WITH MAX_USER_CONNECTIONS`).
+ */
+const MYSQL_USER_CONNECTIONS =
+   /^User \S+ (already has more than|has exceeded the) 'max_user_connections' (active connections|resource)/;
+
+/**
+ * This server's own per-connection session cap, as a
+ * {@link ConnectionPoolExhaustedError} words it ({@link noFreeDatabaseSessionMessage}).
+ * Not read again either: it already waited 30 s for a session.
+ */
+const SESSION_CAP = new RegExp(
+   `^Connection '[^']*' ${NO_FREE_DATABASE_SESSION}`,
+);
+
+/**
+ * What a schema read puts in front of the driver's message: Postgres's table
+ * read (`Error fetching schema for <path>: `) and a `.sql()` source's read
+ * (`Invalid SQL, `). Stripped before the markers are matched at the start.
+ */
+const SCHEMA_READ_PREFIXES = [
+   /^Error fetching schema for [^:]*: /,
+   /^Invalid SQL, /,
+];
+
+/** The driver's own message inside a schema read's error. */
+function driverMessageOf(message: string): string {
+   let driverMessage = message;
+   for (const prefix of SCHEMA_READ_PREFIXES) {
+      driverMessage = driverMessage.replace(prefix, "");
+   }
+   return driverMessage;
+}
+
+/** The marker `message` carries when its database was busy, or undefined. */
+export function databaseBusyMarker(
+   message: string | undefined,
+): string | undefined {
+   if (!message || hasDeterministicMarker(message)) return undefined;
+   const driverMessage = driverMessageOf(message);
+   if (SESSION_CAP.test(driverMessage)) return NO_FREE_DATABASE_SESSION;
+   if (MYSQL_USER_CONNECTIONS.test(driverMessage)) {
+      return "max_user_connections";
+   }
+   return DATABASE_BUSY_MARKERS.find((marker) =>
+      driverMessage.startsWith(marker),
+   );
+}
+
+/**
+ * Whether a schema read that failed with `message` is worth reading again
+ * after a short wait: the database refused it at once for lack of sessions,
+ * or dropped the session mid-read. A read that still fails after the
+ * retries is a busy database ({@link databaseBusyMarker}), except a dropped
+ * session, which then fails as it would have (a misconfigured host must
+ * stay visible).
+ */
+export function databaseRefusedRead(message: string | undefined): boolean {
+   if (!message || hasDeterministicMarker(message)) return false;
+   const driverMessage = driverMessageOf(message);
+   return (
+      DATABASE_REFUSED_MARKERS.some((marker) =>
+         driverMessage.startsWith(marker),
+      ) ||
+      MYSQL_USER_CONNECTIONS.test(driverMessage) ||
+      driverMessage.startsWith("Connection terminated unexpectedly")
+   );
+}
+
+/**
  * The memory governor refused to admit a new compiled copy of a package: a
  * 503 the caller answers by placing the package elsewhere, not a fault.
  */
@@ -1722,14 +2157,19 @@ type ConnectionKind =
    | "result_shape";
 type NotQueryableKind = "not_queryable" | "off_surface";
 type PackageAdmissionKind = "package_admission_refused" | "dry_run_capacity";
-type ServiceUnavailableKind = "service_unavailable" | PackageAdmissionKind;
+type ServiceUnavailableKind =
+   | "service_unavailable"
+   | "database_busy"
+   | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
 /** Each kind's error type: a class of this module, or a foreign error the mappers recognize. */
 interface ErrorByKind {
    package_version: PackageVersionError;
    build_plan_unavailable: BuildPlanUnavailableError;
+   skill_sets_unavailable: SkillSetsUnavailableError;
    build_plan_refreshing: BuildPlanRefreshingError;
+   version_registry_unbound: VersionRegistryUnboundError;
    not_implemented: NotImplementedError;
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
@@ -1745,7 +2185,8 @@ interface ErrorByKind {
    model_not_found: ModelNotFoundError;
    dashboard_not_found: DashboardNotFoundError;
    skill_not_found: SkillNotFoundError;
-   agent_not_found: AgentNotFoundError;
+   workflow_not_found: WorkflowNotFoundError;
+   skill_set_not_found: SkillSetNotFoundError;
    conflict: ConflictError;
    connection_not_found: ConnectionNotFoundError;
    table_not_found: TableNotFoundError;
@@ -1756,6 +2197,7 @@ interface ErrorByKind {
    result_truncated: ResultTruncatedError;
    result_shape: ResultShapeError;
    destination_not_found: DestinationNotFoundError;
+   container_not_found: ContainerNotFoundError;
    storage_destination_not_found: StorageDestinationNotFoundError;
    storage_catalog_not_found: StorageCatalogNotFoundError;
    connection_auth: ConnectionAuthError;
@@ -1769,15 +2211,19 @@ interface ErrorByKind {
    chained_shape_not_carried: ChainedShapeNotCarriedError;
    contract_capture_failed: ContractCaptureFailedError;
    schema_incompatible: SchemaIncompatibleError;
+   upstream_contract_insufficient: UpstreamContractInsufficientError;
+   upstream_contract_unread: UpstreamContractUnreadError;
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
+   simulation_active: SimulationActiveError;
    access_denied: AccessDeniedError;
    query_compile: QueryCompileError;
    not_queryable: NotQueryableError;
    off_surface: OffSurfaceError;
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
+   index_source_unbuilt: IndexSourceUnbuiltError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -1788,6 +2234,7 @@ interface ErrorByKind {
    write_verify: WriteVerifyError;
    invalid_state_transition: InvalidStateTransitionError;
    service_unavailable: ServiceUnavailableError;
+   database_busy: DatabaseBusyError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -1820,7 +2267,9 @@ const ERROR_CLASSES: {
 } = {
    package_version: PackageVersionError,
    build_plan_unavailable: BuildPlanUnavailableError,
+   skill_sets_unavailable: SkillSetsUnavailableError,
    build_plan_refreshing: BuildPlanRefreshingError,
+   version_registry_unbound: VersionRegistryUnboundError,
    not_implemented: NotImplementedError,
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
@@ -1836,7 +2285,8 @@ const ERROR_CLASSES: {
    model_not_found: ModelNotFoundError,
    dashboard_not_found: DashboardNotFoundError,
    skill_not_found: SkillNotFoundError,
-   agent_not_found: AgentNotFoundError,
+   workflow_not_found: WorkflowNotFoundError,
+   skill_set_not_found: SkillSetNotFoundError,
    conflict: ConflictError,
    connection_not_found: ConnectionNotFoundError,
    table_not_found: TableNotFoundError,
@@ -1847,6 +2297,7 @@ const ERROR_CLASSES: {
    result_truncated: ResultTruncatedError,
    result_shape: ResultShapeError,
    destination_not_found: DestinationNotFoundError,
+   container_not_found: ContainerNotFoundError,
    storage_destination_not_found: StorageDestinationNotFoundError,
    storage_catalog_not_found: StorageCatalogNotFoundError,
    connection_auth: ConnectionAuthError,
@@ -1860,15 +2311,19 @@ const ERROR_CLASSES: {
    chained_shape_not_carried: ChainedShapeNotCarriedError,
    contract_capture_failed: ContractCaptureFailedError,
    schema_incompatible: SchemaIncompatibleError,
+   upstream_contract_insufficient: UpstreamContractInsufficientError,
+   upstream_contract_unread: UpstreamContractUnreadError,
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
+   simulation_active: SimulationActiveError,
    access_denied: AccessDeniedError,
    query_compile: QueryCompileError,
    not_queryable: NotQueryableError,
    off_surface: OffSurfaceError,
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
+   index_source_unbuilt: IndexSourceUnbuiltError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -1879,6 +2334,7 @@ const ERROR_CLASSES: {
    write_verify: WriteVerifyError,
    invalid_state_transition: InvalidStateTransitionError,
    service_unavailable: ServiceUnavailableError,
+   database_busy: DatabaseBusyError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -1965,6 +2421,8 @@ export interface ErrorMapping<E> {
    reason?: ErrorReason | ((error: E) => ErrorReason | undefined);
    /** The HTTP body's `refusalReason`, beside `reason: MATERIALIZATION_REFUSED`. */
    refusalReason?: (error: E) => string | undefined;
+   /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
+   unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
    log?: LogLine | ((error: E) => LogLine | undefined);
    /** The HTTP body also carries the compile problems. */
@@ -2115,11 +2573,26 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    frozen_config: { status: 403, mcp: { advice: "internal" } },
+   simulation_active: {
+      status: 409,
+      reason: "SIMULATION_ACTIVE",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the server runs simulated materialization, which makes no materialization write, so retrying fails the same way.",
+            "Simulation is for authoring; a real build, drop or manifest binding needs a server started without it (--no-materialize-simulate).",
+         ],
+      },
+   },
    access_denied: {
       status: 403,
       // Every gate 403, a gate that could not be decided included: the caller
-      // learns nothing the status does not already say.
-      reason: "ACCESS_DENIED",
+      // learns nothing the status does not already say. An inherited filter
+      // that could not be verified is no gate's, and says so.
+      reason: (error) =>
+         error.inheritedFilter !== undefined
+            ? "INHERITED_FILTER_UNVERIFIED"
+            : "ACCESS_DENIED",
       mcp: { advice: "malloy" },
       // The #(authorize) gate fires at query time, not setup, but a denial
       // must never surface as an opaque internal error.
@@ -2134,7 +2607,30 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    model_not_found: { ...NOT_FOUND, mcpSetup: "model" },
    dashboard_not_found: { status: 404, mcp: { advice: "internal" } },
    skill_not_found: { status: 404, mcp: { advice: "internal" } },
-   agent_not_found: { status: 404, mcp: { advice: "internal" } },
+   workflow_not_found: {
+      status: 404,
+      reason: (error) => error.reason,
+      mcp: {
+         // A refusal, not a fault: the message says which workflow is not served.
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the package serves no such workflow until the package reloads with it fixed.",
+            "Use a name from get_workflow's availableWorkflows, and read the package's warnings for why a declared workflow is refused.",
+         ],
+      },
+   },
+   skill_set_not_found: {
+      status: 404,
+      reason: (error) => error.reason,
+      mcp: {
+         // A refusal, not a fault: the message says which skill set or file is not served.
+         advice: "fixed",
+         suggestions: [
+            "This is not transient: the package serves no such skill set or file until the package reloads with it fixed.",
+            "Use a name from get_skill_set's availableSkillSets, and read the package's warnings for why a declared set is refused.",
+         ],
+      },
+   },
    conflict: { status: 409, mcp: { advice: "internal" } },
    // A query-boundary denial is a deliberate 404; `not_found` also drops the
    // source name this class is careful not to confirm.
@@ -2173,6 +2669,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       reason: "BUILD_PLAN_UNAVAILABLE",
       mcp: { advice: "internal" },
    },
+   skill_sets_unavailable: {
+      status: 409,
+      reason: "SKILL_SETS_UNAVAILABLE",
+      // No Retry-After: the walk's failure lasts until the package reloads.
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Fix the cause named above, then reload the package: its skill sets are read at load, so a retry before then fails the same way.",
+         ],
+      },
+   },
    build_plan_refreshing: {
       status: 503,
       reason: "BUILD_PLAN_REFRESHING",
@@ -2187,6 +2694,16 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
       mcpSetup: "package",
    },
+   version_registry_unbound: {
+      status: 503,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry once the environment is added; if it persists, the server log says why its database row was not written.",
+         ],
+      },
+      mcpSetup: "package",
+   },
    // Otherwise reported as internal, and an agent retries it forever.
    connection_not_found: NOT_FOUND,
    storage_destination_not_found: {
@@ -2195,6 +2712,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    storage_catalog_not_found: { status: 404, mcp: { advice: "internal" } },
    destination_not_found: { status: 422, mcp: { advice: "internal" } },
+   container_not_found: { status: 422, mcp: { advice: "internal" } },
    connection_auth: {
       // The driver's text can name the user, the account or the host, so it
       // is logged and the answer says only what to fix. warn: a
@@ -2332,6 +2850,23 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       reason: (error) => error.reason,
       mcp: { advice: "internal" },
    },
+   index_source_unbuilt: {
+      status: 409,
+      reason: "INDEX_SOURCE_UNBUILT",
+      unbuiltReason: (error) => error.unbuiltReason,
+      // Deferred, not broken: the source's table is not ready. Advice that
+      // says so, not "internal", so an agent neither rewrites the query nor
+      // reports a server fault.
+      mcp: {
+         advice: "fixed",
+         suggestions: (error) => [
+            "The query is fine. Do not rewrite it: this source answers index queries only from its stored table, which is not ready.",
+            error.unbuiltReason === "refused"
+               ? "The package's build plan refuses to build that table (its refusedSources says why), so a retry fails the same way until the package or the server's settings change."
+               : "Retry once the source's table is built.",
+         ],
+      },
+   },
    invalid_state_transition: { status: 409, mcp: { advice: "internal" } },
    write_conflict: {
       status: 409,
@@ -2375,6 +2910,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: { advice: "internal" },
    },
    service_unavailable: BACK_PRESSURE,
+   // A 503 like the others, but the room that ran out is the database's, not
+   // this server's, so the hints point there. Its message names the
+   // connection and the database's own words.
+   database_busy: {
+      status: 503,
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a minute or two: the package's database was busy, and the package itself may be fine.",
+            "If this persists, reduce the load on that database, or raise PUBLISHER_POSTGRES_POOL_MAX when the message says this server opened all the sessions it may.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
    package_admission_refused: BACK_PRESSURE,
    dry_run_capacity: BACK_PRESSURE,
    payload_too_large: TOO_LARGE,
@@ -2406,6 +2955,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    chained_shape_not_carried: UNHANDLED,
    contract_capture_failed: UNHANDLED,
    schema_incompatible: UNHANDLED,
+   upstream_contract_insufficient: UNHANDLED,
+   upstream_contract_unread: UNHANDLED,
    publisher_config: UNHANDLED,
    write_verify: UNHANDLED,
    unknown: UNHANDLED,

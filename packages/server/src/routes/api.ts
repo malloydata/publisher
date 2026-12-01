@@ -8,6 +8,7 @@
  * overlap (the `models/*?` routes), so keep it.
  */
 
+import { TABLE_INCLUDES } from "../controller/connection.controller";
 import { recordDeprecatedUsage } from "../deprecated_usage_metrics";
 import type { GivenValue } from "@malloydata/malloy";
 import type express from "express";
@@ -24,6 +25,7 @@ import {
 } from "../query_param_utils";
 import { timeReportRead } from "../report_metrics";
 import {
+   includeParam,
    assertListingTakesNoVersionId,
    booleanParam,
    optionalBooleanParam,
@@ -37,6 +39,7 @@ import { processStorageDestinationsOrThrow } from "../service/connection_config"
 import { refuseListedDestinationSchema } from "../service/destination_overlap";
 import {
    apiRoute,
+   disconnectSignal,
    legacyErrorBody,
    logRefusal,
    recordGateRefusal,
@@ -285,7 +288,12 @@ function registerEnvironmentRoutes(
    app.patch(
       env,
       apiRoute(async (req) => {
-         const environment = await environmentStore.updateEnvironment(req.body);
+         // The environment the URL names, which a gateway authorizes by;
+         // a body naming another is refused (updateEnvironment).
+         const environment = await environmentStore.updateEnvironment(
+            req.params.environmentName,
+            req.body ?? {},
+         );
          return environment.serialize();
       }),
    );
@@ -410,6 +418,30 @@ function registerConnectionRoutes(
                req.params.tablePath,
                packageName(req),
                versionId(req),
+               { include: includeParam(req, TABLE_INCLUDES) },
+            ),
+         ),
+      );
+      // Metadata only, never a row; a stats read may count, and every one
+      // loads a catalog, so it holds a query slot like a query, taken in the
+      // controller once the connection is known.
+      app.get(
+         `${prefix}/schemas/:schemaName/tables/:tablePath/stats`,
+         apiRoute((req, res) =>
+            connectionController.getTableStats(
+               req.params.environmentName,
+               req.params.connectionName,
+               req.params.schemaName,
+               req.params.tablePath,
+               packageName(req),
+               versionId(req),
+               {
+                  identity: accessIdentityOf(req.headers),
+                  signal: disconnectSignal(res),
+                  // Held for the read, from the shared pool.
+                  admit: () =>
+                     querySlots.tryAcquire(req.route?.path ?? req.path),
+               },
             ),
          ),
       );
@@ -495,6 +527,17 @@ function givensParam(
       }
    }
    throw new BadRequestError("givens must be one JSON object");
+}
+
+/** The `skills` query value of a set or workflow read: `full` (the default) or `summary`; any other shape is a 400. */
+function skillsViewParam(req: express.Request): "full" | "summary" {
+   const skills = req.query.skills ?? "full";
+   if (skills !== "full" && skills !== "summary") {
+      throw new BadRequestError(
+         `'skills' must be 'full' or 'summary', got ${JSON.stringify(skills)}.`,
+      );
+   }
+   return skills;
 }
 
 function registerPackageRoutes(
@@ -620,9 +663,6 @@ function registerPackageRoutes(
       }),
    );
 
-   // A skill or agent-skill name can carry a slash (`<skill>/<stem>` for a
-   // reference file), so it is a wildcard rather than a named parameter.
-   // Express has already decoded the wildcard; decoding again throws on a bare %.
    app.get(
       `${pkg}/skills`,
       apiRoute((req) =>
@@ -634,12 +674,12 @@ function registerPackageRoutes(
       ),
    );
    app.get(
-      `${pkg}/skills/*`,
+      `${pkg}/skills/:skillName`,
       apiRoute((req) =>
          skillController.getSkill(
             req.params.environmentName,
             req.params.packageName,
-            wildcardParam(req) ?? "",
+            req.params.skillName,
             versionRefOf(req),
          ),
       ),
@@ -698,9 +738,9 @@ function registerPackageRoutes(
       );
    }
    app.get(
-      `${pkg}/agents`,
+      `${pkg}/workflows`,
       apiRoute((req) =>
-         skillController.listAgents(
+         skillController.listWorkflows(
             req.params.environmentName,
             req.params.packageName,
             versionRefOf(req),
@@ -708,31 +748,49 @@ function registerPackageRoutes(
       ),
    );
    app.get(
-      `${pkg}/agents/:agentName`,
-      apiRoute((req, res) => {
-         const skills = req.query.skills ?? "full";
-         if (skills !== "full" && skills !== "summary") {
-            res.status(400).json({
-               message: `'skills' must be 'full' or 'summary', got ${JSON.stringify(skills)}.`,
-            });
-            return;
-         }
-         return skillController.getAgent(
+      `${pkg}/workflows/:workflowName`,
+      apiRoute((req) =>
+         skillController.getWorkflow(
             req.params.environmentName,
             req.params.packageName,
-            req.params.agentName,
-            skills,
+            req.params.workflowName,
+            skillsViewParam(req),
             versionRefOf(req),
-         );
-      }),
+         ),
+      ),
    );
    app.get(
-      `${pkg}/agents/:agentName/skills/*`,
+      `${pkg}/skill-sets`,
       apiRoute((req) =>
-         skillController.getAgentSkillFile(
+         skillController.listSkillSets(
             req.params.environmentName,
             req.params.packageName,
-            req.params.agentName,
+            versionRefOf(req),
+         ),
+      ),
+   );
+   app.get(
+      `${pkg}/skill-sets/:skillSetName`,
+      apiRoute((req) =>
+         skillController.getSkillSet(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.skillSetName,
+            skillsViewParam(req),
+            versionRefOf(req),
+         ),
+      ),
+   );
+   // A skill set file path carries slashes, so it is a wildcard rather than a
+   // named parameter. Express has already decoded the wildcard; decoding again
+   // throws on a bare %.
+   app.get(
+      `${pkg}/skill-sets/:skillSetName/skills/*`,
+      apiRoute((req) =>
+         skillController.getSkillSetFile(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.skillSetName,
             wildcardParam(req) ?? "",
             versionRefOf(req),
          ),

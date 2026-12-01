@@ -37,3 +37,48 @@ FROM __stage0 as base
 SELECT 
    COALESCE(SUM(base."total"),0) as "grand"
 FROM built.a as base
+
+-- generated files
+
+-- ==== <hammer>/prt/prt.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.prt_orders')
+
+                                    
+source: a is orders -> {
+  group_by: k
+  aggregate: total is amount.sum()
+}
+
+                                    
+source: b is a -> {
+  aggregate: grand is total.sum()
+}
+
+#@ persist name="prt_a" storage=lake
+source: a__persist is a
+
+#@ persist name="prt_b" storage=lake
+source: b__persist is b
+
+-- ==== <hammer>/prt/prt.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.prt_orders')
+
+#@ persist name="prt_a" storage=lake
+source: a is orders -> {
+  group_by: k
+  aggregate: total is amount.sum()
+}
+
+                                    
+source: b is a -> {
+  aggregate: grand is total.sum()
+}
+
+#@ persist name="prt_b" storage=lake
+source: b__persist is b

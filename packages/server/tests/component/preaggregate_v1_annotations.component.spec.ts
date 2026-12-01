@@ -20,13 +20,13 @@ import { QueryPrivileges } from "../../src/service/model_query_request";
 import type { Package } from "../../src/service/package";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
 
 let rootDir: string;
 let restore: () => void;
 beforeEach(async () => {
    restore = installSettings({
       env: {
-         PERSIST_STORAGE_MODE: "on",
          PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
       },
    }).restore;
@@ -152,7 +152,7 @@ describe("a v1 #@ preaggregate rollup's annotations", () => {
          expect(withoutOwnLine(unbuilt.notes)).toEqual(truth[i].notes);
       }
 
-      const ids = [...pkg.materialization().getPreaggregateEntityIds()];
+      const ids = [...rollupEntityIds(pkg)];
       expect(ids).toHaveLength(1);
       const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (s) => s.sourceEntityId === ids[0],

@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "east_west@<pkg>/m.malloy": "materialize"
     },

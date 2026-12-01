@@ -12,11 +12,15 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import fs from "fs/promises";
+import { readFileSync } from "fs";
 import os from "os";
 import path from "path";
+import snowflake from "snowflake-sdk";
 import type { components } from "../api";
+import { getSnowflakeApplicationName } from "../config";
 import { bigIntReplacer } from "../json_utils";
 import { driverValue, fakeSnowflake } from "../test_helpers/fake_snowflake";
+import { installSettings } from "../test_helpers/settings_env";
 import {
    createEnvironmentConnections,
    buildEnvironmentMalloyConfig,
@@ -42,6 +46,30 @@ const BASE = {
 const EPOCH = "1768500000.000";
 const TZ_MINUS_8 = `${EPOCH} 960`;
 const BIG = "4530000000000225187";
+
+/**
+ * adbc-shim/application_names.txt: each name and whether it is accepted, the
+ * list adbc-shim/selftest.c checks the shim against.
+ */
+function applicationNameFixture(): { name: string; accepted: boolean }[] {
+   const text = readFileSync(
+      path.join(__dirname, "../../adbc-shim/application_names.txt"),
+      "utf8",
+   );
+   // A Windows checkout may convert the file to CRLF; the "\r" is the line
+   // ending there, not part of the name.
+   return text
+      .split(/\r?\n/)
+      .filter((line) => line.length > 0 && !line.startsWith("#"))
+      .map((line) => ({
+         accepted: line[0] === "+",
+         name: line
+            .slice(1)
+            .replace(/\\(n|t|\\)/g, (_, c: string) =>
+               c === "n" ? "\n" : c === "t" ? "\t" : "\\",
+            ),
+      }));
+}
 
 describe("buildSnowflakeConnOptions", () => {
    it("reads integers as the connector's default does, on the password path", () => {
@@ -116,6 +144,154 @@ describe("buildSnowflakeConnOptions", () => {
       expect(() =>
          buildSnowflakeConnOptions("sf", { ...BASE, warehouse: "" }),
       ).toThrow(/warehouse is required/);
+   });
+});
+
+describe("the client application a Snowflake session reports", () => {
+   let restoreSettings: (() => void) | undefined;
+   const installEnv = (env: Record<string, string>): void => {
+      restoreSettings?.();
+      restoreSettings = installSettings({ env }).restore;
+   };
+   afterEach(() => {
+      restoreSettings?.();
+      restoreSettings = undefined;
+   });
+
+   it("is left to the driver when unset", () => {
+      installEnv({});
+      const options = buildSnowflakeConnOptions("sf", {
+         ...BASE,
+         password: "pw",
+      });
+      expect("application" in options).toBe(false);
+   });
+
+   it("is PUBLISHER_SNOWFLAKE_APPLICATION_NAME on the password and key-pair paths", () => {
+      installEnv({ PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible" });
+      for (const auth of [{ password: "pw" }, { privateKey: KEY }]) {
+         const options = buildSnowflakeConnOptions("sf", { ...BASE, ...auth });
+         expect(options.application).toBe("Credible_Credible");
+      }
+   });
+
+   it("reaches every Snowflake connection an environment builds", async () => {
+      installEnv({ PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible" });
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "sf-app-spec-"));
+      const configs: ApiConnection[] = [
+         {
+            name: "sf_password",
+            type: "snowflake",
+            snowflakeConnection: { ...BASE, password: "pw" },
+         },
+         {
+            name: "sf_key_pair",
+            type: "snowflake",
+            snowflakeConnection: { ...BASE, privateKey: KEY },
+         },
+      ];
+      const { malloyConnections, releaseConnections } =
+         await createEnvironmentConnections(configs, root);
+      try {
+         for (const config of configs) {
+            const { connOptions } = malloyConnections.get(
+               config.name!,
+            ) as unknown as { connOptions: Record<string, unknown> };
+            expect(connOptions.application).toBe("Credible_Credible");
+         }
+      } finally {
+         await releaseConnections();
+         await fs.rm(root, { recursive: true, force: true });
+      }
+   });
+
+   it("leaves each statement's QUERY_TAG as it was", async () => {
+      // Query metadata reaches Snowflake as a per-statement QUERY_TAG
+      // parameter, and snowflake-sdk overwrites that parameter when the
+      // connection sets `queryTag` (statement.js). `application` is a login
+      // field the statement path never reads, so the tag a deployment's
+      // query metadata asks for must arrive unchanged beside it. The real
+      // executor runs; only its pool is replaced, recording each execute.
+      installEnv({
+         PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible",
+      });
+      const connection = buildSnowflakeConnection("sf", {
+         ...BASE,
+         password: "pw",
+      });
+      const executed: { sqlText: string; parameters?: unknown }[] = [];
+      const fakeConn = {
+         execute: (statement: {
+            sqlText: string;
+            parameters?: unknown;
+            complete: (err: unknown, stmt: unknown, rows: unknown[]) => void;
+         }) => {
+            executed.push({
+               sqlText: statement.sqlText,
+               parameters: statement.parameters,
+            });
+            statement.complete(undefined, {}, [{ X: 1 }]);
+            return { cancel: () => {} };
+         },
+      };
+      const internals = connection as unknown as {
+         connOptions: Record<string, unknown>;
+         executor: { pool_: unknown };
+      };
+      expect(internals.connOptions.application).toBe("Credible_Credible");
+      expect(internals.connOptions.queryTag).toBeUndefined();
+      const realPool = internals.executor.pool_;
+      internals.executor.pool_ = {
+         use: async (fn: (conn: unknown) => Promise<unknown>) => fn(fakeConn),
+         drain: async () => {},
+         clear: () => {},
+      };
+      try {
+         const metadata = { credible_app: "credible", org: "o1" };
+         await connection.runSQL("SELECT 1", { queryMetadata: metadata });
+         const select = executed.find(({ sqlText }) => sqlText === "SELECT 1");
+         expect(select?.parameters).toEqual({
+            QUERY_TAG: JSON.stringify(metadata),
+         });
+      } finally {
+         internals.executor.pool_ = realPool;
+         await connection.close();
+      }
+   });
+
+   it("accepts exactly the names snowflake-sdk accepts", () => {
+      // snowflake-sdk validates the name when a connection is created, with
+      // no network, so a value it refuses would fail every Snowflake
+      // connection. The setting must refuse the same values, no more, and so
+      // must the ADBC shim: adbc-shim/selftest.c reads the same list.
+      snowflake.configure({ logLevel: "OFF" });
+      const names = applicationNameFixture();
+      expect(names.some(({ accepted }) => accepted)).toBe(true);
+      expect(names.some(({ accepted }) => !accepted)).toBe(true);
+      for (const { name, accepted } of names) {
+         let sdkAccepts = true;
+         try {
+            snowflake.createConnection({
+               ...BASE,
+               password: "pw",
+               application: name,
+            });
+         } catch {
+            sdkAccepts = false;
+         }
+         let publisherAccepts = true;
+         try {
+            installEnv({ PUBLISHER_SNOWFLAKE_APPLICATION_NAME: name });
+            expect(getSnowflakeApplicationName()).toBe(name);
+         } catch {
+            publisherAccepts = false;
+         }
+         expect({ name, sdkAccepts, publisherAccepts }).toEqual({
+            name,
+            sdkAccepts: accepted,
+            publisherAccepts: accepted,
+         });
+      }
    });
 });
 
@@ -346,6 +522,230 @@ describe("a live Snowflake answer equals the served one", () => {
             rows.push(row);
          }
          expect(rows).toEqual([{ total: BigInt(BIG) }]);
+      } finally {
+         await connection.close();
+      }
+   });
+});
+
+/**
+ * R-08: a `.sql()` source's schema is read by creating a session-scoped TEMP
+ * VIEW and describing it. The fake pool below behaves as generic-pool's FIFO
+ * pool does once it holds two idle sessions: each `use()` takes the session
+ * idle the longest, so consecutive statements land on different sessions.
+ * Each session sees only the temp views it created, as Snowflake's do.
+ */
+describe("a .sql() source's schema read on a pooled Snowflake connection", () => {
+   type Session = { id: number; views: Set<string>; variant: Set<string> };
+
+   function pooledFake() {
+      const connection = new PublisherSnowflakeConnection("snowflake", {
+         connOptions: { ...BASE, password: "pw" },
+         poolOptions: { min: 0, max: 1 },
+      });
+      const idle: Session[] = [1, 2, 3].map((id) => ({
+         id,
+         views: new Set(),
+         variant: new Set(),
+      }));
+      const log: { session: number; sql: string }[] = [];
+      const destroyed: number[] = [];
+      const pool_ = {
+         acquire: async () => idle.shift() as Session,
+         release: async (s: Session) => {
+            idle.push(s);
+         },
+         destroy: async (s: Session) => {
+            destroyed.push(s.id);
+         },
+      };
+      const _execute = async (sql: string, s: Session) => {
+         // Yield, so concurrent reads interleave as they would on a network.
+         await new Promise((resolve) => setTimeout(resolve, 0));
+         log.push({ session: s.id, sql });
+         const tempRead = /\bfrom (tt\w+)/i.exec(sql);
+         if (tempRead && !s.views.has(tempRead[1].toUpperCase())) {
+            throw new Error(
+               `Table '${tempRead[1].toUpperCase()}' does not exist or not authorized.`,
+            );
+         }
+         if (tempRead) return [{ PATH: "o.k", TYPE: "decimal" }];
+         if (sql.includes("missing_table")) {
+            throw new Error("Object 'MISSING_TABLE' does not exist.");
+         }
+         const create = /CREATE OR REPLACE TEMP VIEW (\w+)/i.exec(sql);
+         if (create) {
+            s.views.add(create[1].toUpperCase());
+            if (sql.includes("variant_src")) {
+               s.variant.add(create[1].toUpperCase());
+            }
+            return [];
+         }
+         const describe = /^\s*DESCRIBE TABLE (\w+)/i.exec(sql);
+         if (describe) {
+            const name = describe[1].toUpperCase();
+            if (!s.views.has(name)) {
+               throw new Error(
+                  `SQL compilation error:\nTable '${name}' does not exist or not authorized.`,
+               );
+            }
+            return s.variant.has(name)
+               ? [{ name: "o", type: "VARIANT" }]
+               : [
+                    { name: "id", type: "NUMBER(38,0)" },
+                    { name: "label", type: "VARCHAR(16777216)" },
+                 ];
+         }
+         return [];
+      };
+      const executor = {
+         pool_,
+         ensureSessionInitialized: async () => {},
+         _execute,
+         // The connector's own pooled calls: one session per statement.
+         async batch(sql: string) {
+            const s = await pool_.acquire();
+            try {
+               const rows = await _execute(sql, s);
+               await pool_.release(s);
+               return rows;
+            } catch (e) {
+               await pool_.destroy(s);
+               throw e;
+            }
+         },
+         async tryBatch(sql: string) {
+            const s = await pool_.acquire();
+            try {
+               return await _execute(sql, s);
+            } catch {
+               return undefined;
+            } finally {
+               await pool_.release(s);
+            }
+         },
+         done: async () => {},
+      };
+      (connection as unknown as { executor: unknown }).executor = executor;
+      return { connection, log, idle, destroyed };
+   }
+
+   const REF = {
+      connection: "snowflake",
+      selectStr: "SELECT id, label FROM looker.sf_types",
+   };
+
+   it("fails the upstream way: the DESCRIBE lands on another session", async () => {
+      const { connection, log } = pooledFake();
+      const upstream = Object.getPrototypeOf(
+         PublisherSnowflakeConnection.prototype,
+      ) as PublisherSnowflakeConnection;
+      await expect(
+         upstream.fetchSelectSchema.call(connection, REF),
+      ).rejects.toThrow(/Table 'TT[0-9A-F]+' does not exist or not authorized/);
+      expect(log.map((l) => l.session)).toEqual([1, 2]);
+   });
+
+   it("reads the schema on the session that created the temp view, and returns it", async () => {
+      const { connection, log, idle, destroyed } = pooledFake();
+      const def = await connection.fetchSelectSchema(REF);
+      expect(def.fields.map((f) => [f.name, f.type])).toEqual([
+         ["id", "number"],
+         ["label", "string"],
+      ]);
+      expect(log.map((l) => l.session)).toEqual([1, 1]);
+      expect(log[0].sql).toMatch(/^CREATE OR REPLACE TEMP VIEW tt/);
+      expect(log[1].sql).toMatch(/^DESCRIBE TABLE tt/);
+      // The session goes back to the pool; nothing was destroyed.
+      expect(idle.map((s) => s.id).sort()).toEqual([1, 2, 3]);
+      expect(destroyed).toEqual([]);
+   });
+
+   it("destroys the borrowed session when the read fails, as pool.use() would", async () => {
+      const { connection, idle, destroyed } = pooledFake();
+      await expect(
+         connection.fetchSelectSchema({
+            ...REF,
+            selectStr: "SELECT * FROM missing_table",
+         }),
+      ).rejects.toThrow(/MISSING_TABLE/);
+      expect(destroyed).toEqual([1]);
+      expect(idle.map((s) => s.id)).toEqual([2, 3]);
+   });
+
+   it("keeps concurrent reads each on its own session", async () => {
+      const { connection, log, idle } = pooledFake();
+      const [a, b] = await Promise.all([
+         connection.fetchSelectSchema(REF),
+         connection.fetchSelectSchema({
+            ...REF,
+            selectStr: "SELECT id, label FROM looker.other",
+         }),
+      ]);
+      expect(a.fields.map((f) => f.name)).toEqual(["id", "label"]);
+      expect(b.fields.map((f) => f.name)).toEqual(["id", "label"]);
+      // Both reads interleaved, each CREATE and DESCRIBE on one session.
+      const byView = new Map<string, Set<number>>();
+      for (const { session, sql } of log) {
+         const view = /\b(tt\w+)/i.exec(sql)?.[1] ?? "";
+         byView.set(view, new Set([...(byView.get(view) ?? []), session]));
+      }
+      expect(byView.size).toBe(2);
+      for (const sessions of byView.values()) expect(sessions.size).toBe(1);
+      expect(new Set([...byView.values()].map((v) => [...v][0])).size).toBe(2);
+      expect(idle).toHaveLength(3);
+   });
+
+   it("samples a VARIANT column on the session that created the temp view", async () => {
+      const { connection, log } = pooledFake();
+      const def = await connection.fetchSelectSchema({
+         ...REF,
+         selectStr: "SELECT o FROM variant_src",
+      });
+      expect(def.fields.map((f) => f.name)).toEqual(["o"]);
+      // CREATE, DESCRIBE, then at least one sampling query, all on session 1.
+      expect(log.length).toBeGreaterThanOrEqual(3);
+      expect(log.some((l) => /TABLESAMPLE|limit/i.test(l.sql))).toBe(true);
+      expect(new Set(log.map((l) => l.session))).toEqual(new Set([1]));
+   });
+
+   it("reads unpinned when the connector calls an executor method it does not pin", async () => {
+      const { connection, idle, destroyed } = pooledFake();
+      const executor = (connection as unknown as { executor: object })
+         .executor as Record<string, unknown>;
+      executor.describeTemp = async (sql: string) =>
+         (executor.batch as (s: string) => Promise<unknown>)(sql);
+      const upstream = Object.getPrototypeOf(
+         PublisherSnowflakeConnection.prototype,
+      ) as { schemaFromTablePath: unknown };
+      const original = upstream.schemaFromTablePath;
+      // A newer connector whose read reaches a method the pin lacks.
+      upstream.schemaFromTablePath = async function (
+         this: { executor: Record<string, (s: string) => Promise<unknown>> },
+         tablePath: string,
+         structDef: { fields: unknown[] },
+      ) {
+         await this.executor.describeTemp(`SELECT 1 /* ${tablePath} */`);
+         structDef.fields.push({ name: "x", type: "number" });
+      };
+      try {
+         const def = await connection.fetchSelectSchema(REF);
+         expect(def.fields.map((f) => f.name)).toEqual(["x"]);
+         expect(destroyed).toEqual([]);
+         expect(idle).toHaveLength(3);
+      } finally {
+         upstream.schemaFromTablePath = original;
+      }
+   });
+
+   it("keeps a connector without the pool internals on the upstream path", async () => {
+      const connection = fakeSnowflake(
+         () => [],
+         [{ name: "id", type: "NUMBER(38,0)" }],
+      );
+      try {
+         const def = await connection.fetchSelectSchema(REF);
+         expect(def.fields.map((f) => f.name)).toEqual(["id"]);
       } finally {
          await connection.close();
       }

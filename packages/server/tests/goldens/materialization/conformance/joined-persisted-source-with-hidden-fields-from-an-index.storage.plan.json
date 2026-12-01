@@ -14,31 +14,15 @@
       {
         "connectionName": "duckdb",
         "dependsOn": {
-          "customer_dim@<pkg>/dims.malloy": [],
           "order_facts@<pkg>/facts.malloy": [
             "customer_dim@<pkg>/dims.malloy"
           ]
         },
         "order": [
-          "customer_dim@<pkg>/dims.malloy",
-          "order_facts@<pkg>/facts.malloy"
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "customer_dim@<pkg>/dims.malloy": [],
-          "order_facts@<pkg>/facts.malloy": [
-            "customer_dim@<pkg>/dims.malloy"
-          ]
-        },
-        "order": [
-          "customer_dim@<pkg>/dims.malloy",
           "order_facts@<pkg>/facts.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "customer_dim@<pkg>/dims.malloy": "persist",
       "order_facts@<pkg>/facts.malloy": "persist"
@@ -78,27 +62,6 @@
         "connectionName": "duckdb",
         "nodes": [
           [
-            {
-              "dependsOn": [],
-              "sourceID": "customer_dim@<pkg>/dims.malloy"
-            },
-            {
-              "dependsOn": [
-                "customer_dim@<pkg>/dims.malloy"
-              ],
-              "sourceID": "order_facts@<pkg>/facts.malloy"
-            }
-          ]
-        ]
-      },
-      {
-        "connectionName": "duckdb",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "customer_dim@<pkg>/dims.malloy"
-            },
             {
               "dependsOn": [
                 "customer_dim@<pkg>/dims.malloy"

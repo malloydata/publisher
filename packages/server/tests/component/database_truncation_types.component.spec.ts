@@ -335,8 +335,6 @@ for (const tier of tiers) {
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PUBLISHER_MATERIALIZE: "true",
-               PERSIST_STORAGE_MODE: "off",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -437,7 +435,7 @@ for (const tier of tiers) {
             await warehouse.runSQL(tier.alter(physicalTableName, "d_month"));
          }
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          const incompatible = f.pkg
             .materialization()

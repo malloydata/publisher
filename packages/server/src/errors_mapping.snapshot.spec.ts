@@ -8,13 +8,18 @@ import * as path from "path";
 import * as errors from "./errors";
 import {
    AccessDeniedError,
-   AgentNotFoundError,
+   WorkflowNotFoundError,
    BadRequestError,
    BuildPlanRefreshingError,
+   VersionRegistryUnboundError,
    BuildPlanUnavailableError,
+   SkillSetsUnavailableError,
+   SkillSetNotFoundError,
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
    ConflictError,
@@ -28,15 +33,19 @@ import {
    ResultTruncatedError,
    DashboardNotFoundError,
    DestinationNotFoundError,
+   ContainerNotFoundError,
+   DatabaseBusyError,
    DryRunCapacityError,
    EnvironmentNotFoundError,
    FrozenConfigError,
+   SimulationActiveError,
    internalErrorToHttpError,
    InvalidArgumentError,
    InvalidModelPathError,
    InvalidQueryRequestError,
    InvalidStateTransitionError,
    MaterializationConflictError,
+   IndexSourceUnbuiltError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -141,6 +150,7 @@ const VERSION_REASONS: Record<PackageVersionErrorReason, true> = {
    VERSION_NOT_FOUND: true,
    VERSION_CONFLICT: true,
    PACKAGE_IS_VERSIONED: true,
+   PACKAGE_NOT_VERSIONED: true,
    VERSION_IS_LATEST: true,
    VERSION_IS_LAST_ACTIVE: true,
    VERSION_BUILDING: true,
@@ -160,8 +170,19 @@ const CASES: Array<[string, () => unknown]> = [
       () => new BuildPlanUnavailableError("build plan could not be derived"),
    ],
    [
+      "SkillSetsUnavailableError",
+      () =>
+         new SkillSetsUnavailableError(
+            "Skill sets and workflows are unavailable: skill set directory 'sets/a' cannot be read (EACCES)",
+         ),
+   ],
+   [
       "BuildPlanRefreshingError",
       () => new BuildPlanRefreshingError("build plan is being re-derived"),
+   ],
+   [
+      "VersionRegistryUnboundError",
+      () => new VersionRegistryUnboundError("acme"),
    ],
    [
       "NotImplementedError",
@@ -268,7 +289,49 @@ const CASES: Array<[string, () => unknown]> = [
       () => new DashboardNotFoundError("Report not found"),
    ],
    ["SkillNotFoundError", () => new SkillNotFoundError("Skill not found")],
-   ["AgentNotFoundError", () => new AgentNotFoundError("Agent not found")],
+   [
+      "WorkflowNotFoundError",
+      () => new WorkflowNotFoundError("Workflow not found"),
+   ],
+   [
+      "WorkflowNotFoundError for a workflow the package refuses",
+      () =>
+         new WorkflowNotFoundError(
+            "Workflow 'w' is not served: a reason. Fix: correct it.",
+            "WORKFLOW_NOT_SERVED",
+         ),
+   ],
+   [
+      "WorkflowNotFoundError for a workflow the package does not declare",
+      () =>
+         new WorkflowNotFoundError(
+            "No workflow named 'w' is declared in package 'pkg'.",
+            "WORKFLOW_NOT_DECLARED",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a file the set does not hold",
+      () =>
+         new SkillSetNotFoundError(
+            "Skill file 'a/SKILL.md' not found in skill set 's' in package 'pkg'.",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a set the package refuses",
+      () =>
+         new SkillSetNotFoundError(
+            "Skill set 's' is not served: a reason. Fix: correct it.",
+            "SKILL_SET_NOT_SERVED",
+         ),
+   ],
+   [
+      "SkillSetNotFoundError for a set the package does not declare",
+      () =>
+         new SkillSetNotFoundError(
+            "No skill set named 's' is declared in package 'pkg'.",
+            "SKILL_SET_NOT_DECLARED",
+         ),
+   ],
    ["ConflictError", () => new ConflictError("already exists")],
    [
       "ConnectionNotFoundError",
@@ -303,6 +366,10 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "DestinationNotFoundError",
       () => new DestinationNotFoundError("No destination named warehouse"),
+   ],
+   [
+      "ContainerNotFoundError",
+      () => new ContainerNotFoundError("No dataset named analytics"),
    ],
    [
       "StorageDestinationNotFoundError",
@@ -376,6 +443,22 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "UpstreamContractInsufficientError",
+      () =>
+         new UpstreamContractInsufficientError(
+            "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
+            ["abc123"],
+         ),
+   ],
+   [
+      "UpstreamContractUnreadError",
+      () =>
+         new UpstreamContractUnreadError(
+            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
+            ["abc123"],
+         ),
+   ],
+   [
       "PublisherConfigError",
       () =>
          new PublisherConfigError(
@@ -388,6 +471,10 @@ const CASES: Array<[string, () => unknown]> = [
       () => new ServerConfigurationError("credentials path is a directory"),
    ],
    ["FrozenConfigError", () => new FrozenConfigError()],
+   [
+      "SimulationActiveError",
+      () => new SimulationActiveError("creating a materialization"),
+   ],
    ["AccessDeniedError", () => new AccessDeniedError("access refused")],
    [
       "AccessDeniedError row filter",
@@ -460,6 +547,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "MaterializationConflictError",
       () => new MaterializationConflictError("a build is running"),
+   ],
+   [
+      "IndexSourceUnbuiltError unbuilt",
+      () => new IndexSourceUnbuiltError("orders", "unbuilt"),
+   ],
+   [
+      "IndexSourceUnbuiltError refused",
+      () => new IndexSourceUnbuiltError("orders", "refused"),
    ],
    [
       "MaterializedTableDropRefusedError in use",
@@ -557,6 +652,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "PackageAdmissionRefusedError",
       () => new PackageAdmissionRefusedError("package load refused"),
+   ],
+   [
+      "DatabaseBusyError",
+      () =>
+         new DatabaseBusyError(
+            "pg",
+            "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
+         ),
    ],
    [
       "DryRunCapacityError",

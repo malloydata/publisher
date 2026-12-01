@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Building Malloy Models
 
-> **Tool names** are written bare here - `get_context`, `execute_query`, `search_malloy_docs`. The exact prefixed name depends on the host surface; match each against the tools you actually have.
+> **Tool names** are bare here (`get_context`, `execute_query`, `search_malloy_docs`); a host may prefix them, so match each against your tools.
 
 ## Getting Started (New Projects)
 
@@ -33,7 +33,7 @@ Versions for new packages should start at "0.0.1".
 
 **Before creating any files**, check for an existing `publisher.json` in the target directory. If one exists for a different package, create a new subdirectory for your package, don't overwrite another package's config.
 
-In Publisher an environment is a project, and Publisher is single-tenant, so there is no org/tenant layer to model around: one environment holds one set of packages.
+Publisher is single-tenant: model no org or tenant layer.
 
 ## Prior Art Dispatch
 
@@ -144,25 +144,7 @@ For advanced query-based source patterns (window functions, pipelines), see `ref
 
 ## Joined Source File Template
 
-```malloy
-import "customers.malloy"
-import "orders.malloy"
-import "user_order_facts.malloy"
-
-#(doc) Customer health analysis. Use for retention, segmentation, and churn risk.
-source: customer_health is customers extend {
-  join_one: user_order_facts with customer_id
-  join_many: orders on customer_id = orders.customer_id
-
-  dimension:
-    is_at_risk is user_order_facts.days_since_last_order > 90
-      and user_order_facts.total_orders > 1
-
-  measure:
-    revenue_per_customer is orders.sale_price.sum() / nullif(customer_count, 0)
-    at_risk_count is count() { where: is_at_risk = true }
-}
-```
+A template for a joined source file: `reference/joined-source-template.md`.
 
 ## Base vs Joined Sources
 
@@ -249,27 +231,7 @@ Givens are also the substrate for access control - see "Access Control: `#(autho
 
 ## Legacy: reading an existing `#(filter)` model
 
-`#(filter)` is deprecated. Do not add one, and do not copy one from an existing model into a new source. This section is here so you can read, call, and migrate a model that already has them.
-
-Publisher parses the annotation, lists the filters in the API, and **injects a `where:` clause server-side** when a caller passes a value (`filterParams` / `filter_params`). The annotation sits above the `source:` line:
-
-```malloy
-#(filter) [name=NAME] dimension=DIMENSION type=TYPE [implicit] [required]
-```
-
-| Part        | Meaning                                                                                                                             |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `name`      | The API parameter key. Defaults to the dimension name.                                                                              |
-| `dimension` | The dimension the filter targets.                                                                                                   |
-| `type`      | `equal` (`=`), `in` (any of several values), `like` (`~ '%value%'`), `greater_than` (`>`, exclusive), `less_than` (`<`, exclusive). |
-| `required`  | The server returns 400 when a query supplies no value.                                                                              |
-| `implicit`  | Hidden from the UI and the API filter list.                                                                                         |
-
-Publisher formats the value from the dimension's type (`'value'`, bare `true`/`false`, `@YYYY-MM-DD`), so a caller passes it unquoted.
-
-`#(filter)` is not a security boundary. A caller skips it with `bypassFilters: true` in the query request body, or by writing their own query text. Use givens with `#(authorize)` / `#(access_filter)` for access control.
-
-**To migrate** a source, replace each annotation using the table above, then delete it. An optional filter (`type=in`, `like`, `equal`, a range) moves to the reports that offer it, declared and bound there, and the source is left unfiltered; a `required` one stays in the model as a no-default given. `type=greater_than` and `type=less_than` are exclusive, so a plain comparison you convert one to is `>` or `<`, not `>=` or `<=`. `docs/givens.md` § "Coming from `#(filter)`" has a worked conversion.
+`#(filter)` is deprecated: do not add one. To read or migrate one a model already has: `reference/legacy-filter.md`.
 
 ## Access Control: `#(authorize)` and `#(access_filter)`
 
@@ -335,7 +297,7 @@ Each extension replaces the base's `false` on the lock route with its own rule. 
 - **A gate inherited through `->` filters the derivation's input.** In `source: shares is sales -> { group_by: region, category; aggregate: total, share is total / all(total) }` over a source gated `region = $REGION`, the gate filters `sales`'s rows before the derivation runs, so `all()`, `exclude()`, window functions, `calculate:`, a top-N `limit` and a rename onto the gate's field name all see only the caller's rows, and the derivation need not keep the gate's column. A chain applies it at the innermost base. A gate declared on the derived source itself filters that source's output, after its query has run over every base row; declare it there only when that is the intent. A base that hides the gate's column (`sales extend { except: region } -> { … }`) leaves the gate nothing to filter, and every query is denied.
 - **A derivation that drops a column the gate reads fails CLOSED.** `extend { except: org_id }`, or an `accept:` that omits it, leaves the grafted filter unable to compile, so the request is denied rather than served ungated. The one hole to know: dropping the gated column and then `rename:`-ing a _different_ column onto that exact name grafts successfully and binds the gate to the wrong column. Narrow, but real, so don't recycle a gated column's name. If a derivation's own projection needs to drop the column a row-level term would read, use a source-level term (`'literal' in/= $GIVEN`) instead, since it never depends on any projected column.
 - **The quoted-string and file-level forms are refused at load and no longer exist.** A quoted expression on the `source:` line, in either quote, a file-level `##(…) "<expr>"` applying to every source in the file, and the earlier `internal dimension: authorized is <expr>` form are all retired; the load names the rewrite. Every `.malloy` file in a package compiles at load and any failure aborts the package, so a retired-form gate anywhere in the package is refused. Only a declaring file _outside_ the package escapes that: it loads and denies every request instead, with no compile-time hint. See your deployment's reference documentation.
-- **A gated source can be persisted, but the gating column freezes.** `storage=` and `#@ preaggregate` refuse a gated source outright; a database `#@ persist` is admitted when the gate is provably the entry point's own row filter. The gate still runs live on every query, so rows come back filtered - but the column it filters ON is frozen at build time, so a row whose access decision changes keeps being served under the old decision until the next rebuild. Pair `#@ persist` on a gated source with a freshness window (`fallback="live"`), which is the only control that bounds that - and read `skill:malloy-materialization` for where that window binds, because on a standalone Publisher it does not.
+- **A gated source can be materialized, but the gating column freezes.** `#(materialize)`, database or `storage=`, is admitted when the gate is provably the entry point's own row filter (a `storage=` table holds every caller's rows, ungated, in the destination), and a `#(rollup)` only where its gate holds on the rollup's rows. The gate still runs live on every query, so rows come back filtered - but the column it filters ON is frozen at build time, so a row whose access decision changes keeps being served under the old decision until the next rebuild. Pair `#(materialize)` on a gated source with a freshness window (`fallback="live"`), which is the only control that bounds that - and read `skill:malloy-materialization` for where that window binds.
 
 > **Trust caveat.** Givens are **caller-asserted**, anyone who can reach the query API can claim a favorable given, e.g. `{"ROLE":"admin"}`. Neither annotation is a real boundary unless it sits behind a trusted tier that sets givens from its own verified context, never directly from an untrusted caller. Neither is, on its own, end-user authentication. Publisher is a microservice that runs locally with the user's own permissions or inside their cloud behind that gateway, so say so whenever you describe what a gate protects.
 >
@@ -373,6 +335,7 @@ Load the relevant reference file when you encounter these scenarios:
 | Normalized/ER-style schema (4+ tables, no clear fact table) | `reference/normalized-schemas.md` |
 | Formalizing analysis into a model                           | `reference/analysis-to-model.md`  |
 | Many-to-many / bridge tables / composite keys               | `reference/bridge-tables.md`      |
+| A source is slow, or should be stored as a table            | `skill:malloy-materialization`: estimate first, tune with annotations, never reshape the model to speed it up |
 
 ## Done
 
@@ -380,7 +343,7 @@ Step complete. Output: base source files (`.malloy`, one per table) and joined s
 
 **Suggest next steps to the user**, unless your host's instructions say it shows follow-up suggestions of its own:
 
-- Open the model to see it live. On a local Publisher server that is `http://localhost:4000/<environmentName>/<packageName>` for the package, or `http://localhost:4000/<environmentName>/<packageName>/<modelPath>` for a single model file. First confirm the running server actually serves this package (it is in the loaded `publisher.config.json`, or mounted live with `--server_root . --watch-env <env>`); a package the server has not loaded returns a 404, so do not hand over a link to a package that was just authored but never loaded.
+- Open the model to see it live. On a local Publisher server that is `http://localhost:4000/<environmentName>/<packageName>` for the package, or `http://localhost:4000/<environmentName>/<packageName>/<modelPath>` for a single model file. First confirm the running server actually serves this package (it is in the loaded `publisher.config.json`, or mounted live with `--root . --watch-env <env>`); a package the server has not loaded returns a 404, so do not hand over a link to a package that was just authored but never loaded.
 - Run analysis questions against the model (see `skill:malloy-analysis`).
 - When you're ready to serve the model, publishing is out of scope for open-source Publisher v1: self-hosters commit the package to git and use their host's publish path.
 

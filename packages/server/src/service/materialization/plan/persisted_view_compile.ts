@@ -26,6 +26,11 @@
  * onto its source's own table.
  */
 
+import {
+   boundInvocationReason,
+   readsBoundArgument,
+   unkeyableInChain,
+} from "./persist_source_fields";
 import type {
    Model as MalloyModel,
    ModelMaterializer,
@@ -43,6 +48,7 @@ import {
    notesDeclarePersist,
    placementOf,
    readNotesIfAny,
+   tableOwnerOf,
 } from "./declaration";
 import { noteSpanKey } from "../text/persist_blanking";
 import { plannedSources } from "./addressing";
@@ -75,6 +81,7 @@ import {
    persistedViewCompanionHref,
 } from "../text/read_text";
 import {
+   pairLeafContractKeys,
    splitSourceID,
    type OverStoredBase,
    type PersistedQueryPlan,
@@ -112,8 +119,11 @@ import {
    type StorageOverStored,
 } from "./storage_over_stored";
 import type { RefusedReason } from "../domain/types";
-import { pairLeafContractKeys } from "./pair_reroot";
-import { gateRefusalReason } from "../domain/gate_refusal";
+import {
+   gateKindName,
+   gateKindsName,
+   gateRefusalReason,
+} from "../domain/gate_refusal";
 
 interface GeneratedPersistedViews {
    /** The views the companion declares. */
@@ -209,7 +219,8 @@ async function persistedViewRefusalReason(
    modelDef: unknown,
    materializer: ModelMaterializer,
 ): Promise<{ reason: string; refusal: RefusedReason } | undefined> {
-   const node = SourceMap.of(modelDef).node(plan.sourceID);
+   const map = SourceMap.of(modelDef);
+   const node = map.node(plan.sourceID);
    const localName = node?.name;
    if (!node || !localName) {
       return {
@@ -217,6 +228,9 @@ async function persistedViewRefusalReason(
          refusal: "run_target_unsupported",
       };
    }
+   // Its source's build cannot be keyed: the view is never built over it.
+   const unkeyable = unkeyableRefusal(map, plan.sourceID, localName);
+   if (unkeyable) return unkeyable;
    const def = node.def as {
       fields?: unknown;
       filterList?: unknown;
@@ -289,8 +303,10 @@ async function persistedViewRefusalReason(
          refusal: gateRefusalReason(throughDerivation.map((g) => g.route)),
       };
    }
-   const gatedWhy =
-      "its source carries a row-level gate (#(access_filter) or #(authorize))";
+   // Each names every gate kind on the routes it was refused for.
+   const gatedBy = (routes: readonly (string | undefined)[]) =>
+      `its source carries an ${gateKindsName(routes)} gate`;
+   const gatedWhy = gatedBy(gates.map((g) => g.route));
    if (stages.length !== 1 || last.type !== "reduce") {
       return {
          reason: `${gatedWhy}, which a multi-stage or non-grouping view's stored result cannot keep`,
@@ -311,6 +327,7 @@ async function persistedViewRefusalReason(
    }
    const grouped = groupedNames(last);
    for (const gate of gates) {
+      const refusal = gateRefusalReason([gate.route]);
       const filterText = gateFilterText(gate.exprs);
       let paths: unknown[];
       try {
@@ -325,16 +342,16 @@ async function persistedViewRefusalReason(
          paths = (condition.refSummary?.fieldUsage ?? []).map((u) => u.path);
       } catch {
          return {
-            reason: `${gatedWhy} that could not be read against the view`,
-            refusal: gateRefusalReason([gate.route]),
+            reason: `${gatedBy([gate.route])} that could not be read against the view`,
+            refusal,
          };
       }
       for (const p of paths) {
          if (!Array.isArray(p) || p.length === 0) continue;
          if (p.length !== 1 || typeof p[0] !== "string" || !grouped.has(p[0])) {
             return {
-               reason: `the access filter of its source reads \`${p.join(".")}\`, which the view does not group by, so its stored rows could not be filtered per caller`,
-               refusal: gateRefusalReason([gate.route]),
+               reason: `the ${gateKindName(refusal)} gate of its source reads \`${p.join(".")}\`, which the view does not group by, so its stored rows could not be filtered per caller`,
+               refusal,
             };
          }
       }
@@ -369,6 +386,28 @@ function joinedGateRoutes(
 
 /** The routes a row-level gate is written on. */
 const GATE_NOTE_ROUTES = new Set(["access_filter", "authorize"]);
+
+/**
+ * The refusal of a persisted view or query whose source extends a bound
+ * invocation it cannot be keyed over (`unkeyableInChain`), named
+ * `bound_invocation_unkeyable` as on every mechanism; undefined otherwise.
+ */
+function unkeyableRefusal(
+   map: SourceMap,
+   sourceID: string,
+   sourceName: string,
+): { reason: string; refusal: RefusedReason } | undefined {
+   const at = unkeyableInChain(map, sourceID);
+   if (at === undefined) return undefined;
+   const why = boundInvocationReason(sourceName);
+   return {
+      reason:
+         at === sourceID
+            ? `its source ${why.replace(/^it /, "")}`
+            : `its source extends '${map.node(at)?.name ?? at}', which ${why.replace(/^it /, "")}`,
+      refusal: "bound_invocation_unkeyable",
+   };
+}
 
 /**
  * The routes of the gate notes the source `sourceID` names carries that its
@@ -425,7 +464,7 @@ function inheritedGateNoteRoutes(
  *   source's own given-reading `where:` and an inherited one alike);
  * - its result nests (regrouping a stored nest does not keep its rows yet:
  *   a `select:` nest's duplicates, an empty nest);
- * - it reaches a row-level gate: its source's own, one it inherits, or one on
+ * - it reaches a gate (a row filter or a lock): its source's own, one it inherits, or one on
  *   a source it joins. A persisted query is never read past a gate, so the
  *   gate policy needs no row for it.
  */
@@ -495,6 +534,22 @@ async function persistedQueryRefusalReason(
          reason: "its source cannot be read",
          refusal: "run_target_unsupported",
       };
+   // Its run target's build cannot be keyed: the query is never built over
+   // it.
+   const unkeyable =
+      plan.sourceID !== undefined
+         ? unkeyableRefusal(
+              SourceMap.of(modelDef),
+              plan.sourceID,
+              node?.name ?? plan.sourceName ?? plan.queryName,
+           )
+         : readsBoundArgument(def)
+           ? {
+                reason: boundInvocationReason(plan.queryName),
+                refusal: "bound_invocation_unkeyable" as const,
+             }
+           : undefined;
+   if (unkeyable) return unkeyable;
    // A result that reads the current time is stored as of its build and
    // rebuilt on every run; a gate anywhere refuses the query below.
    const last = stages[stages.length - 1];
@@ -523,7 +578,7 @@ async function persistedQueryRefusalReason(
    if (gateRoutes.length > 0) {
       // Named by the gates' kind, as on every mechanism.
       return {
-         reason: GATED_QUERY_REASON,
+         reason: gatedQueryReason(gateRoutes),
          refusal: gateRefusalReason(gateRoutes),
       };
    }
@@ -562,9 +617,10 @@ function queryRefusalOf(
    };
 }
 
-/** Why a persisted query over a gated source is not built. */
-const GATED_QUERY_REASON =
-   "it reaches a row-level gate (#(access_filter) or #(authorize)), and a persisted query is never built over a gated source; it is answered live under the gate";
+/** Why a persisted query over a gated source is not built, naming its gates' kinds. */
+function gatedQueryReason(routes: readonly (string | undefined)[]): string {
+   return `it reaches an ${gateKindsName(routes)} gate, and a persisted query is never built over a gated source; it is answered live under the gate`;
+}
 
 /**
  * Plan, judge, generate and compile the persisted-result companion for one
@@ -809,7 +865,7 @@ function overStoredUpstreamNotes(
       const upstreamIDs: string[] = [];
       let chainable = true;
       for (const sourceID of reachedSourceIDsOf(plan.root, modelDef, map)) {
-         const upstream = upstreamTableOf(map, sourceID);
+         const upstream = upstreamTableOf(map, sourceID, contents);
          if (upstream === undefined) continue;
          if (upstream === "unreadable") {
             chainable = false;
@@ -878,10 +934,17 @@ function materializedInOwnDestination(
 function upstreamTableOf(
    map: SourceMap,
    sourceID: string,
+   contents: Readonly<Record<string, unknown>>,
 ): string[] | "unreadable" | undefined {
    const def = map.node(sourceID)?.def as
-      | { annotations?: AnnotationsDef }
+      | { annotations?: AnnotationsDef; type?: unknown }
       | undefined;
+   // Only a source the persist leg owns has a table of its own: an extension
+   // that only inherits `#@ persist` is a chain over its base, which the
+   // walk reaches too.
+   if (!def || tableOwnerOf(def as never, contents) !== "persist") {
+      return undefined;
+   }
    // A `#(materialize)` upstream is read through its build source
    // (storedMaterializeUpstream), never its author's notes.
    const own = ownLevelNotes(def?.annotations).filter(

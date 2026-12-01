@@ -127,6 +127,7 @@ export interface SpawnedServer {
    baseUrl: string;
    /** Everything written to stdout and stderr so far. */
    output(): string;
+   stdout(): string;
    stderr(): string;
    exited(): boolean;
    /**
@@ -258,7 +259,7 @@ export async function spawnServer(
                  options.restPort === undefined &&
                     portInUseLine(restPort, "--port"),
                  options.mcpPort === undefined &&
-                    portInUseLine(mcpPort, "--mcp_port"),
+                    portInUseLine(mcpPort, "--mcp-port"),
               ].filter((line): line is string => line !== false)
             : [];
       try {
@@ -312,11 +313,11 @@ function launch(
    const env: Record<string, string> = {};
    for (const [key, value] of Object.entries({
       ...process.env,
-      SERVER_ROOT: serverRoot,
+      PUBLISHER_ROOT: serverRoot,
       PUBLISHER_HOST: "127.0.0.1",
       PUBLISHER_PORT: String(restPort),
-      MCP_PORT: String(mcpPort),
-      PUBLISHER_NO_MCP_CONFIG: "true",
+      PUBLISHER_MCP_PORT: String(mcpPort),
+      PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
       ...options.env,
    })) {
       if (value !== undefined) env[key] = value;
@@ -328,8 +329,12 @@ function launch(
    });
    let all = "";
    let err = "";
+   let out = "";
    let exitCode: number | null | undefined;
-   proc.stdout?.on("data", (d: Buffer) => (all += d.toString()));
+   proc.stdout?.on("data", (d: Buffer) => {
+      all += d.toString();
+      out += d.toString();
+   });
    proc.stderr?.on("data", (d: Buffer) => {
       all += d.toString();
       err += d.toString();
@@ -356,6 +361,7 @@ function launch(
       serverRoot,
       baseUrl,
       output: () => all,
+      stdout: () => out,
       stderr: () => err,
       exited,
       waitUntilServing: async (timeoutMs = 120_000) => {

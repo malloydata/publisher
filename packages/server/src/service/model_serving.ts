@@ -34,7 +34,13 @@ import {
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { DataStyles } from "@malloydata/render";
 import { lazyCounter, lazyHistogram } from "../telemetry";
-import { recordVariantRouting, routeQuery } from "./query_router";
+import { recordPinExcluded } from "../materialization_metrics";
+import { trace } from "@opentelemetry/api";
+import {
+   recordRouteDenied,
+   recordVariantRouting,
+   routeQuery,
+} from "./query_router";
 import {
    answerOf,
    queryPathFor,
@@ -47,6 +53,7 @@ import { getMaxQueryRows, getMaxResponseBytes } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
+   IndexSourceUnbuiltError,
    InvalidQueryRequestError,
    ModelCompilationError,
    PayloadTooLargeError,
@@ -62,6 +69,7 @@ import {
    readsUnderCompilerKeys,
    underCompilerKeys,
    pin,
+   pinNothing,
    type Pinned,
    readsByAddress,
    type Snapshot,
@@ -117,8 +125,10 @@ import {
    isGivenBindingFailure,
    mapRunError,
    prepareAndRun,
+   preparedSQL,
    serializeWithinCaps,
    type PreparedRun,
+   type StatementUsageHook,
 } from "./query_execution";
 import { responseBytes } from "./statement_usage";
 import { type CallerRegion } from "./caller_joins";
@@ -140,6 +150,8 @@ import {
    runStatementCount,
 } from "./model_query_compile";
 import { quotedIdentifier } from "./malloy_text";
+import { simulationActive } from "./simulation";
+import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 
 type ApiSource = components["schemas"]["Source"];
@@ -212,6 +224,85 @@ export interface ModelQueryResults {
     * which it carries verbatim.
     */
    queryCostBytes: number | null;
+}
+
+/**
+ * How a query reached its stored answer, as the query metrics and the query
+ * span both name it: `malloy.model.query.served_from` and, beside it,
+ * `malloy.materialization.mode`. A simulated table's answer is never a
+ * stored hit (its rows came from live), so it carries no `served_from`, only
+ * its mode.
+ */
+function servedFromAttributes(args: {
+   servedFrom?: ServedFrom;
+   mode?: Snapshot["mode"];
+}): Record<string, string> {
+   return {
+      ...(args.servedFrom && args.mode !== "simulated"
+         ? { "malloy.model.query.served_from": args.servedFrom }
+         : {}),
+      ...(args.servedFrom && args.mode
+         ? { "malloy.materialization.mode": args.mode }
+         : {}),
+   };
+}
+
+/**
+ * The query span's attributes for an answered query: the metrics' (see
+ * {@link servedFromAttributes}) and what the answer was measured on, which
+ * the metrics leave out.
+ */
+export function querySpanAttributes(args: {
+   servedFrom?: ServedFrom;
+   mode?: Snapshot["mode"];
+   measuredOn?: "table" | "live";
+}): Record<string, string> {
+   return {
+      ...servedFromAttributes(args),
+      ...(args.servedFrom && args.measuredOn
+         ? { "malloy.model.query.measured_on": args.measuredOn }
+         : {}),
+   };
+}
+
+/**
+ * `pinned`, counting each built table a lookup finds left out
+ * (`publisher_materialization_pin_excluded_total`), once per table per
+ * query: the legs look a source up more than once. A simulated table was
+ * never built, so none is counted.
+ */
+export function countingExclusions(pinned: Pinned): Pinned {
+   const counted = new Set<Binding>();
+   return Object.freeze({
+      get snapshot() {
+         return pinned.snapshot;
+      },
+      get asOf() {
+         return pinned.asOf;
+      },
+      get fresh() {
+         return pinned.fresh;
+      },
+      get compilerManifest() {
+         return pinned.compilerManifest;
+      },
+      get hasEntries() {
+         return pinned.hasEntries;
+      },
+      serves: (binding: Binding) => pinned.serves(binding),
+      tableFor(sourceID: string, kind: Parameters<Pinned["tableFor"]>[1]) {
+         const lookup = pinned.tableFor(sourceID, kind);
+         if (
+            lookup.state === "stale" &&
+            pinned.snapshot.mode !== "simulated" &&
+            !counted.has(lookup.binding)
+         ) {
+            counted.add(lookup.binding);
+            recordPinExcluded("stale");
+         }
+         return lookup;
+      },
+   });
 }
 
 /** What the pipeline reads from the model that owns the query. */
@@ -302,6 +393,21 @@ interface Ran {
    /** The caps the run was held to, which the result is held to too. */
    readonly maxRows: number;
    readonly maxBytes: number;
+   /**
+    * A routed answer's: what its rows, latency and cost were measured on,
+    * the table that answered or live (a simulated table, a fallback).
+    */
+   readonly measuredOn?: "table" | "live";
+   /** A routed answer's: the SQL that reads its table (`path.servedBy.tableSql`). */
+   readonly tableSql?: string;
+}
+
+/** What a routed answer's run reads, as the run stage resolved it. */
+interface RoutedRead {
+   readonly effectiveBuildManifest: BuildManifest | undefined;
+   readonly runManifest: BuildManifest | undefined;
+   readonly keyedTable: Parameters<typeof readsByAddress>[1];
+   readonly compilerKeys: Snapshot["compilerKeys"];
 }
 
 /** The query's request fields and privileges, read once. */
@@ -310,6 +416,12 @@ interface QueryContext {
    readonly request: QueryRequest;
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
+   /**
+    * How the pinned tables came to be (`Snapshot.mode`), once pinned: on
+    * every metric, so a simulated table's answer is never counted as a
+    * stored one.
+    */
+   mode?: Snapshot["mode"];
 }
 
 export class ModelServing {
@@ -339,6 +451,10 @@ export class ModelServing {
       )
          throw new BadRequestError("Model has no queryable entities.");
       const pinned = this.pin();
+      // Under simulation nothing real is bound anywhere on the server, so a
+      // table any query routes to is a simulated one, whatever its snapshot
+      // says: its routed SQL must never run.
+      ctx.mode = simulationActive() ? "simulated" : pinned.snapshot.mode;
       // Without rollup entries, for the persisted-view leg's variant.
       const viewManifest = this.host.withoutPreaggregateEntries(
          pinnedManifest(pinned),
@@ -354,6 +470,13 @@ export class ModelServing {
          throw this.preparationError(ctx, error);
       }
       const governed = await this.govern(ctx, admitted, prepared, answer);
+      await this.refuseUnbuiltIndexSource(ctx, {
+         pinned,
+         prepared,
+         answer,
+         governed,
+         servedCopy,
+      });
       const ran = await this.execute(ctx, {
          pinned,
          viewManifest,
@@ -386,7 +509,7 @@ export class ModelServing {
     * window crossed mid-query cannot split the query.
     */
    private pin(): Pinned {
-      return pin(this.host.snapshot(), new Date());
+      return countingExclusions(pin(this.host.snapshot(), new Date()));
    }
 
    // ---- Stage 2: prepare ------------------------------------------------
@@ -649,7 +772,9 @@ export class ModelServing {
                  ? "entry_point"
                  : true;
          },
-         { recordMetrics: false },
+         // A simulated query's route is to tables that do not exist: no
+         // route metric counts it (nor, below, its considered legs).
+         { recordMetrics: false, timed: ctx.mode !== "simulated" },
       );
       return answerOf(route);
    }
@@ -732,11 +857,27 @@ export class ModelServing {
             reprovesGivenTerms: answer.leg === "rollup",
          },
       });
-      const { runnable: governed, decision } = await governor.govern(
-         governRequest,
-         // The LIVE compile keeps the caller's joins; a routed one does not.
-         { runnable, live: liveRunnable },
-      );
+      let governedQuery: Awaited<ReturnType<QueryGovernor["govern"]>>;
+      try {
+         governedQuery = await governor.govern(
+            governRequest,
+            // The LIVE compile keeps the caller's joins; a routed one does not.
+            { runnable, live: liveRunnable },
+         );
+      } catch (err) {
+         // Governance vetoed the stored answer the router chose: the
+         // router's own count of that leg, since report() never runs. A
+         // simulated query's route counts nothing, as below.
+         if (
+            err instanceof AccessDeniedError &&
+            answer.leg !== "live" &&
+            ctx.mode !== "simulated"
+         ) {
+            recordRouteDenied(answer.leg);
+         }
+         throw err;
+      }
+      const { runnable: governed, decision } = governedQuery;
       if (runCount !== undefined && runCount > 1) {
          queryExecutionHistogram().record(
             performance.now() - ctx.startTime,
@@ -746,6 +887,7 @@ export class ModelServing {
                sourceName,
                status: "error",
                servedFrom: servedFromOf(answer),
+               mode: ctx.mode,
             }),
          );
          // An unsupplied row-level gate given denies at prepare; the count must
@@ -812,10 +954,104 @@ export class ModelServing {
                sourceName,
                status: "error",
                servedFrom: servedFromOf(answer),
+               mode: ctx.mode,
             }),
          );
          throw settled.refusal;
       }
+   }
+
+   /**
+    * An index query (`queryClass: index`) the router sent live, on a source
+    * that declares a stored table of its own with none ready, is refused
+    * (409 `INDEX_SOURCE_UNBUILT`) rather than run against the warehouse: an
+    * index query reads every distinct value of the source, a full scan of
+    * a large table (`index_query_guard.ts`).
+    *
+    * AFTER govern, so curation's and the boundary's 404s, every gate's 403
+    * and the inherited-filter guard decide first, exactly as for any other
+    * query: a caller who may not query the source never learns it has a
+    * table. The governed runnable is then prepared, which runs no SQL, so a
+    * gate given the caller did not supply denies here as the run would
+    * (`failQuery`), not after the refusal.
+    *
+    * Not refused (answered as before): a stored answer (a); a source with
+    * no declaration of its own, or any other class (d). HELD (b): a ready
+    * table IS bound and the served copy declined it (a gate it cannot keep,
+    * a column left out, past its freshness window), or a stored run failed
+    * and degraded to live; each is still answered live, pinned by
+    * `index_source_unbuilt.component.spec.ts`.
+    */
+   private async refuseUnbuiltIndexSource(
+      ctx: QueryContext,
+      args: {
+         pinned: Pinned;
+         prepared: Prepared;
+         answer: Answer;
+         governed: Governed;
+         servedCopy: ServedCopyServe;
+      },
+   ): Promise<void> {
+      const { request } = ctx;
+      if (request.queryMetadataInput?.queryClass !== "index") return;
+      const { prepared, answer, governed } = args;
+      // A simulated table does not exist: under simulation every table is
+      // unbuilt, so an index query is refused as it would be with nothing
+      // bound, whether or not it routes to one.
+      const simulated = ctx.mode === "simulated";
+      if (answer.leg !== "live" && !simulated) return;
+      const catalog = this.host
+         .servingHost(args.servedCopy)
+         .materializedTables();
+      const unbuilt = await unbuiltIndexSource({
+         runnable: prepared.liveRunnable,
+         modelDef: this.host.modelDef(),
+         pinned: simulated ? pinNothing(args.pinned.asOf) : args.pinned,
+         plan: catalog && {
+            plannedEntityId: (id) => catalog.planned.get(id)?.sourceEntityId,
+            refused: (id) => catalog.refused?.has(id) ?? false,
+         },
+      });
+      if (!unbuilt) return;
+      try {
+         // Binds the givens, a grafted gate's among them; no SQL runs. A
+         // routed runnable (a simulated table's) reads its tables through
+         // the answer's map and the pinned manifest.
+         await governed.runnable.getPreparedResult({
+            givens: prepared.surfaceGivens,
+            buildManifest:
+               answer.leg === "live"
+                  ? EMPTY_BUILD_MANIFEST
+                  : (pinnedManifest(args.pinned) ?? EMPTY_BUILD_MANIFEST),
+            ...(answer.leg !== "live" && answer.answer.virtualMap
+               ? { virtualMap: answer.answer.virtualMap }
+               : {}),
+         });
+      } catch (error) {
+         this.failQuery(ctx, governed, answer, error);
+      }
+      queryExecutionHistogram().record(
+         performance.now() - ctx.startTime,
+         this.queryMetricAttributes({
+            environment: request.queryMetadataInput?.environment,
+            queryName: request.queryName,
+            sourceName: request.sourceName,
+            status: "rejected",
+         }),
+      );
+      logger.info(
+         "Index query refused: its source's stored table is not ready",
+         {
+            packageName: this.host.packageName,
+            modelPath: this.host.modelPath,
+            source: unbuilt.sourceName,
+            unbuiltReason: unbuilt.unbuiltReason,
+         },
+      );
+      throw new IndexSourceUnbuiltError(
+         unbuilt.sourceName,
+         unbuilt.unbuiltReason,
+      );
    }
 
    // ---- Stage 5: run ----------------------------------------------------
@@ -873,6 +1109,7 @@ export class ModelServing {
       const maxBytes = getMaxResponseBytes();
       let executionTime = 0;
       let run: PreparedRun;
+      let tableSql: string | undefined;
       // The manifest entries the run that answers reads (recordingManifest).
       const runRead = new Set<string>();
       // Prepare yields the connection name, so its metadata layer resolves
@@ -891,6 +1128,23 @@ export class ModelServing {
                governed.compiledSource ?? admitted.earlySource,
             ),
       };
+      // A simulated table does not exist: the routed SQL never runs.
+      if (answer.leg !== "live" && ctx.mode === "simulated") {
+         return this.answerSimulated(ctx, {
+            governed,
+            prepared,
+            answer,
+            read: {
+               effectiveBuildManifest,
+               runManifest,
+               keyedTable,
+               compilerKeys,
+            },
+            runOptions,
+            maxRows,
+            maxBytes,
+         });
+      }
       try {
          // Passed whether or not the query routes. A served answer reads this
          // model's given surface, and the givens MUST be passed: a stored
@@ -911,6 +1165,7 @@ export class ModelServing {
          );
          // AFTER run(), so it includes the warehouse round trip.
          executionTime = performance.now() - ctx.startTime;
+         if (answer.leg !== "live") tableSql = run.result.sql;
          answer = answeredWith(
             answer,
             readsUnderCompilerKeys(
@@ -996,7 +1251,87 @@ export class ModelServing {
             throw error;
          }
       }
-      return { run, answer, executionTime, maxRows, maxBytes };
+      return {
+         run,
+         answer,
+         executionTime,
+         maxRows,
+         maxBytes,
+         ...(answer.leg !== "live"
+            ? { measuredOn: answer.runFailed ? "live" : "table" }
+            : {}),
+         ...(answer.leg !== "live" && !answer.runFailed && tableSql
+            ? { tableSql }
+            : {}),
+      };
+   }
+
+   /**
+    * A query routed to a simulated table (simulated materialization): the
+    * table was never created, so the routed SQL is prepared, never run, for
+    * the path report's `tableSql` and for which tables it reads, and the
+    * rows come from {@link retryLive}, re-governed on the author's scope as
+    * live is. Not a failure: no drift report, no warning, no failure metric,
+    * and the answer stays the routed one, so `servedFrom` and the path
+    * report name the table that would have answered, with `measuredOn:
+    * live`. The rows are live rows, so they are not rounded as a stored
+    * answer's are.
+    */
+   private async answerSimulated(
+      ctx: QueryContext,
+      args: {
+         governed: Governed;
+         prepared: Prepared;
+         answer: Exclude<Answer, { leg: "live" }>;
+         read: RoutedRead;
+         runOptions: Parameters<typeof prepareAndRun>[2];
+         maxRows: number;
+         maxBytes: number;
+      },
+   ): Promise<Ran> {
+      const { governed, prepared, read } = args;
+      const runRead = new Set<string>();
+      let tableSql: string | undefined;
+      try {
+         tableSql = await preparedSQL(governed.runnable, {
+            givens: prepared.surfaceGivens,
+            buildManifest: recordingManifest(
+               read.effectiveBuildManifest,
+               runRead,
+            ),
+            virtualMap: args.answer.answer.virtualMap,
+         });
+      } catch (error) {
+         // The rows come from live either way, governed there.
+         logger.debug("A simulated table's SQL could not be prepared", {
+            modelPath: this.host.modelPath,
+            error: error instanceof Error ? error.message : String(error),
+         });
+      }
+      const answer = answeredWith(
+         args.answer,
+         readsUnderCompilerKeys(
+            readsByAddress(runRead, read.keyedTable),
+            read.runManifest,
+            read.compilerKeys,
+         ),
+      );
+      const retried = await this.retryLive(
+         ctx,
+         governed,
+         prepared,
+         answer,
+         args.runOptions,
+      );
+      return {
+         run: retried.run,
+         answer,
+         executionTime: performance.now() - ctx.startTime,
+         maxRows: args.maxRows,
+         maxBytes: args.maxBytes,
+         measuredOn: "live",
+         ...(tableSql ? { tableSql } : {}),
+      };
    }
 
    /**
@@ -1077,6 +1412,7 @@ export class ModelServing {
             sourceName,
             status: "error",
             servedFrom: servedFromOf(answer),
+            mode: ctx.mode,
          }),
       );
 
@@ -1178,8 +1514,17 @@ export class ModelServing {
          status: "success",
          connection: queryResults.connectionName,
          servedFrom: servedFromOf(answer),
+         mode: ctx.mode,
       });
       queryExecutionHistogram().record(executionTime, metricAttributes);
+      // The query's span (`publisher.query`, model.ts) under the same names.
+      trace.getActiveSpan()?.setAttributes(
+         querySpanAttributes({
+            servedFrom: servedFromOf(answer),
+            mode: ctx.mode,
+            measuredOn: ran.measuredOn,
+         }),
+      );
       // Only when reported, so the counter is absent rather than a false zero.
       const queryCostBytes = queryResults.runStats?.queryCostBytes;
       if (queryCostBytes !== undefined) {
@@ -1211,10 +1556,12 @@ export class ModelServing {
       }
       // Counted once the run answered, so a variant whose run failed and fell
       // back live counts as skipped (`run_failed`), not used.
-      recordVariantRouting(
-         answer.considered,
-         answer.leg !== "live" && answer.runFailed,
-      );
+      if (ctx.mode !== "simulated") {
+         recordVariantRouting(
+            answer.considered,
+            answer.leg !== "live" && answer.runFailed,
+         );
+      }
       const path = await queryPathFor(
          this.host.servingHost(args.servedCopy),
          answer,
@@ -1230,8 +1577,10 @@ export class ModelServing {
                : {}),
          },
       );
+      if (path) path.servedBy = this.servedByWithMode(path.servedBy, ctx, ran);
       const servedFrom = servedFromOf(answer);
       audit.servedFrom = servedFrom ?? null;
+      if (servedFrom && ctx.mode === "simulated") audit.mode = "simulated";
       audit.executionTimeMs = Math.round(executionTime);
       if (queryCostBytes !== undefined) audit.scannedBytes = queryCostBytes;
       const recordedPath = path ? accessPathOf(path) : undefined;
@@ -1264,6 +1613,26 @@ export class ModelServing {
       };
    }
 
+   /**
+    * `servedBy` with how the table that answered came to be (`mode`), what
+    * the answer was measured on, and the SQL that reads the table: absent
+    * for a live answer.
+    */
+   private servedByWithMode(
+      servedBy: ApiQueryPath["servedBy"],
+      ctx: QueryContext,
+      ran: Ran,
+   ): ApiQueryPath["servedBy"] {
+      if (servedBy.kind === "live") return servedBy;
+      const mode = ctx.mode;
+      return {
+         ...servedBy,
+         ...(mode ? { mode } : {}),
+         ...(ran.measuredOn ? { measuredOn: ran.measuredOn } : {}),
+         ...(ran.tableSql ? { tableSql: ran.tableSql } : {}),
+      };
+   }
+
    private queryMetricAttributes(args: {
       environment?: string;
       queryName?: string;
@@ -1272,6 +1641,8 @@ export class ModelServing {
       status: "success" | "error" | "rejected";
       connection?: string;
       servedFrom?: ServedFrom;
+      /** How the package's tables came to be, once pinned. */
+      mode?: Snapshot["mode"];
    }): Record<string, string | number | undefined> {
       return {
          "malloy.model.path": this.host.modelPath,
@@ -1285,9 +1656,10 @@ export class ModelServing {
          ...(args.connection
             ? { "malloy.model.query.connection": args.connection }
             : {}),
-         ...(args.servedFrom
-            ? { "malloy.model.query.served_from": args.servedFrom }
-            : {}),
+         // No `measured_on`: on this histogram it follows from `served_from`
+         // and `mode` (live exactly when live_fallback or simulated), and
+         // would double its series. The query's span carries it.
+         ...servedFromAttributes(args),
       };
    }
 
@@ -1400,18 +1772,10 @@ function assertNoCallerAnnotations(request: QueryRequest): void {
 function statementUsage(
    input: ModelQueryMetadataInput | undefined,
    packageName: string,
-):
-   | {
-        metered: (connectionName: string) => boolean;
-        catalog?: (connectionName: string) => string | undefined;
-        environment: string;
-        package: string;
-     }
-   | undefined {
-   if (!input?.meteredConnection || !input.environment) return undefined;
+): StatementUsageHook | undefined {
+   if (!input?.meteredSource || !input.environment) return undefined;
    return {
-      metered: input.meteredConnection,
-      catalog: input.meteredCatalog,
+      source: input.meteredSource,
       environment: input.environment,
       package: packageName,
    };

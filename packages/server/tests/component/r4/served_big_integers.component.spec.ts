@@ -19,10 +19,7 @@
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
    loadFixture,
@@ -223,7 +220,7 @@ const tiers: Tier[] = [
    {
       label: "#@ persist storage=, served copy",
       storage: true,
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+      env: {},
       cases: duckdbCases,
       scenario: async () => ({
          files: { "m.malloy": models("duckdb", "").persist },
@@ -233,7 +230,7 @@ const tiers: Tier[] = [
    {
       label: "#(materialize) storage=",
       storage: true,
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+      env: {},
       cases: [...duckdbCases, ...JOIN_CASES],
       scenario: async () => ({
          files: {
@@ -245,7 +242,7 @@ const tiers: Tier[] = [
    },
    {
       label: "database #(materialize), DuckDB",
-      env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+      env: {},
       cases: [...duckdbCases, ...JOIN_CASES],
       scenario: async () => ({
          files: {
@@ -259,10 +256,7 @@ const tiers: Tier[] = [
       ? [
            {
               label: "database #(materialize), Postgres",
-              env: {
-                 PERSIST_STORAGE_MODE: "off",
-                 PUBLISHER_MATERIALIZE: "true",
-              },
+              env: {},
               cases: [...duckdbCases, ...JOIN_CASES].filter(
                  (c) => !c.duckdbOnly,
               ),
@@ -367,7 +361,6 @@ for (const tier of tiers) {
 {
    describe("R4: a big-integer column no cast reads exactly is left out per query (served copy)", () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: {
@@ -648,7 +641,7 @@ for (const tier of narrowingTiers) {
       let cleanup: (() => Promise<void>) | undefined;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          const scenario = await tier.scenario();
          cleanup = scenario.cleanup;

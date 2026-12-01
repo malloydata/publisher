@@ -181,10 +181,7 @@ describe.skipIf(!POSTGRES_URL)("rollup parity on a Postgres origin", () => {
 
          beforeAll(async () => {
             restore = installSettings({
-               env: {
-                  PUBLISHER_MATERIALIZE: "true",
-                  PERSIST_STORAGE_MODE: "on",
-               },
+               env: {},
             }).restore;
             await freshLoadPool();
             ({ root, db, repo } = await openTempStorage("rollup-pg-", {

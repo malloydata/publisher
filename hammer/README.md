@@ -102,7 +102,7 @@ as positive vs. negative. Plenty of good scenarios have negative outcomes:
 - `givens-refused` — a given-referencing source is refused. That refusal _is_ the
   contract.
 - `security-user-sql-cannot-mutate-lake` — the boundary is the promise.
-- `off-serves-live` — the kill switch's guarantee.
+- `collision-enforce-refuses-publish` — two sources on one table are refused.
 
 Those read as spec because each says _this is the rule_. A scenario drifts wrong
 when its title and prose describe **what currently happens** instead:
@@ -311,20 +311,18 @@ bun hammer/run.ts --tags orchestration
 
 [`.github/workflows/hammer-nightly.yml`](../.github/workflows/hammer-nightly.yml)
 runs the whole suite every night and on demand (`workflow_dispatch`, which takes
-an optional `scenarios` filter). It is not a pull-request check. Two legs run
-side by side, one with `PUBLISHER_MATERIALIZE=true` and one with `false`; the
-harness passes the variable through to every publisher it starts. Each leg uses
+an optional `scenarios` filter). It is not a pull-request check. It uses
 the runner's own Docker for the Postgres container, builds the server in a step
 of its own (`build:server-only`), checks every scenario parses with `--list`,
 then runs with `--workers 4` (a hosted runner has 4 cores).
 
 Set `HAMMER_LOG_DIR` to keep every publisher's log after the run removes its
 workdir; CI sets it and uploads that directory, with the run's own output as
-`hammer.log`, as the `hammer-logs-materialize-<value>` artifact. The run also
+`hammer.log`, as the `hammer-logs` artifact. The run also
 writes `hammer-report.json` there: every scenario's verdict and each failed
 check with its detail (`hammer/lib/report.ts` has the shape).
-`bun hammer/summary.ts <report.json> [heading]` renders it as the Markdown each
-leg writes to its job summary.
+`bun hammer/summary.ts <report.json> [heading]` renders it as the Markdown the
+job writes to its summary.
 
 ### The upgrade test
 

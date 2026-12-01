@@ -36,6 +36,8 @@ mockServerProvider({
    databases: { listDatabases: pending },
    dataApps: { listDataApps },
    reports: { listReports },
+   workflows: { listWorkflows: pending },
+   skillSets: { listSkillSets: pending },
 });
 
 const { default: Package } = await import("./Package");

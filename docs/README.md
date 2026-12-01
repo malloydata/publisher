@@ -19,14 +19,16 @@ SPDX-License-Identifier: MIT
 
 ## Examples
 
-Three runnable packages ship in the default `examples` environment, plus one standalone React app —
-every doc below points back to one of them, and each example's README points back to the docs.
+Three runnable packages ship in the default `examples` environment (four when serving from a clone,
+which adds `clinical-records`), plus one standalone React app — every doc below points back to one
+of them, and each example's README points back to the docs.
 
 | Example                                              | What it shows                                                                                                                     |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | [storefront](../examples/storefront)                 | A complete ecommerce model — joins, measures, `# dashboard` views, and a no-build HTML app. The flagship first-open package.      |
 | [governed-analytics](../examples/governed-analytics) | Givens, `#(access_filter)`, row-level access, and discovery curation in one small package.                                        |
 | [html-data-app](../examples/html-data-app)           | A no-build SaaS-subscriptions dashboard served from a package's `public/` directory.                                              |
+| [clinical-records](../examples/clinical-records)     | A HIPAA access policy, classified fields, analytical domains per role, and a compliance review. Served from a clone.             |
 | [data-app](../examples/data-app)                     | _Advanced/internal:_ a standalone React app built on the SDK, reading from `storefront`. Not a served package — run it with Vite. |
 
 ## Concepts
@@ -36,7 +38,7 @@ every doc below points back to one of them, and each example's README points bac
 | [architecture.md](architecture.md)         | Understand how Malloy, Render, Publisher, and the SDK fit together.                                      |
 | [api-overview.md](api-overview.md)         | Understand the REST + MCP surfaces and the resource hierarchy.                                           |
 | [api-v1-overview.md](api-v1-overview.md)   | _Planned:_ the `/api/v1` surface the v1 plan designs; no release serves it yet.                          |
-| [packages.md](packages.md)                 | Understand the package format: `publisher.json`, models, data files, and how a package gets served.      |
+| [packages.md](packages.md)                 | Understand the package format: `publisher.json`, models, data files, workflows and their skills, and how a package gets served. |
 | [package-versions.md](package-versions.md) | Publish immutable versions, read one by `versionId`, move `latest`, archive, and build per version.      |
 | [scaffolding.md](scaffolding.md)           | Scaffold a package with `npm create` — the `@latest` rule, the workspace it writes, seeding from a file. |
 | [dbt-roadmap.md](dbt-roadmap.md)           | See how Malloy and dbt fit together, where the gaps are, and the plan to close them.                     |
@@ -77,11 +79,11 @@ there for the primitive, then follow the application you need.
 | [connections.md](connections.md)                           | Connect BigQuery, Snowflake, Postgres, DuckDB, and more.                                                                                                                                                 |
 | [materialization.md](materialization.md)                   | Persist Malloy sources into tables — the publish-gate rules, on-demand + scheduled builds, the `malloy-pub` CLI, and standalone-vs-hosted behavior.                                                      |
 | [materialization-v2-plan.md](materialization-v2-plan.md)   | The implementation plan for materialization v2 — `#(materialize)`, `#(rollup)`, routed views, the path report, telemetry and consistency — by phase.                                               |
-| [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (on by default; `PUBLISHER_MATERIALIZE=false` turns v2 off). |
-| [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#@ preaggregate` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                           |
-| [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA=on`. |
+| [materialization-migration.md](materialization-migration.md) | Moving from `#@ persist` and `#@ preaggregate` to v2's `#(materialize)` and `#(rollup)`: each v1 form, its v2 form, and which work today (v2 is always on). |
+| [preaggregation.md](preaggregation.md)                     | Roll a measure up to a coarse grain with `#(rollup)` so covered queries read a small table — what can be pre-aggregated, what routes, and what it costs.                                                |
+| [query-metadata.md](query-metadata.md)                     | Tag the statements Publisher sends so the backend's own reporting can attribute them — layers, the contract, and correlating an API call with a backend query. Off unless `PUBLISHER_QUERY_METADATA_ENABLED=on`. |
 | [ducklake.md](ducklake.md)                                 | Attach a DuckLake catalog (read-only), understand catalog-format compatibility, and run offline / air-gapped.                                                                                            |
-| [persist-storage-tutorial.md](persist-storage-tutorial.md) | Materialize a `#@ persist` source into a DuckLake storage destination and serve queries from it (the `storage=` tier + the `PERSIST_STORAGE_MODE` switch).                                               |
+| [persist-storage-tutorial.md](persist-storage-tutorial.md) | Materialize a `#(materialize)` source into a DuckLake storage destination and serve queries from it (the `storage=` tier).                                          |
 | [theming.md](theming.md)                                   | Customize colors, fonts, and light/dark mode.                                                                                                                                                            |
 | [configuration.md](configuration.md)                       | Look up an env var / CLI flag, or tune the OOM guards.                                                                                                                                                   |
 

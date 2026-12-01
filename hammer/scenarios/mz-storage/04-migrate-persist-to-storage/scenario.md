@@ -12,10 +12,9 @@ SPDX-License-Identifier: MIT
 
 Start with a plain `#@ persist` source (no `storage=`), served the in-warehouse
 way: materialized into the source warehouse and substituted by table name at
-query time. Then add `storage=lake` and restart the publisher into `on`. The
-switch must force a rebuild into DuckLake, bind a serve binding, and serve
-equivalent values — now via the DuckLake serve path. The mode change is a
-publisher restart, which also re-reads the edited model from disk.
+query time. Then add `storage=lake` and restart the publisher, which re-reads the
+edited model from disk. The switch must force a rebuild into DuckLake, bind a
+serve binding, and serve equivalent values — now via the DuckLake serve path.
 
 ## Data orders_pg.emig_orders
 
@@ -44,9 +43,7 @@ source: daily_orders is orders -> {
 
 ## Publisher
 
-The publisher runs with the storage tier off — a plain in-warehouse persist.
-
-- PERSIST_STORAGE_MODE: off
+A plain in-warehouse persist: no `storage=` yet.
 
 ## Publish
 
@@ -81,12 +78,9 @@ source: daily_orders is orders -> {
 }
 ```
 
-## Publisher
+## Restart (init)
 
-Restart into `on`. The restart re-reads the edited model and enables the storage
-tier.
-
-- PERSIST_STORAGE_MODE: on
+The restart re-reads the edited model.
 
 ## Publish
 

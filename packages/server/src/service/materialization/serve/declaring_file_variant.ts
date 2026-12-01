@@ -40,7 +40,8 @@ import { splitSourceID } from "../domain/table_plans";
 import { applyEdits, importRewrites } from "../text/declaration_text";
 import { SourceMap } from "../text/source_map";
 import type { GeneratedFiles } from "../text/generated_files";
-import { packageFiles } from "../text/package_files";
+import { servedPackageFiles } from "../text/package_files";
+import { compiledTextsOf } from "../../../utils";
 import { authorNameImports, relativeImport } from "./author_imports";
 
 /** A variant compiled over the author's declaring file. */
@@ -145,10 +146,12 @@ export async function compileDeclaringFileVariant(args: {
    if ("error" in declared) return declared;
    const { declaringURL, copyURL, copyName } = declared;
    const modelFile = path.join(packagePath, modelPath);
-   const authorFiles = packageFiles(
+   // As the served model read its files (a broken save since is not read).
+   const authorFiles = servedPackageFiles(
       packagePath,
       modelPath,
       args.basis ? args.config : packageConfig,
+      compiledTextsOf(modelDef),
    );
    // The author's files with source-level `#@` lines blanked (or the
    // basis's), the declaring file's under the copy.
@@ -271,10 +274,11 @@ ${exportAll}`,
 ${imports}
 ${extra}`,
    );
-   const { runtime, materializer, model } = await packageFiles(
+   const { runtime, materializer, model } = await servedPackageFiles(
       packagePath,
       modelPath,
       args.config,
+      compiledTextsOf(modelDef),
    ).compile(args.queryModelURL, overlay);
    return {
       materializer,

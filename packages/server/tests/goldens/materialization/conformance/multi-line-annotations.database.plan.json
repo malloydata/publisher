@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "annotated@<pkg>/m.malloy": "persist"
     },

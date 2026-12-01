@@ -65,10 +65,12 @@ Query the model once for each measure and dimension you plan to use, and look at
 
 ## Make it fast: store the source, roll up what it adds
 
-A data app over a warehouse table, or a file over about 100,000 rows, is materialized: its source stored as a table
-and the figures it adds up kept as rollups, so blocks answer from them. Read `skill:malloy-materialization` first:
-it says which spelling the server reads (`#(materialize)` and `#(rollup)`, or `#@ persist` and `#@ preaggregate`
-where the server's materialization switch is off and the newer tags would be ignored), and that a source with a row
+A data app over a warehouse table, or a file over about 100,000 rows, is a candidate for materializing: its source stored as a table
+and the figures it adds up kept as rollups, so blocks answer from them. Do not materialize by default: estimate first and get the
+user's approval (`skill:malloy-materialization`, its `reference/estimating.md`). A new source for the app, like `sales` below, is a
+shape choice: propose it to the user as one, separately from the annotations on it. Read `skill:malloy-materialization` first:
+it says how to write `#(materialize)` and `#(rollup)`, how to check locally that they will build and serve
+before publishing, and that a source with a row
 gate (`#(authorize)`, `#(access_filter)`) is built past its gate and must not be stored where every caller reads it.
 A small file in the package needs neither. What the kit adds to that skill:
 

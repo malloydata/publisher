@@ -63,11 +63,16 @@ export interface KeptAlias {
    range: KeptRange;
 }
 
-/** `<name>@<url>` split, or undefined for any other shape. */
+/**
+ * `<name>@<url>` split, or undefined for any other shape. Anchored on the
+ * URL's scheme, so a `@` in the name or in the URL's path (`/x/@scope/pkg/`)
+ * splits where the URL starts, and a name may hold any character, a newline
+ * among them.
+ */
 export function splitSourceID(
    sourceID: string,
 ): { name: string; url: string } | undefined {
-   const match = /^(.+)@([a-z][a-z0-9+.-]*:.*)$/i.exec(sourceID);
+   const match = /^([\s\S]+)@([a-z][a-z0-9+.-]*:[\s\S]*)$/i.exec(sourceID);
    return match ? { name: match[1], url: match[2] } : undefined;
 }
 
@@ -274,8 +279,22 @@ export interface MaterializeColumn {
 export interface InlineUniquenessCheck {
    /** The join's name on the materialized source. */
    join: string;
-   /** The joined source's column the join is keyed on. */
-   keyColumn: string;
+   /**
+    * The joined source's columns the join is keyed on, distinct, in the
+    * order its condition names them: one for a single key, several for an
+    * inlined join_one keyed by a conjunction of equalities. A pair table's
+    * checks always carry one ({@link singleKeyColumn}).
+    */
+   keyColumns: readonly string[];
+   /**
+    * An inlined join_one's string key columns, each as the two tables'
+    * columns the join compares (paths as the sources declare them): a build
+    * reads both columns' collations and fails unless they are one, since
+    * the check groups the joined column under its own collation and the
+    * join's `=` under the one both sides resolve to. Absent when no key
+    * column is a string.
+    */
+   collationKeys?: readonly InlineCollationKey[];
    /** The generated query's name in the build companion. */
    queryName: string;
    /** The joined source's declaration, which the check groups. */
@@ -304,6 +323,42 @@ export interface InlineUniquenessCheck {
     * count through the path over the leaf's key only where that check passed.
     */
    recordOnly?: true;
+}
+
+/**
+ * One string key column of an inlined join_one, as a build proves its two
+ * sides compare under one collation. `instance` (DuckDB, whose column
+ * collations are not readable): every string in the instance compares
+ * bytes, since it sets no `default_collation` and no definition it holds
+ * names a `COLLATE` (the sources' own SQL names none, checked at plan).
+ * `column` (Postgres, BigQuery): the two tables' columns, whose
+ * collations are read from their catalogs and must be one.
+ */
+export type InlineCollationKey =
+   | { column: string; scope: "instance" }
+   | {
+        /** The joined column the key names (`j.<column>`). */
+        column: string;
+        scope: "column";
+        joinedTable: string;
+        joinedColumn: string;
+        /** The materialized source's own table and column. */
+        joiningTable: string;
+        joiningColumn: string;
+     };
+
+/**
+ * The one key column of a check that has one:a pair table's level or leaf
+ * check, whose key is a declared primary key. Throws for a key of several
+ * columns, so no reader that needs one column quietly takes the first.
+ */
+export function singleKeyColumn(check: InlineUniquenessCheck): string {
+   if (check.keyColumns.length !== 1) {
+      throw new Error(
+         `the check ${check.queryName} has ${check.keyColumns.length} key columns, not one`,
+      );
+   }
+   return check.keyColumns[0];
 }
 
 /** What a caller sets that a left-out dimension's value depends on. */
@@ -436,7 +491,7 @@ export interface ChainMode {
    /**
     * Set when the parent is a pair table (an inlined join_many, or several
     * inlined paths): the build re-roots the parent on its join put back
-    * (plan/pair_reroot.ts), so the extension reads one row per parent. The
+    * (text/pair_reroot.ts), so the extension reads one row per parent. The
     * re-root counts each level by its key, so the build relies on the leaf
     * checks `leafKeys` names (`ColumnContract.keys`, as
     * `pairLeafContractKeys` writes them) having passed on the parent's
@@ -472,6 +527,76 @@ export interface ChainMode {
    };
 }
 
+/**
+ * The stored source an extension table is built over, as the chain rules
+ * read it: whichever leg planned its table. A `#(materialize)` parent and a
+ * `#@ persist` parent both give one, so the tier, incremental and term rules
+ * (`chainVerdict`) never read a whole plan of either kind.
+ */
+export interface StoredParent {
+   /** The parent's identity: its `sourceID` (the keying rule). */
+   sourceID: string;
+   /** The parent's name in its declaring file; display only. */
+   sourceName: string;
+   /** The storage destination its table is in; absent on the database tier. */
+   storage?: string;
+   /**
+    * Its stored columns, each by the dimension it stores and the column it
+    * stores it as, and whether the source computes it. A joined source's
+    * column names its join.
+    */
+   columns: Pick<
+      MaterializeColumn,
+      "dimension" | "column" | "computed" | "join"
+   >[];
+   /**
+    * Its incremental declaration, when its table is refreshed incrementally:
+    * the watermark and merge key it declares, each when it does.
+    */
+   incremental?: { watermark?: string; mergeKey?: string };
+   /**
+    * The `where:` terms whose rows depend on the caller's given, by their
+    * text: an extension of such a parent cannot share one table. None for
+    * a `#@ persist` parent, whose query is built whole.
+    */
+   givenTerms: string[];
+   /**
+    * The current-time terms its build leaves out, which the extension's
+    * re-root of it leaves out too. None for a `#@ persist` parent, whose
+    * query is built whole.
+    */
+   leftOutTerms: { code: string; at: TermUse[] }[];
+   /**
+    * For a pair table (an inlined join_many, or several inlined paths): the
+    * contract keys of the leaf checks a build over it relies on. Absent for
+    * any other table, and always for a `#@ persist` parent.
+    */
+   pair?: { leafKeys: string[] };
+}
+
+/**
+ * A `#@ persist` parent as a stored chain re-roots it: the name its stored
+ * table is declared under in the extension's destination build, and the
+ * columns its table holds, which are its query's output. Its `extend`
+ * blocks compute their fields at read, so none of its columns is computed.
+ */
+export interface PersistRerootParent {
+   buildSourceName: string;
+   columns: MaterializeColumn[];
+   /** Each column's Malloy type, as the parent's source declares it. */
+   columnTypes: { name: string; type: string }[];
+}
+
+/** The parent a re-root reads: a `#(materialize)` plan, or a `#@ persist` parent. */
+export type RerootParent = MaterializePlan | PersistRerootParent;
+
+/** The `#(materialize)` plan `parent` is, or undefined for a `#@ persist` parent. */
+export function materializeParentPlan(
+   parent: RerootParent,
+): MaterializePlan | undefined {
+   return "persist" in parent ? parent : undefined;
+}
+
 /** The parent an extension table builds over. */
 export interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */
@@ -498,6 +623,14 @@ export interface MaterializeParent {
     */
    overStored?: StoredChain;
    /**
+    * Set when the parent is a `#@ persist` source, which the persist leg
+    * plans: how its table is re-rooted in the extension's `storage=` build
+    * (`overStored`). No build copy is written for such an extension: a
+    * build in the parent's warehouse reads the parent's table through
+    * Malloy's build manifest, as any build over a `#@ persist` source does.
+    */
+   persistParent?: PersistRerootParent;
+   /**
     * Declarations of the same file, off the chain, that the build copy
     * replaces with an empty source over the parent's build source: each read
     * the parent's re-rooted declaration and did not compile over it, which
@@ -518,8 +651,12 @@ export interface MaterializeParent {
    crossFile?: {
       /** The parent's model file, as an absolute path. */
       modelFile: string;
-      /** The URL of the generated file declaring the parent's build source. */
-      buildSourceURL: string;
+      /**
+       * The URL of the generated file declaring the parent's build source.
+       * Absent for a `#@ persist` parent (`persistParent`), which the
+       * persist leg plans: no build copy imports a build source for it.
+       */
+      buildSourceURL?: string;
       /**
        * The model files the chain passes through between the extension's
        * file and the parent's, as absolute paths, the extension's side
@@ -578,6 +715,25 @@ export interface RollupMeasure {
  * A {@link RollupPlan} for the build plan's plumbing (its wire `preaggregate`
  * entry, eligibility and run instructions), with what the variant needs.
  */
+/** One stored column of a rollup that holds a one-hop join path's value. */
+export interface RollupPathColumn {
+   /** The grain entry it stores: the path as written, or the dimension's name. */
+   grain: string;
+   /** The stored column. */
+   column: string;
+   /** The join of the base the path reads through. */
+   join: string;
+   /** The joined source's dimension. */
+   field: string;
+   /** The timeframe the joined dimension truncates to, restored on the record. */
+   timeframe?: string;
+   /**
+    * The joined dimension carries annotations, which a record's field cannot:
+    * a query that returns it as a column is answered live.
+    */
+   annotated?: true;
+}
+
 export interface RollupVariantPlan extends RollupPlan {
    /**
     * Marks a rollup the rollup leg plans and serves: a `#(rollup)`
@@ -594,6 +750,29 @@ export interface RollupVariantPlan extends RollupPlan {
     * reads the rollup only when each is fixed at every aggregating level.
     */
    fanOutDimensions: string[];
+   /**
+    * The stored columns that hold a one-hop join path's value, so the
+    * variant declares the join's name as a record over them and a query that
+    * writes the path (`account.region`) reads the rollup: a path grain
+    * (`grain=["account.region"]`, stored as `account__region`), and a grain
+    * dimension whose compiled definition is exactly that path
+    * (`region is account.region`). Absent: none.
+    */
+   pathColumns?: RollupPathColumn[];
+   /**
+    * Each join_one of the base the grain reads through, with the grain
+    * entries that read it: a path grain (`account.region`) or a dimension
+    * defined over the join, any expression (`upper(account.region)`). The
+    * build joined it, so a key the data repeats repeated the rows its
+    * partials summed; a query that reads none of the join's fields does not
+    * join it live, so it is served only when it reads the join, or when the
+    * build found the join's key unique (`grainJoinKeyChecks`). `uncovered`:
+    * the build joins past this join for the grain (another join its
+    * condition, its source's `where:` or the grain's field reads), which no
+    * key check of this one join proves, so only a query that reads it is
+    * served. Absent: none.
+    */
+   joinOneGrain?: { join: string; grain: string[]; uncovered?: true }[];
    /**
     * Whether the base declares a row-level gate (`#(access_filter)` or
     * `#(authorize)`): the join-to-rollup branch reads the rollup through a
@@ -660,6 +839,33 @@ export interface RollupVariantPlan extends RollupPlan {
     * and never NULL.
     */
    parentKeyChecks?: ParentKeyCheck[];
+   /**
+    * The key checks of the join_ones the grain reads ({@link joinOneGrain}),
+    * one per join keyed on one column of a declared source: set on a run's
+    * plan and run by the rollup's build. A query that reads none of a join's
+    * fields is served only when its check found the key unique for the
+    * table it reads; otherwise it answers live, as `joinOneGrain` says.
+    */
+   grainJoinKeyChecks?: GrainJoinKeyCheck[];
+}
+
+/**
+ * The key check of a join_one a rollup's grain reads: whether the joined
+ * source, as a query of it by name reads it (its own `where:` included),
+ * holds a non-NULL value of the join's key column on more than one row. The
+ * SQL is compiled from the author's model and returns one row when a value
+ * repeats. A NULL key meets no base row, so its repeats do not count.
+ */
+export interface GrainJoinKeyCheck {
+   /** The join's name on the rollup's base. */
+   join: string;
+   /** The joined source. */
+   sourceID: string;
+   /** The joined source's column the join is keyed on. */
+   keyColumn: string;
+   /** The connection the joined source reads; the check runs only on it. */
+   connectionName: string | undefined;
+   sql: string;
 }
 
 /**
@@ -889,6 +1095,11 @@ export type TablePlan = TablePlanFacts &
             */
            storedBase?: {
               baseSourceID: string;
+              /**
+               * The planned source whose table the base reads, when the
+               * base only inherits its `#@ persist` and so has no plan entry.
+               */
+              tableSourceID?: string;
               companion: { url: string; text: string };
            };
         }
@@ -926,6 +1137,13 @@ export interface StoredInDestination {
       sourceID: string;
       handle: string;
       columns: readonly { name: string; type: string }[];
+      /**
+       * For a pair table (re-rooted with its join put back,
+       * text/pair_reroot.ts): the contract keys of the leaf key checks the
+       * build relies on, as {@link OverStoredBase.pairLeafKeys}. A run
+       * refuses unless the upstream's table records each as passed.
+       */
+      pairLeafKeys?: readonly string[];
    }[];
 }
 
@@ -984,6 +1202,32 @@ export function pairLeafContractKeys(plan: MaterializePlan): string[] {
       const leaf = pairLeafPath(p);
       return contractKeyName("leaf", leaf.names.join("."), leaf.keyColumn);
    });
+}
+
+/**
+ * The row flag of a level between the source and the leaf of a path of more
+ * than one hop: `__child_row` for the path's first join, `__child_row_2` for
+ * its second, and so on. True on one row per distinct row of that level (the
+ * keys from the source down to it), a childless row's null-extended row
+ * included; past a block's own last hop, true on every row.
+ */
+export function pairLevelRowColumn(level: number): string {
+   return level === 1 ? "__child_row" : `__child_row_${level}`;
+}
+
+/**
+ * The stored key column of each level of a pair's path, the source's first:
+ * the source's primary key, then each joined source's key as stored
+ * (`items__item_id`, `items__options__option_id`).
+ */
+export function pairKeyColumns(pair: MaterializePair): string[] {
+   const names = [pair.join];
+   const keys = [pair.parentKey, `${pair.join}__${pair.childKey}`];
+   for (const hop of pair.hops ?? []) {
+      names.push(hop.join);
+      keys.push(`${names.join("__")}__${hop.key}`);
+   }
+   return keys;
 }
 
 /**

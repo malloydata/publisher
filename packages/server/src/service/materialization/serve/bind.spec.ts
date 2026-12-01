@@ -11,7 +11,7 @@ import {
    deriveDatabaseServeBindings,
    holdStorageToContracts,
    kindFromPlan,
-   v1StoredColumnsOf,
+   persistStoredColumnsOf,
 } from "./bind";
 import type { BuildPlan, ManifestEntry } from "../domain/types";
 import { boundTablePath, buildVirtualMap } from "./bindings";
@@ -243,7 +243,8 @@ describe("storedColumnsOfOutput", () => {
          { name: "arr", type: "BIGINT[]" },
          { name: "rows", type: 'STRUCT("x" DATE)[]' },
       ]);
-      // Off DuckDB a nest is stored as JSON: never declared as a record.
+      // Where a nest is stored as JSON (Postgres, Snowflake): never declared
+      // as a record.
       expect(
          storedColumnsOfOutput(fields, { nested: false }).map((c) => c.name),
       ).toEqual(["s", "i", "f", "b", "d", "t", "shown"]);
@@ -299,12 +300,12 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
          ...(args.v1 === false
             ? {}
             : {
-                 v1Schema: () => derived,
-                 notV1: (id: string) => id === VIEW,
+                 persistSchema: () => derived,
+                 notPersist: (id: string) => id === VIEW,
               }),
       });
 
-   it("binds nothing for a v1 source without the switch (no v1Schema)", () => {
+   it("binds nothing for a #@ persist source when the bind is given no persistSchema", () => {
       expect(derive({ v1: false })).toEqual([]);
    });
 
@@ -339,7 +340,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
    });
 });
 
-describe("v1StoredColumnsOf", () => {
+describe("persistStoredColumnsOf", () => {
    it("reads a query-shaped source's output columns, with the two corrections a v1 table needs", () => {
       const def = {
          dialect: "duckdb",
@@ -361,16 +362,22 @@ describe("v1StoredColumnsOf", () => {
             { name: "c", type: "table", join: "one", fields: [] },
          ],
       };
-      expect(v1StoredColumnsOf(def)).toEqual([
+      expect(persistStoredColumnsOf(def)).toEqual([
          { name: "region", type: "VARCHAR" },
          { name: "total", type: "DOUBLE" },
          { name: "by_status", type: 'STRUCT("status" VARCHAR)[]' },
       ]);
-      // Off DuckDB a nest is stored as JSON, which no type: declares.
+      // On Postgres a nest is stored as JSON, which no type: declares.
       expect(
-         v1StoredColumnsOf({ ...def, dialect: "postgres" })?.map((c) => c.name),
+         persistStoredColumnsOf({ ...def, dialect: "postgres" })?.map(
+            (c) => c.name,
+         ),
       ).toEqual(["region", "total"]);
-      expect(v1StoredColumnsOf(undefined)).toBeUndefined();
+      // BigQuery stores it as an ARRAY of STRUCTs, which reads back as built.
+      expect(
+         persistStoredColumnsOf({ ...def, dialect: "standardsql" }),
+      ).toEqual(persistStoredColumnsOf(def));
+      expect(persistStoredColumnsOf(undefined)).toBeUndefined();
    });
 });
 
@@ -606,6 +613,52 @@ describe("bindStorageEntries", () => {
             ungated: ["orders@m", "orders_gated@m"],
          }),
       ).toEqual([true, true]);
+   });
+});
+
+describe("bindStorageEntries: an entry named after a source that left the plan", () => {
+   // `deals` only extended `deals_base` and was planned at its address before
+   // 0.18.7; a manifest written then names it. It is no longer in the plan,
+   // and the bind reads an entry only under the name it records.
+   const plan = {
+      sources: {
+         "deals_base@m": {
+            name: "deals_base",
+            sourceEntityId: "addr",
+            connectionName: "duckdb",
+            origin: "persist",
+         },
+      },
+   } as unknown as BuildPlan;
+   const entry = (sourceName: string, sourceEntityId: string): ManifestEntry =>
+      ({
+         sourceName,
+         sourceEntityId,
+         storageDestinationName: "lake",
+         physicalTableName: `${sourceName}_t`,
+         schema: [{ name: "x", type: "INTEGER" }],
+      }) as ManifestEntry;
+   const bind = (entries: Record<string, ManifestEntry>) =>
+      bindStorageEntries({
+         entries,
+         plan,
+         eligibility: { eligible: ["deals_base@m"], refused: {} },
+         kindOf: (b) => b.kind,
+      });
+
+   it("is not bound under the #@ persist source that holds its address, nor declined: it is another definition's table", () => {
+      const bound = bind({ addr: entry("deals", "addr") });
+      expect(bound.bindings).toEqual([]);
+      expect(bound.declined).toEqual([]);
+      expect(bound.otherDefinition).toEqual(["deals"]);
+   });
+
+   it("the same table, recorded under the holder's own name, binds", () => {
+      const bound = bind({ addr: entry("deals_base", "addr") });
+      expect(bound.bindings.map((b) => [b.sourceName, b.sourceIDs])).toEqual([
+         ["deals_base", ["deals_base@m"]],
+      ]);
+      expect(bound.otherDefinition).toEqual([]);
    });
 });
 

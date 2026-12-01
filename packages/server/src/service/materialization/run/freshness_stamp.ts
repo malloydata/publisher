@@ -41,12 +41,13 @@ interface DeclaredFreshnessIndex {
 export function declaredFreshnessIndex(
    plan: Pick<BuildPlan, "sources" | "graphs"> | null | undefined,
 ): DeclaredFreshnessIndex {
-   const declared = new Map<string, DeclaredFreshness[]>();
+   const declared = new Map<string, (DeclaredFreshness | null)[]>();
    const addressOf = new Map<string, string>();
    for (const [sourceID, source] of Object.entries(plan?.sources ?? {})) {
       addressOf.set(sourceID, source.sourceEntityId);
       const list = declared.get(source.sourceEntityId) ?? [];
-      if (source.freshness) list.push(source.freshness as DeclaredFreshness);
+      // Every source votes, one with no declaration as no fallback means.
+      list.push((source.freshness ?? null) as DeclaredFreshness | null);
       declared.set(source.sourceEntityId, list);
    }
    const upstreams = new Map<string, Set<string>>();

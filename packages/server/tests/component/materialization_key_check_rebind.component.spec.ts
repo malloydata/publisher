@@ -100,13 +100,7 @@ async function fixture(
    seed: string[],
    versioned: boolean,
 ): Promise<Fixture> {
-   const restore = installSettings({
-      env: {
-         PERSIST_STORAGE_MODE: "on",
-         PUBLISHER_MATERIALIZE: "true",
-         PUBLISHER_PACKAGE_VERSIONING: versioned ? "on" : "off",
-      },
-   }).restore;
+   const restore = installSettings({ env: {} }).restore;
    const token = Math.random().toString(36).slice(2, 8);
    const catalog = `key_rebind_lake_${token}`;
    const warehouseDb = `key_rebind_wh_${token}`;
@@ -192,20 +186,6 @@ async function fixture(
       env.bindVersions(repo, ENV_ID, {
          downloaderFor: (_packageName, location) => async (stagingPath) => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
-         },
-         ensurePackageRecord: async (packageName, description) => {
-            if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description,
-               manifestPath: "",
-            });
-            return true;
-         },
-         removePackageRecord: async (packageName) => {
-            const row = await repo.getPackageByName(ENV_ID, packageName);
-            if (row) await repo.deletePackage(row.id);
          },
       });
    } else {

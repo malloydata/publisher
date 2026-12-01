@@ -27,8 +27,6 @@ concrete relation, and Malloy forces the argument to be supplied.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.f2_orders
 
 | order_id:int | order_date:date | amount:num |

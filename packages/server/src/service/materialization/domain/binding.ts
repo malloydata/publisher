@@ -37,6 +37,7 @@ import type {
    ManifestEntry,
 } from "./types";
 import type { ColumnContract } from "./column_contract";
+import type { components } from "../../../api";
 
 /** What a stored table holds, from the plan: never read off a name. */
 export type BindingKind = Exclude<TableKind, "pair">;
@@ -84,6 +85,12 @@ export interface Binding {
     * one dimension once per row. Internal, as {@link primaryKeys} is.
     */
    rollupKey?: { keyColumn: string; unique: boolean };
+   /**
+    * A stored rollup's grain join key checks, as the run that wrote or
+    * carried the table found them (`KeyUniqueness.grainJoinKeys`). Internal,
+    * as {@link primaryKeys} is.
+    */
+   grainJoinKeys?: Record<string, boolean>;
    /**
     * A `storage=` table plan admitted past a stored source's own row-level
     * gate under own-gate keeping (`SourceEligibility.gateKept`), marked under
@@ -219,7 +226,17 @@ export interface Snapshot {
     * a stored column's collation up in (`serve/admission_lookup.ts`).
     */
    readonly contracts?: ReadonlyMap<string, ColumnContract>;
+   /**
+    * How the package's tables came to be (`MaterializationMode`). Under
+    * `simulated` no table exists: a query routed to one is answered from
+    * live, and the routed SQL never runs (`model_serving.ts`). Absent:
+    * not known (a spec's snapshot), which is never `simulated`.
+    */
+   readonly mode?: MaterializationMode;
 }
+
+/** How a package's tables came to be, as the summary names it. */
+type MaterializationMode = components["schemas"]["MaterializationMode"];
 
 /**
  * A snapshot of `bindings` and `entries`. Pass the previous snapshot's
@@ -231,10 +248,12 @@ export function makeSnapshot(
    withdrawn?: ReadonlySet<string>,
    compilerKeys?: Readonly<Record<string, string>>,
    contracts?: ReadonlyMap<string, ColumnContract>,
+   mode?: MaterializationMode,
 ): Snapshot {
    return Object.freeze({
       bindings,
       entries,
+      ...(mode ? { mode } : {}),
       ...(withdrawn && withdrawn.size > 0 ? { withdrawn } : {}),
       ...(compilerKeys && Object.keys(compilerKeys).length > 0
          ? { compilerKeys }
@@ -316,6 +335,20 @@ function factsOf(b: Binding) {
 /** Whether a table in `state` is read (fresh, or stale and allowed). */
 function readable(state: Freshness): boolean {
    return state !== "stale";
+}
+
+/**
+ * Pin `snapshot` for a compile that never reads its tables (a preview of a
+ * served copy declared from the plan): no window has passed, so every
+ * binding is read.
+ */
+export function pinDeclared(snapshot: Snapshot): Pinned {
+   return pin(snapshot, new Date(0));
+}
+
+/** Nothing bound, pinned at `asOf` (the epoch when none is given). */
+export function pinNothing(asOf: Date = new Date(0)): Pinned {
+   return pin(EMPTY_SNAPSHOT, asOf);
 }
 
 /**
@@ -524,8 +557,9 @@ export function bindingServesModelSource(
 /**
  * A stored entry's `keyUniqueness`, each part kept only when it is well formed
  * and not empty: the rollup's own check (`keyColumn` with `unique`), the
- * primary key checks by sourceID (`parentKeys`), and the column each read
- * (`parentKeyColumns`). Undefined when no part is.
+ * primary key checks by sourceID (`parentKeys`), the column each read
+ * (`parentKeyColumns`), and the grain join key checks (`grainJoinKeys`).
+ * Undefined when no part is.
  */
 function parseKeyUniqueness(raw: unknown): KeyUniqueness | undefined {
    if (!raw || typeof raw !== "object") return undefined;
@@ -540,9 +574,15 @@ function parseKeyUniqueness(raw: unknown): KeyUniqueness | undefined {
    const parentKeyColumns = recordOf(k.parentKeyColumns, "string") as
       | Record<string, string>
       | undefined;
-   if (!own && !parentKeys && !parentKeyColumns) return undefined;
+   const grainJoinKeys = recordOf(k.grainJoinKeys, "boolean") as
+      | Record<string, boolean>
+      | undefined;
+   if (!own && !parentKeys && !parentKeyColumns && !grainJoinKeys) {
+      return undefined;
+   }
    return {
       ...(own ?? {}),
+      ...(grainJoinKeys ? { grainJoinKeys } : {}),
       ...(parentKeys ? { parentKeys } : {}),
       ...(parentKeyColumns ? { parentKeyColumns } : {}),
    };
@@ -605,6 +645,11 @@ function rollupKeyOf(entry: object): Binding["rollupKey"] {
       : undefined;
 }
 
+/** A rollup's grain join key checks a run recorded on a stored entry, as {@link primaryKeysOf}. */
+function grainJoinKeysOf(entry: object): Binding["grainJoinKeys"] {
+   return keyUniquenessOf(entry)?.grainJoinKeys;
+}
+
 /**
  * `binding` with the key checks `entry` records now (its stored sources'
  * primary keys, and a rollup's own key), in place of the ones it was made
@@ -619,6 +664,7 @@ export function withEntryKeyChecks(
       primaryKeys: _was,
       primaryKeyColumns: _wasColumns,
       rollupKey: _wasKey,
+      grainJoinKeys: _wasJoinKeys,
       ...rest
    } = binding;
    const primaryKeys = primaryKeysOf(entry);
@@ -626,11 +672,15 @@ export function withEntryKeyChecks(
    const rollupKey = isRollupOrigin(entry.origin)
       ? rollupKeyOf(entry)
       : undefined;
+   const grainJoinKeys = isRollupOrigin(entry.origin)
+      ? grainJoinKeysOf(entry)
+      : undefined;
    return {
       ...rest,
       ...(primaryKeys ? { primaryKeys } : {}),
       ...(primaryKeyColumns ? { primaryKeyColumns } : {}),
       ...(rollupKey ? { rollupKey } : {}),
+      ...(grainJoinKeys ? { grainJoinKeys } : {}),
    };
 }
 
@@ -683,6 +733,9 @@ export function deriveServeBindings(
       const rollupKey = isRollupOrigin(entry.origin)
          ? rollupKeyOf(entry)
          : undefined;
+      const grainJoinKeys = isRollupOrigin(entry.origin)
+         ? grainJoinKeysOf(entry)
+         : undefined;
       for (const sourceName of names) {
          // Set whenever there is a plan to read, even empty: an empty list
          // names no source, so the binding serves nothing (planSourceIds).
@@ -708,6 +761,7 @@ export function deriveServeBindings(
             ...(primaryKeys ? { primaryKeys } : {}),
             ...(primaryKeyColumns ? { primaryKeyColumns } : {}),
             ...(rollupKey ? { rollupKey } : {}),
+            ...(grainJoinKeys ? { grainJoinKeys } : {}),
          });
       }
    }

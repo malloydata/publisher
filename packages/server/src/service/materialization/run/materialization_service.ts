@@ -16,6 +16,7 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
+import { entryStorageTier } from "../domain/placement";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
@@ -33,12 +34,8 @@ import {
 import { quoteTablePath, UnquotableIdentifierError } from "../../quoting";
 import { isUsableTableName } from "./manifest_loader";
 import { logger } from "../../../logger";
-import { getPersistCollisionEnforce } from "../../../config";
-import { MaterializationMode } from "../../../materialization_metrics";
-import {
-   Materialization,
-   ResourceRepository,
-} from "../../../storage/DatabaseInterface";
+import type { MaterializationMode } from "../../../materialization_metrics";
+import { Materialization } from "../../../storage/DatabaseInterface";
 import { DuplicateActiveMaterializationError } from "../../../storage/duckdb/MaterializationRepository";
 import type { components } from "../../../api";
 import { withSpan } from "../../../telemetry";
@@ -48,13 +45,14 @@ import {
    VersionRef,
 } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
+import { refuseUnderSimulation } from "../../simulation";
 import {
    ownedVersionOf,
    ServingReader,
    tableNamesIn,
    WRITES_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationHost } from "../host";
+import type { MaterializationHost, RunStore } from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import {
    BuildInstruction,
@@ -288,6 +286,8 @@ interface RunTarget {
     * `compiled`, so an instruction naming one is failed with its refusal.
     */
    planRefusals: Record<string, RefusedSource>;
+   /** The sources the run's own plan plans, by sourceID. */
+   plannedSourceIDs: ReadonlySet<string>;
 }
 
 /** A run's instructions, and what deriving them decided. */
@@ -466,7 +466,7 @@ export class MaterializationService {
       };
    }
 
-   private get repository(): ResourceRepository {
+   private get repository(): RunStore {
       return this.host.storageManager.getRepository();
    }
 
@@ -645,6 +645,9 @@ export class MaterializationService {
       packageName: string,
       options: CreateMaterializationOptions = {},
    ): Promise<Materialization> {
+      // Here, not in a controller: the scheduler and the CLI's route reach
+      // this too.
+      refuseUnderSimulation("creating a materialization");
       const creating = this.lifecycle.beginCreate({
          environmentName,
          packageName,
@@ -792,7 +795,7 @@ export class MaterializationService {
       // runs; the run itself checks again.
       if (
          version === null &&
-         environment.getStaleCompileErrors().has(packageName)
+         environment.getRefusedReloads().has(packageName)
       ) {
          throw new BuildPlanUnavailableError(
             `Package ${packageName} serves an older model than its files: its last reload refused them. Fix the files and reload the package, then run again.`,
@@ -846,8 +849,11 @@ export class MaterializationService {
       }
       if (orchestrated) {
          // Validate against the plan the run will build from: a connection
-         // edit re-derives it (build_plan_connection_refresh.spec.ts).
+         // edit re-derives it (build_plan_connection_refresh.spec.ts), and so
+         // does a container it refused sources for being created since, so
+         // a host that read the plan after that may instruct them.
          await pkg.whenBuildPlanCurrent();
+         await environment.replanIfContainersAppeared?.(pkg);
          // Never against a plan that failed to derive: after a failed
          // re-derivation the pre-edit plan is gone, and validating against
          // nothing would let stale ledger entries through to the build.
@@ -1018,7 +1024,9 @@ export class MaterializationService {
                {
                   "malloy.package": packageName,
                   "publisher.materialization.id": created.id,
-                  "publisher.materialization.mode": orchestrated
+                  // `run_mode`: `mode` on a query is how its tables came
+                  // to be (`malloy.materialization.mode`), another list.
+                  "publisher.materialization.run_mode": orchestrated
                      ? "orchestrated"
                      : "auto",
                },
@@ -1139,15 +1147,16 @@ export class MaterializationService {
          // What earlier deltas found missing, from the manifest bound now;
          // a delta or skip carries it until a rebuild.
          if (incremental) {
-            incremental.priorLateRows = pkg.boundLateRows?.();
+            const bound = pkg.boundTables?.();
+            incremental.priorLateRows = bound?.boundLateRows();
             incremental.noteIncrementalCheck = (sourceEntityId, finding) =>
                pkg.noteIncrementalCheck?.(sourceEntityId, finding);
-            incremental.boundEntries = pkg.boundIncrementalEntries?.();
+            incremental.boundEntries = bound?.boundIncrementalEntries();
             // Standalone only: which build of its parent's table each
             // incremental extension last read, when the local ledger store
             // cannot say. A caller's ledger carries it (incremental_build.ts).
             if (opts.ledger === undefined) {
-               incremental.boundParentReads = pkg.boundParentReads?.();
+               incremental.boundParentReads = bound?.boundParentReads();
             }
          }
 
@@ -1196,7 +1205,15 @@ export class MaterializationService {
             incremental,
             state,
          );
+         // The warehouse may have moved since the package's plan was
+         // derived (a `name=` schema created after the load): a source this
+         // run's plan built that the package's plan refused would serve
+         // live from it until a reload. Derive it again first, so the bind
+         // below, and a host's bind of this run's manifest, can admit it.
+         await this.replanWhereRunPlans(run, target);
          const committed = await this.commitRun(run, target, derived, built);
+         // The failures as the run records them: package-relative, redacted.
+         pkg.noteRunOutcome?.(Object.keys(built.entries), committed.failures);
          // The extensions this run rebuilt for want of a record of their
          // parent's build, which the package warns about until a run proves
          // them again.
@@ -1226,6 +1243,8 @@ export class MaterializationService {
                   failures: relative.failures,
                   refusedSources: relative.refused,
                });
+               // A failed run commits no table, so it clears no failure.
+               state.target?.pkg.noteRunOutcome?.([], relative.failures);
             }
          }
          if (state.markedShared && opts.version !== null) {
@@ -1352,9 +1371,9 @@ export class MaterializationService {
       // no lock; an unversioned package's can be replaced under it.
       const { runPlan: compiled, packagePlan } =
          versionId !== undefined
-            ? await compileRunPlan(pkg, signal)
+            ? await compileRunPlan(pkg, signal, packageName)
             : await environment.withPackageLock(packageName, () =>
-                 compileRunPlan(pkg, signal),
+                 compileRunPlan(pkg, signal, packageName),
               );
 
       // A `#@ persist` source Malloy's build walk did not plan fails the
@@ -1368,10 +1387,9 @@ export class MaterializationService {
       // replaces can be stale.
       const stale =
          versionId === undefined &&
-         environment.getStaleCompileErrors().has(packageName);
+         environment.getRefusedReloads().has(packageName);
       // The load gate's own text, so the run and the load agree.
       const invalid = runPlanGateText(packagePlan, {
-         enforceCollisions: getPersistCollisionEnforce(),
          versionScoped: owned !== undefined,
       });
       if (stale || invalid) {
@@ -1393,6 +1411,9 @@ export class MaterializationService {
          reader,
          compiled,
          planRefusals: packagePlan.plan?.refusedSources ?? {},
+         plannedSourceIDs: new Set(
+            Object.keys(packagePlan.plan?.sources ?? {}),
+         ),
       };
    }
 
@@ -1695,8 +1716,7 @@ export class MaterializationService {
             // a reload replaces can be stale.
             () =>
                versionId === undefined &&
-               (environment.getStaleCompileErrors?.().has(packageName) ??
-                  false),
+               (environment.getRefusedReloads?.().has(packageName) ?? false),
          ),
          instructions,
          seedEntries: carried,
@@ -1752,6 +1772,33 @@ export class MaterializationService {
             this.buildInFlight(run, instruction.physicalTableName);
          },
       });
+   }
+
+   /**
+    * See {@link RunTarget.pkg}'s `replanWhereRunPlans`. Never fails the run:
+    * its tables are built, and a plan not derived again serves them live.
+    */
+   private async replanWhereRunPlans(
+      run: RunScope,
+      target: RunTarget,
+   ): Promise<void> {
+      try {
+         // A plan derived from files the package's last reload refused is
+         // not the package's, as for a connection edit's re-derivation.
+         await target.pkg.replanWhereRunPlans?.(target.plannedSourceIDs, {
+            isStale: () =>
+               target.versionId === undefined &&
+               target.environment.getRefusedReloads().has(run.packageName),
+         });
+      } catch (err) {
+         logger.warn(
+            "Could not re-derive the build plan for the sources a run built that it refused",
+            {
+               packageName: run.packageName,
+               code: errorCodeOf(err),
+            },
+         );
+      }
    }
 
    /**
@@ -1988,7 +2035,7 @@ export class MaterializationService {
          reportSourceReused(
             kindByAddress.get(address) ??
                (isRollupOrigin(entry.origin) ? "rollup" : "persist"),
-            entry.storageDestinationName ? "storage" : "database",
+            entryStorageTier(entry),
          );
       }
       // A run that lost sources is partial: its manifest is missing tables a
@@ -2089,6 +2136,9 @@ export class MaterializationService {
       id: string,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<Materialization> {
+      // No run starts under simulation, so a run to stop was left by an
+      // earlier server, and stopping it writes CANCELLED to its record.
+      refuseUnderSimulation("stopping a materialization");
       const m = await this.getMaterialization(
          environmentName,
          packageName,
@@ -2117,6 +2167,8 @@ export class MaterializationService {
       id: string,
       options: { versionId?: VersionRef } = {},
    ): Promise<void> {
+      // The delete rebinds the loaded versions from the run store.
+      refuseUnderSimulation("deleting a materialization");
       const m = await this.getMaterialization(
          environmentName,
          packageName,
@@ -2165,6 +2217,7 @@ export class MaterializationService {
       tableName: string,
       options: { materializationId?: string; versionId?: VersionRef } = {},
    ): Promise<"dropped" | "absent"> {
+      refuseUnderSimulation("dropping a materialized table");
       const versionId = options.versionId ?? VersionRef.LATEST;
       const environmentId = await this.resolveEnvironmentId(environmentName);
       const environment = await this.host.getEnvironment(

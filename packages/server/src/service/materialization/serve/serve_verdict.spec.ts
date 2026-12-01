@@ -36,7 +36,6 @@ function facts(
 ): ServeVerdictFacts {
    return {
       plan: { graphs: [], sources: Object.fromEntries(sources) },
-      storageMode: "on",
       reachable: () => true,
       gated: () => false,
       keepsGate: () => false,
@@ -199,7 +198,7 @@ describe("computeServeVerdicts", () => {
       ]);
    });
 
-   it("reads a served-copy source from its fresh database table when its storage table is stale, and a rollup from its storage binding", () => {
+   it("reads a served-copy source, and a rollup, from its fresh database table when its storage table is stale", () => {
       const persisted = plan("orders");
       const rollup = plan("orders_rollup_1", { origin: "rollup" });
       const both = {
@@ -214,8 +213,8 @@ describe("computeServeVerdicts", () => {
       const verdicts = computeServeVerdicts(facts([persisted, rollup], both));
       expect(verdicts.map((v) => [v.sourceName, v.tier, v.verdict])).toEqual([
          ["orders", "database", "serves"],
-         // A rollup's leg reads its storage binding, stale or not.
-         ["orders_rollup_1", "storage", "live"],
+         // A rollup's leg reads the fresh twin, as the served copy does.
+         ["orders_rollup_1", "database", "serves"],
       ]);
       // A fresh storage table is still the one read.
       const [fresh] = computeServeVerdicts(
@@ -226,49 +225,6 @@ describe("computeServeVerdicts", () => {
          }),
       );
       expect([fresh.tier, fresh.verdict]).toEqual(["storage", "serves"]);
-   });
-
-   it("names no storage= to drop for a host's storage binding while the storage mode is off", () => {
-      const [verdict] = computeServeVerdicts(
-         facts([plan("orders")], {
-            storageMode: "off",
-            boundStorageNames: new Set(["orders"]),
-            boundStorageIds: new Set([plan("orders")[0]]),
-         }),
-      );
-      expect(verdict).toMatchObject({
-         tier: "storage",
-         verdict: "live",
-         reason: "storage_mode",
-      });
-      expect(verdict.message).not.toContain("storage=");
-      expect(verdict.fixes).toEqual([
-         "Set PERSIST_STORAGE_MODE=on on the server.",
-      ]);
-   });
-
-   it("serves nothing from storage unless PERSIST_STORAGE_MODE is on", () => {
-      for (const storageMode of ["off", "write-only"]) {
-         const [verdict] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode,
-               boundStorageNames: new Set(["orders"]),
-               servedStorageNames: new Set(["orders"]),
-            }),
-         );
-         expect(verdict).toMatchObject({
-            verdict: "live",
-            reason: "storage_mode",
-         });
-         expect(verdict.message).toContain(
-            storageMode === "off" ? "off" : storageMode,
-         );
-      }
-      // The mode says nothing about a database source.
-      const [database] = computeServeVerdicts(
-         facts([plan("orders")], { storageMode: "off" }),
-      );
-      expect(database.verdict).toBe("awaiting_build");
    });
 
    it("names a source no published query reaches, with the fix", () => {
@@ -583,26 +539,6 @@ describe("computeServeVerdicts", () => {
          expect(v.fixes?.join(" ")).toContain('named "lake"');
       });
 
-      it("names the missing destination ahead of write-only, whose build would fail on it", () => {
-         const [v] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode: "write-only",
-               destinationConfigured: () => false,
-            }),
-         );
-         expect(v.reason).toBe("destination_missing");
-      });
-
-      it("never reads a destination while PERSIST_STORAGE_MODE=off ignores storage=", () => {
-         const [v] = computeServeVerdicts(
-            facts([plan("orders", STORAGE)], {
-               storageMode: "off",
-               destinationConfigured: () => false,
-            }),
-         );
-         expect(v.reason).toBe("storage_mode");
-      });
-
       it("does not warn when the destination is configured, or the list is not known", () => {
          for (const answer of [true, undefined]) {
             const [v] = computeServeVerdicts(
@@ -715,6 +651,39 @@ describe("reachableSourceIDs", () => {
          reason: "served_copy",
          notServedIn: NOT_READ.notServedIn,
       });
+   });
+
+   it("says what each unwarned reason means, and points at a warning only when one names a reason", () => {
+      const judged = (reasons: string[]) =>
+         computeServeVerdicts(
+            facts([plan("orders")], {
+               boundEntityIds: new Set(["entity-orders"]),
+               materialize: () => undefined,
+               servedCopyOutcome: () => ({
+                  serves: false,
+                  notServedIn: [{ model: "m.malloy", reasons }],
+               }),
+            }),
+         )[0];
+      const ungrafted = judged(["inherited_gate"]);
+      expect(ungrafted).toMatchObject({
+         verdict: "live",
+         reason: "served_copy",
+      });
+      expect(ungrafted.message).toContain("answered live, under that gate");
+      expect(ungrafted.message).not.toContain("whose own table answers");
+      expect(ungrafted.message).not.toContain("warning");
+      expect(ungrafted.message).not.toContain("Publisher defect");
+      expect(ungrafted.fixes).toEqual([
+         "Declare the gate on the source itself, so the served copy keeps it where it serves the source from its table.",
+      ]);
+      const byDesign = judged(["through_base"]);
+      expect(byDesign.message).toContain("by design");
+      expect(byDesign.message).not.toContain("Publisher defect");
+      expect(judged(["not_rerooted"]).message).toContain("Publisher defect");
+      expect(judged(["column_types"]).message).toContain(
+         "served-copy-not-served warning on each model says why",
+      );
    });
 
    it("keeps a source another model serves serves, naming the models that do not", () => {

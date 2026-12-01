@@ -26,7 +26,7 @@ import { errorCodeOf } from "../../../error_code";
 import type { IncrementalStepReason } from "../../../materialization_metrics";
 import type { IncrementalLedgerEntry } from "../../../storage/DatabaseInterface";
 import type { IncrementalStrategy, ManifestEntry } from "../domain/types";
-import { capabilitiesOf, dialectsWith } from "../domain/dialect";
+import { capabilitiesOf } from "../domain/dialect";
 import { errMessage } from "../../../utils";
 import { foldedTablePathParts, quoteIdentifier } from "../../quoting";
 import {
@@ -48,24 +48,6 @@ import {
    windowDeleteBefore,
    type RollingWindow,
 } from "../domain/read_time_terms";
-
-/**
- * The incremental refresh's dialect sets, from the dialect table
- * (`domain/dialect.ts`), for message text. The source and target sets differ
- * only for a `storage=` source, whose rows are computed by the SOURCE warehouse
- * and whose DML runs in the DESTINATION engine.
- *
- * Postgres, BigQuery and DuckDB take the range replace as one multi-statement
- * script. Snowflake's driver runs one statement per call, on a possibly
- * different pooled session each time, so it gets a Snowflake Scripting block
- * instead (see {@link deltaStatements}).
- */
-export const INCREMENTAL_SOURCE_RANGE_DIALECTS: ReadonlySet<string> =
-   dialectsWith("incrementalSourceRange");
-export const INCREMENTAL_TARGET_DML_DIALECTS: ReadonlySet<string> =
-   dialectsWith("incrementalTargetDml");
-export const MERGE_CAPABLE_DIALECTS: ReadonlySet<string> =
-   dialectsWith("merge");
 
 /**
  * A watermark boundary, held as CANONICAL SCALAR TEXT plus the watermark's Malloy
@@ -715,6 +697,11 @@ export function isMergeKeyGuardFailure(err: unknown): boolean {
    );
 }
 
+/** Whether `dialect`'s merge fails in its own statement on a repeated key. */
+export function mergeGuardedInStatement(dialect: string): boolean {
+   return passesUnless(dialect, "false", MERGE_KEY_GUARD_MESSAGE) !== undefined;
+}
+
 /**
  * The merge's source, failing when it holds one identity (`matchNames`: the
  * merge keys and any scope columns) more than once.
@@ -738,11 +725,6 @@ export function isMergeKeyGuardFailure(err: unknown): boolean {
  * inserted twice is found after the commit by
  * {@link probeRepeatedKeyInRange}.
  */
-/** Whether `dialect`'s merge fails in its own statement on a repeated key. */
-export function mergeGuardedInStatement(dialect: string): boolean {
-   return passesUnless(dialect, "false", MERGE_KEY_GUARD_MESSAGE) !== undefined;
-}
-
 function mergeKeyGuard(
    dialect: string,
    deltaSQL: string,
@@ -1007,14 +989,19 @@ export function deltaScript(statements: string[]): string {
    return statements.map((s) => `${s};`).join("\n");
 }
 
+/** What DuckDB answers a ROLLBACK when nothing was open: the usual case, not a failure. */
+export const NO_TRANSACTION = /no transaction is active/i;
+
 /**
  * Run a delta's statements, rolling back the session if they fail.
  *
  * Required, not belt-and-braces: a failed script leaves the SESSION in an aborted
  * transaction, and neither Postgres nor node-postgres's pool rolls back on
  * release, so every later borrower of that connection would fail. Proven in
- * incremental_dml_semantics.spec.ts. DuckDB needs it too once `BEGIN` has run; a
- * bind-time failure opens no transaction, and the rollback is harmless there.
+ * incremental_dml_semantics.spec.ts. DuckDB needs it too once `BEGIN` has run,
+ * and on an isolated build session it also clears the session's refusal of
+ * statements after the failure; a bind-time failure opens no transaction, and
+ * the rollback is harmless there.
  *
  * Rollback failures are swallowed: the caller needs the ORIGINAL error.
  */
@@ -1042,11 +1029,17 @@ export async function applyDeltaScript(
          try {
             await runner(transactionKeywords(dialect).rollback);
          } catch (rollbackErr) {
-            logger.warn(
-               "Could not roll back a failed delta; a pooled connection may " +
-                  "stay in an aborted transaction",
-               { dialect, code: errorCodeOf(rollbackErr) },
-            );
+            if (NO_TRANSACTION.test(errMessage(rollbackErr))) {
+               logger.debug("No transaction was open after a failed delta", {
+                  dialect,
+               });
+            } else {
+               logger.warn(
+                  "Could not roll back a failed delta; a pooled connection may " +
+                     "stay in an aborted transaction",
+                  { dialect, code: errorCodeOf(rollbackErr) },
+               );
+            }
          }
       }
       throw err;
@@ -1381,7 +1374,7 @@ async function ownDeltaStart(
             {
                physicalTableName: lineage.physicalTableName,
                watermark: lineage.watermarkName,
-               errorCode: stored.errorCode,
+               code: stored.errorCode,
             },
          );
       }
@@ -1486,12 +1479,6 @@ export interface DeltaTarget {
       columns: string[],
    ): Promise<string>;
    /**
-    * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
-    * its type as the TARGET's catalog would spell it, read without reading a
-    * row. Absent where it cannot be read: the delta's types are then not
-    * judged (see delta_type_widening.ts).
-    */
-   /**
     * The types a full build stores a column of `deltaType` as, where the
     * build's own casts change it: a `storage=` build stores a 128-bit integer
     * as `DECIMAL(38,0)`, or, when that cast fails, as computed (see
@@ -1500,6 +1487,12 @@ export interface DeltaTarget {
     * way is not a widening.
     */
    storedAsBuilt?(deltaType: string): readonly string[];
+   /**
+    * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
+    * its type as the TARGET's catalog would spell it, read without reading a
+    * row. Absent where it cannot be read: the delta's types are then not
+    * judged (see delta_type_widening.ts).
+    */
    deltaColumnTypes?(
       deltaSQL: string,
       columns: readonly string[],

@@ -202,7 +202,7 @@ describe("the storage tier's build (chained-build fallback ladder)", () => {
          raw: sinon.stub().rejects(
             new MaterializationEligibilityError({
                message:
-                  "'monthly' reads the source warehouse (regions) through 'daily_regional'",
+                  "'monthly' reads 'regions' from the warehouse through 'daily_regional'",
             }),
          ),
          // Over the parents the build would compare a string byte-exact that
@@ -211,7 +211,7 @@ describe("the storage tier's build (chained-build fallback ladder)", () => {
          collation: sinon.stub().rejects(
             new MaterializationEligibilityError({
                message:
-                  "'monthly' compares a string over its stored upstreams ('daily') that the destination, byte-exact, would compare otherwise than its source does: `region` compares under a unknown collation",
+                  "'monthly' was not built over its stored upstreams ('daily') in a destination that compares strings byte-exact: it orders 'region', which the table of its upstream 'daily' records as compared by equality only",
             }),
          ),
          // Every upstream is stored and present, yet the build could not carry
@@ -340,7 +340,7 @@ describe("the storage tier's build (chained-build fallback ladder)", () => {
          const call = callInto({ ...opts, stackOnParent: "raw" });
          await expect(call).rejects.toBeInstanceOf(ChainedShapeNotCarriedError);
          await expect(call).rejects.toThrow(
-            /never built by recomputing its upstreams from raw.*reads the source warehouse \(regions\) through 'daily_regional'/is,
+            /never built by recomputing its upstreams from raw.*reads 'regions' from the warehouse through 'daily_regional'/is,
          );
       }
    });
@@ -412,7 +412,7 @@ describe("the storage tier's build (chained-build fallback ladder)", () => {
          const call = callInto({ ...opts, stackOnParent: "collation" });
          await expect(call).rejects.toBeInstanceOf(ChainedShapeNotCarriedError);
          await expect(call).rejects.toThrow(
-            /compares under a unknown collation/i,
+            /records as compared by equality only/i,
          );
       }
    });
@@ -441,9 +441,6 @@ describe("the storage tier's build (chained-build fallback ladder)", () => {
          );
          for (const [outcome, n] of [
             ["parent_reuse", 1],
-            // Retained, no longer produced: nothing recomputes from raw.
-            ["strict_shape_fallback", 0],
-            ["inline_fallback", 0],
             ["strict_refused", 3],
             ["infra_failure", 1],
          ] as const) {
@@ -460,7 +457,7 @@ describe("the storage tier's build (chained-build fallback ladder)", () => {
          expect(result.storageDestinationName).toBe("lake");
          expect(
             await harness.collectCounter(
-               "publisher_storage_serve_shape_type_fallback_total",
+               "publisher_storage_build_columns_left_out_total",
                { kind: "unrecognized" },
             ),
          ).toBe(2);

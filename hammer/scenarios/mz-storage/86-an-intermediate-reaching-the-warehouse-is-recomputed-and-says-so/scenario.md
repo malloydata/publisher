@@ -24,8 +24,6 @@ table would have mixed `daily`'s snapshot with fresh rows.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.cir_orders
 
 | order_id:int | order_date:date | region_id:int | amount:num |
@@ -108,7 +106,7 @@ Expect:
 
 ## Warns
 
-cites: it reads the source warehouse (regions) through 'daily_regional'
+cites: it reads 'regions' from the warehouse through 'daily_regional'
 
 ## Query rollup (again)
 

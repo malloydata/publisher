@@ -1,10 +1,9 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [
       {
         "code": "persist-not-built",
-        "message": "#@ persist source \"rollup\" is not built, so it is answered live: it reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for; a downstream is never built by recomputing its upstreams from raw.",
+        "message": "#@ persist source \"rollup\" is not built, so it is answered live: a downstream is never built by recomputing its upstreams from raw, and it reads 'regions' from the warehouse through 'daily_regional', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'regions' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse.",
         "model": "owr.malloy",
         "refused": {
           "name": "rollup",
@@ -21,19 +20,15 @@
       {
         "connectionName": "orders_pg",
         "dependsOn": {
-          "daily@<hammer>/owr/owr.malloy": [],
-          "daily_regional@<hammer>/owr/owr.malloy": []
+          "daily@<hammer>/owr/owr.malloy": []
         },
         "order": [
-          "daily@<hammer>/owr/owr.malloy",
-          "daily_regional@<hammer>/owr/owr.malloy"
+          "daily@<hammer>/owr/owr.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
-      "daily@<hammer>/owr/owr.malloy": "persist",
-      "daily_regional@<hammer>/owr/owr.malloy": "persist"
+      "daily@<hammer>/owr/owr.malloy": "persist"
     },
     "materializePlans": {},
     "rollupPlans": {},
@@ -41,15 +36,10 @@
       "daily@<hammer>/owr/owr.malloy": {
         "attributed": true,
         "classification": "row_level"
-      },
-      "daily_regional@<hammer>/owr/owr.malloy": {
-        "attributed": true,
-        "classification": "row_level"
       }
     },
     "sourceModelPaths": {
-      "daily@<hammer>/owr/owr.malloy": "owr.malloy",
-      "daily_regional@<hammer>/owr/owr.malloy": "owr.malloy"
+      "daily@<hammer>/owr/owr.malloy": "owr.malloy"
     }
   },
   "rollupsKeepingGates": [],
@@ -62,10 +52,6 @@
             {
               "dependsOn": [],
               "sourceID": "daily@<hammer>/owr/owr.malloy"
-            },
-            {
-              "dependsOn": [],
-              "sourceID": "daily_regional@<hammer>/owr/owr.malloy"
             }
           ]
         ]
@@ -75,7 +61,7 @@
     "omittedSources": [],
     "refusedSources": {
       "rollup@<hammer>/owr/owr.malloy": {
-        "message": "#@ persist source \"rollup\" is not built, so it is answered live: it reads the source warehouse (regions) through 'daily_regional', which no stored table can stand in for; a downstream is never built by recomputing its upstreams from raw.",
+        "message": "#@ persist source \"rollup\" is not built, so it is answered live: a downstream is never built by recomputing its upstreams from raw, and it reads 'regions' from the warehouse through 'daily_regional', which nothing stores in its storage= destination, so no stored table can stand in for it; materialize 'regions' in the same storage= destination, or drop storage= here and on the upstreams it reads so the chain builds in the warehouse.",
         "modelPath": "owr.malloy",
         "name": "rollup",
         "origin": "persist",
@@ -121,44 +107,6 @@
         "refresh": null,
         "sourceEntityId": "1997ed9b6f5e8e658f6671e2e85ab91fca60278f5f894dff7ae59251290160de",
         "sourceID": "daily@<hammer>/owr/owr.malloy",
-        "sql": "sha256:bdab7a9ffa5a6f8d"
-      },
-      "daily_regional@<hammer>/owr/owr.malloy": {
-        "annotationFields": {
-          "name": "owr_daily",
-          "storage": "lake"
-        },
-        "columns": [
-          {
-            "name": "order_date",
-            "type": "date"
-          },
-          {
-            "name": "region_id",
-            "type": "number"
-          },
-          {
-            "name": "total_amount",
-            "type": "number"
-          }
-        ],
-        "connectionName": "orders_pg",
-        "dialect": "duckdb",
-        "freshness": null,
-        "modelPath": "owr.malloy",
-        "name": "daily_regional",
-        "origin": "persist",
-        "preaggregate": null,
-        "queryMetadata": null,
-        "reads": [
-          {
-            "connectionName": "orders_pg",
-            "table": "public.owr_orders"
-          }
-        ],
-        "refresh": null,
-        "sourceEntityId": "1997ed9b6f5e8e658f6671e2e85ab91fca60278f5f894dff7ae59251290160de",
-        "sourceID": "daily_regional@<hammer>/owr/owr.malloy",
         "sql": "sha256:bdab7a9ffa5a6f8d"
       }
     }

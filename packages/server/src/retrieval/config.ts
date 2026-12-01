@@ -8,7 +8,6 @@
  * ../service/package_retrieval_settings.ts.
  */
 
-import { logger } from "../logger";
 import {
    EMBEDDING_PROVIDER_NAMES,
    PROVIDER_NAMES,
@@ -22,15 +21,6 @@ import {
    DEFAULT_LLM_TIMEOUT_MS,
    DIMENSION_VALUE_DEFAULTS,
 } from "./defaults";
-
-/**
- * Logged when a config still carries `retrieval.egress`. The block chose
- * whether `#(index)` values could reach the embedding provider and the LLM;
- * now the `#(index)` tag decides, as it does on a hosted index, so the block
- * loads and does nothing.
- */
-export const RETIRED_EGRESS_WARNING =
-   "retrieval.egress is no longer read and is ignored. The values of #(index) dimensions are now sent to the configured embedding provider and LLM whenever one is configured. To keep them on this machine, set retrieval.dimensionValues.enabled to false in publisher.config.json. Leaving EMBEDDING_API_KEY unset, or setting retrieval.fcj.valueEmbeddings to false, only stops values being embedded: a configured LLM still sees them. Remove the egress block to silence this warning.";
 
 export {
    DEFAULT_LLM_CONCURRENCY,
@@ -75,23 +65,13 @@ export type RetrievalEmbeddingConfig = {
 
 /**
  * The `retrieval` block of publisher.config.json. An unknown key, here or in
- * a nested block, is an error naming the valid ones. `egress` is the one
- * exception: it is accepted and ignored with {@link RETIRED_EGRESS_WARNING}.
+ * a nested block, is an error naming the valid ones. The retired `indexing`
+ * and `egress` blocks are the exception: see {@link RETIRED_BLOCKS}.
  */
 export type RetrievalConfig = {
-   indexing?: {
-      /**
-       * Most entities a package may have and still be embedded. A package
-       * over this is not embedded, and `get_context` answers it with an error
-       * that names this setting. See {@link DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES}.
-       */
-      maxEntities?: number;
-   };
    /** Present only when `provider` is set; otherwise every LLM feature is off. */
    llm?: RetrievalLlmConfig;
    embedding?: RetrievalEmbeddingConfig;
-   /** The file still carries the retired `egress` block: {@link setRetrievalConfig} warns. */
-   egressIgnored?: true;
    /**
     * Value search: how `get_context` answers a `dimensional_value` target.
     * Every key is optional; see {@link DIMENSION_VALUE_DEFAULTS}.
@@ -130,15 +110,12 @@ export type GivenValue = string | number | boolean;
 export const MAX_GIVEN_COMBINATIONS = 50;
 
 /**
- * Default for `retrieval.indexing.maxEntities`. A package past this is not
- * embedded: its first index would take minutes of provider calls and rate
- * limit.
- *
- * Counted in ENTITIES, not embedding rows (a documented entity embeds a name
- * row plus doc rows), because the check runs before faceting and it is the
- * figure an operator can reason about from their model.
+ * Blocks whose only setting was removed (`indexing.maxEntities`,
+ * `egress.preset`). Whatever they hold is accepted and not read, so a config
+ * that still carries one starts; the settings layer warns once about a block
+ * that holds anything (settings/registry/retired.ts).
  */
-export const DEFAULT_SEMANTIC_INDEX_MAX_ENTITIES = 5_000;
+const RETIRED_BLOCKS = ["indexing", "egress"] as const;
 
 function describe(value: unknown): string {
    return value === undefined ? "nothing" : JSON.stringify(value);
@@ -527,34 +504,23 @@ export function parseRetrievalConfig(
    if (typeof raw !== "object" || Array.isArray(raw)) {
       throw new Error(
          `Invalid retrieval: expected an object, got ${JSON.stringify(raw)}. ` +
-            `Fix: "retrieval": { "indexing": { "maxEntities": 20000 } }`,
+            `Fix: "retrieval": { "dimensionValues": { "enabled": false } }`,
       );
    }
    // Unknown keys are refused here and in every nested block, so a typo
    // ("embeding") fails loudly instead of leaving a setting at its default.
+   const live = Object.fromEntries(
+      Object.entries(raw).filter(
+         ([key]) => !(RETIRED_BLOCKS as readonly string[]).includes(key),
+      ),
+   );
    const input = block(
-      raw,
+      live,
       "retrieval",
-      ["indexing", "llm", "embedding", "egress", "dimensionValues"],
-      `"retrieval": { "indexing": { "maxEntities": 20000 } }`,
+      ["llm", "embedding", "dimensionValues"],
+      `"retrieval": { "dimensionValues": { "enabled": false } }`,
    );
    const out: RetrievalConfig = {};
-
-   const indexing = input.indexing;
-   if (indexing !== undefined && indexing !== null) {
-      const fields = block(
-         indexing,
-         "retrieval.indexing",
-         ["maxEntities"],
-         `"indexing": { "maxEntities": 20000 }`,
-      );
-      const maxEntities = positiveInt(
-         fields.maxEntities,
-         "retrieval.indexing.maxEntities",
-         "set it to e.g. 20000",
-      );
-      out.indexing = maxEntities === undefined ? {} : { maxEntities };
-   }
 
    if (input.llm !== undefined && input.llm !== null) {
       const llm = parseLlm(input.llm);
@@ -564,7 +530,6 @@ export function parseRetrievalConfig(
       const embedding = parseEmbedding(input.embedding);
       if (embedding) out.embedding = embedding;
    }
-   if (input.egress !== undefined) out.egressIgnored = true;
    if (input.dimensionValues !== undefined && input.dimensionValues !== null) {
       out.dimensionValues = parseDimensionValues(input.dimensionValues);
    }
@@ -575,8 +540,6 @@ export function parseRetrievalConfig(
 let loaded: RetrievalConfig | undefined;
 
 export function setRetrievalConfig(config: RetrievalConfig | undefined): void {
-   // Installed once at boot, though the file is parsed more than once.
-   if (config?.egressIgnored) logger.warn(RETIRED_EGRESS_WARNING);
    loaded = config;
 }
 

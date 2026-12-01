@@ -14,7 +14,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "gated@<pkg>/m.malloy": "materialize",
       "scoped@<pkg>/m.malloy": "materialize"

@@ -27,8 +27,6 @@ being served from a frozen snapshot, so the source was materialized.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.ipr_orders
 
 | order_id:int | order_date:date | amount:num |

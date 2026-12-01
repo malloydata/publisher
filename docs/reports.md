@@ -803,7 +803,7 @@ that carries it. Against a Publisher older than the correction, the SDK offers n
 ones.
 
 **Downloading the rows.** The dialog shows the first 200 rows. Its **Download CSV** runs the same query with no
-`limit:`, so the server's own row cap (`PUBLISHER_DEFAULT_QUERY_ROW_LIMIT`, 1000 by default) is the only bound,
+`limit:`, so the server's own row cap (`PUBLISHER_QUERY_DEFAULT_ROW_LIMIT`, 1000 by default) is the only bound,
 and saves the result as `<source>_rows_<values>.csv`. When the file reaches that cap, the file name ends
 `_first_<N>_rows_server_limit` and the button's tooltip says there may be more. The response has no
 truncation flag, so a result of exactly the cap is labelled the same way. A failed download says why
@@ -941,7 +941,10 @@ that are otherwise silent: a control that never appears, a click that goes nowhe
   The warning leaves the source unnamed when the package gates anything with `#(authorize)`.
 
 - **Tags that did not parse**, on the report or on a `given:` declaration, and renderer tags the validator
-  rejects.
+  rejects (`render-tag`, one per finding, on every model in the package, not just reports: `error` for a
+  tag malformed for its field, `warn` for one that is inert where it sits). A package-scope compile reports
+  a model whose render-tag check did not finish as `render-tag-check-failed`, so an empty list for that
+  model means unknown, not clean.
 
 That is the shape of the list rather than the whole of it: the findings on the package page are the
 authoritative set. Findings carry a `severity`, but `warn` is the ordinary default, so read the text, not
@@ -1006,8 +1009,8 @@ report into a package mounted in place (a watched environment) and reloads it. O
 - `403` under `frozenConfig`.
 - `409` with `reason` `PACKAGE_IS_VERSIONED` for a package with published versions, which by default is every
   package outside a watched environment: a version is immutable. Add the report to the package's source, bump
-  `version` in its `publisher.json`, and publish it again. With versioning off, a package installed from a
-  `location` (a publish over the API that named one) answers `409` with `reason`
+  `version` in its `publisher.json`, and publish it again. A package an earlier release installed from a
+  `location` with versioning off answers `409` with `reason`
   `PACKAGE_INSTALLED_FROM_LOCATION` instead: a reload fetches it again and replaces its files, so a report
   written into it would be lost. Only `FILE_EXISTS` means another path may be free.
 
@@ -1305,7 +1308,7 @@ The panel holds no credentials and fetches nothing itself. Its reads (the report
 filter suggestions) go back through the host as calls to `report_api`, an app-only tool that answers them
 through the same controllers as the REST routes. A report therefore runs in a panel under the same
 `#(authorize)` gates, row filters, givens and access record as in the Console, for the caller the MCP request
-carries. Its script loads from the REST server, at `MCP_APP_ORIGIN` (default `http://localhost:{port}`); set it
+carries. Its script loads from the REST server, at `PUBLISHER_MCP_APP_ORIGIN` (default `http://localhost:{port}`); set it
 to the address a host's browser reaches that server at. The panel offers no CSV download, which a sandboxed
 frame cannot start; the Console does.
 

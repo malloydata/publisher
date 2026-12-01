@@ -11,9 +11,6 @@ export async function initializeSchema(
    const initialized = await db.isInitialized();
 
    if (force) {
-      logger.info(
-         "Reinitializing database schema: dropping and recreating every table but the retrieval caches",
-      );
       await dropAllTables(db);
    } else if (!initialized) {
       // A pre-rename `projects` schema would leave child tables on the old
@@ -27,6 +24,7 @@ export async function initializeSchema(
    // these run outside the branch above.
    await dropPackageKeyedIncrementalLedger(db);
    await dropStoreBlindIncrementalLedger(db);
+   await dropWorkloadLog(db);
 
    // Idempotent, so an existing store picks up tables added in later builds
    // without operators running --init and losing their data.
@@ -46,6 +44,21 @@ export async function initializeSchema(
    // After the reconcile, so an index over a newly added column can be created
    // in the same boot.
    await createDeclaredIndexes(db);
+}
+
+/**
+ * Drop the table an earlier release's workload log store wrote (one access
+ * record per row: callers and given names). Nothing writes or reads it now,
+ * and the store's pruning, which held its rows to a retention window, went
+ * with it, so it is dropped rather than kept forever. Best-effort: a failure
+ * is logged and the boot goes on.
+ */
+async function dropWorkloadLog(db: DuckDBConnection): Promise<void> {
+   try {
+      await db.run("DROP TABLE IF EXISTS workload_log");
+   } catch (err) {
+      logger.warn("Could not drop the retired workload_log table", err);
+   }
 }
 
 /**
@@ -172,6 +185,11 @@ async function createDeclaredTables(db: DuckDBConnection): Promise<void> {
       created_at TIMESTAMP NOT NULL,
       updated_at TIMESTAMP NOT NULL,
       host_owned BOOLEAN,
+      -- NULL, or 'hash_mismatch': the version's folder was missing and its
+      -- location no longer hashes to it. Terminal until it is placed again.
+      -- Declared last and nullable, so the column reconcile adds it to a
+      -- store that predates it.
+      restore_status VARCHAR,
       PRIMARY KEY (environment_id, package_name, version_id)
     )
   `);
@@ -309,27 +327,6 @@ async function createDeclaredTables(db: DuckDBConnection): Promise<void> {
       payload JSON NOT NULL,
       created_at TIMESTAMP NOT NULL,
       updated_at TIMESTAMP NOT NULL
-    )
-  `);
-
-   // The workload log's local store (materialization v2, T1): one access
-   // record per row, written only when PUBLISHER_WORKLOAD_LOG_STORE=on, pruned by
-   // age and row count (service/workload_log_store.ts). The columns are what
-   // the log is read by; `record` holds the whole record.
-   await db.run(`
-    CREATE TABLE IF NOT EXISTS workload_log (
-      recorded_at TIMESTAMP NOT NULL,
-      environment VARCHAR NOT NULL,
-      package VARCHAR NOT NULL,
-      model_path VARCHAR,
-      source VARCHAR,
-      shape_key VARCHAR,
-      served_from VARCHAR,
-      outcome VARCHAR NOT NULL,
-      duration_ms BIGINT NOT NULL,
-      row_count BIGINT,
-      scanned_bytes BIGINT,
-      record JSON NOT NULL
     )
   `);
 
@@ -1038,18 +1035,19 @@ async function dropAllTables(db: DuckDBConnection): Promise<void> {
       "storage_destinations",
       "environments",
       "themes",
+      // Written by an earlier release's workload log store; nothing writes or
+      // reads it now (startup drops it too).
       "workload_log",
       // Written by an earlier release's index; nothing reads them now.
       "entity_embeddings",
       "entity_keyphrases",
    ];
 
-   logger.info("Dropping tables:", tables.join(", "));
+   logger.debug(`Dropping tables: ${tables.join(", ")}`);
 
    for (const table of tables) {
       try {
          await db.run(`DROP TABLE IF EXISTS ${table} `);
-         logger.info(`Dropped table: ${table}`);
       } catch (err) {
          logger.warn(` Warning: Could not drop table ${table}:`, err);
       }

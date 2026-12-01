@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [
       {
@@ -24,7 +23,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "flights@<hammer>/pfx/pfx.malloy": "pair",
       "flights_full@<hammer>/pfx/pfx.malloy": "pair"
@@ -143,7 +141,9 @@
             "connectionName": "orders_pg",
             "join": "",
             "joinedSourceID": "flights@<hammer>/pfx/pfx.malloy",
-            "keyColumn": "id",
+            "keyColumns": [
+              "id"
+            ],
             "pairLevel": 0,
             "queryName": "flights__mat__pair_key",
             "sql": "WITH __stage0 AS (\n  SELECT \n     base.\"id\" as \"id\",\n     COUNT(1) as \"matches\"\n  FROM public.pfx_flights as base\n  GROUP BY 1\n)\nSELECT \n   base.\"id\" as \"id\"\nFROM __stage0 as base\nWHERE (base.\"matches\">1) or base.\"id\" IS NULL\nLIMIT 1\n"
@@ -152,7 +152,9 @@
             "connectionName": "orders_pg",
             "join": "segments",
             "joinedSourceID": "segments@<hammer>/pfx/pfx.malloy",
-            "keyColumn": "seg_id",
+            "keyColumns": [
+              "seg_id"
+            ],
             "pairLevel": 1,
             "queryName": "flights__mat__pair_leaf_key__segments",
             "recordOnly": true,
@@ -260,7 +262,9 @@
             "connectionName": "orders_pg",
             "join": "",
             "joinedSourceID": "flights_full@<hammer>/pfx/pfx.malloy",
-            "keyColumn": "id",
+            "keyColumns": [
+              "id"
+            ],
             "pairLevel": 0,
             "queryName": "flights_full__mat__pair_key",
             "sql": "WITH __stage0 AS (\n  SELECT \n     base.\"id\" as \"id\",\n     COUNT(1) as \"matches\"\n  FROM public.pfx_flights as base\n  GROUP BY 1\n)\nSELECT \n   base.\"id\" as \"id\"\nFROM __stage0 as base\nWHERE (base.\"matches\">1) or base.\"id\" IS NULL\nLIMIT 1\n"
@@ -269,7 +273,9 @@
             "connectionName": "orders_pg",
             "join": "segments",
             "joinedSourceID": "segments@<hammer>/pfx/pfx.malloy",
-            "keyColumn": "seg_id",
+            "keyColumns": [
+              "seg_id"
+            ],
             "pairLevel": 1,
             "queryName": "flights_full__mat__pair_leaf_key__segments",
             "recordOnly": true,

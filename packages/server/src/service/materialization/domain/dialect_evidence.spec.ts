@@ -20,7 +20,11 @@ import {
    type Capabilities,
    type DialectName,
 } from "./dialect";
-import { EVIDENCE, SAFE_VALUES, type Evidence } from "./dialect_evidence";
+import {
+   EVIDENCE,
+   SAFE_VALUES,
+   type Evidence,
+} from "../../../test_helpers/dialect_evidence";
 
 const SERVER_DIR = path.resolve(__dirname, "../../../..");
 const DOCS = path.resolve(SERVER_DIR, "../../docs/materialization.md");
@@ -33,10 +37,16 @@ const END = "<!-- dialect-evidence:end -->";
  * one; a count that grows needs a reviewed reason.
  */
 const UNVERIFIED_COUNTS: Record<DialectName, number> = {
-   duckdb: 0,
-   postgres: 0,
-   standardsql: 12,
-   snowflake: 10,
+   // describesWithoutRunning: read from the connector's source, which no
+   // conformance probe can see (a describe that ran or created nothing
+   // leaves no trace to assert on).
+   duckdb: 1,
+   postgres: 1,
+   // containerCatalog (F-03): a dataset's metadata, a schemata read; no
+   // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
+   // nestedColumns: an ARRAY or STRUCT column read back as built.
+   standardsql: 15,
+   snowflake: 12,
    databricks: 5,
    trino: 0,
    presto: 3,
@@ -189,6 +199,7 @@ function shown(value: Capabilities[keyof Capabilities]): string {
    if (typeof value === "number") return String(value);
    if (typeof value === "string") return `\`${value}\``;
    if (Array.isArray(value)) return typeCount(value.length);
+   if ("what" in value) return typeCount(value.malloy.length);
    const types = value as {
       malloy: readonly string[];
       native: readonly string[];

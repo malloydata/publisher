@@ -56,8 +56,8 @@ but looks plausible — and the same question returns the same numbers tomorrow.
   decides what is even visible. Publisher is a microservice: run it locally with your own
   permissions, or inside your cloud behind the gateway that authenticates your users and sets those
   givens. The controls rely on that gateway (see [operating model](docs/security-posture.md#operating-model-a-microservice-behind-your-gateway)).
-- **Optimize** — one `#@ persist` annotation materializes an expensive source into a table and
-  `#@ preaggregate` rolls it up, rebuilt on demand or on a schedule.
+- **Optimize** — one `#(materialize)` annotation materializes an expensive source into a table and
+  `#(rollup)` rolls a measure up, rebuilt on demand or on a schedule.
 - **Run anywhere** — DuckDB built in for CSV, Parquet, JSON, and Excel; BigQuery, Snowflake, Postgres,
   Databricks, MotherDuck, and more by connection; `npx`, Docker, or Compose, in minutes.
 
@@ -155,7 +155,7 @@ stale, and how to turn it off:
 ### Other clients, and unattended agents
 
 Cursor, VS Code, Codex, and Claude Desktop take the same endpoint — `http://localhost:4040/mcp`,
-or whatever `--mcp_port` / `MCP_PORT` you set — through their own config; see
+or whatever `--mcp-port` / `PUBLISHER_MCP_PORT` you set — through their own config; see
 [docs/ai-agents.md](docs/ai-agents.md). An agent working unattended that started the server itself uses
 the same loop over REST:
 
@@ -233,12 +233,12 @@ The running server serves its full OpenAPI spec at `http://localhost:4000/api-do
 
 ### Optimize
 
-- **Materialize.** One `#@ persist` annotation turns an expensive source into a table, rebuilt on
+- **Materialize.** One `#(materialize)` annotation turns an expensive source into a table, rebuilt on
   demand, from the `malloy-pub` CLI, or on a cron with the opt-in scheduler —
   [docs/materialization.md](docs/materialization.md).
-- **Pre-aggregate.** `#@ preaggregate` rolls a measure up to a coarse grain so covered queries read a
+- **Roll up.** `#(rollup)` rolls a measure up to a coarse grain so covered queries read a
   small table instead of the fact table — [docs/preaggregation.md](docs/preaggregation.md).
-- **Store it where you like.** Persist into a [DuckLake](docs/ducklake.md) storage tier, attach a
+- **Store it where you like.** Materialize into a [DuckLake](docs/ducklake.md) storage tier, attach a
   DuckLake catalog read-only, and run offline or air-gapped —
   [docs/persist-storage-tutorial.md](docs/persist-storage-tutorial.md).
 - **Attribute every query.** [Query metadata](docs/query-metadata.md) tags each statement with a team,
@@ -273,7 +273,7 @@ Publisher serves out of the box, and a fourth shows the SDK:
 The [`docs/`](docs/) folder is the reference hub; start at its [index](docs/README.md). Beyond the
 guides linked above: [architecture](docs/architecture.md) for how the pieces fit together,
 [api-overview](docs/api-overview.md) for the REST and MCP surface, [packages](docs/packages.md) for
-the package format (`publisher.json`, models, data), and the
+the package format (`publisher.json`, models, data, workflows), and the
 [Docker runtime deep-dive](packages/server/README.docker.md) for image layout, environment, and
 tuning. The complete user guide also lives at
 **[docs.malloydata.dev](https://docs.malloydata.dev/documentation/user_guides/publishing/publishing)**.
