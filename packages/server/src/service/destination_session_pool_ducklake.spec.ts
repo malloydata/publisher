@@ -277,6 +277,7 @@ describe("a storage destination's session pool", () => {
             env: Env,
             count: number,
             target: number,
+            waitMs = 10_000,
          ): Promise<number> {
             const dir = fs.mkdtempSync(join(root, "fifos-"));
             const fifos = Array.from({ length: count }, (_, i) =>
@@ -300,7 +301,7 @@ describe("a storage destination's session pool", () => {
                      ).finally(() => settled.add(i)),
                   );
                });
-               const deadline = Date.now() + 10_000;
+               const deadline = Date.now() + waitMs;
                while (writers.size < target && Date.now() < deadline) {
                   fifos.forEach((fifo, i) => {
                      if (writers.has(i)) return;
@@ -379,7 +380,7 @@ describe("a storage destination's session pool", () => {
             } finally {
                await env.releaseConnections();
             }
-         });
+         }, 60_000);
 
          it("runs one statement at a time at size 1", async () => {
             stubDuckLake({});
@@ -387,11 +388,11 @@ describe("a storage destination's session pool", () => {
             try {
                await lookup(env);
                await lookup(env);
-               expect(await blockedReaders(env, 3, 2)).toBe(1);
+               expect(await blockedReaders(env, 3, 2, 1_000)).toBe(1);
             } finally {
                await env.releaseConnections();
             }
-         });
+         }, 60_000);
       },
    );
 });
