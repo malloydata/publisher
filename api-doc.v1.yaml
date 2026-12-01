@@ -8830,7 +8830,8 @@ components:
 
     SqlserverConnection:
       type: object
-      description: "Microsoft SQL Server connection configuration: a SQL Server login over TCP. Field names are the
+      description: "Microsoft SQL Server connection configuration: a SQL Server login or a Microsoft Entra
+        service principal, over TCP. Field names are the
         connector's own (`@malloydata/db-sqlserver`), so a value here reaches the driver unchanged. The dialect is
         experimental upstream; Publisher accepts it on the model author's behalf, so a model needs no `##!
         experimental.dialect.sqlserver` pragma. The connection is read-only: a `#@ persist` on a SQL Server source is
@@ -8854,6 +8855,29 @@ components:
         password:
           type: string
           description: SQL Server login password
+          writeOnly: true
+        authentication:
+          type: string
+          enum: [sql, azure-service-principal]
+          default: sql
+          description: >-
+            How the connection signs in. `sql` (the default) is a SQL Server
+            login with `user` and `password`. `azure-service-principal` signs
+            in as a Microsoft Entra application with `tenantId`, `clientId` and
+            `clientSecret`, which Azure SQL and the Microsoft Fabric SQL
+            analytics endpoint require. An update to a connection that uses
+            `azure-service-principal` must name `authentication` whenever it
+            sends `sqlserverConnection`; one that leaves it out is refused with
+            400, since it would make the connection a SQL login.
+        tenantId:
+          type: string
+          description: Microsoft Entra tenant (directory) ID, for `azure-service-principal`
+        clientId:
+          type: string
+          description: Microsoft Entra application (client) ID, for `azure-service-principal`
+        clientSecret:
+          type: string
+          description: Microsoft Entra client secret, for `azure-service-principal`
           writeOnly: true
         encrypt:
           type: boolean

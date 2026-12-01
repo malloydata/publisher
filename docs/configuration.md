@@ -1073,10 +1073,11 @@ PUBLISHER_READY url=http://localhost:4000 mcp=http://localhost:4040 environments
 - A setting whose value does not parse, or a `publisher.config.json` that cannot be read or parsed,
   also prints `PUBLISHER_INIT_FAILED` (after one line per bad setting) and exits non-zero before
   binding anything.
-- On a Node older than 20 the server prints `PUBLISHER_UNSUPPORTED_NODE required=>=20 detected=<version>`
+- On a Node older than 24 the server prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>`
   and exits non-zero before binding anything, so a script waiting on `PUBLISHER_READY` fails fast
   instead of hanging. Every `@malloydata/*` dependency shares that floor; older runtimes are untested
-  and have failed in ways that never mention Node.
+  and have failed in ways that never mention Node. The check applies to Node only: under Bun (the
+  Docker image, `bun run`) it does not run.
 - In [check mode](#check-mode-for-ci) neither `PUBLISHER_READY` nor a listener appears: the run ends
   with `PUBLISHER_CHECK_OK` or `PUBLISHER_CHECK_FAILED` instead.
 

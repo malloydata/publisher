@@ -162,6 +162,20 @@ gate for itself. Review of workflow edits is then what guards sign-off, so an ed
 `.github/workflows/` should need a maintainer's approval (a CODEOWNERS entry with code-owner review
 required).
 
+### Pinned driver resolutions
+
+Some root `resolutions` in `package.json` hold a database driver below what its Malloy connector's
+range admits, because a newer release broke a connection the integration jobs make. Each has a
+reason and a condition that retires it:
+
+- **`mysql2` at `3.25.0`.** `@malloydata/db-mysql` declares `^3.24.6`, and `3.26.0` (2026-11-30)
+  makes retrieving the server's RSA public key without TLS opt-in (`allowPublicKeyRetrieval`, off
+  by default). A MySQL 8 user on `caching_sha2_password` over a plain connection then cannot sign
+  in, which fails `MySQL conformance` in `connection-integration-tests.yml`. Neither
+  `@malloydata/db-mysql` nor Publisher's MySQL connection config passes `allowPublicKeyRetrieval`
+  or `ssl` through today. Retire the pin when one of them does (Malloy's connector forwarding the
+  option, or Publisher exposing it on a MySQL connection), and move to the newest release then.
+
 ### Credible's donated runners
 
 Credible runs self-hosted Ubuntu 24.04 x64 runners for the `malloydata` organization (4 vCPU / 16 GB,

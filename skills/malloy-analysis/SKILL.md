@@ -50,7 +50,7 @@ Write Malloy using only the model's names. Load `skill:malloy-queries` for synta
 - **Join paths.** A dotted path like `carriers.name` resolves only if the source declares that join. Confirm the join name and the field under it in a `get_context` result instead of inferring either from a table name.
 - **Names.** `month`, `year`, `day`, `date`, `count`, `min`, `max`, `source` and `table` cannot name a field unless they are backticked. Write `order_month is order_date.month`, not `month is order_date.month`.
 - **Aggregates.** Never put a measure, or `min()`, `max()` or `sum()`, in `group_by:`. In `calculate:` a measure works only inside a window function (`lag(revenue)`, `sum_cumulative(revenue)`); a bare measure or a plain `sum()` there fails. Never wrap a measure in another aggregate (`max(total_sales)` fails when `total_sales` is a measure): aggregate per group first, then take the maximum in a second stage.
-- **Dates.** A date range goes with `?`: `order_date ? @2025`. `order_date ~ @2025` cannot compile (`~` is for strings).
+- **Dates.** A date range goes with `?`: `order_date ? @2025`. `~` is for strings: Malloy before 0.0.439 cannot compile `order_date ~ @2025`.
 - **Strings.** `+`, `++` and `||` do not join text; use `concat(a, '-', b)`. A name with an apostrophe goes inside double quotes: `"Joe's Diner"`.
 
 If you define a calculated field that is not already in the model, treat it carefully: ad-hoc definitions are a common source of subtle errors.
