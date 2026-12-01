@@ -27,7 +27,13 @@
  * kept, and the query answers live.
  */
 
-import type { ModelDef, QueryMaterializer } from "@malloydata/malloy";
+import {
+   Explore,
+   Model as MalloyModel,
+   type ModelDef,
+   PersistSource,
+   type QueryMaterializer,
+} from "@malloydata/malloy";
 import {
    readPreparedQuery,
    resolveStructRefSource,
@@ -44,7 +50,7 @@ import type {
    ComparisonDecline,
    ComparisonWhy,
 } from "../domain/admission";
-import type { ColumnContract } from "../domain/column_contract";
+import { type ColumnContract, parseContract } from "../domain/column_contract";
 import { collationReaderOf } from "./collation";
 import { placeTable, TABLE_TYPES } from "./collation/bigquery";
 import { fieldPathsIn } from "../reads/gate_paths";
@@ -488,56 +494,52 @@ function bigqueryFieldRefusal(
  * bind's dry run judged them: the probe compiles with no build manifest, so
  * every persisted source the query reaches is judged by its own SQL, while
  * a run that reads bound database tables (the served copy's) substitutes a
- * bound table for any struct marked persistent whose relation has that
- * table's build ID (Malloy's `persistedTableFor`): wherever the struct is
+ * bound table for any struct marked persistent, by the struct's build ID,
+ * from the package-wide manifest filed under its compiler keys (Malloy's
+ * `persistedTableFor`, over `underCompilerKeys`): wherever the struct is
  * reached (the entry point, a join at any depth, a `%{}` embed, the query's
- * own pipeline), and whether or not it keeps a `sourceID`, which a modified
- * source loses. The build ID is a digest of the relation's SQL, so each
- * persistent struct is resolved by its relation to the sources of the model
- * that have it, and judged by the contract of every database table bound to
- * one of them: each string column it records must be stored byte-wise.
- * Fails closed: a persistent struct whose relation no source of the model
- * has, or a binding that names no source, while a database table is bound.
+ * pipeline), whether or not it keeps a `sourceID`, and whichever source in
+ * whichever file the table was built for. So each persistent struct's build
+ * ID is computed as Malloy computes it ({@link buildIdOf}), and every
+ * database table filed under it, not only the first in plan order, must
+ * record each string byte-wise. Fails closed: a struct whose build ID
+ * cannot be computed, while a database table is bound.
  */
 function boundUpstreamRefusal(
    entry: Entry,
    snapshot: Snapshot | undefined,
 ): string | undefined {
-   const database = (snapshot?.bindings ?? []).filter(
-      (b) =>
-         b.tier === "database" && !snapshot?.withdrawn?.has(b.virtualHandle),
+   const entries = snapshot?.entries ?? {};
+   const bound = Object.keys(entries).filter(
+      (address) => !snapshot?.withdrawn?.has(address),
    );
-   if (database.length === 0) return undefined;
-   const reached = persistentRelations([entry.struct, entry.prepared.pipeline]);
-   if (reached.size === 0) return undefined;
-   // The model's sources by relation: what a persistent struct's build ID
-   // resolves to.
-   const byRelation = new Map<string, Set<string>>();
-   const contents =
-      (entry.modelDef as unknown as { contents?: Record<string, unknown> })
-         .contents ?? {};
-   for (const def of Object.values(contents)) {
-      const id = (def as { sourceID?: unknown } | null)?.sourceID;
-      const key = relationKey(def);
-      if (typeof id !== "string" || key === undefined) continue;
-      const ids = byRelation.get(key) ?? new Set<string>();
-      ids.add(id);
-      byRelation.set(key, ids);
-   }
-   for (const key of reached) {
-      const ids = key === undefined ? undefined : byRelation.get(key);
-      if (ids === undefined) {
-         return "a persisted source whose bound table cannot be told, while a database table is bound";
+   if (bound.length === 0) return undefined;
+   const structs = persistentStructs([entry.struct, entry.prepared.pipeline]);
+   if (structs.length === 0) return undefined;
+   const keys = snapshot?.compilerKeys ?? {};
+   for (const struct of structs) {
+      const connection = (struct as { connection?: unknown }).connection;
+      const digest =
+         typeof connection === "string"
+            ? entry.capabilities?.connections.get(connection)?.digest
+            : undefined;
+      const id =
+         struct === undefined
+            ? undefined
+            : buildIdOf(entry.modelDef, struct, digest);
+      if (id === undefined) {
+         return "a persisted source whose build ID cannot be computed, while a database table is bound";
       }
-      for (const b of database) {
-         // A binding that names no source may be any source's table.
-         if (
-            b.sourceIDs !== undefined &&
-            !b.sourceIDs.some((id) => ids.has(id))
-         ) {
-            continue;
-         }
-         const contract = snapshot?.contracts?.get(b.virtualHandle);
+      // Every table Malloy may read under that key: an entry filed under it,
+      // or one whose own address it is.
+      for (const address of bound) {
+         if (address !== id && keys[address] !== id) continue;
+         const contract =
+            snapshot?.contracts?.get(address) ??
+            parseContract(
+               (entries[address] as { contract?: unknown } | undefined)
+                  ?.contract,
+            );
          if (contract === undefined) {
             return "a persisted source a run may read from its bound table, with no contract recorded";
          }
@@ -553,54 +555,84 @@ function boundUpstreamRefusal(
    return undefined;
 }
 
+/** Malloy's model over a compiled model, built once per model. */
+const malloyModels = new WeakMap<object, MalloyModel>();
+
+/** Each persistent struct's build ID, by connection digest, once per struct. */
+const buildIds = new WeakMap<object, Map<string, string | undefined>>();
+
 /**
- * The relation a persistable source's build ID is a digest of, as a key:
- * its connection and its SQL (`selectStr` and its segments) or its query.
- * Undefined for a struct that has neither, which no key can match.
+ * The build ID Malloy files `struct`'s table under, computed by Malloy's
+ * own `PersistSource` (its relation's SQL, `getCompiledSQL` or the query's
+ * compile, hashed with the connection's digest by `mkBuildID`), as
+ * `persistedTableFor` computes it; undefined when it cannot be: no digest
+ * recorded for its connection, a relation that reads a given (whose ID
+ * depends on the values a run supplies), or a compile that fails.
  */
-function relationKey(def: unknown): string | undefined {
-   const d = def as {
-      type?: unknown;
-      connection?: unknown;
-      selectStr?: unknown;
-      selectSegments?: unknown;
-      query?: unknown;
-   } | null;
-   if (d === null || typeof d !== "object") return undefined;
-   if (d.type === "sql_select" && typeof d.selectStr === "string") {
-      return JSON.stringify([
-         "sql_select",
-         d.connection,
-         d.selectStr,
-         d.selectSegments ?? null,
-      ]);
+function buildIdOf(
+   modelDef: ModelDef,
+   struct: object,
+   digest: string | undefined,
+): string | undefined {
+   if (digest === undefined || relationReadsGiven(struct)) return undefined;
+   let byDigest = buildIds.get(struct);
+   if (!byDigest) {
+      byDigest = new Map();
+      buildIds.set(struct, byDigest);
    }
-   if (d.type === "query_source" && d.query !== undefined) {
-      return JSON.stringify(["query_source", d.connection, d.query]);
+   if (byDigest.has(digest)) return byDigest.get(digest);
+   let id: string | undefined;
+   try {
+      let model = malloyModels.get(modelDef);
+      if (!model) {
+         model = new MalloyModel(modelDef, [], []);
+         malloyModels.set(modelDef, model);
+      }
+      const persist = new PersistSource(
+         new Explore(modelDef, struct as never),
+         model,
+      );
+      id = persist.makeBuildId(digest, persist._compileSQL({}));
+   } catch {
+      id = undefined;
    }
-   return undefined;
+   byDigest.set(digest, id);
+   return id;
 }
 
 /**
- * The relation key ({@link relationKey}) of every struct marked persistent
- * in `node`, at any depth; undefined among them for one that has none.
+ * Whether a persistable struct's relation (its SQL's segments, or its
+ * query) reads a given, so its build ID depends on the values a run
+ * supplies.
  */
-function persistentRelations(
+function relationReadsGiven(struct: object): boolean {
+   const s = struct as { selectSegments?: unknown; query?: unknown };
+   const walk = (n: unknown, depth: number): boolean => {
+      if (depth > 200) return true;
+      if (Array.isArray(n)) return n.some((x) => walk(x, depth + 1));
+      if (n === null || typeof n !== "object") return false;
+      const r = n as Record<string, unknown>;
+      if (r.node === "given") return true;
+      if (Array.isArray(r.givenUsage) && r.givenUsage.length > 0) return true;
+      return Object.values(r).some((v) => walk(v, depth + 1));
+   };
+   return walk([s.selectSegments, s.query], 0);
+}
+
+/** Every struct marked persistent in `node`, at any depth. */
+function persistentStructs(
    node: unknown,
-   out = new Set<string | undefined>(),
+   out: object[] = [],
    depth = 0,
-): Set<string | undefined> {
-   if (depth > 200) {
-      out.add(undefined);
-      return out;
-   }
+): object[] {
+   if (depth > 200) return out;
    if (Array.isArray(node)) {
-      for (const n of node) persistentRelations(n, out, depth + 1);
+      for (const n of node) persistentStructs(n, out, depth + 1);
    } else if (node !== null && typeof node === "object") {
       const record = node as Record<string, unknown>;
-      if (record.persistent === true) out.add(relationKey(record));
+      if (record.persistent === true) out.push(record);
       for (const v of Object.values(record)) {
-         persistentRelations(v, out, depth + 1);
+         persistentStructs(v, out, depth + 1);
       }
    }
    return out;

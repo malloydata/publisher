@@ -41,8 +41,9 @@
  *   The probe compiles with no build manifest, so a persisted source the
  *   query reaches (itself, a `%{}` embed, a join at any depth, extended or
  *   not) is judged by its own SQL; the lookup holds each one a run may read
- *   from its bound table, matched by its relation as the table's build ID
- *   is, to that table's own contract (`admission_lookup.ts`).
+ *   from a bound table, found by the build ID Malloy computes for it (with
+ *   the connection's digest recorded here), to the contract of every table
+ *   filed under that ID (`admission_lookup.ts`).
  *
  * A field past the join bound, one Malloy cannot select alone (a measure),
  * and anything a read failed on is absent, which a lookup reads as unknown:
@@ -158,6 +159,11 @@ export interface ConnectionCapability {
    readonly noCollateDefinitions?: boolean;
    /** BigQuery: its catalog, for every table the model reads. */
    readonly catalog?: RecordedBigQuery;
+   /**
+    * BigQuery: the connection's digest (`getDigest`), which a persisted
+    * source's build ID is computed with; absent when it could not be read.
+    */
+   readonly digest?: string;
 }
 
 /** How one named source's string fields compare, by path. */
@@ -565,11 +571,24 @@ async function readWithin(
          const dialect = named.find(([, s]) => s.connection === name)?.[1]
             .dialect as string;
          const own = named.filter(([, s]) => s.connection === name);
-         connections.set(
+         const capability = await connectionCapability(
+            io,
+            dialect,
             name,
-            await connectionCapability(io, dialect, name, own, args),
+            own,
+            args,
          );
+         connections.set(name, capability);
          if (collationReaderOf(dialect)?.scope === "dataset") {
+            // The digest a persisted source's build ID is computed with.
+            try {
+               const digest = (await args.connection(name)).getDigest();
+               if (typeof digest === "string") {
+                  connections.set(name, { ...capability, digest });
+               }
+            } catch {
+               // Unread: a persisted source on it refuses while bound.
+            }
             bigquery.set(name, await bigqueryAuthorFields(args, io, name, own));
          }
       } catch {

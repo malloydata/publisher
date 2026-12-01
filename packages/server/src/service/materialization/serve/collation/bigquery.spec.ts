@@ -25,7 +25,7 @@ import {
    type QueryMaterializer,
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
-import { describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it } from "bun:test";
 import { BigQueryCatalog, DRY_RUN_CANARY_SQL } from "./bigquery";
 import { bigqueryBuildCompareBinary } from "./bigquery_build";
 import { catalogIO } from "./catalog_io";
@@ -116,6 +116,8 @@ interface Catalog {
    fields?: { name: string; type: string }[];
    /** An `.sql()` source's schema by its SQL, where it is not {@link fields}. */
    selectFields?: (selectStr: string) => unknown[] | undefined;
+   /** The connection's digest cannot be read (`getDigest` throws). */
+   noDigest?: true;
    /** The connection canary's dry run; absent, the recorded one. */
    canary?: DryRunJob;
 }
@@ -153,6 +155,11 @@ function stubBigQuery(catalog: Catalog): {
    const regions: string[] = [];
    const dryRuns: string[] = [];
    const stub = connection as unknown as Record<string, unknown>;
+   if (catalog.noDigest) {
+      stub.getDigest = () => {
+         throw new Error("no digest");
+      };
+   }
    stub.bigQuery = {
       ...(catalog.dryRun
          ? {
@@ -2157,10 +2164,12 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
    /**
     * A run that reads bound database tables (the served copy's) substitutes
     * a bound table for any struct marked persistent whose relation has the
-    * table's build ID (Malloy's `persistedTableFor`), wherever it is reached
-    * and whether or not the struct keeps a `sourceID` (a modified source
-    * loses it), while the probe compiles with no manifest. Each such struct
-    * is judged by the contract of the table its relation resolves to.
+    * table's build ID (Malloy's `persistedTableFor`, over the package-wide
+    * manifest filed under its compiler keys): wherever the struct is reached,
+    * whether or not it keeps a `sourceID`, and whichever source in whichever
+    * file the table was built for. Each such struct's build ID is computed
+    * as Malloy computes it, and every table filed under it is judged by its
+    * contract. The build ID is the true one, from `runtime.getBuildTargets`.
     */
    describe("a persisted source the query reaches, bound at the database tier", () => {
       const PERSISTED = `##! experimental { persistence sql_functions }
@@ -2175,43 +2184,82 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
   join_one: j is jp on word = j.word
 }
 `;
-      /** s1p's table bound, under the sources `names` name, holding `collation`. */
-      const bound =
-         (collation: string | null | "none", names: string[] = ["s1p"]) =>
+      /** s1p's build ID, as the runtime computes it for its table. */
+      let S1P = "";
+      beforeAll(async () => {
+         const { connection } = stubBigQuery(withStandIn());
+         const runtime = new SingleConnectionRuntime({ connection });
+         const model = await runtime.loadModel(PERSISTED).getModel();
+         const targets = await runtime.getBuildTargets(model);
+         S1P = targets.connections
+            .flatMap((c) => c.targets)
+            .find((t) => t.sources.some((src) => src.name === "s1p"))!
+            .buildId as string;
+         expect(S1P).toMatch(/^[0-9a-f]+$/);
+      });
+
+      /** A contract over `word`, `none` for none recorded. */
+      const contractOf = (collation: string | null | "none") =>
+         collation === "none"
+            ? undefined
+            : parseContract({
+                 v: 1,
+                 dialect: "standardsql",
+                 columns: [{ name: "word", nativeType: "STRING", collation }],
+              })!;
+      /**
+       * Database tables bound in plan order, each at its own address filed
+       * under `key` (S1P, or another build ID), holding `collation`.
+       */
+      const tables =
+         (
+            ...bound: {
+               address: string;
+               collation: string | null | "none";
+               key?: string;
+               sourceIDs?: (id: (name: string) => string) => string[];
+            }[]
+         ) =>
          (id: (name: string) => string) =>
             makeSnapshot(
-               [
-                  {
-                     kind: "materialized",
-                     tier: "database",
-                     sourceName: "s1p",
-                     sourceIDs: names.map(id),
-                     virtualHandle: "up",
-                     tablePath: "proj.ds.s1p_t",
-                  } as never,
-               ],
-               {},
+               bound.map(
+                  (t) =>
+                     ({
+                        kind: "materialized",
+                        tier: "database",
+                        sourceName: t.address,
+                        sourceIDs: t.sourceIDs?.(id) ?? [
+                           `${t.address}@other.malloy`,
+                        ],
+                        virtualHandle: t.address,
+                        tablePath: `proj.ds.${t.address}_t`,
+                     }) as never,
+               ),
+               Object.fromEntries(
+                  bound.map((t) => [
+                     t.address,
+                     { tableName: `proj.ds.${t.address}_t` },
+                  ]),
+               ) as never,
                undefined,
-               undefined,
-               collation === "none"
-                  ? undefined
-                  : new Map([
-                       [
-                          "up",
-                          parseContract({
-                             v: 1,
-                             dialect: "standardsql",
-                             columns: [
-                                {
-                                   name: "word",
-                                   nativeType: "STRING",
-                                   collation,
-                                },
-                             ],
-                          })!,
-                       ],
-                    ]),
+               Object.fromEntries(bound.map((t) => [t.address, t.key ?? S1P])),
+               new Map(
+                  bound.flatMap((t) => {
+                     const c = contractOf(t.collation);
+                     return c ? [[t.address, c] as const] : [];
+                  }),
+               ),
             );
+      /** s1p's own table, under `names`' sourceIDs, holding `collation`. */
+      const bound = (
+         collation: string | null | "none",
+         names: string[] = ["s1p"],
+      ) =>
+         tables({
+            address: "up",
+            collation,
+            sourceIDs: (id) => names.map(id),
+         });
       const COLLATED =
          "a persisted source a run may read from its bound table, stored under a collation";
       const NO_CONTRACT =
@@ -2258,64 +2306,95 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
          });
       }
 
-      it("judges a persisted struct by the table its relation resolves to, and fails closed on a table that names no source", async () => {
-         const other = (sourceIDs: string[] | undefined) =>
-            ({
-               kind: "materialized",
-               tier: "database",
-               sourceName: "other",
-               ...(sourceIDs ? { sourceIDs } : {}),
-               virtualHandle: "other",
-               tablePath: "proj.ds.other_t",
-            }) as never;
-         const collatedOther = parseContract({
-            v: 1,
-            dialect: "standardsql",
-            columns: [
-               {
-                  name: "word",
-                  nativeType: "STRING",
-                  collation: "bigquery:und:ci",
-               },
-            ],
-         })!;
-         const beside =
-            (sourceIDs: string[] | undefined) =>
-            (id: (name: string) => string) => {
-               const own = bound(null)(id);
-               return makeSnapshot(
-                  [...own.bindings, other(sourceIDs)],
-                  {},
-                  undefined,
-                  undefined,
-                  new Map([...(own.contracts ?? []), ["other", collatedOther]]),
-               );
-            };
-         const QUERY = "run: jp -> { group_by: up.word }";
-         // Another source's collated table does not decide s1p's.
+      const JOIN = "run: jp -> { group_by: up.word }";
+      const JOIN_READS = readsOf("up", "word");
+      const at = (
+         snapshot: ReturnType<typeof tables>,
+         catalog = withStandIn(),
+      ) => judge(catalog, JOIN, JOIN_READS, snapshot, PERSISTED);
+
+      /**
+       * The reviewer's repro: an unimported file's source with the same SQL
+       * (`#(materialize name="q_t") source: q is bq.sql(...)`) shares s1p's
+       * build ID at another address, first in plan order: its table is
+       * what a run substitutes, whatever this model's sources are bound to.
+       */
+      it("judges a table another file's source shares the build ID of, s1p unbound or bound binary", async () => {
+         const q = { address: "q", collation: "bigquery:und:ci" } as const;
+         expect((await at(tables(q))).decline?.refusal).toBe(COLLATED);
          expect(
             (
-               await judge(
-                  withStandIn(),
-                  QUERY,
-                  readsOf("up", "word"),
-                  beside(["other@elsewhere.malloy"]),
-                  PERSISTED,
-               )
-            ).decline,
-         ).toBeUndefined();
-         // A table that names no source may be s1p's.
-         expect(
-            (
-               await judge(
-                  withStandIn(),
-                  QUERY,
-                  readsOf("up", "word"),
-                  beside(undefined),
-                  PERSISTED,
+               await at(
+                  tables(q, {
+                     address: "up",
+                     collation: null,
+                     sourceIDs: (id) => [id("s1p")],
+                  }),
                )
             ).decline?.refusal,
          ).toBe(COLLATED);
+         // Every table filed under the key, not the first: plan order
+         // cannot flip the verdict.
+         expect(
+            (
+               await at(
+                  tables(
+                     {
+                        address: "up",
+                        collation: null,
+                        sourceIDs: (id) => [id("s1p")],
+                     },
+                     q,
+                  ),
+               )
+            ).decline?.refusal,
+         ).toBe(COLLATED);
+      });
+
+      it("serves when every table filed under the build ID is byte-wise, and ignores a table under another", async () => {
+         expect(
+            (
+               await at(
+                  tables(
+                     { address: "q", collation: null },
+                     {
+                        address: "up",
+                        collation: null,
+                        sourceIDs: (id) => [id("s1p")],
+                     },
+                  ),
+               )
+            ).decline,
+         ).toBeUndefined();
+         expect(
+            (
+               await at(
+                  tables({
+                     address: "other",
+                     collation: "bigquery:und:ci",
+                     key: "0".repeat(32),
+                  }),
+               )
+            ).decline,
+         ).toBeUndefined();
+      });
+
+      it("refuses a persisted struct whose build ID cannot be computed, while a database table is bound", async () => {
+         expect(
+            (
+               await at(
+                  tables({ address: "up", collation: null }),
+                  withStandIn({ noDigest: true }),
+               )
+            ).decline?.refusal,
+         ).toBe(
+            "a persisted source whose build ID cannot be computed, while a database table is bound",
+         );
+         // With no database table bound, nothing can be substituted.
+         expect(
+            (await at(() => makeSnapshot([]), withStandIn({ noDigest: true })))
+               .decline,
+         ).toBeUndefined();
       });
    });
 

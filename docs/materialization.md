@@ -282,8 +282,10 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
     source. A persisted source the query reaches (the queried source itself, or one reached through a
     `%{}` embed or a join at any depth, extended or not) that a run over bound database tables may
     read from its bound table is judged by that table's contract, which must record every string
-    byte-wise. It is matched by its SQL, as the table's build ID is, not by its name, and one that
-    cannot be matched while a database table is bound answers live. A `storage=`
+    byte-wise. Its table is found as a run finds it, by the build ID Malloy computes from its SQL,
+    whichever source in whichever file the table was built for, and every table filed under that
+    build ID is judged; one whose build ID cannot be computed (its SQL reads a given, or its
+    connection's digest is unread) answers live while a database table is bound. A `storage=`
     build over such a source records each string column's `compare` the same way, from a dry
     run of its build SQL. When a `storage=` table's contract records all its strings, or a
     string of its source's primary key, compared `none` for a reason that is not a collation,
