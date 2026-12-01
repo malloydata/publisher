@@ -1453,6 +1453,31 @@ const expectRaised = (error: string | null) =>
    expect(error ?? "the trigger did not raise").toMatch(INTERNAL);
 
 describe("a real DuckDB invalidation, in a child process", () => {
+   it("interrupts a sibling's long statement on a really invalidated plain instance, then closes it and reopens the file", async () => {
+      const result = await fixtureResult<{
+         error: string | null;
+         siblingInvalidated: boolean;
+         sibling: { outcome: string; cause: string | null };
+         closed: string;
+         rows: number[] | string;
+         abandoned: number;
+         livenessFault: boolean;
+      }>("sibling");
+      expectRaised(result.error);
+      expect(result).toMatchObject({
+         siblingInvalidated: true,
+         // Refused as retryable, its own error the interrupt, not a statement left running.
+         sibling: {
+            outcome: "DuckDBInstanceReplacingError",
+            cause: "INTERRUPT Error",
+         },
+         closed: "closed",
+         rows: [1, 2, 3],
+         abandoned: 0,
+         livenessFault: false,
+      });
+   });
+
    async function recovered(args: string[]) {
       // Releasing the generation and exiting 0 is the abort check, made in fixtureResult.
       const { rounds, abandoned, livenessFault } = await fixtureResult<Serving>(

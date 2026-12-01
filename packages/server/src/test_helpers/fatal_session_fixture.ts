@@ -20,6 +20,9 @@
  *   ignores in-process settings overrides). Each round fires the fatal error,
  *   looks the connection up again and reads the committed rows; `txn` fires it
  *   inside BEGIN…COMMIT (on `duckdb`, after an uncommitted write).
+ * - `sibling`: the same on a plain file while a sibling wrapper on its instance
+ *   runs a statement that would take minutes, which the death interrupts
+ *   before it disconnects the sibling's handle.
  * - `store [txn]`: the same invalidation on the publisher.db store; `txn` fires it
  *   inside `transaction()`, after an uncommitted write.
  * - `invalidated-text`: the trigger on a bare instance, and what the next
@@ -30,7 +33,7 @@
  * abandoned instance holds them by design.
  */
 import { DuckDBInstance } from "@duckdb/node-api";
-import type { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
+import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import {
    existsSync,
    mkdirSync,
@@ -49,6 +52,7 @@ import {
 } from "../service/connection";
 import {
    abandonedDuckDBInstanceCount,
+   deadInstanceClosed,
    isInvalidatedDuckDBConnection,
 } from "../service/duckdb_hard_close";
 import { runAsInternalStatement } from "../service/duckdb_lockdown";
@@ -412,6 +416,56 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    };
 }
 
+/** A real invalidation of a plain file instance while a sibling wrapper on it runs a statement that would take minutes: the death interrupts it, closes the instance, and the file reopens with its rows. */
+async function sibling() {
+   const dir = scratchDir("sibling-");
+   const parquet = join(dir, "enc.parquet");
+   await writeEncryptedParquet(parquet);
+   // Plain wrappers with equal options share one instance; an environment's would rerun a setupSQL SET the locked instance refuses.
+   const open = () =>
+      new MalloyDuckDBConnection({
+         name: "c",
+         databasePath: join(dir, "f.duckdb"),
+      });
+   const failing = open();
+   await failing.runSQL(PARQUET_KEY);
+   await failing.runSQL("SET parquet_metadata_cache = true");
+   await failing.runSQL("CREATE TABLE kept AS SELECT * FROM range(1, 4) t(id)");
+   const activeDB = (
+      MalloyDuckDBConnection as unknown as { activeDBs: Record<string, never> }
+   ).activeDBs[(failing as unknown as { shareKey: string }).shareKey];
+   const running = open();
+   await running.runSQL("SELECT 1");
+   const long = running
+      .runSQL("SELECT sum(i * 2) AS n FROM range(1000000000000) t(i)")
+      .then(
+         () => ({ outcome: "finished", cause: null as string | null }),
+         (e: unknown) => ({
+            outcome: (e as Error).name,
+            cause: message((e as Error).cause ?? e).split(":")[0],
+         }),
+      );
+   // So the statement is running natively when the trigger kills the instance; if the death misses it, it outlasts the child's timeout.
+   await new Promise((resolve) => setTimeout(resolve, 200));
+   const error = await fire(failing, triggerSQL("duckdb", parquet), false, "");
+   const siblingResult = await long;
+   const closed = await deadInstanceClosed(activeDB);
+   const fresh = open();
+   const rows = await committedIds(fresh, "duckdb").catch(
+      (e: unknown) => (e as Error).name,
+   );
+   await fresh.close();
+   return {
+      error: error && message(error),
+      siblingInvalidated: isInvalidatedDuckDBConnection(running),
+      sibling: siblingResult,
+      closed,
+      rows,
+      abandoned: abandonedDuckDBInstanceCount(),
+      livenessFault: livenessFault(),
+   };
+}
+
 /** The publisher.db store hit by the same invalidation: it reopens with its committed rows, and without a write a transaction had not committed. */
 async function store(txn: boolean) {
    const dir = scratchDir("store-");
@@ -503,14 +557,16 @@ const result =
                  process.argv.includes("txn"),
                  Number(process.argv.find((arg) => /^\d+$/.test(arg)) ?? 1),
               )
-            : mode === "store"
-              ? await store(scenarioName === "txn")
-              : mode === "invalidated-text"
-                ? await invalidatedText()
-                : (() => {
-                     throw new Error(
-                        `Unknown fixture scenario: ${mode} ${scenarioName}`,
-                     );
-                  })();
+            : mode === "sibling"
+              ? await sibling()
+              : mode === "store"
+                ? await store(scenarioName === "txn")
+                : mode === "invalidated-text"
+                  ? await invalidatedText()
+                  : (() => {
+                       throw new Error(
+                          `Unknown fixture scenario: ${mode} ${scenarioName}`,
+                       );
+                    })();
 console.log(`RESULT ${JSON.stringify(result)}`);
 process.exit(0);
