@@ -36,6 +36,7 @@ import {
 import {
    CAP_SETS,
    CAP_SHAPE,
+   FRONTMATTER_AT_CAP_SHAPE,
    FRONTMATTER_SHAPE,
    writeCapPackage,
    writeFloorPackage,
@@ -147,7 +148,11 @@ const SCENARIOS: Array<[string, Shape]> = [
       { inline: SKILL_SET_INLINE_MAX_FILES, listed: 0 },
    ],
    [
-      `most skills per set, each with a 4 KiB frontmatter of empty mappings`,
+      `most skills per set, each with 250 empty mappings in its frontmatter (the value cap)`,
+      FRONTMATTER_AT_CAP_SHAPE,
+   ],
+   [
+      `most skills per set, each with a 4 KiB frontmatter of empty mappings (past the cap)`,
       FRONTMATTER_SHAPE,
    ],
 ];

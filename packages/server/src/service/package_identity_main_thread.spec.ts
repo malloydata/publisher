@@ -35,6 +35,7 @@ import {
 import {
    CAP_SETS,
    CAP_SHAPE,
+   FRONTMATTER_AT_CAP_SHAPE,
    FRONTMATTER_SHAPE,
    writeCapPackage,
    type Shape,
@@ -175,6 +176,23 @@ describe("loading and reloading a cap-size package", () => {
             .getPackageMetadata()
             .warnings?.some((w) => w.message.includes("more than 256 values")),
       ).toBe(true);
+      expectBounded(maxBlockMs);
+   }, 180_000);
+
+   it("never holds the event loop for long when every skill's frontmatter holds the most values the reader clones", async () => {
+      const { pkg, maxBlockMs } = await loadUnderProbe(
+         FRONTMATTER_AT_CAP_SHAPE,
+      );
+
+      // At the cap, so every skill is read whole: the largest clone the worker sends across, ~250 objects in each of 2,048 skills.
+      const sets = pkg
+         .listWorkflows()
+         .flatMap((w) => pkg.getWorkflow(w.name)!.skillSets);
+      expect(sets).toHaveLength(CAP_SETS);
+      expect(sets.reduce((n, set) => n + set.skills.length, 0)).toBe(
+         CAP_SETS * FRONTMATTER_AT_CAP_SHAPE.inline,
+      );
+      expect(pkg.getPackageMetadata().warnings ?? []).toEqual([]);
       expectBounded(maxBlockMs);
    }, 180_000);
 });

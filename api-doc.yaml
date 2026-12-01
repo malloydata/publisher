@@ -6670,7 +6670,8 @@ components:
             served until the package reloads. A declaration with more than 32
             skill sets or 64 workflows is refused whole, and each declared
             name, the first 100 of each kind, gets its own `skill-set-not-served`
-            or `workflow-not-served`. A `SkillSet.warnings` carries the set's own
+            or `workflow-not-served`, and past 100 of a kind one
+            `skill-sets-unavailable` follows them. A `SkillSet.warnings` carries the set's own
             findings, and `Workflow.warnings` the workflow's `skill-shadowed`.
             Hard-break findings, all `warn`, each with a `code`: a manifest
             that declares `agents`, which is no longer read
@@ -7097,8 +7098,9 @@ components:
             set that is not `default` (`subject` the set's name). Each finding of a set is published
             once, however many workflows list it.
             `skill-sets-unavailable`: the walk that reads the declared skill
-            sets failed, or the declaration could not be read at all, so no
-            skill set or workflow is served until the package reloads (no
+            sets failed, or the declaration could not be read at all or
+            declares more than 100 names of a kind, so no skill set or
+            workflow is served until the package reloads (no
             `subject`; one per load). All six of these
             are `warn`.
             `package-agents-not-read`: the manifest declares `agents`,

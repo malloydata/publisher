@@ -50,12 +50,18 @@ export const CAP_SHAPE: Shape = {
    listed: SKILL_SET_ASSETS_MAX_FILES,
 };
 
-/** The most skills a set serves, each with a frontmatter of nearly the 4 KiB the reader parses, and the SKILL.md files together under the set's 256 KiB. */
+/** The most skills a set serves, each with a frontmatter of nearly the 4 KiB the reader parses (past its value cap, so each skill takes the fallback), and the SKILL.md files together under the set's 256 KiB. */
 export const FRONTMATTER_SHAPE: Shape = {
    inline: SKILLS_PER_SET_MAX,
    listed: 0,
    skills: SKILLS_PER_SET_MAX,
    frontmatter: 3800,
+};
+
+/** The most skills a set serves, each with a frontmatter of about 250 values, the most the reader's cap lets it clone. */
+export const FRONTMATTER_AT_CAP_SHAPE: Shape = {
+   ...FRONTMATTER_SHAPE,
+   frontmatter: 750,
 };
 
 /** The sets a cap package of the most sets declares. */
