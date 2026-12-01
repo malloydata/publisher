@@ -34,6 +34,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 - **Catalog connections.** Each running statement holds a Postgres backend of the destination's catalog, so a destination opens about `min(sessions, native pool) + 1` backends per worker at peak, kept open, idle, for 60 s after a burst. Check the catalog's `max_connections` against workers × destinations × that.
 - **Memory.** Reads that used to queue now run together within one instance's `memory_limit`. Set `PUBLISHER_DUCKDB_MEMORY_LIMIT` before rollout: unset, each instance sizes its own limit from the container, and heavy concurrent reads can get the process OOM-killed.
 - **A destination edit** drains the old sessions while the new ones serve, so up to twice the sessions per destination for that time.
+- **No per-session interrupt.** A statement its caller abandoned (a query timeout) still runs to the end on its session, holding it, as it held the one session before; reads picked onto that session wait behind it. The upstream ask is [malloydata/malloy#3298](https://github.com/malloydata/malloy/issues/3298).
 
 **To restore the old behaviour**, set `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION=1`. To keep the image's previous native pool, set `UV_THREADPOOL_SIZE` to the container's CPU count.
 
