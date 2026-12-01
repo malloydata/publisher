@@ -10231,12 +10231,16 @@ components:
         authentication:
           type: string
           enum: [sql, azure-service-principal]
+          default: sql
           description: >-
             How the connection signs in. `sql` (the default) is a SQL Server
             login with `user` and `password`. `azure-service-principal` signs
             in as a Microsoft Entra application with `tenantId`, `clientId` and
             `clientSecret`, which Azure SQL and the Microsoft Fabric SQL
-            analytics endpoint require.
+            analytics endpoint require. An update to a connection that uses
+            `azure-service-principal` must name `authentication` whenever it
+            sends `sqlserverConnection`; one that leaves it out is refused with
+            400, since it would make the connection a SQL login.
         tenantId:
           type: string
           description: Microsoft Entra tenant (directory) ID, for `azure-service-principal`
