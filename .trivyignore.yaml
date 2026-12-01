@@ -18,7 +18,7 @@
 #
 #   vulnerabilities:
 #     - id: CVE-YYYY-NNNNN
-#       paths: ["packages/server/k6-tests/bun.lock"]
+#       paths: ["bun.lock"]
 #       expired_at: YYYY-MM-DD
 #       statement: >
 #         Package and version, how it is reached, why the vulnerable path is not
@@ -44,11 +44,6 @@
 #     1.11.0; fixes for its advisories run to 1.20.0. Retire when the workspace moves
 #     to @malloydata/* 0.0.434 or later, where db-trino swaps trino-client for
 #     @trinodb/trino-js-client and the lockfile resolves axios 1.20 without this.
-#   packages/server/k6-tests/package.json  "orval": "^7.21.0", "handlebars": "^4.7.10"
-#     Retire with the orval entries below, when k6-tests moves to an
-#     @grafana/openapi-to-k6 release that supports orval 8.
-#   packages/server/k6-tests/package.json  "js-yaml": "^4.3.2"
-#     orval 7.21.0 exact-pins js-yaml 4.1.1. Retire with the orval entries.
 #   package.json  "concurrently": "^10.0.6"
 #     @openapitools/openapi-generator-cli admits ^10.0.3, in range; 10.0.6 is the first
 #     release that exact-pins shell-quote past the 1.11.0 fix. Retire when the lockfile
@@ -60,180 +55,6 @@
 #     undici only to fetch remote specs; ours is local, and the generated src/api.ts is
 #     byte-identical on 6.x. Retire when packages/server moves to openapi-typescript 7.x, which drops it.
 vulnerabilities:
-  # Eleven CRITICALs and one HIGH in orval 7.21.0, reached as k6-tests -> @grafana/openapi-to-k6 ->
-  # orval. The fix is 8.21.0-only (no 7.x backport), and no @grafana/openapi-to-k6
-  # release admits orval 8.x: 0.3.2 and the latest, 0.4.1, both declare `orval: ^7.5.0`.
-  # Forcing it does not work either: with orval resolved to 8.38.0, `bun run
-  # generate-clients` fails under both 0.3.2 and 0.4.1 with "Cannot read properties of
-  # undefined" and writes no files. k6-tests/package.json resolves orval to the newest
-  # 7.x, which clears the one finding (@orval/core CVE-2026-23947) that 7.x does fix.
-  # Renewed 2026-12-01 to 2027-03-01. grafana/openapi-to-k6 was archived on 2026-11-07:
-  # its README says it is no longer maintained and points to grafana/xk6-subcommand-openapi.
-  # orval ^8 and faker ^10 landed on its `main` but were never released, so 0.4.1
-  # (`orval: ^7.5.0`) is its last release and no release will ever admit the fix. Forcing
-  # orval 8.51.0 (npm `latest` that day) fails `bun run generate-clients` the same way,
-  # writing no files, while 7.x writes all 16. These entries retire when k6-tests moves to
-  # grafana/xk6-subcommand-openapi (or another generator on orval 8.21.0+), or drops
-  # @grafana/openapi-to-k6. The expiry forces that decision.
-  #
-  # @grafana/openapi-to-k6 is the only path to orval in this repository. It generates
-  # the clients the k6 smoke and load tests use, and is not part of the Publisher
-  # server or its image.
-  #
-  # Reasons the vulnerable path is unreachable here. 2 and 3 hold for every entry; 1
-  # holds only for the generator each statement names:
-  #   1. The vulnerability is in a generator this consumer never selects.
-  #      @grafana/openapi-to-k6 0.3.2 (dist/generator/index.js) passes orval a custom
-  #      `client:` builder, sets no `mock:` option, and never references zod, so
-  #      neither the zod client generator nor the MSW mock generator runs. The two
-  #      request-URL CVEs are in orval's built-in client URL builders, which the custom
-  #      client replaces -- stated as "replaced", not "never reached", since the custom
-  #      builder's own URL handling was not audited against the same injection.
-  #   2. Every CVE needs attacker-controlled schema content. The only schema consumed
-  #      is this repository's own api-doc.yaml.
-  #   3. orval is build-time codegen only, run by `bun run generate-clients`. The one
-  #      workflow that runs it, .github/workflows/k6-tests.yml, has been disabled since
-  #      2026-08-12, so today it runs only when someone generates the clients by hand.
-  #      k6-tests has its own lockfile outside the root workspace, so it is in no
-  #      Publisher image.
-  # HIGH, accepted so the SARIF upload (which reads this file) stops reporting it in
-  # Code Scanning.
-  - id: CVE-2026-62680
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Generation-time SSRF and
-      remote/local file inclusion through an unrestricted `$ref`. The only input
-      schema is this repository's api-doc.yaml, and every one of its `$ref`s is a
-      local `#/...` pointer, so no remote or file reference is followed. Used only
-      to generate the k6 smoke and load test clients; not part of the Publisher
-      server or its image. Fix is 8.22.0 and no @grafana/openapi-to-k6 release
-      admits 8.x yet (see the renewal note above).
-  - id: CVE-2026-62681
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. RCE via an unescaped request-URL template literal in orval's built-in
-      client generators, which this consumer replaces with a custom k6 client
-      builder.
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-62682
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. RCE via an unescaped request-URL template literal in orval's built-in
-      client generators, which this consumer replaces with a custom k6 client
-      builder.
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-71864
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Import-time RCE in the zod client generator, which this consumer never
-      selects (it registers a custom k6 client).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-71865
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Import-time RCE in the zod client generator, which this consumer never
-      selects (it registers a custom k6 client).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-71866
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Import-time RCE in the zod client generator, which this consumer never
-      selects (it registers a custom k6 client).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-71867
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. RCE in the MSW mock generator, which this consumer never enables (no
-      `mock:` option is set).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-71868
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Import-time RCE in the zod client generator, which this consumer never
-      selects (it registers a custom k6 client).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-71869
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Import-time RCE in the zod client generator, which this consumer never
-      selects (it registers a custom k6 client).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-71871
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Import-time RCE in the zod client generator, which this consumer never
-      selects (it registers a custom k6 client).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-72716
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Import-time RCE in the zod client generator, which this consumer never
-      selects (it registers a custom k6 client).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  - id: CVE-2026-72717
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      orval 7.21.0, transitive via @grafana/openapi-to-k6. Import-time RCE in the zod client generator, which this consumer never
-      selects (it registers a custom k6 client).
-      Used only to generate the k6 smoke and load test clients; not part of the
-      Publisher server or its image. The only input schema is ours. Fix is
-      8.21.0-only and no @grafana/openapi-to-k6 release admits 8.x yet (see the
-      renewal note above).
-  # HIGH, accepted so the SARIF upload stops reporting it. Same parent and retirement
-  # as the orval entries above.
-  - id: CVE-2026-73231
-    paths: ["packages/server/k6-tests/bun.lock"]
-    expired_at: 2027-03-01
-    statement: >
-      @faker-js/faker 9.9.0, transitive via @grafana/openapi-to-k6 (^9.2.0). RCE
-      through an attacker-controlled template passed to faker.helpers.fake, which
-      @grafana/openapi-to-k6 never calls: dist/generator/k6ScriptBuilder.js uses only
-      faker.word, faker.number and faker.datatype to fill sample values. Build-time
-      codegen only; not part of the Publisher server or its image. Fix is 10.5.0, and
-      @grafana/openapi-to-k6 is archived with no release admitting 10.x; retires with
-      the orval entries.
   # HIGH, runtime. extract-zip 2.0.1 is the latest release and neither CVE has a fix.
   # Both need a symlink entry in the archive, and unzipEnvironment in
   # packages/server/src/service/environment_store.ts refuses any archive containing
@@ -594,11 +415,9 @@ vulnerabilities:
       - "publisher/node_modules/gaxios/node_modules/uuid/package.json"
       - "publisher/node_modules/snowflake-sdk/node_modules/uuid/package.json"
       - "publisher/node_modules/teeny-request/node_modules/uuid/package.json"
-      - "packages/server/k6-tests/bun.lock"
     expired_at: 2026-12-31
     statement: >
-      uuid 8.3.2, 9.0.1 (runtime, nested under the packages above) and 10.0.0
-      (packages/server/k6-tests, build-time test tooling). Missing buffer bounds
+      uuid 8.3.2 and 9.0.1 (runtime, nested under the packages above). Missing buffer bounds
       check in v3(), v5() and v6() when the caller passes an output buffer; v1(),
       v4() and v7() already throw on out-of-range writes. A search of each parent's
       installed sources finds no v3(), v5() or v6() call, only v4(). Fixed in uuid
@@ -609,7 +428,6 @@ vulnerabilities:
   - id: CVE-2026-93687
     paths:
       - "bun.lock"
-      - "packages/server/k6-tests/bun.lock"
       - "publisher/node_modules/braces/package.json"
     expired_at: 2027-01-31
     statement: >
