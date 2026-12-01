@@ -9,7 +9,10 @@
  * installed, listed or swapped in for the package already served.
  */
 
-import { MAX_CONCURRENT_DRY_RUNS } from "../../../src/constants";
+import {
+   MAX_CONCURRENT_DRY_RUNS,
+   PUBLISHER_DATA_DIR,
+} from "../../../src/constants";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "crypto";
 import * as fs from "fs";
@@ -180,18 +183,26 @@ source: orders_public is orders extend { measure: n is count() }
    }, 60_000);
 
    /**
-    * Every file under the server root (publisher.db aside, whose pages a
-    * checkpoint may rewrite) with its content hash, and every row of every
-    * table publisher.db holds: what a write by the dry run would change.
+    * Every file a dry run could write, with its content hash, and every row
+    * of every table publisher.db holds: what a write by the dry run would
+    * change. A dry run stages, loads and discards the tree inside its
+    * environment's folder under `publisher_data/`, and reads the location it
+    * is given, so those two trees are walked rather than the whole server
+    * root: in tests the server root is `packages/server` itself, where other
+    * suites, in this process and in others running at the same time, add and
+    * remove files of their own.
     */
    const snapshot = async () => {
       const { environmentStore } = await bootMainServer();
-      const root = environmentStore.serverRootPath;
+      const storage = path.join(
+         environmentStore.serverRootPath,
+         PUBLISHER_DATA_DIR,
+         ENV_NAME,
+      );
       const files: Record<string, string> = {};
-      const walk = (dir: string) => {
-         // Other specs in this process create and remove their own folders
-         // under the shared server root; one that vanishes mid-walk is not
-         // a write by the dry run.
+      const walk = (root: string, label: string, dir = root) => {
+         // A folder the server retires in the background can vanish
+         // mid-walk; its absence is read by the next snapshot.
          let entries: fs.Dirent[];
          try {
             entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -201,9 +212,8 @@ source: orders_public is orders extend { measure: n is count() }
          }
          for (const entry of entries) {
             const full = path.join(dir, entry.name);
-            const rel = path.relative(root, full);
-            if (rel.startsWith("publisher.db")) continue;
-            if (entry.isDirectory()) walk(full);
+            const rel = path.join(label, path.relative(root, full));
+            if (entry.isDirectory()) walk(root, label, full);
             else {
                try {
                   if (entry.isSymbolicLink())
@@ -220,7 +230,8 @@ source: orders_public is orders extend { measure: n is count() }
             }
          }
       };
-      walk(root);
+      walk(storage, "storage");
+      walk(tempDir, "locations");
       const db = environmentStore.storageManager.getDuckDbConnection();
       const tables = await db.all<{ name: string }>(
          "SELECT schema_name || '.' || table_name AS name FROM duckdb_tables() ORDER BY 1",
@@ -246,7 +257,7 @@ source: orders_public is orders extend { measure: n is count() }
          if (JSON.stringify(next) === JSON.stringify(last)) return next;
          last = next;
       }
-      throw new Error("the server root never stopped changing");
+      throw new Error("the environment's storage never stopped changing");
    };
 
    it("summarizes each materialized item as the publish would leave it, writing nothing", async () => {
@@ -273,7 +284,8 @@ source: totals is raw extend {
       await Bun.sleep(1_000);
       const after = await snapshot();
       expect(status).toBe(200);
-      // Nothing written: no file under the server root, no publisher.db row.
+      // Nothing written: no file in the environment's storage or the
+      // location, no publisher.db row.
       expect(after).toEqual(before);
       expect(await listed()).not.toContain("summary");
 
