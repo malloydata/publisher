@@ -137,7 +137,7 @@ describe("DuckDB hard close", () => {
          connection:
             "f85490ba60b01827305a8949e2ebd407782e03ee522f7fc5d55f761ce0d26add",
          common:
-            "077fd86b3cfd2e8b874c704f55ac36e2465d64b9593e21c56d1f3a00246a77f8",
+            "4488f85f959e1b1ac8b472ef3220f8c15a302ebf32efa36a721104d43f85fd40",
       });
    });
 
