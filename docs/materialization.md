@@ -275,17 +275,20 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
     canary first (`COLLATE('a', 'und:ci')` must come back collated, a plain `'a'` must not).
     Anything the dry run cannot say leaves the field unknown, which answers live: setup SQL on the
     connection, a script, 50 or more referenced tables, a persistent function, a failed dry run,
-    a column missing from its result, or a referenced table whose dataset cannot be read. A
-    `COLLATE` in the source's own SQL is read from the dry run; one in the caller's query still
-    answers live. A persisted `%{}` upstream that live reads from its bound database table is
-    judged by that table's contract, which must record every string byte-wise. A `storage=`
+    a column missing from its result, a referenced table whose dataset cannot be read, or a
+    referenced wildcard or non-base table (an external table, a materialized view), whose catalog
+    proves nothing. A `COLLATE` in the source's own SQL is read from the dry run; one in the
+    caller's query still answers live, and so does a caller's raw SQL expression over a `.table()`
+    source. A persisted source the query reaches (a `%{}` embed, a join at any depth) that live
+    reads from its bound database table is judged by that table's contract, which must record
+    every string byte-wise. A `storage=`
     build over such a source records each string column's `compare` the same way, from a dry
     run of its build SQL. When a `storage=` table's contract records all its strings, or a
     string of its source's primary key, compared `none` for a reason that is not a collation,
     the package carries a `stored-strings-compare-unknown` warning naming the source, its
     destination, the columns, why (`reason`: `dry_run_failed`, `dry_run_unverified`,
-    `dry_run_incomplete`, `referenced_table_unread`, `referenced_table_collated`, or
-    `contract_unread`) and what to do; a compile-scope `package` dry run lists it too, with a
+    `dry_run_incomplete`, `referenced_table_unread`, `referenced_table_unsupported`,
+    `referenced_table_collated`, or `contract_unread`) and what to do; a compile-scope `package` dry run lists it too, with a
     `stringsCompare` fact on the table's summary row; on a
     DuckDB-dialect source when the instance sets no `default_collation`
     and no `COLLATE` appears in the query's SQL or in any table or view the instance holds; on

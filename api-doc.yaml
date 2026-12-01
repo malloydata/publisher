@@ -7402,7 +7402,8 @@ components:
             `sourceName` the source, `sourceEntityId` the table; `reason`
             one of `dry_run_failed`, `dry_run_unverified`,
             `dry_run_incomplete`, `referenced_table_unread`,
-            `referenced_table_collated`, `contract_unread`; the message
+            `referenced_table_unsupported`, `referenced_table_collated`,
+            `contract_unread`; the message
             names the source, its destination, the columns (five, and how
             many more), why and what to do, never a project; `warn`; see
             docs/materialization.md). It clears at the next bind that
@@ -7443,8 +7444,8 @@ components:
             `database-table-unread` and `storage-table-unread`; why the
             strings compare unknown on `stored-strings-compare-unknown`
             (`dry_run_failed`, `dry_run_unverified`, `dry_run_incomplete`,
-            `referenced_table_unread`, `referenced_table_collated`,
-            `contract_unread`); the kept table's reason on
+            `referenced_table_unread`, `referenced_table_unsupported`,
+            `referenced_table_collated`, `contract_unread`); the kept table's reason on
             `table-kept`; the serve verdict's reason on a
             `materialization-*` verdict warning; the rule a cell breaks on
             `malloynb-cell-refused` (`off_surface`, `caller_annotation`,
