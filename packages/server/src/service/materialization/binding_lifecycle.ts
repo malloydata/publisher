@@ -450,6 +450,23 @@ export class BindingLifecycle implements BoundTables {
    private lapseTimer: ReturnType<typeof setTimeout> | undefined;
    /** The pending re-read of the `storage=` tables the last bind left unread. */
    private storageRetry: ReturnType<typeof setTimeout> | undefined;
+   /**
+    * Counts every change to what is bound or served from it: each commit
+    * (a bind, a retry's, a rebind after drift), each publish that hands the
+    * models new bindings, and each mark that the package serves live or
+    * failed to bind. {@link manifestRebindUnchanged} reads it to tell that
+    * nothing moved since a manifest bound.
+    */
+   private stateGeneration = 0;
+   /** What the last manifest bind bound, over which state ({@link recordManifestBound}). */
+   private lastManifestBind:
+      | {
+           key: string;
+           generation: number;
+           models: ReadonlyMap<string, unknown>;
+           buildPlan: unknown;
+        }
+      | undefined;
    /** The `storage=` entries {@link storageBindings} were made from, by address. */
    private storageEntries: Readonly<Record<string, ManifestEntry>> = {};
    /**
@@ -1000,6 +1017,7 @@ export class BindingLifecycle implements BoundTables {
    markServingLive(): void {
       this.boundManifestUri = null;
       this.manifestBindingStatus = "unbound";
+      this.stateGeneration++;
    }
 
    /**
@@ -1008,6 +1026,58 @@ export class BindingLifecycle implements BoundTables {
     */
    markManifestBindFailed(): void {
       this.manifestBindingStatus = "bind_failed";
+      this.stateGeneration++;
+   }
+
+   /**
+    * Record that the manifest `key` names (its location and what it holds,
+    * `Environment.bindManifest`'s) just bound, over the bound state, models
+    * and plan as they stand now.
+    */
+   recordManifestBound(key: string): void {
+      this.lastManifestBind = {
+         key,
+         generation: this.stateGeneration,
+         models: this.owner.models(),
+         buildPlan: this.plan.buildPlan,
+      };
+   }
+
+   /**
+    * Whether binding the manifest `key` names again would change nothing, so
+    * a rebind may skip its reads and its commit: it is the manifest the last
+    * manifest bind bound, it is still bound, and since then nothing else
+    * moved what is bound or served (no commit, no publish, no mark), the
+    * models were not replaced, the plan not derived again, no table the
+    * bind read is unread or awaiting its retry, and no upstream withdrawn
+    * for a failed read is waiting to be read again. Each of those makes a
+    * rebind a full one.
+    */
+   manifestRebindUnchanged(key: string): boolean {
+      const last = this.lastManifestBind;
+      return (
+         last !== undefined &&
+         last.key === key &&
+         last.generation === this.stateGeneration &&
+         last.models === this.owner.models() &&
+         last.buildPlan === this.plan.buildPlan &&
+         this.manifestBindingStatus === "bound" &&
+         this.committing === undefined &&
+         this.readFailed.size === 0 &&
+         this.plan.withdrawnUnread.size === 0 &&
+         !this.hasUnreadDatabaseTables() &&
+         !this.hasUnreadStorageTables()
+      );
+   }
+
+   /** Whether a bound `storage=` table's last read left it unread. */
+   private hasUnreadStorageTables(): boolean {
+      const observed = this.storageObserved;
+      if (!observed) return false;
+      return Object.keys(this.storageEntries).some((id) => {
+         const o = observed.get(id);
+         return o !== undefined && "unread" in o;
+      });
    }
 
    /**
@@ -1044,6 +1114,7 @@ export class BindingLifecycle implements BoundTables {
          contractVerdicts: this.contractVerdicts(),
       };
       this.committing = before;
+      this.stateGeneration++;
       try {
          change();
          const next = this.snapshot();
@@ -1262,6 +1333,7 @@ export class BindingLifecycle implements BoundTables {
 
    /** {@link bind}'s change of the bound state, before any publish. */
    private applyBind(update: BindUpdate) {
+      this.stateGeneration++;
       if (update.database) {
          const database = this.withRecordedKeyChecks(update.database);
          this.adoptDatabase(
@@ -1812,6 +1884,7 @@ export class BindingLifecycle implements BoundTables {
     * check answers live until the run binds a new one.
     */
    forgetKeyUniqueness(sourceEntityIds: Iterable<string>): void {
+      this.stateGeneration++;
       const ids = new Set(sourceEntityIds);
       const storage = withoutPassedKeysAt(this.storageEntries, ids);
       if (storage !== this.storageEntries) {
@@ -2059,6 +2132,7 @@ export class BindingLifecycle implements BoundTables {
    publish(models?: "installed"): void {
       const { bindings } = this.snapshot();
       if (bindings === this.publishedBindings && !models) return;
+      this.stateGeneration++;
       this.publishedBindings = bindings;
       const targets = [...this.owner.models().values()];
       for (const model of targets) this.setServedCopyContextOn(model);

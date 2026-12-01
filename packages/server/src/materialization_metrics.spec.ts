@@ -634,6 +634,7 @@ describe("the routing and bind label vocabularies", () => {
          "success",
          "failure",
          "timeout",
+         "unchanged",
          "bound",
          "declined",
       ]);

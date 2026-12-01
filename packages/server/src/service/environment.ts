@@ -442,6 +442,30 @@ export function changedConnectionNames(
    return changed;
 }
 
+/**
+ * What makes two manifest binds the same bind: the manifest's location, the
+ * version it binds, and a SHA-256 of every entry it holds as fetched, both
+ * tiers, by source entity id (each entry whole: its table, destination,
+ * freshness, contract, digests and build fields). Any difference in any of
+ * them binds in full ({@link Environment.bindManifest}).
+ */
+export function manifestBindKey(
+   manifestLocation: string,
+   versionId: string | undefined,
+   tableNameManifest: Readonly<Record<string, unknown>>,
+   storageEntries: Readonly<Record<string, unknown>>,
+): string {
+   const entries = crypto
+      .createHash("sha256")
+      .update(canonicalJson({ tableNameManifest, storageEntries }))
+      .digest("hex");
+   return canonicalJson({
+      manifestLocation,
+      versionId: versionId ?? null,
+      entries,
+   });
+}
+
 export class Environment {
    private packages: Map<string, Package> = new Map();
    /**
@@ -5048,6 +5072,31 @@ export class Environment {
          // was created: the plan must plan it before the bind can admit it.
          await this.replanIfContainersAppeared(pkg, { bind: true });
 
+         // The manifest bound now, bound again with nothing moved since:
+         // its reads and its commit would land where it stands, so neither
+         // runs. A PATCH (`always`) re-reads its publisher.json, so it binds.
+         const bindKey = manifestBindKey(
+            manifestLocation,
+            pkg.getVersionId(),
+            tableNameManifest,
+            storageEntries,
+         );
+         if (
+            recompile === "if-changed" &&
+            pkg.materialization().manifestRebindUnchanged(bindKey)
+         ) {
+            pkg.materialization().markManifestBound(manifestLocation);
+            recordManifestBind("unchanged");
+            logger.info("Build manifest unchanged; rebind skipped", {
+               environmentName: this.environmentName,
+               packageName,
+               manifestLocation,
+               tableNameEntryCount: Object.keys(tableNameManifest).length,
+               storageEntryCount: Object.keys(storageEntries).length,
+            });
+            return;
+         }
+
          // Storage entries bind without a recompile. Bind when there are any
          // or were any, so vanished entries drop their old bindings. Take both
          // `had*` reads before either tier applies, since each bind overwrites
@@ -5087,6 +5136,7 @@ export class Environment {
          // reporting `unbound` would be permanent drift to a caller that
          // rebinds on anything but `bound`. Entry counts distinguish empty.
          pkg.materialization().markManifestBound(manifestLocation);
+         pkg.materialization().recordManifestBound(bindKey);
          recordManifestBind("success");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks

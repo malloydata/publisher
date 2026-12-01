@@ -535,6 +535,16 @@ export class PackageMaterialization {
       this.binding.bind(update);
    }
 
+   /** See {@link BindingLifecycle.recordManifestBound}. */
+   recordManifestBound(key: string): void {
+      this.binding.recordManifestBound(key);
+   }
+
+   /** See {@link BindingLifecycle.manifestRebindUnchanged}. */
+   manifestRebindUnchanged(key: string): boolean {
+      return this.binding.manifestRebindUnchanged(key);
+   }
+
    /** See {@link BindingLifecycle.hasUnreadDatabaseTables}. */
    hasUnreadDatabaseTables(): boolean {
       return this.binding.hasUnreadDatabaseTables();
