@@ -18,6 +18,14 @@
 # on every pull request
 # (packages/server/tests/component/mixed_version_manifest.component.spec.ts).
 #
+# destination-scaling (weekly, Sundays): the storage-destination concurrency
+# sweep (packages/server/k6-tests/perf/destination_sweep.ts,
+# docs/performance.md "Storage destinations: concurrency"). It measures, and
+# never fails on a number: its throughput depends on the runner's shared CPU
+# and disk, so it is evidence to read, not a gate. It fails only when the run
+# itself does (a build that fails, an answer not served from storage). Its
+# runs.csv and report.md are uploaded on every run.
+#
 # Each job writes a job summary on every run, and uploads its report and logs
 # when it fails; a later reporting step (issue #1896) can post from either.
 
@@ -28,12 +36,19 @@ on:
     # 06:41 UTC: off the hour, and clear of hammer-nightly (07:17) and the
     # warehouse conformance run (08:23).
     - cron: "41 6 * * *"
+    # Sundays 07:53 UTC: the weekly destination-scaling sweep only.
+    - cron: "53 7 * * 0"
   workflow_dispatch:
     inputs:
       from:
         description: "Released server version to upgrade from, and to serve main's manifest; empty is npm's latest"
         required: false
         default: ""
+      destination_scaling:
+        description: "Run the storage-destination concurrency sweep instead of the nightly jobs"
+        type: boolean
+        required: false
+        default: false
 
 env:
   BUN_VERSION: 1.4.4
@@ -51,6 +66,8 @@ concurrency:
 jobs:
   upgrade:
     name: upgrade (latest release -> main)
+    # Not on the weekly sweep's schedule, nor a dispatch that asked for it.
+    if: github.event.schedule != '53 7 * * 0' && !inputs.destination_scaling
     runs-on: ubuntu-latest
     # A run takes about two minutes after the install and the build.
     timeout-minutes: 30
@@ -104,6 +121,8 @@ jobs:
 
   mixed-version:
     name: mixed version (main builds, latest release serves)
+    # Not on the weekly sweep's schedule, nor a dispatch that asked for it.
+    if: github.event.schedule != '53 7 * * 0' && !inputs.destination_scaling
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -152,3 +171,44 @@ jobs:
           path: ${{ runner.temp }}/mixed-version-logs
           if-no-files-found: warn
           retention-days: 14
+
+  destination-scaling:
+    name: storage destination scaling (weekly, measured, not a gate)
+    if: github.event.schedule == '53 7 * * 0' || inputs.destination_scaling
+    # A dedicated runner gives steadier numbers; the sweep records what it ran on.
+    runs-on: ubuntu-latest
+    # Four configurations, six concurrencies, 30 s each, plus boots and the build.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the server
+        run: bun run build:server-only
+        working-directory: packages/server
+      - name: Run the sweep
+        working-directory: packages/server/k6-tests
+        env:
+          OUT: ${{ runner.temp }}/destination-scaling
+        run: |
+          set -o pipefail
+          bun run perf:destination --cpus 4 --catalog-latency-ms 2 \
+            --query-concurrency 1,2,4,8,16,32 --duration 30 --warmup-rounds 2 \
+            --out "$OUT" 2>&1 | tee "$RUNNER_TEMP/destination-scaling.log"
+      - name: Job summary
+        if: always()
+        run: cat "$RUNNER_TEMP/destination-scaling/report.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Upload runs.csv and the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: destination-scaling
+          path: ${{ runner.temp }}/destination-scaling
+          if-no-files-found: warn
+          retention-days: 90
