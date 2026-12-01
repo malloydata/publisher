@@ -201,17 +201,21 @@ describe("materialization run telemetry, through a real build", () => {
          level: "info",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             mode: "auto",
             trigger: "api",
             sourceCount: 2,
          },
       });
+      // An unversioned package's events carry no version.
+      expect(started.meta).not.toHaveProperty("version");
       const finished = events("materialization.build.finished");
       expect(finished).toHaveLength(1);
       expect(finished[0]).toMatchObject({
          level: "info",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             kind: "persist",
             tier: "database",
             method: "full",
@@ -228,6 +232,7 @@ describe("materialization run telemetry, through a real build", () => {
          level: "error",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             sourceName: "bad",
             outcome: "failed",
             failureClass: "unclassified",
@@ -240,6 +245,7 @@ describe("materialization run telemetry, through a real build", () => {
          level: "warn",
          meta: {
             runId: first.id,
+            environmentName: ENV,
             outcome: "partial",
             built: 1,
             reused: 0,

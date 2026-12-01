@@ -121,6 +121,84 @@ describe("assembleEnvironmentConnections — sqlserver", () => {
       }
    });
 
+   it("passes a Microsoft Entra service principal through to the connector", () => {
+      const { pojo } = assembleEnvironmentConnections([
+         {
+            name: "fabric",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "abc.datawarehouse.fabric.microsoft.com",
+               database: "lakehouse",
+               authentication: "azure-service-principal",
+               tenantId: "tenant",
+               clientId: "client",
+               clientSecret: "secret",
+            },
+         },
+      ]);
+      expect(pojo.connections["fabric"]).toMatchObject({
+         is: "sqlserver",
+         server: "abc.datawarehouse.fabric.microsoft.com",
+         authentication: "azure-service-principal",
+         tenantId: "tenant",
+         clientId: "client",
+         clientSecret: "secret",
+      });
+   });
+
+   it("rejects a service principal connection missing a credential, naming it", () => {
+      expect(() =>
+         assembleEnvironmentConnections([
+            {
+               name: "fabric",
+               type: "sqlserver",
+               sqlserverConnection: {
+                  server: "h",
+                  authentication: "azure-service-principal",
+                  tenantId: "tenant",
+                  clientId: "",
+               },
+            },
+         ]),
+      ).toThrow(/missing clientId, clientSecret/);
+   });
+
+   it.each(["azure-default", "azure-msi", "azure-access-token", "ntlm"])(
+      "refuses %s authentication, which would sign in as the host or pass a raw token",
+      (authentication) => {
+         expect(() =>
+            assembleEnvironmentConnections([
+               {
+                  name: "ms",
+                  type: "sqlserver",
+                  sqlserverConnection: {
+                     server: "h",
+                     authentication,
+                  } as never,
+               },
+            ]),
+         ).toThrow(/unsupported sqlserverConnection.authentication/);
+      },
+   );
+
+   it("reads a blank authentication as a SQL login", () => {
+      const { pojo } = assembleEnvironmentConnections([
+         {
+            name: "ms",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "h",
+               user: "u",
+               password: "p",
+               authentication: "" as never,
+            },
+         },
+      ]);
+      expect(
+         (pojo.connections["ms"] as { authentication?: string }).authentication,
+      ).toBeUndefined();
+   });
+
    it("rejects a sqlserver connection without its config block", () => {
       expect(() =>
          assembleEnvironmentConnections([{ name: "ms", type: "sqlserver" }]),

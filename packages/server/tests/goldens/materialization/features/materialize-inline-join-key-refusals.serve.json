@@ -246,7 +246,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe",
-          "tableSql": "sha256:7c6beebd38e45b06",
+          "tableSql": "sha256:75fffb21b6c9da97",
           "tier": "storage",
           "via": "served_copy"
         },
@@ -331,7 +331,7 @@
           "mode": "local",
           "origin": "materialize",
           "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8",
-          "tableSql": "sha256:0d1e529d6bd8e2c8",
+          "tableSql": "sha256:b7d61adb194e61e0",
           "tier": "storage",
           "via": "served_copy"
         },

@@ -74,6 +74,8 @@ mockServerProvider(
       versions: { listPackageVersions: () => listVersions() },
       packages: { getPackage: pending },
       reports: { listReports, getReport: pending },
+      workflows: { listWorkflows: () => Promise.resolve({ data: [] }) },
+      skillSets: { listSkillSets: () => Promise.resolve({ data: [] }) },
       models: { listModels, getModel, updateModelSource },
       databases: { listDatabases: () => Promise.resolve({ data: [] }) },
       dataApps: { listDataApps: () => Promise.resolve({ data: [] }) },
