@@ -28,7 +28,6 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { ModelCompilationError } from "../../src/errors";
 import { logger } from "../../src/logger";
 import * as materializationMetrics from "../../src/materialization_metrics";
 import {
