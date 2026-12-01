@@ -12,12 +12,12 @@ import {
 import { EnvironmentPooledPostgresConnection } from "../../connection";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { sqlProjects } from "./collation/bigquery";
 import { heldCatalogIO, type HeldSessionSource } from "./collation/catalog_io";
 import { installSettings } from "../../../test_helpers/settings_env";
 import {
    CapabilityReadRound,
    fieldKey,
+   irProjects,
    irSql,
    MAX_JOIN_DEPTH,
    readStringCapabilities,
@@ -49,6 +49,12 @@ describe("the SQL a compiled query holds", () => {
          {
             filterList: [
                { e: { node: "stringLiteral", literal: "a COLLATE b" } },
+               {
+                  e: {
+                     node: "stringLiteral",
+                     literal: "privaterelay.appleid.com",
+                  },
+               },
                { e: { node: "genericSQLExpr", src: ["UPPER(", ")"] } },
             ],
          },
@@ -67,10 +73,50 @@ describe("the SQL a compiled query holds", () => {
          ]),
       );
       expect(sql).not.toContain("params.tags.each");
-      expect(sqlProjects(sql.join("\n")).sort()).toEqual([
-         "my-proj",
-         "other-project",
+   });
+
+   it("names the projects its SQL may read, and none a literal names", () => {
+      expect(irProjects(node)).toEqual(new Set(["my-proj", "other-project"]));
+   });
+
+   it("names the projects a dry run answered for its author SQL in place of those its text names", () => {
+      const answered = new Map([
+         ["SELECT * FROM my-proj.ds.t", { projects: ["base-proj"] }],
       ]);
+      expect(irProjects(node, answered)).toEqual(
+         new Set(["base-proj", "other-project"]),
+      );
+      // Its segments are its SQL in parts: covered by the same answer.
+      expect(
+         irProjects(
+            {
+               ...node,
+               selectSegments: [{ sql: "SELECT * FROM my-proj.ds.t" }],
+            },
+            answered,
+         ),
+      ).toEqual(new Set(["base-proj", "other-project"]));
+      expect(
+         irProjects(
+            node,
+            new Map([["SELECT * FROM my-proj.ds.t", { collated: true }]]),
+         ),
+      ).toBe("collated");
+   });
+
+   it("reads raw SQL piece by piece, outside its literals", () => {
+      expect(
+         irProjects({
+            node: "genericSQLExpr",
+            src: ["CONCAT(", ", 'x-domain.example.com', y.proj.z)"],
+         }),
+      ).toEqual(new Set()); // `y` is too short to be a project
+      expect(
+         irProjects({
+            node: "genericSQLExpr",
+            src: ["(SELECT MAX(a) FROM `sub-proj.ds.t` WHERE b = '", "')"],
+         }),
+      ).toEqual(new Set(["sub-proj"]));
    });
 });
 
