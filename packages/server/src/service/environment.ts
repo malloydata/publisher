@@ -55,6 +55,8 @@ import {
    withPackageRelativeErrors,
 } from "../package_relative_text";
 import { redactPgSecrets } from "../pg_helpers";
+import { isTransientDatabaseError } from "../transient_database_errors";
+import { TransientRetries, type TransientFailure } from "./transient_retry";
 import {
    mergeConnectionUpdate,
    toPublicConnections,
@@ -184,6 +186,45 @@ const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
 // this many times, waiting this long times the attempt between tries.
 const REBIND_ATTEMPTS = 3;
 const REBIND_RETRY_MS = 500;
+
+/** The work a transient failure is tracked for ({@link TransientRetries}). */
+type TransientWork = "load" | "rebind" | "bind";
+
+/** One piece of work's key in {@link TransientRetries}. */
+function transientKey(
+   work: TransientWork,
+   packageName: string,
+   versionId?: string,
+): string {
+   return JSON.stringify([work, packageName, versionId ?? null]);
+}
+
+function parseTransientKey(key: string): {
+   work: TransientWork;
+   packageName: string;
+   versionId?: string;
+} {
+   const [work, packageName, versionId] = JSON.parse(key) as [
+      TransientWork,
+      string,
+      string | null,
+   ];
+   return { work, packageName, ...(versionId ? { versionId } : {}) };
+}
+
+/**
+ * A first load, a version's rebind or a manifest bind that a transient
+ * error stopped on every attempt the retries allow: what `/status` reports
+ * under `loadErrors` with `transient: true`. `serving` when the package (or
+ * version) still serves, from its previous binding or live.
+ */
+export interface ExhaustedTransientFailure {
+   packageName: string;
+   versionId?: string;
+   work: TransientWork;
+   serving: boolean;
+   failure: TransientFailure;
+}
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageStatus = components["schemas"]["PackageStatus"];
@@ -460,6 +501,11 @@ export class Environment {
       string,
       Promise<void>
    >();
+   /**
+    * First loads, version rebinds and manifest binds a transient database
+    * error stopped, each retried in the background up to a cap.
+    */
+   private readonly transientRetries = new TransientRetries(redactPgSecrets);
    /**
     * The version rules for this environment's packages, bound by the
     * EnvironmentStore once the environment has a registry row. Versioned
@@ -3464,11 +3510,20 @@ export class Environment {
     * otherwise keep a binding the store no longer vouches for, possibly a
     * table being rebuilt from another definition. It loads again, from the
     * store, when next read. A failure that says to retry (503: the compile
-    * workers are busy) is retried first, waiting outside the lock; a busy
-    * database is not (see the catch below). A version
+    * workers are busy) is retried first, waiting outside the lock. A version
     * with a build of its own running is taken out of the cache too, but its
     * connections, which that build is using, are released only once the
-    * build settles. Returns whether the rebind failed.
+    * build settles.
+    *
+    * Except on a transient failure (the compile workers busy past those
+    * retries, or a transient database error: `transient_database_errors.ts`):
+    * the version keeps serving its previous binding and models, compiled
+    * from its own immutable files, and the rebind is retried in the
+    * background with backoff ({@link TransientRetries}). Taking it out of
+    * service would make its next read load it again against the same
+    * database. After the last attempt it is reported in `/status`
+    * `loadErrors` (`transient: true`), still serving. Returns whether the
+    * rebind failed.
     */
    public async rebindVersionFromStore(
       packageName: string,
@@ -3479,6 +3534,8 @@ export class Environment {
       const versions = this.versionService;
       if (!versions) return false;
       let unloaded: "now" | "after its build" | undefined;
+      let keptServing = false;
+      const retryKey = transientKey("rebind", packageName, versionId);
       try {
          for (let attempt = 1; ; attempt++) {
             const outcome = await this.trackPackageLoad(packageName, () =>
@@ -3507,19 +3564,23 @@ export class Environment {
                         return "done";
                      } catch (error) {
                         // A busy database is not retried here: the load
-                        // already retried its refused reads. A busy reload
-                        // keeps serving only when it can keep the models
-                        // compiled before (keepModelsThroughBusyReload), so
-                        // one that throws had none to keep: no model
-                        // compiled, or a file changed since. The version
-                        // then goes out of service on this first busy load,
-                        // and loads again on its next read.
-                        if (
+                        // already retried its refused reads.
+                        const workersBusy =
                            error instanceof ServiceUnavailableError &&
-                           !(error instanceof DatabaseBusyError) &&
-                           attempt < REBIND_ATTEMPTS
-                        ) {
+                           !(error instanceof DatabaseBusyError);
+                        if (workersBusy && attempt < REBIND_ATTEMPTS) {
                            return "retry";
+                        }
+                        // A version's files never change, so the models it
+                        // serves are its files' own compile: it keeps them,
+                        // and the binding they serve, through a transient
+                        // failure, and the rebind is tried again later.
+                        if (
+                           pkg.getVersionId() !== undefined &&
+                           (workersBusy || isTransientDatabaseError(error))
+                        ) {
+                           keptServing = true;
+                           throw error;
                         }
                         unloaded = this.takeOutOfService(
                            packageName,
@@ -3530,7 +3591,10 @@ export class Environment {
                   },
                ),
             );
-            if (outcome !== "retry") return false;
+            if (outcome !== "retry") {
+               this.transientRetries.succeeded(retryKey);
+               return false;
+            }
             // Waited out of the lock, so the version's other changes go on.
             await new Promise((resolve) =>
                setTimeout(
@@ -3540,6 +3604,31 @@ export class Environment {
             );
          }
       } catch (error) {
+         if (keptServing) {
+            const failure = this.transientRetries.failed(
+               retryKey,
+               error,
+               () =>
+                  void this.rebindVersionFromStore(
+                     packageName,
+                     versionId,
+                     read,
+                  ),
+            );
+            logger.warn(
+               failure.exhausted
+                  ? "Gave up rebinding a version from the store after a transient error; it keeps serving its previous binding"
+                  : "A transient error stopped a version's rebind from the store; it keeps serving its previous binding, and the rebind is retried",
+               {
+                  packageName,
+                  versionId,
+                  attempts: failure.attempts,
+                  error: failure.lastError,
+               },
+            );
+            return true;
+         }
+         this.transientRetries.forget(retryKey);
          logger.warn(
             unloaded === "now"
                ? "Unloaded a version whose serve bindings could not be re-read; it loads again from the store when next read"
@@ -5854,6 +5943,9 @@ export class Environment {
    /** Forget any recorded failure for a package, whatever its cause. */
    private clearPackageLoadFailure(packageName: string): void {
       this.configuredPublishRetries.delete(packageName);
+      this.transientRetries.forgetWhere(
+         (key) => parseTransientKey(key).packageName === packageName,
+      );
       this.transition(packageName, { type: "clearProblems" });
    }
 
@@ -5863,6 +5955,39 @@ export class Environment {
     */
    public getFailedPackages(): ReadonlyMap<string, string> {
       return this.lifecycle.failures();
+   }
+
+   /**
+    * The first loads, version rebinds and manifest binds a transient
+    * database error stopped on every attempt the retries allow, for
+    * `/status` `loadErrors` (`transient: true`). A load still being retried
+    * is not here: until its last attempt it is a load not yet done, not a
+    * failure.
+    */
+   public getExhaustedTransientFailures(): ExhaustedTransientFailure[] {
+      const out: ExhaustedTransientFailure[] = [];
+      for (const [key, failure] of this.transientRetries.exhausted()) {
+         const { work, packageName, versionId } = parseTransientKey(key);
+         // A rebind or bind belongs to a copy that serves: once it is gone
+         // (unloaded, evicted, replaced), so is its failure.
+         const gone =
+            work !== "load" &&
+            (versionId !== undefined
+               ? !this.versionService?.cache.peek(packageName, versionId)
+               : !this.packages.has(packageName));
+         if (gone) {
+            this.transientRetries.forget(key);
+            continue;
+         }
+         out.push({
+            work,
+            packageName,
+            ...(versionId !== undefined ? { versionId } : {}),
+            serving: work !== "load",
+            failure,
+         });
+      }
+      return out;
    }
 
    /**
@@ -6204,6 +6329,7 @@ export class Environment {
     */
    public cancelPlanRefreshes(): void {
       this.planRefreshesClosed = true;
+      this.transientRetries.close();
       for (const backoff of this.planRefreshBackoff.values()) {
          if (backoff.timer) clearTimeout(backoff.timer);
       }

@@ -6258,6 +6258,20 @@ components:
         stale:
           type: boolean
           description: The version still serves its last successful compile; `error` says why the newer content did not compile.
+        transient:
+          type: boolean
+          description: "A transient database error (out of sessions, shutting down, a session lost, a connect refused or
+            timed out) stopped the version's load, its rebind from the store or its manifest bind on every attempt the
+            server makes in the background. A load is reported only once the attempts run out, and the next read tries
+            again; a rebind or bind keeps the version serving what it served, with `stale`. A version never goes out of
+            service for a transient error. A wrong host or port reads as transient too, so a lasting entry is most often
+            a connection's configuration. Absent on every other failure."
+        attempts:
+          type: integer
+          description: How many attempts the transient error stopped. Only with `transient`.
+        lastError:
+          type: string
+          description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
       readOnly: true
 
     ManifestBinding:

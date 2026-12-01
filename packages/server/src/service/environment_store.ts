@@ -67,6 +67,7 @@ import {
    type PackageListingOptions,
 } from "./environment";
 import { formatPublishRejections } from "./publish_checks";
+import type { TransientFailure } from "./transient_retry";
 import type { Package } from "./package";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
@@ -106,6 +107,75 @@ function codesField(message: string): { codes?: string[] } {
 type LoadError = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
 >[number];
+
+/**
+ * One environment's packages under `/status` `loadErrors`: those that did
+ * not load, those serving a model older than their files (`stale`), and the
+ * work a transient database error stopped on every attempt its retries
+ * allow (`transient`, with `attempts` and `lastError`). A first load that
+ * exhausted them is its package's load failure; a version's rebind or a
+ * manifest bind that did is reported on a package that still serves, as
+ * stale.
+ */
+export function packageLoadProblems(
+   environmentName: string,
+   environment: Pick<
+      Environment,
+      | "getFailedPackages"
+      | "getStaleCompileErrors"
+      | "getExhaustedTransientFailures"
+   >,
+): LoadError[] {
+   const loadErrors: LoadError[] = [];
+   const transient = environment.getExhaustedTransientFailures();
+   const transientFields = (failure: TransientFailure) => ({
+      transient: true,
+      attempts: failure.attempts,
+      lastError: failure.lastError,
+   });
+   for (const [packageName, message] of environment.getFailedPackages()) {
+      const load = transient.find(
+         (t) => t.work === "load" && t.packageName === packageName,
+      );
+      loadErrors.push({
+         environment: environmentName,
+         package: packageName,
+         message,
+         ...codesField(message),
+         ...(load ? transientFields(load.failure) : {}),
+      });
+   }
+   // Stale packages are SERVING, but from a model older than the files on
+   // disk because the latest reload failed to compile. Without this a
+   // broken save is invisible off-box.
+   for (const [packageName, stale] of environment.getStaleCompileErrors()) {
+      loadErrors.push({
+         environment: environmentName,
+         package: packageName,
+         message: stale.message,
+         ...codesField(stale.message),
+         stale: true,
+         failedAt: stale.failedAt,
+      });
+   }
+   for (const t of transient) {
+      if (!t.serving) continue;
+      const attempts = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
+      const message =
+         t.work === "rebind"
+            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped each of ${attempts}, so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped each of ${attempts}, so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
+      loadErrors.push({
+         environment: environmentName,
+         package: t.packageName,
+         message,
+         stale: true,
+         failedAt: t.failure.failedAt,
+         ...transientFields(t.failure),
+      });
+   }
+   return loadErrors;
+}
 
 /**
  * The connection rows one sync could not bring in line with memory. Each was
@@ -2022,30 +2092,7 @@ export class EnvironmentStore
          loadErrors.push({ environment: environmentName, message });
       }
       for (const [environmentName, environment] of this.environments) {
-         for (const [packageName, message] of environment.getFailedPackages()) {
-            loadErrors.push({
-               environment: environmentName,
-               package: packageName,
-               message,
-               ...codesField(message),
-            });
-         }
-         // Stale packages are SERVING, but from a model older than the files on
-         // disk because the latest reload failed to compile. Without this a
-         // broken save is invisible off-box.
-         for (const [
-            packageName,
-            stale,
-         ] of environment.getStaleCompileErrors()) {
-            loadErrors.push({
-               environment: environmentName,
-               package: packageName,
-               message: stale.message,
-               ...codesField(stale.message),
-               stale: true,
-               failedAt: stale.failedAt,
-            });
-         }
+         loadErrors.push(...packageLoadProblems(environmentName, environment));
       }
       // A load error can quote a driver's text: never a storage URL in it
       // (the server's own file paths, which name no bucket, stay).

@@ -618,19 +618,24 @@ export class ManifestCommitter {
          return false;
       }
       // Whether every slot now reads the store: a version that cannot be
-      // rebound is taken out of service, which reads nothing old either.
+      // rebound is taken out of service, which reads nothing old either,
+      // unless a transient error stopped it: it then keeps serving its
+      // previous binding, which may read what the store no longer names.
       let rebound = true;
       for (const versionId of slots) {
          if (versionId !== undefined && versionId === exceptVersion) continue;
          if (versionId !== undefined) {
             // Read and bound under the version's lock; a version that cannot
             // be rebound is unloaded, and binds from the store when next read.
-            await environment.rebindVersionFromStore(
+            const failed = await environment.rebindVersionFromStore(
                packageName,
                versionId,
                (reader) =>
                   this.boundEntries(environmentId, packageName, reader),
             );
+            if (failed && environment.peekVersion(packageName, versionId)) {
+               rebound = false;
+            }
             continue;
          }
          try {

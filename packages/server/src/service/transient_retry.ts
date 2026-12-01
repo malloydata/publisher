@@ -56,3 +56,107 @@ export function transientRetryDelayMs(attempt: number): number {
    );
    return ceiling / 2 + Math.random() * (ceiling / 2);
 }
+
+/**
+ * Where one piece of work a transient error stopped stands: how many
+ * attempts failed, the last one's error, and whether the cap is reached
+ * (`exhausted`), after which nothing is retried in the background and the
+ * failure is reported (`/status` `loadErrors`, `transient: true`).
+ */
+export interface TransientFailure {
+   attempts: number;
+   /** The last attempt's error, redacted. */
+   lastError: string;
+   /** The last attempt's error itself, which a read in the backoff answers. */
+   lastErrorObject: unknown;
+   /** When the last attempt failed. */
+   failedAt: string;
+   exhausted: boolean;
+}
+
+/**
+ * The transient failures of one environment's work, by key (a first load,
+ * a version's rebind, a manifest bind), each with its background retry.
+ * Owns the timers: {@link close} stops every one, and none is armed after.
+ */
+export class TransientRetries {
+   private readonly entries = new Map<
+      string,
+      TransientFailure & { timer?: ReturnType<typeof setTimeout> }
+   >();
+   private closed = false;
+
+   constructor(private readonly redact: (message: string) => string) {}
+
+   /**
+    * Record that `key`'s latest attempt failed with the transient `error`.
+    * Below the cap, `retry` runs after the backoff (it starts the next
+    * attempt, which reports back here); at the cap, the record is exhausted
+    * and kept until {@link succeeded} or {@link forget}.
+    */
+   failed(key: string, error: unknown, retry: () => void): TransientFailure {
+      const previous = this.entries.get(key);
+      if (previous?.timer) clearTimeout(previous.timer);
+      const attempts = (previous?.attempts ?? 0) + 1;
+      const exhausted = attempts >= transientRetryPolicy().maxAttempts;
+      const entry: TransientFailure & {
+         timer?: ReturnType<typeof setTimeout>;
+      } = {
+         attempts,
+         lastError: this.redact(
+            error instanceof Error ? error.message : String(error),
+         ),
+         lastErrorObject: error,
+         failedAt: new Date().toISOString(),
+         exhausted,
+      };
+      if (!exhausted && !this.closed) {
+         const timer = setTimeout(() => {
+            if (this.entries.get(key) !== entry) return;
+            entry.timer = undefined;
+            retry();
+         }, transientRetryDelayMs(attempts));
+         timer.unref?.();
+         entry.timer = timer;
+      }
+      this.entries.set(key, entry);
+      return entry;
+   }
+
+   /** `key`'s work succeeded, or failed for a reason that is not transient. */
+   succeeded(key: string): void {
+      this.forget(key);
+   }
+
+   forget(key: string): void {
+      const entry = this.entries.get(key);
+      if (entry?.timer) clearTimeout(entry.timer);
+      this.entries.delete(key);
+   }
+
+   /** Forget every key `match` accepts. */
+   forgetWhere(match: (key: string) => boolean): void {
+      for (const key of [...this.entries.keys()]) {
+         if (match(key)) this.forget(key);
+      }
+   }
+
+   get(key: string): TransientFailure | undefined {
+      return this.entries.get(key);
+   }
+
+   /** Whether a background retry of `key` is armed now. */
+   pending(key: string): boolean {
+      return this.entries.get(key)?.timer !== undefined;
+   }
+
+   /** Every exhausted record, by key. */
+   exhausted(): [string, TransientFailure][] {
+      return [...this.entries].filter(([, entry]) => entry.exhausted);
+   }
+
+   close(): void {
+      this.closed = true;
+      for (const key of [...this.entries.keys()]) this.forget(key);
+   }
+}

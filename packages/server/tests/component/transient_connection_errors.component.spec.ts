@@ -12,14 +12,37 @@
  *   stored tables built from it, says so (`upstream_unread`), and reads the
  *   upstream again in the background, so a column change made meanwhile
  *   stops them once the database answers.
+ * - a version rebound from the store while the database is full keeps
+ *   serving, from the tables the store names (not live); a transient error
+ *   that stops the rebind outright leaves the version serving its previous
+ *   binding, retried in the background, and visible in `/status` once the
+ *   attempts run out.
  *
  * Opt-in, with PUBLISHER_TEST_POSTGRES_URL (a superuser URL).
  */
 
+import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
 import { Client } from "pg";
-import { parsePackageName } from "../../src/service/identity";
+import { unrecordedAudit } from "../../src/service/access_record";
+import { Environment } from "../../src/service/environment";
+import { packageLoadProblems } from "../../src/service/environment_store";
+import { parsePackageName, VersionRef } from "../../src/service/identity";
+import { QueryPrivileges } from "../../src/service/model_query_request";
+import type { Package } from "../../src/service/package";
 import { setTransientRetryPolicyForTesting } from "../../src/service/transient_retry";
+import type { ManifestEntry } from "../../src/storage/DatabaseInterface";
+import type { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
+import { freshLoadPool } from "../../src/test_helpers/conformance/package_runner";
+import {
+   recordedNativeSchema,
+   withNativeSchema,
+} from "../../src/test_helpers/host_manifest";
+import { installSettings } from "../../src/test_helpers/settings_env";
+import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { openTempStorage } from "../../src/test_helpers/temp_storage";
 import {
    openPostgresLake,
    POSTGRES_URL,
@@ -188,6 +211,257 @@ describe.skipIf(!POSTGRES_URL)(
          const after = await lake.ask("m.malloy", Q("deals"));
          expect(after.kind).toBe("live");
          expect(after.rows).toEqual(live.rows);
+      });
+   },
+);
+
+/**
+ * A fresh warehouse database on the test server, seeded with `seed`, and the
+ * connection config an environment reaches it with.
+ */
+async function openWarehouse(prefix: string, seed: readonly string[]) {
+   const parsed = new URL(POSTGRES_URL!);
+   const database = `${prefix}_${process.pid}_${Date.now().toString(36)}`;
+   const admin = new PostgresConnection({
+      name: "admin",
+      connectionString: POSTGRES_URL!,
+   });
+   await admin.runSQL(`CREATE DATABASE ${database}`);
+   const url = `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}/${database}`;
+   const seeder = new PostgresConnection({
+      name: "seed",
+      connectionString: url,
+   });
+   for (const sql of seed) await seeder.runSQL(sql);
+   await seeder.close();
+   return {
+      url,
+      connection: {
+         name: "warehouse",
+         type: "postgres",
+         postgresConnection: {
+            host: parsed.hostname,
+            port: Number(parsed.port || 5432),
+            userName: decodeURIComponent(parsed.username),
+            password: decodeURIComponent(parsed.password),
+            databaseName: database,
+         },
+      },
+      async drop() {
+         await admin
+            .runSQL(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`)
+            .catch(() => undefined);
+         await admin.close().catch(() => undefined);
+      },
+   };
+}
+
+/** A pg error as node-pg raises one for a database at max_connections. */
+function tooManyClients(): Error {
+   return Object.assign(new Error("sorry, too many clients already"), {
+      code: "53300",
+      severity: "FATAL",
+   });
+}
+
+const VERSION_MODEL = `##! experimental.persistence
+source: base is warehouse.table('public.t')
+
+#@ persist name="summary"
+source: summary is base -> {
+  group_by: a
+  aggregate: n is count()
+}
+`;
+
+describe.skipIf(!POSTGRES_URL)(
+   "a version rebound from the store while the database is out of sessions",
+   () => {
+      const PKG = "pkg";
+      let restore: () => void;
+      let storage: Awaited<ReturnType<typeof openTempStorage>>;
+      let warehouse: Awaited<ReturnType<typeof openWarehouse>>;
+      let env: Environment;
+      let hogs: Hogs;
+      let pkg: Package;
+      let id: string;
+      let store: Record<string, ManifestEntry> = {};
+      /** Each store read throws this many times first, as a transient error. */
+      let storeFailures = 0;
+      const entries: Record<string, ManifestEntry> = {};
+
+      const read = async () => {
+         if (storeFailures > 0) {
+            storeFailures--;
+            throw tooManyClients();
+         }
+         return store;
+      };
+
+      /** `summary`'s total `n`: 2 live, else the bound table's `n`. */
+      const total = async (): Promise<number> => {
+         const res = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: "run: summary -> { aggregate: t is n.sum() }" },
+               QueryPrivileges.of({ bypassFilters: true }),
+            );
+         return Number((res.compactResult as unknown as { t: number }[])[0].t);
+      };
+
+      const loaded = () =>
+         env.getPackage(parsePackageName(PKG), false, {
+            versionId: VersionRef.parse("1.0.0"),
+         });
+
+      const problems = () => packageLoadProblems("e1", env);
+
+      beforeAll(async () => {
+         setTransientRetryPolicyForTesting({
+            firstDelayMs: 200,
+            maxDelayMs: 400,
+            maxAttempts: 4,
+         });
+         restore = installSettings({
+            env: { PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0" },
+         }).restore;
+         await freshLoadPool();
+         warehouse = await openWarehouse("tce_rebind", [
+            "CREATE TABLE t (a bigint)",
+            "INSERT INTO t VALUES (1), (2)",
+            "CREATE TABLE summary_v1 AS SELECT 1::bigint AS a, 42::bigint AS n",
+            "CREATE TABLE summary_v2 AS SELECT 1::bigint AS a, 7::bigint AS n",
+         ]);
+         hogs = new Hogs(warehouse.url);
+         storage = await openTempStorage("tce-rebind-", {
+            id: "env-1",
+            name: "e1",
+         });
+         env = await Environment.create("e1", storage.envPath, [
+            warehouse.connection as never,
+         ]);
+         env.bindVersions(storage.repo, "env-1", {
+            downloaderFor: (_packageName, location) => async (stagingPath) => {
+               await fs.promises.cp(location, stagingPath, { recursive: true });
+            },
+         });
+         env.setStorageBindingResolver(read);
+         const source = path.join(storage.root, "sources", "1.0.0");
+         writePackageFiles(
+            source,
+            { "m.malloy": VERSION_MODEL },
+            { manifest: { name: PKG, version: "1.0.0" } },
+         );
+         await env.getVersionService()!.publish(
+            PKG,
+            async (stagingPath) => {
+               await fs.promises.cp(source, stagingPath, { recursive: true });
+            },
+            { sourceLocation: source, promotion: "on-publish" },
+         );
+         pkg = await loaded();
+         id = Object.values(pkg.getBuildPlan()?.sources ?? {})[0]
+            ?.sourceEntityId as string;
+         const conn = await pkg
+            .getMalloyConfig()
+            .connections.lookupConnection("warehouse");
+         for (const table of ["summary_v1", "summary_v2"]) {
+            entries[table] = withNativeSchema(
+               {
+                  sourceEntityId: id,
+                  sourceName: "summary",
+                  physicalTableName: `public.${table}`,
+                  connectionName: "warehouse",
+               },
+               await recordedNativeSchema(conn as never, `public.${table}`),
+            ) as ManifestEntry;
+         }
+      }, 300_000);
+
+      afterAll(async () => {
+         await hogs?.release();
+         await env?.closeAllConnections().catch(() => undefined);
+         await (storage?.db as DuckDBConnection | undefined)?.close();
+         if (storage) fs.rmSync(storage.root, { recursive: true, force: true });
+         await warehouse?.drop();
+         restore?.();
+         setTransientRetryPolicyForTesting(undefined);
+         await freshLoadPool();
+      });
+
+      it("serves the table the store names", async () => {
+         expect(id).toBeString();
+         store = { [id]: entries.summary_v1 };
+         expect(await env.rebindVersionFromStore(PKG, "1.0.0", read)).toBe(
+            false,
+         );
+         expect(await total()).toBe(42);
+      });
+
+      it("keeps the version in service through a rebind while the database is full, then serves the table the store names", async () => {
+         await hogs.holdAll();
+         store = { [id]: entries.summary_v2 };
+         await env.rebindVersionFromStore(PKG, "1.0.0", read);
+         await hogs.release();
+         // Still the version in service, not one loaded again after an
+         // eviction. The bind could not read summary_v2's columns, so it
+         // answered live meanwhile and reads them again in the background
+         // (binding_lifecycle's unread retry): then it answers from the
+         // table the store names.
+         expect(await loaded()).toBe(pkg);
+         await eventually(
+            "summary answers from summary_v2",
+            async () => (await total()) === 7,
+         );
+      });
+
+      it("keeps the previous binding when a transient error stops the rebind, and retries it", async () => {
+         storeFailures = 2;
+         store = { [id]: entries.summary_v1 };
+         expect(await env.rebindVersionFromStore(PKG, "1.0.0", read)).toBe(
+            true,
+         );
+         expect(await loaded()).toBe(pkg);
+         expect(await total()).toBe(7);
+         // Retried in the background: the third read answers.
+         await eventually(
+            "the retried rebind binds summary_v1",
+            async () => (await total()) === 42,
+         );
+         expect(problems()).toEqual([]);
+      });
+
+      it("reports a rebind the attempts ran out on as transient, still serving", async () => {
+         storeFailures = 100;
+         store = { [id]: entries.summary_v2 };
+         await env.rebindVersionFromStore(PKG, "1.0.0", read);
+         await eventually(
+            "the rebind's attempts run out",
+            () => problems().length > 0,
+         );
+         expect(problems()).toEqual([
+            expect.objectContaining({
+               environment: "e1",
+               package: PKG,
+               stale: true,
+               transient: true,
+               attempts: 4,
+               lastError: "sorry, too many clients already",
+            }),
+         ]);
+         expect(problems()[0].message).toContain(
+            "Version 1.0.0 could not be rebound from the store",
+         );
+         expect(await loaded()).toBe(pkg);
+         expect(await total()).toBe(42);
+         // The database answers again: the next rebind clears it.
+         storeFailures = 0;
+         expect(await env.rebindVersionFromStore(PKG, "1.0.0", read)).toBe(
+            false,
+         );
+         expect(await total()).toBe(7);
+         expect(problems()).toEqual([]);
       });
    },
 );

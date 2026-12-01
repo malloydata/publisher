@@ -5201,6 +5201,34 @@ components:
                 description:
                   When the failed reload (or the recompile that kept a model)
                   happened. Only present alongside stale = true.
+              transient:
+                type: boolean
+                description:
+                  When true, a transient database error (the database out of
+                  sessions, shutting down or not yet accepting them, a session
+                  lost, a connect refused or timed out) stopped this work on
+                  every attempt the server makes, retrying in the background
+                  with backoff. Either the package's first load, so it is not
+                  serving (the next request for it tries again), or a
+                  version's rebind from the store or a manifest bind, with
+                  stale = true, so it keeps serving what it served before. A
+                  failure is reported only once the attempts run out; until
+                  then a first load is a load not yet done, and a package
+                  never goes out of service for a transient error. A wrong
+                  host or port reads as transient too, so a lasting entry
+                  with lastError naming a refused or timed-out connect is
+                  most often a connection's configuration. Absent on every
+                  other failure.
+              attempts:
+                type: integer
+                description:
+                  How many attempts the transient error stopped. Only present
+                  alongside transient = true.
+              lastError:
+                type: string
+                description:
+                  The last attempt's error, as the database or its driver
+                  reported it. Only present alongside transient = true.
         frozenConfig:
           type: boolean
           description:
