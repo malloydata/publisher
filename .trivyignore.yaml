@@ -310,7 +310,6 @@ vulnerabilities:
       - "publisher/node_modules/gaxios/node_modules/uuid/package.json"
       - "publisher/node_modules/snowflake-sdk/node_modules/uuid/package.json"
       - "publisher/node_modules/teeny-request/node_modules/uuid/package.json"
-      - "packages/server/k6-tests/bun.lock"
     expired_at: 2026-12-31
     statement: >
       uuid 8.3.2, 9.0.1 (runtime, nested under the packages above) and 10.0.0
@@ -325,7 +324,6 @@ vulnerabilities:
   - id: CVE-2026-93687
     paths:
       - "bun.lock"
-      - "packages/server/k6-tests/bun.lock"
       - "publisher/node_modules/braces/package.json"
     expired_at: 2027-01-31
     statement: >
