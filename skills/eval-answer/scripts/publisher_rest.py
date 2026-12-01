@@ -243,6 +243,10 @@ def materialization_state(base: str, environment: str, package: str,
             ssb = st.get("storageServeBindings")
             if isinstance(ssb, list):
                 out["storageServeBindings"] = len(ssb)
+            digest = st.get("materializationDigest")
+            if isinstance(digest, dict) and digest.get("mode"):
+                # `simulated` on a server simulating materialization.
+                out["mode"] = digest["mode"]
             verdicts = serve_verdicts(st.get("serveVerdicts"))
             if verdicts:
                 out["serveVerdicts"] = verdicts

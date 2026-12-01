@@ -272,6 +272,61 @@ class PathReport(unittest.TestCase):
         self.assertEqual(s["by_source"]["oi"]["live_weighted_ms"], 200)
 
 
+# A path report as simulated materialization returns it (docs/materialization.md,
+# "Simulated materialization"): the router picks the rollup, which was never
+# built, so the rows and the time come from live.
+SIMULATED_PATH = {**ROLLUP_PATH, "servedBy": {**ROLLUP_PATH["servedBy"], "mode": "simulated",
+                                              "measuredOn": "live"}}
+BUILT_PATH = {**ROLLUP_PATH, "servedBy": {**ROLLUP_PATH["servedBy"], "mode": "local",
+                                          "measuredOn": "table"}}
+
+
+class Simulated(PathReport):
+    def test_a_simulated_table_is_recorded_and_its_time_is_not_the_tables(self):
+        with unittest.mock.patch.object(qr, "timed_query",
+                                        side_effect=self.timed([SIMULATED_PATH] * 3)):
+            row = qr.time_one({"qid": "q", "query": "run: oi -> by_category", "modelPath": "m"},
+                              self.a(), None)
+        self.assertEqual(row["served_by"], {"kind": "rollup", "tableId": "632f", "origin": "rollup",
+                                            "tier": "database", "mode": "simulated",
+                                            "measuredOn": "live"})
+        self.assertIs(row["table_time"], False)
+        self.assertEqual(row["timing"], "live, not the table's (measuredOn: live): server")
+
+    def test_a_built_table_and_an_older_server_time_the_table(self):
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.timed([BUILT_PATH] * 3)):
+            built = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.timed([ROLLUP_PATH] * 3)):
+            older = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=self.timed([LIVE_PATH] * 3)):
+            live = qr.time_one({"qid": "q", "query": "x", "modelPath": "m"}, self.a(), None)
+        self.assertEqual((built["table_time"], older["table_time"], live["table_time"]),
+                         (True, True, None))
+        self.assertEqual(built["timing"], "server")
+
+    def test_the_summary_lists_tables_not_timed_and_the_mode(self):
+        rows = [{"qid": "a", "source": "oi", "median_ms": 900, "served_from": ["database"],
+                 "served_by": {"kind": "rollup", "mode": "simulated", "measuredOn": "live"},
+                 "table_time": False},
+                {"qid": "b", "source": "oi", "median_ms": 100, "served_from": ["none"],
+                 "served_by": {"kind": "live"}, "table_time": None}]
+        self.assertEqual(qr.summarize(rows, None)["table_not_timed"], ["a"])
+        self.assertEqual(qr.materialization_mode({}, rows), "simulated")
+        # The package's status says first.
+        self.assertEqual(qr.materialization_mode({"mode": "local"}, rows), "local")
+        self.assertIsNone(qr.materialization_mode({}, rows[1:]))
+
+    def test_a_comparison_does_not_call_a_simulated_table_faster(self):
+        old = [result("a", 1000), result("b", 1000)]
+        new = [{**result("a", 990), "table_time": False}, result("b", 200)]
+        c = qr.compare(old, new, band=0.2, min_delta_ms=10)
+        self.assertEqual(c["not_timed"], ["a"])
+        self.assertEqual([e["qid"] for e in c["faster"]], ["b"])
+        self.assertEqual((c["total_before_ms"], c["total_after_ms"]), (1000, 200))
+        self.assertIn("speed not compared, the table was routed to but timed on live (simulated): a",
+                      "\n".join(qr.fmt_compare(c, "x", "y")))
+
+
 class Compare(unittest.TestCase):
     def test_band_and_floor(self):
         old = [result("fast", 1000), result("slow", 100), result("same", 1000),

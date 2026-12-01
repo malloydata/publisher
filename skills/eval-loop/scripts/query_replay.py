@@ -38,7 +38,8 @@ the query costs. A query a persisted view or query answers is sent as written to
 
 PER QUERY it records the median and max of the server's `executionTimeMs`, the
 median round trip, `servedFrom`, `queryCostBytes`, the source the query reads,
-and `rows_sha`, a hash of the rows that ignores row order and float noise in the
+what answered it from the path report (`served_by`: kind, table, `mode`,
+`measuredOn`), and `rows_sha`, a hash of the rows that ignores row order and float noise in the
 last digits. The rows themselves go in rows/<qid>.json (first 500).
 
 `--baseline <replay>` compares this replay with an earlier one, query by query:
@@ -54,6 +55,14 @@ bytes scanned), the persist sources the build plan makes and refuses,
 whether their tables are bound, and the newest build. A persisted source whose
 table is not bound computes live, so a "before" number taken then is a number
 for the wrong thing. The replay warns about it.
+
+SIMULATED MATERIALIZATION. On a server started with `--materialize-simulate`
+(and `--watch-env`), a query routed to a table is answered live, since the
+table is never built: its path report says `mode: simulated` and
+`measuredOn: live`. The replay keeps which table would answer (exact) and
+marks the time as not the table's (`table_time: false`, listed in the
+summary's `table_not_timed`); a comparison leaves those queries out of the
+speed verdict. The run records `materializationMode`.
 
 `--target-version` pins a published version with `versionId` on every request.
 REST can pin a version, unlike the MCP tools, so `latest` does not have to move.
@@ -204,12 +213,28 @@ def rows_sha(rows: list[Any]) -> str:
 def served_by(path: Any) -> dict[str, Any]:
     """What answered a query, from its path report: `kind` (`live` when no
     table did; `rollup`, `materialized`, `view`, `query` otherwise), and for a
-    table its `tableId`, `origin` and `tier`. `{"kind": None}` when the server
-    sent no path report (older than 0.13): unknown, not live."""
+    table its `tableId`, `origin` and `tier`, the table's `mode` (`simulated`
+    when the server simulates materialization) and `measuredOn`: `table` when
+    the table answered, `live` when the rows, time and bytes came from the
+    warehouse instead (a simulated table, which does not exist, or a stored
+    run that fell back). `{"kind": None}` when the server sent no path report
+    (older than 0.13): unknown, not live."""
     sb = (path or {}).get("servedBy") if isinstance(path, dict) else None
     if not isinstance(sb, dict):
         return {"kind": None}
-    return {k: sb.get(k) for k in ("kind", "tableId", "origin", "tier") if sb.get(k) is not None}
+    return {k: sb.get(k) for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn")
+            if sb.get(k) is not None}
+
+
+def table_time(sb: dict[str, Any]) -> bool | None:
+    """Whether a query's time is a table's: True when a table answered and
+    the time was measured on it, False when a table was routed to and the time
+    came from live (`measuredOn: live`, as under simulated materialization),
+    None when no table answered. A server older than `measuredOn` measured a
+    table's answer on the table."""
+    if sb.get("kind") in ("live", None):
+        return None
+    return sb.get("measuredOn") != "live"
 
 
 def skipped(path: Any) -> list[dict[str, Any]]:
@@ -297,6 +322,11 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     # which cannot read a named query or a persisted view's call.
     if row["shape"] and row["shape"].get("sourceName"):
         row["source"] = row["shape"]["sourceName"]
+    # Under simulated materialization a query routed to a table is answered
+    # live: the router's choice is real, the time is not the table's.
+    row["table_time"] = table_time(row["served_by"])
+    if row["table_time"] is False:
+        row["timing"] = "live, not the table's (measuredOn: live): " + row["timing"]
     if bust:
         row["timing"] = "cold: " + row["timing"]
     else:
@@ -346,6 +376,16 @@ def result_cache(first: dict[str, Any], timed: list[dict[str, Any]],
     return {}
 
 
+def materialization_mode(mat: dict[str, Any], rows: list[dict[str, Any]]) -> str | None:
+    """How the package's tables came to be: `simulated`, `local`, `published`
+    (`MaterializationMode`). From the package's status when it says, else from
+    the path reports; None when neither does (no table, or an older server)."""
+    if mat.get("mode"):
+        return mat["mode"]
+    modes = {(r.get("served_by") or {}).get("mode") for r in rows if not r.get("error")} - {None}
+    return "simulated" if "simulated" in modes else (modes.pop() if len(modes) == 1 else None)
+
+
 def percentile(xs: list[float], p: float) -> float | None:
     """rules.percentile, to a tenth of a millisecond."""
     v = rules.percentile(xs, p)
@@ -386,6 +426,9 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         # From the path report. `unknown` is a server with no path report.
         "answered_by": {k or "unknown": kinds.count(k) for k in sorted(set(kinds), key=str)},
         "live_fallback": sorted(r["qid"] for r in ok if "live_fallback" in r["served_from"]),
+        # Routed to a table but timed on live (a simulated table): which table
+        # would answer is known, how fast it would be is not.
+        "table_not_timed": sorted(r["qid"] for r in ok if r.get("table_time") is False),
         "unstable_rows": sorted(r["qid"] for r in ok if r.get("unstable_rows")),
         # Queries a warehouse result cache answered on every call: their time
         # is the cache's, not the query's.
@@ -458,7 +501,8 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     A = {r["qid"]: r for r in old}
     B = {r["qid"]: r for r in new}
     out: dict[str, Any] = {"compared": 0, "rows_changed": [], "broke": [], "fixed": [],
-                           "query_changed": [], "unstable": [], "faster": [], "slower": [],
+                           "query_changed": [], "unstable": [], "not_timed": [], "faster": [],
+                           "slower": [],
                            "within_band": 0, "band": band, "min_delta_ms": min_delta_ms}
     tot_a = tot_b = 0.0
     for qid in sorted(set(A) & set(B)):
@@ -480,6 +524,11 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
                 out["unstable"].append(qid)
             else:
                 out["rows_changed"].append(qid)
+            continue
+        if a.get("table_time") is False or b.get("table_time") is False:
+            # A table that was routed to but timed on live: its speed was
+            # never measured, so it is neither faster nor slower.
+            out["not_timed"].append(qid)
             continue
         tot_a += a["median_ms"]
         tot_b += b["median_ms"]
@@ -516,6 +565,9 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
         lines.append(f"  rows differ, but the query is not deterministic: {q}")
     if c["query_changed"]:
         lines.append(f"  not compared, query text changed: {', '.join(c['query_changed'])}")
+    if c.get("not_timed"):
+        lines.append(f"  speed not compared, the table was routed to but timed on live "
+                     f"(simulated): {', '.join(c['not_timed'])}")
     for label, xs in (("faster", c["faster"]), ("slower", c["slower"])):
         for e in xs:
             lines.append(f"  {label:7s} {e['qid'][:44]:44s} {e['before_ms']:>9.1f} -> "
@@ -648,6 +700,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
               flush=True)
 
     summary = summarize(rows, a.budget_ms)
+    summary["materialization_mode"] = materialization_mode(mat, rows)
     # A replay in which no query ran timed nothing. Marked complete, it became
     # the record the next replay compared with, and every query read as fixed.
     status = "aborted" if summary["errors"] == summary["queries"] else "complete"
@@ -680,6 +733,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "environment": a.environment, "package": a.package, "modelPath": default_model,
         "publisher": a.publisher, "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
         "latencyBand": a.band, "materialization": mat,
+        "materializationMode": summary["materialization_mode"],
         "harnessVersion": ledger.skills_git_sha(),
     }
     # Pinned so a replay of part of the stored queries, or of a workload file,
@@ -710,6 +764,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
               + (f"  {v['slow']} slow" if v["slow"] else ""))
     if s["live_fallback"]:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")
+    if s["materialization_mode"] == "simulated":
+        print(f"  the server simulates materialization: {len(s['table_not_timed'])} queries were "
+              f"routed to a table that does not exist and answered live. Which table answers "
+              f"each is exact; their times are live times, not the tables'. Build to time them.")
     if s.get("timed_first_call"):
         print(f"  {s['timed_first_call']} queries timed by their first call: the warehouse's result "
               f"cache answered the repeats. {s['cost_bytes'] / 1e9:.2f} GB read in all")

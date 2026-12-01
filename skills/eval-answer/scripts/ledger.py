@@ -224,6 +224,9 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # same judge -- the blind spot that let a golden-rendering
                 # defect run for three arms with every test passing.
                 "judgePromptSha", "setName", "targetVersion", "scope", "mode",
+                # A query replay's server: `simulated` when it simulates
+                # materialization, so a table's time is never read off live.
+                "materializationMode",
                 "traceMode",
                 # The answerer's cap and timeout, as the run actually ran them.
                 # `eval-loop` step 6 lists "call budget" among the pins to
