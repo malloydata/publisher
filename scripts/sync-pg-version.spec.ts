@@ -104,6 +104,21 @@ describe("sync-pg-version", () => {
     expect(run(dir).code).toBe(0);
   });
 
+  it("rewrites only the pin that drifted with --write", () => {
+    const dir = repo("8.23.1", "8.7.3");
+    const { code, stdout } = run(dir, "--write");
+    expect(code).toBe(0);
+    expect(stdout).toContain("rewrote packages/server/package.json");
+    expect(stdout).not.toContain("rewrote root resolutions.pg");
+    expect(read(dir, "package.json")).toBe(root("8.23.1"));
+    expect(read(dir, "packages/server/package.json")).toBe(server("8.23.1"));
+
+    const other = repo("8.16.3", "8.23.1");
+    expect(run(other, "--write").code).toBe(0);
+    expect(read(other, "package.json")).toBe(root("8.23.1"));
+    expect(read(other, "packages/server/package.json")).toBe(server("8.23.1"));
+  });
+
   it("fails when the server declares no pg dependency", () => {
     const dir = repo("8.23.1", "8.23.1");
     writeFileSync(

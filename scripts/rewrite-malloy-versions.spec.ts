@@ -15,6 +15,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -24,6 +25,7 @@ import path from "node:path";
 
 const SCRIPT = path.join(import.meta.dir, "rewrite-malloy-versions.mjs");
 const PATCH = "patches/@malloydata%2Frender@0.0.441.patch";
+const OTHER_PATCH = "patches/left-pad@1.0.0.patch";
 
 const ROOT = `{
   "name": "publisher",
@@ -37,10 +39,18 @@ const ROOT = `{
     "@malloydata/malloy-tag": "^0.0.441"
   },
   "patchedDependencies": {
-    "@malloydata/render@0.0.441": "${PATCH}"
+    "@malloydata/render@0.0.441": "${PATCH}",
+    "left-pad@1.0.0": "${OTHER_PATCH}"
   }
 }
 `;
+
+const SECOND_PATCH = "patches/@malloydata%2Fmalloy@0.0.441.patch";
+/** ROOT with a second @malloydata patch, listed after render's. */
+const TWO_PATCHES = ROOT.replace(
+  `"left-pad@1.0.0"`,
+  `"@malloydata/malloy@0.0.441": "${SECOND_PATCH}",\n    "left-pad@1.0.0"`,
+);
 
 const SDK = `{
    "name": "@malloy-publisher/sdk",
@@ -54,17 +64,22 @@ const SDK = `{
 
 const dirs: string[] = [];
 
-/** A temporary repository: a root package.json, one package, the patch. */
-function repo(root = ROOT) {
+/** A temporary repository: a root package.json, one package, the patches. */
+function repo(root = ROOT, patches = [PATCH, OTHER_PATCH]) {
   const dir = mkdtempSync(path.join(tmpdir(), "rewrite-malloy-"));
   dirs.push(dir);
   writeFileSync(path.join(dir, "package.json"), root);
   mkdirSync(path.join(dir, "packages", "sdk"), { recursive: true });
   writeFileSync(path.join(dir, "packages", "sdk", "package.json"), SDK);
   mkdirSync(path.join(dir, "patches"));
-  writeFileSync(path.join(dir, PATCH), "diff --git a/x b/x\n");
+  for (const patch of patches) {
+    writeFileSync(path.join(dir, patch), `diff for ${patch}\n`);
+  }
   return dir;
 }
+
+const patchFiles = (dir: string) =>
+  readdirSync(path.join(dir, "patches")).sort();
 
 afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
@@ -110,12 +125,15 @@ describe("rewrite-malloy-versions", () => {
     expect(code).toBe(0);
     const root = JSON.parse(read(dir, "package.json"));
     const newPatch = "patches/@malloydata%2Frender@0.0.450.patch";
-    // Still a patch entry, keyed by the exact new version: not a spec.
+    // Still a patch entry, keyed by the exact new version: not a spec. A
+    // patch on a package outside @malloydata is not the upgrade's to move.
     expect(root.patchedDependencies).toEqual({
       "@malloydata/render@0.0.450": newPatch,
+      "left-pad@1.0.0": OTHER_PATCH,
     });
     expect(existsSync(path.join(dir, PATCH))).toBe(false);
-    expect(read(dir, newPatch)).toBe("diff --git a/x b/x\n");
+    expect(read(dir, newPatch)).toBe(`diff for ${PATCH}\n`);
+    expect(read(dir, OTHER_PATCH)).toBe(`diff for ${OTHER_PATCH}\n`);
     expect(stderr).toMatch(/^WARNING: the patch on @malloydata\/render/m);
     expect(stderr).toContain("not re-ported");
   });
@@ -126,18 +144,52 @@ describe("rewrite-malloy-versions", () => {
     expect(code).toBe(0);
     expect(JSON.parse(read(dir, "package.json")).patchedDependencies).toEqual({
       "@malloydata/render@0.0.441": PATCH,
+      "left-pad@1.0.0": OTHER_PATCH,
     });
     expect(existsSync(path.join(dir, PATCH))).toBe(true);
     expect(stderr).toBe("");
   });
 
+  it("carries every @malloydata patch, each with its own warning", () => {
+    const dir = repo(TWO_PATCHES, [PATCH, SECOND_PATCH, OTHER_PATCH]);
+    const { code, stderr } = run(dir, "0.0.450", "0.0.340");
+    expect(code).toBe(0);
+    expect(JSON.parse(read(dir, "package.json")).patchedDependencies).toEqual({
+      "@malloydata/render@0.0.450":
+        "patches/@malloydata%2Frender@0.0.450.patch",
+      "@malloydata/malloy@0.0.450":
+        "patches/@malloydata%2Fmalloy@0.0.450.patch",
+      "left-pad@1.0.0": OTHER_PATCH,
+    });
+    expect(patchFiles(dir)).toEqual([
+      "@malloydata%2Fmalloy@0.0.450.patch",
+      "@malloydata%2Frender@0.0.450.patch",
+      "left-pad@1.0.0.patch",
+    ]);
+    expect(stderr.match(/^WARNING:/gm)?.length).toBe(2);
+  });
+
   it("stops, changing nothing, when the patch file it names is missing", () => {
-    const dir = repo();
-    rmSync(path.join(dir, PATCH));
+    const dir = repo(ROOT, [OTHER_PATCH]);
     const { code, stderr } = run(dir, "0.0.450", "0.0.340");
     expect(code).toBe(1);
     expect(stderr).toContain("does not exist");
     expect(read(dir, "package.json")).toBe(ROOT);
+    expect(read(dir, "packages/sdk/package.json")).toBe(SDK);
+  });
+
+  it("renames no patch when a later one is missing", () => {
+    // render's file is there and comes first; malloy's is missing.
+    const dir = repo(TWO_PATCHES, [PATCH, OTHER_PATCH]);
+    const { code, stderr } = run(dir, "0.0.450", "0.0.340");
+    expect(code).toBe(1);
+    expect(stderr).toContain(SECOND_PATCH);
+    expect(read(dir, "package.json")).toBe(TWO_PATCHES);
+    expect(read(dir, "packages/sdk/package.json")).toBe(SDK);
+    expect(patchFiles(dir)).toEqual([
+      "@malloydata%2Frender@0.0.441.patch",
+      "left-pad@1.0.0.patch",
+    ]);
   });
 
   it("refuses a missing or malformed version", () => {

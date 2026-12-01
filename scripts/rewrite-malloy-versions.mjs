@@ -57,10 +57,14 @@ function rewriteSpecs(text) {
 }
 
 const warnings = [];
+/** Patch files to rename, applied only once every file has been scanned. */
+const renames = [];
+const missing = [];
 
 /**
- * Carry each @malloydata patch to the new version: rename the key and the
- * patch file, and queue a warning that it must be checked.
+ * Carry each @malloydata patch to the new version: rename the key, queue the
+ * patch file's rename, and queue a warning that it must be checked. A patch
+ * file that does not exist is recorded instead, and then nothing is written.
  */
 function carryPatches(block) {
   return block.replace(
@@ -70,12 +74,9 @@ function carryPatches(block) {
       const newPatchPath = patchPath.split(oldVersion).join(newVersion);
       if (newPatchPath !== patchPath) {
         if (!fs.existsSync(patchPath)) {
-          console.error(
-            `The patch for ${pkg}@${oldVersion}, ${patchPath}, does not exist.`,
-          );
-          process.exit(1);
+          missing.push(`${pkg}@${oldVersion}, ${patchPath},`);
         }
-        fs.renameSync(patchPath, newPatchPath);
+        renames.push([patchPath, newPatchPath]);
       }
       warnings.push(
         `WARNING: the patch on ${pkg} was renamed from ${oldVersion} to ` +
@@ -89,7 +90,8 @@ function carryPatches(block) {
   );
 }
 
-function rewriteFile(file) {
+/** The file's text at the new version, or null when it does not change. */
+function rewrite(file) {
   const text = fs.readFileSync(file, "utf8");
   const span = patchedSpan(text);
   const updated = span
@@ -97,10 +99,7 @@ function rewriteFile(file) {
       carryPatches(text.slice(span.start, span.end)) +
       rewriteSpecs(text.slice(span.end))
     : rewriteSpecs(text);
-  if (updated !== text) {
-    console.log(`editing ${file}`);
-    fs.writeFileSync(file, updated);
-  }
+  return updated === text ? null : updated;
 }
 
 const files = ["package.json"];
@@ -110,5 +109,21 @@ if (fs.existsSync("packages")) {
     if (fs.existsSync(file)) files.push(file);
   }
 }
-for (const file of files) rewriteFile(file);
+// Every rewrite and rename is worked out before any is applied, so a missing
+// patch file stops the script with nothing written or renamed.
+const updates = files
+  .map((file) => [file, rewrite(file)])
+  .filter(([, updated]) => updated !== null);
+if (missing.length > 0) {
+  for (const patch of missing) {
+    console.error(`The patch for ${patch} does not exist.`);
+  }
+  console.error("Nothing was changed.");
+  process.exit(1);
+}
+for (const [from, to] of renames) fs.renameSync(from, to);
+for (const [file, updated] of updates) {
+  console.log(`editing ${file}`);
+  fs.writeFileSync(file, updated);
+}
 for (const warning of warnings) console.warn(warning);
