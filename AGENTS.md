@@ -98,7 +98,13 @@ entry with `stale: true` is a package that IS listed and IS answering queries, b
 reload failed to compile, so it answers from the model compiled before that save rather than from the
 files on disk. Nothing else says so. The package's entry under `environments`, and its own package
 resource, both read as serving, so join on the package name to tell a current package from a stale
-one. Fix the model and reload to clear it.
+one. Fix the model and reload to clear it. More generally, `stale: true` means serving, but not from
+the current state, and the message says why. With `transient: true` as well, the database refused
+what would bring it current (a version's rebind, a manifest bind, or the read of an upstream table its
+stored tables were built from, whose sources are listed in `sources`); it is not a model fault and
+clears once the database answers. An entry with `transient: true` and no `stale` is a first load the
+database refused for about five minutes; a lasting one whose `lastError` is a refused or timed-out
+connect is most often a wrong host or port.
 
 For a yes-or-no answer with no parsing, `GET /health/readiness?strict=true` answers `503` while anything
 is in that array (failed or stale), naming each package but not the cause, and `200` otherwise; plain

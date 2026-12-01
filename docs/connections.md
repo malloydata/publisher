@@ -629,11 +629,54 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
 
 When a package load reads a schema while its database has no room (this server's sessions for
 the connection are all taken, or the database answers too many connections, out of shared
-memory, starting up, shutting down or in recovery, or a statement timeout), the whole package fails to load with a
+memory, starting up, shutting down or in recovery, or a statement timeout), or the session is
+lost or the connect refused or timed out, the whole package fails to load with a
 `database_busy` 503, its models on other connections included. A package that is already
 serving keeps serving the models it compiled before, reported stale, until a reload compiles.
-Publisher does not retry the load itself, so whatever loads it (an operator, a script) retries
-later. A statement timeout shorter than the schema read never passes, so size it above that read.
+A statement timeout shorter than the schema read never passes, so size it above that read.
+
+Most of these are transient: the database out of sessions (`53300`), shutting down or not yet
+accepting them (`57P01`, `57P02`, `57P03`), a session lost (`08003`, `08006`, `ECONNRESET`),
+a connect refused or timed out (`08001`, `ECONNREFUSED`, a host such as `localhost` with
+several addresses included, `ETIMEDOUT`, `EAI_AGAIN`), or no free session in this server's own
+pool. Work a transient error stops is tried again in the background, with backoff (2 s,
+doubling to at most 60 s apart), for about five minutes from the first failure: long enough
+for a Postgres restart or a managed database's failover.
+
+- A package's **first load**: until the window passes it is a load not yet done, listed as
+  not serving, with nothing in `loadErrors`.
+- A version's **rebind from the store** after its own run commits: the version keeps serving
+  its previous binding (its files never change). A rebind before a run rewrites the tables
+  several versions share takes the version out of service on any failure instead, so it never
+  reads rows another definition built; it loads again, from the store, when next read.
+- A **manifest bind**: the package serves as it did (`bind_failed`).
+- A **refresh** (`?reload=true`, or a publish) that cannot read a table a stored source was
+  built from, on a transient error: that stored table keeps serving, and the table is read
+  again in the background (and at the next manifest bind or rebind). A read that finds its
+  columns changed then stops serving it. A refresh whose read fails for a permanent reason
+  stops serving it at once.
+
+Once the window passes, `/status` reports the work under `loadErrors` with `transient: true`,
+`attempts` and `lastError`: on its own for a first load (the package is not serving), with
+`stale: true` for a rebind or a bind (it still serves). Stored tables kept over an unread
+upstream are reported the whole time they are kept, with `stale: true`, `transient: true`,
+their `sources` and `lastError`. A wrong host or port reads as transient too, which is why the
+retries stop: a lasting entry whose `lastError` is a refused or timed-out connect is most often
+the connection's configuration. A refused login (`28xxx`), a database that does not exist
+(`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and
+fail at once.
+
+### Sizing the session pool for a small database
+
+Each Postgres connection holds at most `PUBLISHER_POSTGRES_POOL_MAX` sessions (default 5) per
+Publisher process, and a query that finds them all taken waits up to 30 s for one. Every pod
+serving the environment holds its own pool, so the most sessions Publisher can open against one
+database is about that value times the number of pods. **Keep pool size × pods under the
+database's connection limit** (its `max_connections`, less what its other clients use, or the
+role's `CONNECTION LIMIT`), with room to spare: a small managed database with 20 or 25
+connections is run out by five pods at the default. Lower `PUBLISHER_POSTGRES_POOL_MAX` for such
+a database; queries beyond the pool then wait in Publisher instead of being refused by the
+database.
 
 A DuckLake catalog connection given as fields applies `sslmode` (when unset, the deployment
 `PGSSLMODE` applies) but not `statementTimeoutMilliseconds`.

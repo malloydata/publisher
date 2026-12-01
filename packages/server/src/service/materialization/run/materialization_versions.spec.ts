@@ -1070,6 +1070,31 @@ describe('scope "package": the versions share the package\'s tables', () => {
       expect(await answerOf("1.0.0")).toBe(1);
    });
 
+   it("a version a transient error stops rebinding before a rebuild is unloaded too, never kept on a table the run rewrites", async () => {
+      await publish("1.0.0", 1, "package");
+      await build({});
+      await tamper("summary", 101);
+      expect(await answerOf("1.0.0")).toBe(101);
+      await publish("2.0.0", 2, "package");
+
+      const v1 = await env.getPackage(parsePackageName(PKG), false, {
+         versionId: VersionRef.parse("1.0.0"),
+      });
+      // The database out of sessions: transient, which elsewhere keeps a
+      // version on its previous binding. Not here: the run rewrites it.
+      const failing = spyOn(v1, "reloadAllModels").mockRejectedValue(
+         Object.assign(new Error("sorry, too many clients already"), {
+            code: "53300",
+         }),
+      );
+      await build({});
+      failing.mockRestore();
+      await tamper("summary", 202);
+
+      expect(env.getVersionService()!.cache.isLoaded(PKG, "1.0.0")).toBe(false);
+      expect(await answerOf("1.0.0")).toBe(1);
+   });
+
    it("a run of another version with instructions never becomes what latest reads", async () => {
       await publish("1.0.0", 1, "package");
       await publish("2.0.0", 2, "package");

@@ -27,6 +27,47 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **[fix] A rebind of the manifest a package already serves, with nothing changed, reads and commits nothing.** `PUT …/versions/{version}/manifest` with the location already bound, holding the same entries, used to read every stored table again and recompile every model's served copy. It now answers at once, with the same response a full bind gives. It binds in full whenever the location, the version or any field of any entry differs, or a storage destination those entries name is configured differently (a `PUT` of the environment that moves it to another catalog, data path or schema), and whenever anything moved since the last bind: another bind or a retry's commit, a reload, a re-derived plan, a table left unread, a table found incompatible, or an upstream withdrawn while unread. A skipped rebind counts on `publisher_served_copy_bind_total{scope="manifest"}` as outcome `unchanged`. **What to do:** nothing.
 
+## [Unreleased] — a database out of sessions no longer takes a package out of service, or sends its stored sources live
+
+**[fix] A transient database error no longer takes a package or a version out of service; it is retried for about five minutes.** A transient error is one of these:
+
+- the database out of sessions (`53300`);
+- the database shutting down or not yet accepting sessions (`57P01`, `57P02`, `57P03`);
+- a session lost (`08003`, `08006`, `ECONNRESET`, pg's "not queryable" client);
+- a connect refused or timed out (`08001`, `ECONNREFUSED`, including a host such as `localhost` with several addresses, `ETIMEDOUT`, `EAI_AGAIN`);
+- no free session in Publisher's own pool.
+
+MySQL's too many connections (1040) and Azure SQL's request limits (10928, 10929) count too. Publisher decides by the driver's error code where it has one.
+
+Before, a package's first load that hit one was marked failed, and a listing never loaded it again. A version's rebind from the store took the version out of service, so its next read loaded it again against the same database. A manifest bind stayed `bind_failed` until someone named the manifest again.
+
+Now each is tried again in the background with backoff (2 s, doubling to at most 60 s between attempts) for about five minutes from the first failure. That is long enough to ride out a Postgres restart or a managed database's failover. Meanwhile:
+
+- a first load waiting on its retry is listed as not serving and reported nowhere;
+- a package whose manifest bind failed serves as it did before the bind;
+- a version a run of its own rebinds after its commit keeps serving its previous binding (its files never change, so its models are their own compile).
+
+A rebind before a run rewrites the tables several versions share still takes a version out of service on any failure, as before, so no version is left reading rows another definition built. A load now reports a lost session or a refused connect during a schema read as a transient 503, not as a compile error in every model. A refused login (`28xxx`), a database that does not exist (`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and fail at once as before.
+
+**[fix] A refresh that cannot read an upstream table for a transient reason keeps serving the stored tables built from it.** This covers a reload with `?reload=true`, `reload_package`, or a publish, that fails to compile. Before, it stopped serving every stored table whose upstream it could not read. When the read failed because the database had no free session, every stored source's queries went live, to the database that had just refused a read, and stayed live after it recovered.
+
+Now, when the read failed on a transient database error, those stored tables keep serving and the upstream is read again in the background (up to 10 times, and at the next manifest bind or rebind). A read that finds it unchanged ends this. A read that finds a column changed stops serving the stored tables, as a refresh that could read it would have. A read that fails for a permanent reason (a refused login, a revoked grant) still stops serving them, as before. Freshness windows still apply at serve time.
+
+**The trade-off: a column change made while the upstream could not be read is served across, from the stored table, until a read sees it.** `/status` says so while it lasts (below).
+
+**[change] The reason a query reports for a table withdrawn while its upstream is unread is `upstream_unread`, not `STALE`.** Where a table is still withdrawn on an unread upstream (a permanent read failure, or a rebind that kept a file whose recompile failed), the path report now names it `NOT_SERVED` with code `upstream_unread`. Before, it said `STALE` with "an upstream table that changed since its build". `upstream_unread` is the reason its serve verdict already gave. A refresh's stale message now says which upstream tables could not be read (`upstream_unread`), and that their sources keep serving.
+
+**[change] For API clients: `/status` `loadErrors` entries can carry `transient`, `attempts`, `lastError` and `sources`, and `stale` is broader.** `stale: true` now means the package is still serving, but not from its current state. As before, that can be a reload that failed to compile. With `transient: true` it can also be something the database refused that would bring the package current:
+
+- a version's rebind, or a manifest bind, that failed for the whole retry window (with `attempts` and `lastError`);
+- stored tables serving over an upstream a transient error left unread, with `sources` naming those sources and `lastError` the read's error, until a read succeeds.
+
+A package has at most one such entry; its causes' messages are joined. `transient: true` without `stale` is a first load that failed for the whole window: the package is not serving, and the next request for it loads it again.
+
+A host that marks a version as errored from `loadErrors` now sees nothing for a blip that clears within the window. A wrong host or port reads as transient too, so a lasting entry whose `lastError` is a refused or timed-out connect is most often the connection's configuration. The new fields are documented in `api-doc.yaml` and `api-doc.v1.yaml`.
+
+**[docs] Size the Postgres pool for a small database.** Each Postgres connection holds at most `PUBLISHER_POSTGRES_POOL_MAX` sessions (default 5) per Publisher process, so the most it opens against one database is about that value times the pods serving the environment. **Keep pool size × pods under the database's connection limit**, less what its other clients use: a database with 25 connections is run out by five pods at the default. Lower the setting for such a database. Queries beyond the pool then wait in Publisher instead of being refused by the database. See [docs/connections.md](docs/connections.md#sizing-the-session-pool-for-a-small-database).
+
 ## [Unreleased] — more BigQuery string queries serve from stored tables, declines say which field and why, and a warning names strings a stored table cannot compare
 
 **More string queries over a BigQuery `.sql()` source now serve from its stored table.** A `storage=` table compares strings byte for byte, so Publisher serves a query that groups, filters or orders by a string only when it can prove BigQuery compares that string the same way. For an `.sql()` source, or any source with a raw SQL expression, it used to prove that for the whole project: every project the SQL could read had to be read in full and hold no collated column anywhere, so one collated column elsewhere, or one project the connection's account could not read, sent every string query live and made the build record the strings `compare: none`.

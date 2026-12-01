@@ -441,6 +441,8 @@ export class BindingLifecycle implements BoundTables {
            storageBindings: readonly Binding[];
            databaseEntries: FreshnessManifest | undefined;
            contractVerdicts: ReadonlyMap<string, ContractVerdict>;
+           /** What {@link bindingState} reported before the commit began. */
+           bindingState: ReturnType<BindingLifecycle["currentBindingState"]>;
         }
       | undefined;
    /**
@@ -583,6 +585,19 @@ export class BindingLifecycle implements BoundTables {
     * file.
     */
    bindingState(): {
+      manifestBindingStatus: "unbound" | "bound" | "bind_failed";
+      manifestEntryCount: number;
+      boundManifestUri: string | null;
+      storageServeBindings: NonNullable<ApiPackage["storageServeBindings"]>;
+   } {
+      // While a commit compiles, queries read the snapshot from before it
+      // (servedSnapshot): so does the state reported, so `bound` is never
+      // read before queries serve from what was bound.
+      return this.committingFacts?.bindingState ?? this.currentBindingState();
+   }
+
+   /** {@link bindingState} as the fields hold it now, mid-commit included. */
+   private currentBindingState(): {
       manifestBindingStatus: "unbound" | "bound" | "bind_failed";
       manifestEntryCount: number;
       boundManifestUri: string | null;
@@ -856,6 +871,7 @@ export class BindingLifecycle implements BoundTables {
          plan.databaseSourceEligibility,
          plan.asOfBuild,
          plan.withdrawn,
+         plan.withdrawnUnread,
          plan.compilerKeys,
          this.owner.models(),
          this.mode(),
@@ -938,6 +954,7 @@ export class BindingLifecycle implements BoundTables {
          plan.compilerKeys,
          this.servedContracts(bindings, entries),
          this.mode(),
+         plan.withdrawnUnread,
       );
       this.snapshotMemo = { key, snapshot, signature };
       return snapshot;
@@ -1113,6 +1130,7 @@ export class BindingLifecycle implements BoundTables {
          storageBindings: this.storageBindings,
          databaseEntries: this.databaseEntries,
          contractVerdicts: this.contractVerdicts(),
+         bindingState: this.currentBindingState(),
       };
       this.committing = before;
       this.stateGeneration++;
