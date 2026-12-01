@@ -1617,6 +1617,18 @@ export class Environment {
                         // An interrupted load: reloading it from this read path
                         // would repeat the work on every listing.
                         return undefined;
+                     } else if (
+                        this.transientRetries.pending(
+                           transientKey("load", packageName),
+                        )
+                     ) {
+                        // A first load a transient error stopped, waiting on
+                        // its background retry: listed as not serving, never
+                        // loaded from this read path.
+                        if (slim)
+                           return this.statusEntry(packageName, undefined);
+                        if (!options.includeLoading) return undefined;
+                        metadata = { name: packageName };
                      } else if (phase === "absent" || phase === "failed") {
                         // Listed only as a load in flight, which has since failed
                         // (one that succeeded is resident or versioned): its
@@ -1643,6 +1655,16 @@ export class Environment {
                      logger.error(
                         `Failed to load package: ${packageName} due to : ${error}`,
                      );
+                     // A transient error the load is retrying is not a
+                     // failure yet (noteFirstLoadFailure records one once
+                     // the attempts run out).
+                     if (
+                        this.transientRetries.pending(
+                           transientKey("load", packageName),
+                        )
+                     ) {
+                        return undefined;
+                     }
                      // Redacted because getStatus returns it in a response body,
                      // and a Postgres/DuckLake ATTACH failure carries the
                      // connection string (keyword `password=` or URI userinfo).
@@ -4043,6 +4065,7 @@ export class Environment {
          return this.getPackage(packageName, reload, options);
       }
 
+      if (!reload) this.refuseDuringTransientBackoff(packageName);
       this.assertCanAdmitNewPackage(
          packageName,
          reload ? "reload a package" : "load a package",
@@ -4175,10 +4198,70 @@ export class Environment {
             } else {
                this.packages.delete(packageName);
                this.transition(packageName, { type: "unregister" });
+               this.noteFirstLoadFailure(packageName, error);
             }
             throw error;
          }
       });
+   }
+
+   /**
+    * A first load (no copy of the package serves) failed. A transient
+    * database error is a load not yet done, not a failure: the package stays
+    * configured, so it is listed, and the load is tried again in the
+    * background with backoff; a read in the backoff answers the last error
+    * at once instead of loading against the same database. Only once the
+    * attempts run out is it a load failure, reported with `transient`,
+    * `attempts` and `lastError`; a request for it then loads it again, as
+    * after any failed load. Any other error is the failure it always was.
+    */
+   private noteFirstLoadFailure(packageName: string, error: unknown): void {
+      const key = transientKey("load", packageName);
+      if (!isTransientDatabaseError(error)) {
+         this.transientRetries.forget(key);
+         return;
+      }
+      const failure = this.transientRetries.failed(key, error, () => {
+         if (this.lifecycle.phaseOf(packageName) !== "configured") {
+            this.transientRetries.forget(key);
+            return;
+         }
+         this.getPackage(parsePackageName(packageName), false).catch(
+            () => undefined,
+         );
+      });
+      if (failure.exhausted) {
+         logger.warn(
+            "Gave up loading a package after transient database errors; it is reported as failed until a request loads it",
+            {
+               packageName,
+               attempts: failure.attempts,
+               error: failure.lastError,
+            },
+         );
+         this.transition(packageName, {
+            type: "recordLoadError",
+            message: failure.lastError,
+         });
+         return;
+      }
+      logger.warn(
+         "A transient database error stopped a package's first load; it is loaded again in the background",
+         { packageName, attempts: failure.attempts, error: failure.lastError },
+      );
+      this.transition(packageName, { type: "clearProblems" });
+      this.transition(packageName, { type: "configure" });
+   }
+
+   /**
+    * A read of a package whose first load a transient error stopped, while
+    * its background retry waits: answered with that error at once, so reads
+    * during an outage do not each load against the database that refused.
+    */
+   private refuseDuringTransientBackoff(packageName: string): void {
+      const key = transientKey("load", packageName);
+      if (!this.transientRetries.pending(key)) return;
+      throw this.transientRetries.get(key)!.lastErrorObject;
    }
 
    /**
@@ -4211,6 +4294,7 @@ export class Environment {
          }
       }
       this.packages.set(packageName, pkg);
+      this.transientRetries.succeeded(transientKey("load", packageName));
       // Counted here, when a loaded package is accepted and served: once per
       // load, after every gate and publish check, so a refused publish and a
       // PATCH that re-runs the gates count nothing.
@@ -5908,6 +5992,7 @@ export class Environment {
             this.configuredPublishRetries.delete(packageName);
             this.transition(packageName, { type: "clearProblems" });
          }
+         this.transientRetries.succeeded(transientKey("load", packageName));
       } catch (error) {
          entry.failures += 1;
          entry.notBefore = Date.now() + backoffAfter(entry.failures);
@@ -5915,19 +6000,64 @@ export class Environment {
          entry.lastFingerprint = fingerprint;
          if (this.configuredPublishRetries.get(packageName) === entry) {
             // The location mounted; its package did not load. A load error,
-            // so /status names the real cause, replacing the boot record.
+            // so /status names the real cause, replacing the boot record,
+            // unless a transient error is still being retried.
             this.transition(packageName, { type: "clearProblems" });
-            this.transition(packageName, {
-               type: "recordLoadError",
-               message: redactPgSecrets(
-                  error instanceof Error ? error.message : String(error),
-               ),
-            });
+            if (!this.noteConfiguredPublishFailure(packageName, error)) {
+               this.transition(packageName, {
+                  type: "recordLoadError",
+                  message: redactPgSecrets(
+                     error instanceof Error ? error.message : String(error),
+                  ),
+               });
+            }
          }
          throw error;
       } finally {
          this.configuredPublishRetriesRunning.delete(packageName);
       }
+   }
+
+   /**
+    * A configured package's publish (its first load, at boot or on a retry)
+    * failed. On a transient database error the publish is run again in the
+    * background, with backoff, up to the cap. Returns whether the failure
+    * is still being retried, so not yet reported: the caller records a load
+    * error otherwise. After the last attempt the load error it records
+    * carries `transient`, `attempts` and `lastError` (packageLoadProblems).
+    */
+   public noteConfiguredPublishFailure(
+      packageName: string,
+      error: unknown,
+   ): boolean {
+      const key = transientKey("load", packageName);
+      // A remote location's publish cannot be run again (its mount is gone).
+      const retry = this.configuredPublishRetries.get(packageName);
+      if (
+         !isTransientDatabaseError(error) ||
+         !retry ||
+         retry.notBefore === Number.POSITIVE_INFINITY
+      ) {
+         this.transientRetries.forget(key);
+         return false;
+      }
+      const failure = this.transientRetries.failed(key, error, () => {
+         const entry = this.configuredPublishRetries.get(packageName);
+         if (!entry) {
+            this.transientRetries.forget(key);
+            return;
+         }
+         // The background retry is the backoff: run it now.
+         entry.notBefore = 0;
+         this.retryConfiguredPublish(packageName).catch(() => undefined);
+      });
+      logger.warn(
+         failure.exhausted
+            ? "Gave up publishing a configured package after transient database errors"
+            : "A transient database error stopped a configured package's publish; it is published again in the background",
+         { packageName, attempts: failure.attempts, error: failure.lastError },
+      );
+      return !failure.exhausted;
    }
 
    /**

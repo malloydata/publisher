@@ -17,6 +17,12 @@
  *   that stops the rebind outright leaves the version serving its previous
  *   binding, retried in the background, and visible in `/status` once the
  *   attempts run out.
+ * - a first load while the database is full is retried in the background
+ *   and loads once the database answers, never reported as failed;
+ * - a wrong password fails at once, not as transient;
+ * - a wrong port reads as transient, so it is retried, but only up to the
+ *   cap: then `/status` reports it with `transient`, `attempts` and
+ *   `lastError`, so the misconfiguration surfaces.
  *
  * Opt-in, with PUBLISHER_TEST_POSTGRES_URL (a superuser URL).
  */
@@ -465,3 +471,177 @@ describe.skipIf(!POSTGRES_URL)(
       });
    },
 );
+
+const PLAIN_MODEL = `source: deals is warehouse.table('public.deals') extend {
+  measure: n is count()
+}
+`;
+
+/**
+ * A package configured, not yet loaded, over the warehouse `warehouse`
+ * reaches with `connection` (the warehouse's own, unless overridden).
+ */
+async function openConfigured(
+   prefix: string,
+   override: Record<string, unknown> = {},
+) {
+   const warehouse = await openWarehouse(prefix, [
+      "CREATE TABLE deals (deal_id text)",
+      "INSERT INTO deals VALUES ('d1'), ('d2'), ('d3')",
+   ]);
+   const storage = await openTempStorage(`${prefix}-`, {
+      id: "env-1",
+      name: "e1",
+   });
+   writePackageFiles(
+      path.join(storage.envPath, "pkg"),
+      { "m.malloy": PLAIN_MODEL },
+      { manifest: { name: "pkg", description: "fixture" } },
+   );
+   const env = await Environment.create("e1", storage.envPath, [
+      {
+         ...warehouse.connection,
+         postgresConnection: {
+            ...warehouse.connection.postgresConnection,
+            ...override,
+         },
+      } as never,
+   ]);
+   env.registerConfiguredPackage("pkg");
+   return {
+      warehouse,
+      env,
+      problems: () => packageLoadProblems("e1", env),
+      async close() {
+         await env.closeAllConnections().catch(() => undefined);
+         await (storage.db as DuckDBConnection).close();
+         fs.rmSync(storage.root, { recursive: true, force: true });
+         await warehouse.drop();
+      },
+   };
+}
+
+describe.skipIf(!POSTGRES_URL)("a first load", () => {
+   let restore: () => void;
+
+   beforeAll(async () => {
+      setTransientRetryPolicyForTesting({
+         firstDelayMs: 300,
+         maxDelayMs: 600,
+         maxAttempts: 3,
+      });
+      restore = installSettings({
+         env: { PACKAGE_LOAD_SCHEMA_CACHE_BYTES: "0" },
+      }).restore;
+      await freshLoadPool();
+   });
+
+   afterAll(async () => {
+      restore?.();
+      setTransientRetryPolicyForTesting(undefined);
+      await freshLoadPool();
+   });
+
+   it("while the database is full is retried, and loads once it answers, never reported failed", async () => {
+      setTransientRetryPolicyForTesting({
+         firstDelayMs: 1_000,
+         maxDelayMs: 2_000,
+         maxAttempts: 10,
+      });
+      const fixture = await openConfigured("tce_first");
+      const hogs = new Hogs(fixture.warehouse.url);
+      try {
+         await hogs.holdAll();
+         const first = await fixture.env
+            .getPackage(parsePackageName("pkg"), false)
+            .then(
+               () => "loaded",
+               (error: Error) => error.message,
+            );
+         expect(first).toContain("too many clients");
+         // A load not yet done, not a failure: nothing in loadErrors, and
+         // a listing does not load it again meanwhile.
+         expect(fixture.problems()).toEqual([]);
+         expect(await fixture.env.listPackages()).toEqual([]);
+         expect(fixture.problems()).toEqual([]);
+         await hogs.release();
+         await eventually(
+            "the background retry loads the package",
+            () => fixture.env.describePackageStatus("pkg").serving,
+         );
+         expect(fixture.problems()).toEqual([]);
+         const pkg = await fixture.env.getPackage(
+            parsePackageName("pkg"),
+            false,
+         );
+         const result = await pkg
+            .getModel("m.malloy")!
+            .runQuery(
+               unrecordedAudit(),
+               { query: "run: deals -> { aggregate: n }" },
+               QueryPrivileges.of({ bypassFilters: true }),
+            );
+         expect(result.compactResult).toEqual([{ n: 3 }]);
+      } finally {
+         await hogs.release();
+         await fixture.close();
+         setTransientRetryPolicyForTesting({
+            firstDelayMs: 300,
+            maxDelayMs: 600,
+            maxAttempts: 3,
+         });
+      }
+   }, 120_000);
+
+   it("with a wrong password fails at once, not as transient", async () => {
+      const fixture = await openConfigured("tce_badpw", {
+         password: "not-the-password",
+      });
+      try {
+         const started = Date.now();
+         await fixture.env.listPackages();
+         expect(Date.now() - started).toBeLessThan(10_000);
+         const problems = fixture.problems();
+         expect(problems).toHaveLength(1);
+         expect(problems[0].message).toContain(
+            "password authentication failed",
+         );
+         expect(problems[0]).not.toHaveProperty("transient");
+         expect(problems[0]).not.toHaveProperty("attempts");
+         // Nothing retries it.
+         await new Promise((resolve) => setTimeout(resolve, 1_000));
+         expect(fixture.env.describePackageStatus("pkg").serving).toBe(false);
+         expect(fixture.problems()).toEqual(problems);
+      } finally {
+         await fixture.close();
+      }
+   }, 120_000);
+
+   it("with a wrong port is retried up to the cap, then reported transient with its attempts and last error", async () => {
+      // A port nothing listens on: ECONNREFUSED, which a database
+      // restarting gives too.
+      const fixture = await openConfigured("tce_badport", { port: 1 });
+      try {
+         await fixture.env.listPackages();
+         expect(fixture.problems()).toEqual([]);
+         await eventually(
+            "the retries run out",
+            () => fixture.problems().length > 0,
+         );
+         const problems = fixture.problems();
+         expect(problems).toEqual([
+            expect.objectContaining({
+               environment: "e1",
+               package: "pkg",
+               transient: true,
+               attempts: 3,
+            }),
+         ]);
+         expect(problems[0].lastError).toContain("ECONNREFUSED");
+         expect(problems[0].message).toContain("ECONNREFUSED");
+         expect(problems[0]).not.toHaveProperty("stale");
+      } finally {
+         await fixture.close();
+      }
+   }, 120_000);
+});

@@ -860,7 +860,16 @@ export class EnvironmentStore
                      error: message,
                   },
                );
-               environment.setPackageMountError(configured.name, message);
+               // A transient database error is retried in the background,
+               // and reported only once the retries run out.
+               if (
+                  !environment.noteConfiguredPublishFailure(
+                     configured.name,
+                     error,
+                  )
+               ) {
+                  environment.setPackageMountError(configured.name, message);
+               }
             }
          }
       } finally {
