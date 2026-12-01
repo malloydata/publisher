@@ -1878,6 +1878,7 @@ export class ServedCopyServe {
    }
 
    private declaredReachMemo = new WeakMap<SourceMap, Map<string, string[]>>();
+   private ancestorReachMemo = new WeakMap<SourceMap, Map<string, string[]>>();
 
    /**
     * The declared ancestors this model holds no node for, of every source it
@@ -1885,6 +1886,20 @@ export class ServedCopyServe {
     */
    declaredAncestorReach(map: SourceMap): Map<string, string[]> {
       const memo = this.declaredReachMemo.get(map);
+      if (memo) return memo;
+      const reach = new Map(
+         [...this.ancestorReach(map)].filter(([id]) => !map.node(id)),
+      );
+      this.declaredReachMemo.set(map, reach);
+      return reach;
+   }
+
+   /**
+    * The ancestors of every source this model names, across files, held or
+    * not: each with the named sources built on it.
+    */
+   private ancestorReach(map: SourceMap): Map<string, string[]> {
+      const memo = this.ancestorReachMemo.get(map);
       if (memo) return memo;
       const reach = new Map<string, string[]>();
       const lift = authorModelLiftContext(
@@ -1896,22 +1911,41 @@ export class ServedCopyServe {
          const url = (node.def as { location?: { url?: unknown } }).location
             ?.url;
          if (typeof url !== "string") continue;
-         for (const a of keptAncestorChainOrDeclared(
-            map,
-            node.sourceID,
-            url,
-            (u) => lift.fileText(u),
-            this.declarationOf,
-         )) {
-            if (!map.node(a.sourceID)) {
-               reach.set(a.sourceID, [
-                  ...(reach.get(a.sourceID) ?? []),
-                  node.sourceID,
-               ]);
+         const add = (sourceID: string) =>
+            reach.set(sourceID, [
+               ...(reach.get(sourceID) ?? []),
+               node.sourceID,
+            ]);
+         const chainOf = (sourceID: string, at: string) =>
+            keptAncestorChainOrDeclared(
+               map,
+               sourceID,
+               at,
+               (u) => lift.fileText(u),
+               this.declarationOf,
+            );
+         const chain = chainOf(node.sourceID, url);
+         for (const a of chain) add(a.sourceID);
+         // The source the chain's first query stage reads (`d is q -> { … }`),
+         // and the ancestors of it this model holds: what `d` reads of `q`
+         // is `d`'s own fields, which the copy's compile of `d` is proven to
+         // carry. Only held ones, so the declared-ancestor reach (no node
+         // here) is unchanged.
+         const stage = map.node(chain.at(-1)?.sourceID ?? node.sourceID)?.base;
+         const read =
+            stage?.hop === "query" && stage.sourceID !== undefined
+               ? map.node(stage.sourceID)
+               : undefined;
+         const readURL = (read?.def as { location?: { url?: unknown } })
+            ?.location?.url;
+         if (read && typeof readURL === "string") {
+            add(read.sourceID);
+            for (const a of chainOf(read.sourceID, readURL)) {
+               if (map.node(a.sourceID)) add(a.sourceID);
             }
          }
       }
-      this.declaredReachMemo.set(map, reach);
+      this.ancestorReachMemo.set(map, reach);
       return reach;
    }
 
@@ -2669,7 +2703,18 @@ export class ServedCopyServe {
          problems.push(...state.pairsDropped);
          state.pairsDropped = [];
          const servedMap = SourceMap.of(servedDef);
-         if (rerootsLosing(state, copy, map, servedMap, leftOut)) continue;
+         if (
+            rerootsLosing(
+               state,
+               copy,
+               map,
+               servedMap,
+               leftOut,
+               this.ancestorReach(map),
+            )
+         ) {
+            continue;
+         }
          return this.compiledCopy(state, {
             key,
             generation,
@@ -3617,38 +3662,73 @@ function rerootsLosing(
    map: SourceMap,
    servedMap: SourceMap,
    leftOut: readonly LeftOutDefinition[],
+   /** The named sources built on each ancestor, by sourceID ({@link ServedCopyServe.ancestorReach}). */
+   builtOn: ReadonlyMap<string, readonly string[]>,
 ): boolean {
    const { withoutKept, problems } = state;
+   // The named sources a caller here reads a re-rooted source through, when
+   // the served compile holds no definition of it to prove on its own: a
+   // declared ancestor this model holds no node for, or an unnamed one it
+   // holds only as the base of a source it names (an import of an import).
+   // The re-root makes a query-shaped source table-backed, and Malloy records
+   // no edge for an extension of a table-backed source, so the served
+   // compile no longer reaches it from what this model names.
+   const descendantsOf = (
+      c: (typeof state.candidates)[number],
+   ): readonly string[] | undefined => {
+      if (c.reroot.declaredAncestor) return c.reroot.declaredAncestor;
+      const id = c.reroot.sourceID;
+      if (
+         map.node(id)?.name !== undefined ||
+         servedMap.node(id) !== undefined ||
+         servedDefOf(servedMap, id) !== undefined
+      ) {
+         return undefined;
+      }
+      const named = builtOn.get(id);
+      return named && named.length > 0 ? named : undefined;
+   };
    const keptAsWritten = (c: (typeof state.candidates)[number]) =>
       (copy.spans.get(c.reroot.url) ?? []).find(
          (s) => s.sourceName === c.reroot.sourceName,
       )?.termsKeptAsWritten ?? [];
-   const lossOf = (c: (typeof state.candidates)[number]) => {
-      const node = map.node(c.reroot.sourceID);
+   // The names on a source's chain, itself included: a definition the copy
+   // left out of any of them (a join across connections, what read it) is
+   // excused on it, since a query reading one is declined on its own.
+   const chainNames = (sourceID: string, name?: string): Set<string> => {
+      const node = map.node(sourceID);
       const chain = new Set(
-         (node ? map.chainOf(node.def) : [c.reroot.sourceID])
+         (node ? map.chainOf(node.def) : [sourceID])
             .map((id) => map.node(id)?.name)
             .filter((n): n is string => n !== undefined),
       );
-      chain.add(c.reroot.sourceName);
+      if (name !== undefined) chain.add(name);
+      return chain;
+   };
+   const leftOutOn = (chain: ReadonlySet<string>): string[] =>
+      leftOut
+         .filter((l) => chain.has(l.declaration ?? l.name))
+         .map((l) => l.name);
+   const lossOf = (c: (typeof state.candidates)[number]) => {
       const excused = new Set([
-         ...leftOut
-            .filter((l) => chain.has(l.declaration ?? l.name))
-            .map((l) => l.name),
+         ...leftOutOn(chainNames(c.reroot.sourceID, c.reroot.sourceName)),
          ...(c.reroot.columnsLeftOut ?? []),
       ]);
-      // A declared ancestor this model holds no node for, in its served
-      // compile either: what a caller here reads of it is what the named
+      // A source the served compile holds no definition of ({@link
+      // descendantsOf}): what a caller here reads of it is what the named
       // sources built on it read, so each of them is proven instead.
-      if (c.reroot.declaredAncestor) {
-         const descendants = c.reroot.declaredAncestor;
+      const descendants = descendantsOf(c);
+      if (descendants) {
          if (descendants.length === 0) return "fields" as const;
          for (const d of descendants) {
+            // What the copy left out of `d`'s own chain is excused on `d`
+            // alone, as on a source this model reaches directly: a join one
+            // descendant cannot keep leaves the others served.
             const loss = proveReroot({
                author: map.node(d)?.def,
                served: servedDefOf(servedMap, d),
                servedHasOwnNode: hasOwnNode(servedMap, d),
-               excused,
+               excused: new Set([...excused, ...leftOutOn(chainNames(d))]),
                termsKeptAsWritten: keptAsWritten(c),
                givenTerms: givenReadingFilterTerms,
             });
@@ -3673,7 +3753,7 @@ function rerootsLosing(
    // a caller can read here.
    const unreached = state.candidates.filter(
       (c) =>
-         c.reroot.declaredAncestor === undefined &&
+         descendantsOf(c) === undefined &&
          map.node(c.reroot.sourceID)?.name === undefined &&
          servedMap.node(c.reroot.sourceID) === undefined &&
          servedDefOf(servedMap, c.reroot.sourceID) === undefined,
