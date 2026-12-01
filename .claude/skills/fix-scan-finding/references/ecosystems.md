@@ -130,6 +130,7 @@ root workspaces. They fail the filesystem gate but never reach the image. Put `r
 consumes it; for `packages/server/k6-tests`:
 
 ```bash
+bun install --frozen-lockfile   # root first: perf/ imports @duckdb/node-api from it
 cd packages/server/k6-tests && bun install --frozen-lockfile && bun run typecheck:perf
 ```
 
