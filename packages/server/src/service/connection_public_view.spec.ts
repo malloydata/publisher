@@ -570,6 +570,31 @@ describe("withheldFields", () => {
       expect(allStrings(view)).not.toContain(SENTINEL);
    });
 
+   it("withholds a SQL Server service principal's client secret and keeps its identity fields", () => {
+      const view = toPublicConnection({
+         name: "fabric",
+         type: "sqlserver",
+         sqlserverConnection: {
+            server: "ws.datawarehouse.fabric.microsoft.com",
+            database: "lake",
+            authentication: "azure-service-principal",
+            tenantId: "tenant-1",
+            clientId: "client-1",
+            clientSecret: SENTINEL,
+         },
+      } as ApiConnection);
+
+      expect(view.withheldFields).toEqual(["sqlserverConnection.clientSecret"]);
+      expect(allStrings(view)).not.toContain(SENTINEL);
+      expect(view.sqlserverConnection).toEqual({
+         server: "ws.datawarehouse.fabric.microsoft.com",
+         database: "lake",
+         authentication: "azure-service-principal",
+         tenantId: "tenant-1",
+         clientId: "client-1",
+      });
+   });
+
    it("is absent when the connection holds no credential", () => {
       const view = toPublicConnection({
          name: "pg",

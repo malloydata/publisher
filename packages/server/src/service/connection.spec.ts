@@ -4077,6 +4077,28 @@ describe("redactTestFailure", () => {
       expect(out).not.toContain("token-sentinel-1va1w7");
    });
 
+   it("removes a SQL Server service principal's client secret", () => {
+      // A clientSecret has no recognizable shape, so only the value pass,
+      // keyed on `secret` in the field name, can remove it.
+      const CLIENT_SECRET = "Xq8~entra-client-secret-sentinel-4hb4";
+      const out = redactTestFailure(
+         `AADSTS7000215: Invalid client secret provided: ${CLIENT_SECRET} for app client-1`,
+         {
+            name: "fabric",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "ws.datawarehouse.fabric.microsoft.com",
+               authentication: "azure-service-principal",
+               tenantId: "tenant-1",
+               clientId: "client-1",
+               clientSecret: CLIENT_SECRET,
+            },
+         },
+      );
+      expect(out).not.toContain(CLIENT_SECRET);
+      expect(out).toContain("client-1");
+   });
+
    it("leaves a failure carrying no credential untouched", () => {
       const msg = "getaddrinfo ENOTFOUND db.internal";
       expect(redactTestFailure(msg, config)).toBe(msg);
