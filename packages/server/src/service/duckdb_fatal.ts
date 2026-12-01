@@ -26,3 +26,12 @@ export function isKillerMessage(message: string): boolean {
 export function fatalErrorType(error: Error): "INTERNAL" | "FATAL" {
    return error.message.startsWith("INTERNAL") ? "INTERNAL" : "FATAL";
 }
+
+/** What a log may carry of a DuckDB statement's error when it is fatal: its type only. Undefined for any other error, which the caller logs as it did. */
+export function fatalLogFields(
+   error: unknown,
+): { fatalType: "INTERNAL" | "FATAL" } | undefined {
+   return error instanceof Error && DUCKDB_FATAL_ERROR.test(error.message)
+      ? { fatalType: fatalErrorType(error) }
+      : undefined;
+}

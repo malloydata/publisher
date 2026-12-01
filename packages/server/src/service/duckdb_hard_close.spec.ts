@@ -1603,7 +1603,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
             {
                instance: { closeSync() {} },
                connections: [handle],
-            },
+            } as never,
             false,
          );
          expect(off.instanceOfHandle(handle)).toBeUndefined();

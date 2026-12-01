@@ -137,6 +137,7 @@ import {
    DuckLakeCatalogUnavailableError,
 } from "./ducklake_catalog_unavailable";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
+import { fatalLogFields } from "./duckdb_fatal";
 import {
    disownDuckDBConnection,
    hardCloseOwnedDuckDBConnections,
@@ -538,7 +539,9 @@ async function attachDatabasesToDuckDB(
             } catch (error) {
                // Kept in the record, so the next generation tries again.
                logger.warn(`Failed to detach removed database ${name}`, {
-                  error: redactPgSecrets(errMessage(error)),
+                  ...(fatalLogFields(error) ?? {
+                     error: redactPgSecrets(errMessage(error)),
+                  }),
                });
             }
          }
@@ -611,7 +614,9 @@ async function attachDatabasesToDuckDB(
                // Attach errors echo the connection string (DuckDB embeds the
                // DSN).
                logger.error(`Failed to attach database ${attachedDb.name}`, {
-                  error: redactPgSecrets(errMessage(error)),
+                  ...(fatalLogFields(error) ?? {
+                     error: redactPgSecrets(errMessage(error)),
+                  }),
                });
                throw new Error(
                   `Failed to attach database ${attachedDb.name}: ${(error as Error).message}`,
@@ -1779,7 +1784,9 @@ export function buildEnvironmentMalloyConfig(
                   connection: name,
                   origin,
                   instance: duckDBInstanceId(connection),
-                  error: redactPgSecrets(errMessage(error)),
+                  ...(fatalLogFields(error) ?? {
+                     error: redactPgSecrets(errMessage(error)),
+                  }),
                },
             );
          });

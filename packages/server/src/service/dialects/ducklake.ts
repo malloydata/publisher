@@ -23,6 +23,7 @@ import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
 import { redactPgSecrets } from "../../pg_helpers";
 import { errMessage } from "../../utils";
+import { fatalLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
 import {
    allowForLockdown,
@@ -896,7 +897,9 @@ async function secureCatalogStorage(
                {
                   code: DUCKLAKE_CATALOG_UNAVAILABLE,
                   connection: dbName,
-                  error: redactPgSecrets(errMessage(error)),
+                  ...(fatalLogFields(error) ?? {
+                     error: redactPgSecrets(errMessage(error)),
+                  }),
                },
             );
          } else {
@@ -907,7 +910,9 @@ async function secureCatalogStorage(
                   connection: dbName,
                   origin: options.origin ?? "connection",
                   instance: duckDBInstanceId(connection),
-                  error: redactPgSecrets(errMessage(error)),
+                  ...(fatalLogFields(error) ?? {
+                     error: redactPgSecrets(errMessage(error)),
+                  }),
                },
             );
             await connection

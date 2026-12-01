@@ -90,14 +90,8 @@ interface NativeConnection {
    interrupt(): void;
 }
 
-/**
- * `@malloydata/db-duckdb`'s record of one shared instance and the handles on
- * it, as far as this module reads it.
- */
-export interface DuckDBActiveInstance {
-   instance: { closeSync(): void };
-   connections: object[];
-}
+/** `@malloydata/db-duckdb`'s record of one shared instance and the handles on it. */
+export type DuckDBActiveInstance = (typeof DuckDBConnection.activeDBs)[string];
 
 /** What this module reads and wraps on a `DuckDBConnection`. */
 interface Internals {
@@ -554,7 +548,7 @@ function disconnectOrphan(dead: DeadInstance, handle: NativeConnection): void {
       handle.disconnectSync();
       forgetHandle(handle);
       // No wrapper will detach it, so db-duckdb's list would keep it.
-      const listed = dead.instance.connections.indexOf(handle);
+      const listed = (dead.instance.connections as object[]).indexOf(handle);
       if (listed >= 0) dead.instance.connections.splice(listed, 1);
       releaseDeadHandle(dead, handle);
    } catch (error) {
@@ -754,7 +748,7 @@ export function installDuckDBHardClose(): void {
    installed = true;
    if (!dbDuckDBConnectionMembersMatch()) {
       logger.warn(
-         "DuckDB hard close is off (retired instances are freed at GC): @malloydata/db-duckdb's internals changed shape",
+         "DuckDB hard close and fatal-error recovery are off (retired instances are freed at GC, and a connection whose instance a fatal error invalidates fails until a restart): @malloydata/db-duckdb's internals changed shape",
       );
       return;
    }

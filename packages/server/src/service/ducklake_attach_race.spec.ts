@@ -258,6 +258,38 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       }
    });
 
+   it("logs only a fatal attach error's type, never its text", async () => {
+      stubDuckLake({
+         beforeSecret: async () => {
+            throw new Error("INTERNAL Error: quoted 'a secret value'");
+         },
+      });
+      const warn = sinon.stub(logger, "warn");
+      const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
+         origin: "storage-destination",
+      });
+      try {
+         await expect(
+            env.malloyConfig.connections.lookupConnection("credible"),
+         ).rejects.toThrow(/^INTERNAL/);
+         const failed = warn
+            .getCalls()
+            .map(
+               (call) => (call.args as unknown[])[1] as Record<string, unknown>,
+            )
+            .filter((meta) => meta?.code === "ducklake_attach_failed");
+         expect(failed.length).toBeGreaterThan(0);
+         for (const meta of failed) {
+            expect(meta.fatalType).toBe("INTERNAL");
+            expect(meta).not.toHaveProperty("error");
+         }
+         expect(JSON.stringify(warn.args)).not.toContain("a secret value");
+      } finally {
+         warn.restore();
+         await env.releaseConnections().catch(() => {});
+      }
+   });
+
    it("checks a locked instance's catalog once, not on every lookup", async () => {
       const { stateOf } = stubDuckLake({});
       const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {

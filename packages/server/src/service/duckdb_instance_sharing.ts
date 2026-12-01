@@ -57,6 +57,7 @@ import {
    bindDuckDBHandle,
    dbDuckDBBindingFieldsMatch,
    deadInstanceClosed,
+   type DuckDBActiveInstance,
    hardCloseIfAwaitingHandle,
    instanceOfHandle,
    isDeadDuckDBInstance,
@@ -101,12 +102,10 @@ interface DuckDBConnectionInternals {
    connectionSetupRan?: boolean;
 }
 
-type ActiveDB = (typeof DuckDBConnection.activeDBs)[string];
-
 /** The open instance holding one file, and the settings it was opened with. */
 interface OpenFile {
    instanceKey: string;
-   activeDB: ActiveDB;
+   activeDB: DuckDBActiveInstance;
    /** The isolation scope of the connections on it ({@link scopeKeyOf}). */
    scope: string;
 }
@@ -133,7 +132,7 @@ const constructionScope = new AsyncLocalStorage<DuckDBIsolationScope>();
 /** Each connection's scope key, taken when it first opens. */
 const connectionScopes = new WeakMap<object, string>();
 /** The scope key each instance was opened for. */
-const instanceScopes = new WeakMap<ActiveDB, string>();
+const instanceScopes = new WeakMap<DuckDBActiveInstance, string>();
 /** The scope key of a connection built outside any scope. */
 const UNSCOPED = "unscoped";
 let privateInstances = 0;
@@ -152,13 +151,13 @@ export function withDuckDBIsolationScope<T>(
 
 const openFiles = new Map<string, OpenFile>();
 /** Each file instance's own entry, kept past a last close mid-call that drops it from `openFiles`, so its death still holds the file. */
-const fileOf = new WeakMap<ActiveDB, [string, OpenFile]>();
+const fileOf = new WeakMap<DuckDBActiveInstance, [string, OpenFile]>();
 /** The instance each connection's last open registered or joined, as read when its init settled. */
-const registeredOn = new WeakMap<object, ActiveDB>();
+const registeredOn = new WeakMap<object, DuckDBActiveInstance>();
 /** Dead instances by file, with the scope that held them: a file reopens only after its dead instance closes, never a second open of it. */
 const deadFiles = new Map<string, OpenFile>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
-const overdue = new WeakSet<ActiveDB>();
+const overdue = new WeakSet<DuckDBActiveInstance>();
 /**
  * A first open of a file in flight. A second connection to the same file waits
  * for it rather than opening the file again: both would otherwise find no open
@@ -172,9 +171,15 @@ const pendingOpens = new Map<string, Promise<void>>();
  * on the same instance must replace what an earlier one attached (see
  * {@link recordedAttachments}).
  */
-const attachmentsOn = new WeakMap<ActiveDB, Map<string, AttachmentRecord>>();
+const attachmentsOn = new WeakMap<
+   DuckDBActiveInstance,
+   Map<string, AttachmentRecord>
+>();
 /** The attach run in progress per instance and connection. */
-const attachRuns = new WeakMap<ActiveDB, Map<string, Promise<unknown>>>();
+const attachRuns = new WeakMap<
+   DuckDBActiveInstance,
+   Map<string, Promise<unknown>>
+>();
 /**
  * Per connection ({@link attachmentOwner}), how many open instances hold a
  * record of attachments it made. An instance's entries are dropped when it
@@ -345,7 +350,7 @@ export function installDuckDBInstanceSharing(): void {
 
    // A dead instance leaves the share key and open-files map at once; its file waits for it to close.
    onDuckDBInstanceDead((dead) => {
-      const held = fileOf.get(dead as ActiveDB);
+      const held = fileOf.get(dead);
       if (held) {
          const [file, last] = held;
          const current = openFiles.get(file);
@@ -364,7 +369,7 @@ export function installDuckDBInstanceSharing(): void {
             }
          });
       }
-      dropAliases(dead as ActiveDB);
+      dropAliases(dead);
    });
 
    // DuckDB starts one thread per core per instance, and a process holds many
@@ -529,7 +534,7 @@ export function installDuckDBInstanceSharing(): void {
          // No file (in-memory, MotherDuck): db-duckdb still shares one
          // instance between connections with the same share key, so a joining
          // connection needs the same pin as a file's.
-         let cached: ActiveDB | undefined =
+         let cached: DuckDBActiveInstance | undefined =
             DuckDBConnection.activeDBs[this.shareKey];
          if (cached && !scopeMatches(cached, scope)) {
             openPrivately(this);
@@ -633,7 +638,7 @@ export function installDuckDBInstanceSharing(): void {
          if (!live) return;
          const activeDB = open?.activeDB ?? registeredOn.get(this);
          bindHandle(this, activeDB);
-         if (activeDB && !this.setupError && !isDeadDuckDBInstance(activeDB)) {
+         if (activeDB && !this.setupError) {
             const entry = { instanceKey, activeDB, scope };
             openFiles.set(file, entry);
             fileOf.set(activeDB, [file, entry]);
@@ -704,7 +709,7 @@ let bindingWarned = false;
 /** Tie a connection's handle to `activeDB`, the instance its open joined (a dead one has left the share key), so a fatal error marks that instance only. */
 function bindHandle(
    connection: DuckDBConnectionInternals,
-   activeDB: ActiveDB | undefined,
+   activeDB: DuckDBActiveInstance | undefined,
 ): void {
    const wrapper = connection as unknown as DuckDBConnection;
    const handle = connection.connection;
@@ -740,10 +745,10 @@ function bindHandle(
  * holds it, it is released, as the last detach would have.
  */
 function pinnedWhile(
-   shared: ActiveDB,
+   shared: DuckDBActiveInstance,
    connect: () => Promise<void>,
 ): Promise<boolean> {
-   const pin = {} as ActiveDB["connections"][number];
+   const pin = {} as DuckDBActiveInstance["connections"][number];
    shared.connections.push(pin);
    const unpin = (): boolean => {
       shared.connections = shared.connections.filter((c) => c !== pin);
@@ -792,7 +797,7 @@ function scopeKeyOf(connection: DuckDBConnectionInternals): string {
  * for the same scope. One whose open has not yet recorded its scope was found
  * under the joining connection's own share key, which names the scope.
  */
-function scopeMatches(activeDB: ActiveDB, scope: string): boolean {
+function scopeMatches(activeDB: DuckDBActiveInstance, scope: string): boolean {
    const recorded = instanceScopes.get(activeDB);
    return recorded === undefined || recorded === scope;
 }
@@ -835,7 +840,7 @@ function attachmentOwner(connection: unknown, connectionName: string): string {
  * Forget an instance the last sharer closed: drop every alias to it, or a
  * later connection would reuse a closed instance.
  */
-function dropAliases(activeDB: ActiveDB): void {
+function dropAliases(activeDB: DuckDBActiveInstance): void {
    for (const [key, value] of Object.entries(DuckDBConnection.activeDBs)) {
       if (value === activeDB) delete DuckDBConnection.activeDBs[key];
    }
@@ -850,7 +855,7 @@ function dropAliases(activeDB: ActiveDB): void {
 }
 
 /** Close an instance nothing holds any more, and forget it. */
-function releaseInstance(activeDB: ActiveDB): void {
+function releaseInstance(activeDB: DuckDBActiveInstance): void {
    try {
       activeDB.instance.closeSync();
    } catch {
@@ -898,7 +903,7 @@ export function dbDuckDBInternalsMatch(): boolean {
 }
 
 /** The shared instance a connection is on, if it holds one. */
-function activeDBOf(connection: unknown): ActiveDB | undefined {
+function activeDBOf(connection: unknown): DuckDBActiveInstance | undefined {
    const shareKey = (connection as Partial<DuckDBConnectionInternals>).shareKey;
    return shareKey ? DuckDBConnection.activeDBs[shareKey] : undefined;
 }
@@ -1065,7 +1070,7 @@ async function releasedWithin(open: OpenFile, ms: number): Promise<boolean> {
 
 /** How `dead` ended within `ms`: closed, abandoned, or still draining. */
 async function closeOutcomeWithin(
-   dead: ActiveDB,
+   dead: DuckDBActiveInstance,
    ms: number,
 ): Promise<"closed" | "abandoned" | "pending"> {
    const closed = deadInstanceClosed(dead);
