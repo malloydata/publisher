@@ -95,7 +95,7 @@
       "@opentelemetry/sdk-node": "^0.222.0",
       "@opentelemetry/sdk-trace-node": "^2.0.0",
       "async-mutex": "^0.5.0",
-      "body-parser": "^1.20.2",
+      "body-parser": "^1.20.9",
       "chokidar": "^4.0.3",
       "cors": "^2.8.5",
       "cron-parser": "^5.6.2",
