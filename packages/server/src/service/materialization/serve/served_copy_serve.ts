@@ -1911,17 +1911,38 @@ export class ServedCopyServe {
          const url = (node.def as { location?: { url?: unknown } }).location
             ?.url;
          if (typeof url !== "string") continue;
-         for (const a of keptAncestorChainOrDeclared(
-            map,
-            node.sourceID,
-            url,
-            (u) => lift.fileText(u),
-            this.declarationOf,
-         )) {
-            reach.set(a.sourceID, [
-               ...(reach.get(a.sourceID) ?? []),
+         const add = (sourceID: string) =>
+            reach.set(sourceID, [
+               ...(reach.get(sourceID) ?? []),
                node.sourceID,
             ]);
+         const chainOf = (sourceID: string, at: string) =>
+            keptAncestorChainOrDeclared(
+               map,
+               sourceID,
+               at,
+               (u) => lift.fileText(u),
+               this.declarationOf,
+            );
+         const chain = chainOf(node.sourceID, url);
+         for (const a of chain) add(a.sourceID);
+         // The source the chain's first query stage reads (`d is q -> { … }`),
+         // and the ancestors of it this model holds: what `d` reads of `q`
+         // is `d`'s own fields, which the copy's compile of `d` is proven to
+         // carry. Only held ones, so the declared-ancestor reach (no node
+         // here) is unchanged.
+         const stage = map.node(chain.at(-1)?.sourceID ?? node.sourceID)?.base;
+         const read =
+            stage?.hop === "query" && stage.sourceID !== undefined
+               ? map.node(stage.sourceID)
+               : undefined;
+         const readURL = (read?.def as { location?: { url?: unknown } })
+            ?.location?.url;
+         if (read && typeof readURL === "string") {
+            add(read.sourceID);
+            for (const a of chainOf(read.sourceID, readURL)) {
+               if (map.node(a.sourceID)) add(a.sourceID);
+            }
          }
       }
       this.ancestorReachMemo.set(map, reach);
@@ -3671,18 +3692,26 @@ function rerootsLosing(
       (copy.spans.get(c.reroot.url) ?? []).find(
          (s) => s.sourceName === c.reroot.sourceName,
       )?.termsKeptAsWritten ?? [];
-   const lossOf = (c: (typeof state.candidates)[number]) => {
-      const node = map.node(c.reroot.sourceID);
+   // The names on a source's chain, itself included: a definition the copy
+   // left out of any of them (a join across connections, what read it) is
+   // excused on it, since a query reading one is declined on its own.
+   const chainNames = (sourceID: string, name?: string): Set<string> => {
+      const node = map.node(sourceID);
       const chain = new Set(
-         (node ? map.chainOf(node.def) : [c.reroot.sourceID])
+         (node ? map.chainOf(node.def) : [sourceID])
             .map((id) => map.node(id)?.name)
             .filter((n): n is string => n !== undefined),
       );
-      chain.add(c.reroot.sourceName);
+      if (name !== undefined) chain.add(name);
+      return chain;
+   };
+   const leftOutOn = (chain: ReadonlySet<string>): string[] =>
+      leftOut
+         .filter((l) => chain.has(l.declaration ?? l.name))
+         .map((l) => l.name);
+   const lossOf = (c: (typeof state.candidates)[number]) => {
       const excused = new Set([
-         ...leftOut
-            .filter((l) => chain.has(l.declaration ?? l.name))
-            .map((l) => l.name),
+         ...leftOutOn(chainNames(c.reroot.sourceID, c.reroot.sourceName)),
          ...(c.reroot.columnsLeftOut ?? []),
       ]);
       // A source the served compile holds no definition of ({@link
@@ -3692,11 +3721,14 @@ function rerootsLosing(
       if (descendants) {
          if (descendants.length === 0) return "fields" as const;
          for (const d of descendants) {
+            // What the copy left out of `d`'s own chain is excused on `d`
+            // alone, as on a source this model reaches directly: a join one
+            // descendant cannot keep leaves the others served.
             const loss = proveReroot({
                author: map.node(d)?.def,
                served: servedDefOf(servedMap, d),
                servedHasOwnNode: hasOwnNode(servedMap, d),
-               excused,
+               excused: new Set([...excused, ...leftOutOn(chainNames(d))]),
                termsKeptAsWritten: keptAsWritten(c),
                givenTerms: givenReadingFilterTerms,
             });
