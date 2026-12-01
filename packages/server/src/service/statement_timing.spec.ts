@@ -8,6 +8,10 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, afterEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../logger";
 import {
+   hardCloseOwnedDuckDBConnections,
+   ownDuckDBConnection,
+} from "./duckdb_hard_close";
+import {
    installDuckDBStatementGate,
    withStatementGate,
 } from "./duckdb_statement_gate";
@@ -58,14 +62,26 @@ function captureUsage() {
    return { spy, records };
 }
 
+/**
+ * Every DuckDB this file opens is owned here and hard-closed after the file,
+ * as production does on release. A refcount close leaves an instance's thread
+ * pool to the GC, and a pool the GC frees later, during another spec in the
+ * same process, moves that spec's thread count (the hard close spec's
+ * mutation check counts threads).
+ */
+const owner = {};
+afterAll(() => hardCloseOwnedDuckDBConnections(owner));
+
 /** A DuckDB of its own: a temp directory of its own keeps its instance apart. */
 function ownDuckDB(name: string, dir = tmpdir()): DuckDBConnection {
-   return new DuckDBConnection({
+   const connection = new DuckDBConnection({
       name,
       databasePath: ":memory:",
       workingDirectory: ".",
       tempDirectory: path.join(dir, `timing-duckdb-${randomUUID()}`),
    });
+   ownDuckDBConnection(owner, connection);
+   return connection;
 }
 
 const BASE = {
