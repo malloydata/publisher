@@ -80,7 +80,6 @@ import {
    instanceSecretRenewers,
 } from "./cloud_storage_secret";
 import { connectionDialectOf, type CoreConnectionEntry } from "./dialects";
-import { publisherTokenSource } from "./dialects/publisher";
 import {
    DUCKLAKE,
    isDuckLakeInitRace,
@@ -110,7 +109,7 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
-import { PUBLISHER } from "./dialects/publisher";
+import { PUBLISHER, publisherTokenSource } from "./dialects/publisher";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -2058,7 +2057,7 @@ export function buildEnvironmentMalloyConfig(
             // JSON config cannot carry. Without one it takes the registry path.
             const publisherConfig = metadata?.apiConnection.publisherConnection;
             if (
-               metadata?.apiConnection.type === "publisher" &&
+               metadata?.apiConnection.type === PUBLISHER.type &&
                publisherConfig?.tokenCommand
             ) {
                let connectionPromise = publisherConnectionCache.get(name!);
