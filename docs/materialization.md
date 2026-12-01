@@ -919,7 +919,9 @@ one read-only transaction (one catalog snapshot). Each statement is bounded by 1
 whole read by 30. Past either bound the bind stops waiting and asks DuckDB to interrupt the
 statement, and the tables it did not read are unread. A catalog read blocked in Postgres may keep
 running until the catalog answers, and its session closes behind it then; until it has, a later bind
-opens no new session on that destination, and its tables answer live until a retry reads them. A rebind of the manifest already bound, holding the same entries, with nothing
+opens no new session on that destination (one blocked connection per destination per worker), and its
+tables answer live until a retry reads them. The worker warns, naming the destination, when this starts
+and again if it lasts five minutes. A rebind of the manifest already bound, holding the same entries, with nothing
 changed since (no other bind, reload or re-derived plan, no change to the configuration of a storage
 destination its entries name, no table unread or found incompatible, and no source kept serving over
 an upstream a refresh could not read),

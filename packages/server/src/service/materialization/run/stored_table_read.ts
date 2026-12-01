@@ -19,6 +19,7 @@
 import { createHash } from "crypto";
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../../api";
+import { logger } from "../../../logger";
 import { errMessage } from "../../../utils";
 import type { ObservedColumns } from "../domain/types";
 import {
@@ -65,6 +66,8 @@ export function readStoredEntries(
       budgetMs?: number;
       /** Each statement's own bound (`BIND_READ_TIMEOUT_MS`). */
       statementTimeoutMs?: number;
+      /** See {@link STILL_CLOSING_WARN_MS}. */
+      stillClosingWarnMs?: number;
    } = {},
 ): Promise<Map<string, ObservedColumns>> {
    return readStoredTables(
@@ -94,6 +97,7 @@ export function readStoredEntries(
       }),
       bounds.budgetMs ?? STORED_READ_BUDGET_MS,
       bounds.statementTimeoutMs,
+      bounds.stillClosingWarnMs ?? STILL_CLOSING_WARN_MS,
    );
 }
 
@@ -133,6 +137,7 @@ async function readStoredTables(
    }[],
    budgetMs: number,
    statementTimeoutMs: number | undefined,
+   stillClosingWarnMs: number,
 ): Promise<Map<string, ObservedColumns>> {
    const out = new Map<string, ObservedColumns>();
    const deadline = Date.now() + budgetMs;
@@ -163,6 +168,10 @@ async function readStoredTables(
          );
       }
       if (stillClosing.has(abandonKey)) {
+         logger.info(
+            "Not reading a storage destination's tables at this bind: an earlier read of it is still waiting on its catalog; they answer live, and the retry reads them",
+            { destinationName, tableCount: own.length },
+         );
          for (const t of own) out.set(t.key, STILL_CLOSING);
          continue;
       }
@@ -257,10 +266,7 @@ async function readStoredTables(
       // Postgres, so each would add a blocked catalog backend and a DuckDB
       // instance for as long as the catalog stalls.
       (session as IsolatedSessionConnection | undefined)?.interrupt();
-      stillClosing.add(abandonKey);
-      void work
-         .catch(() => undefined)
-         .finally(() => stillClosing.delete(abandonKey));
+      markStillClosing(abandonKey, destinationName, work, stillClosingWarnMs);
       for (const t of own) out.set(t.key, OUT_OF_TIME);
    }
    return out;
@@ -272,6 +278,47 @@ async function readStoredTables(
  * session has closed.
  */
 const stillClosing = new Set<string>();
+
+/**
+ * How long a destination may stay {@link stillClosing} before it is warned
+ * of again: a catalog statement that never returns (a connection into a
+ * network black hole) holds it until a restart or a change to the
+ * destination's configuration.
+ */
+const STILL_CLOSING_WARN_MS = 5 * 60_000;
+
+/**
+ * Mark the destination `key` still closing until `work` (the abandoned
+ * read) settles. Warned of when marked and again if still marked after
+ * `warnMs`, by the destination's name, never its configuration.
+ */
+function markStillClosing(
+   key: string,
+   destinationName: string,
+   work: Promise<void>,
+   warnMs: number,
+): void {
+   stillClosing.add(key);
+   logger.warn(
+      "A bind's read of a storage destination ran out of time with a catalog statement still running; until it ends, binds read none of this destination's tables, which answer live",
+      { destinationName },
+   );
+   const since = Date.now();
+   const timer = setTimeout(() => {
+      if (!stillClosing.has(key)) return;
+      logger.warn(
+         "A storage destination's abandoned read is still waiting on its catalog; binds still read none of its tables. A restart, or a change to the destination's configuration, clears it",
+         { destinationName, waitingMs: Date.now() - since },
+      );
+   }, warnMs);
+   (timer as { unref?: () => void }).unref?.();
+   void work
+      .catch(() => undefined)
+      .finally(() => {
+         clearTimeout(timer);
+         stillClosing.delete(key);
+      });
+}
 
 /**
  * A destination as a read reaches it: its environment, its name, and a

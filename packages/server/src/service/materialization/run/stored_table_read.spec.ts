@@ -16,6 +16,7 @@ import type { components } from "../../../api";
 import { storageDestinationRoot } from "../../connection_config";
 import * as connection from "../../connection";
 import * as lockdown from "../../duckdb_lockdown";
+import { logger } from "../../../logger";
 import type { ManifestEntry, ObservedColumns } from "../domain/types";
 import { readOneTable } from "./database_column_read";
 import {
@@ -601,6 +602,69 @@ describe("a destination whose catalog stalls", () => {
       } finally {
          release();
          spy.mockRestore();
+      }
+   }, 30_000);
+});
+
+describe("a destination still closing after a stalled read", () => {
+   it("warns when its read is abandoned, logs each bind it skips, and warns again while still held", async () => {
+      await writeLake(
+         "lake",
+         "CREATE OR REPLACE TABLE {t}.held AS SELECT 1 AS a",
+      );
+      let release!: () => void;
+      const stall = new Promise<void>((resolve) => {
+         release = resolve;
+      });
+      const original = lockdown.lockDownDuckDBSession;
+      const spy = spyOn(lockdown, "lockDownDuckDBSession").mockImplementation(
+         async (session, options) => {
+            await original(session, options);
+            const runSQL = session.runSQL.bind(session) as (
+               sql: string,
+            ) => Promise<unknown>;
+            let gate: Promise<unknown> = Promise.resolve();
+            session.runSQL = ((sql: string) => {
+               const turn = gate.then(async () => {
+                  if (/^DESCRIBE/.test(sql)) await stall;
+                  return runSQL(sql);
+               });
+               gate = turn.catch(() => undefined);
+               return turn;
+            }) as typeof session.runSQL;
+         },
+      );
+      const warns = spyOn(logger, "warn");
+      const infos = spyOn(logger, "info");
+      const said = (s: { mock: { calls: unknown[][] } }, text: string) =>
+         s.mock.calls.filter((c) => String(c[0]).includes(text));
+      try {
+         const bounds = { budgetMs: 200, stillClosingWarnMs: 300 };
+         await readStoredEntries(site, { h: entry("held", "lake") }, bounds);
+         const abandoned = said(warns, "still running");
+         expect(abandoned).toHaveLength(1);
+         expect(abandoned[0][1]).toEqual({ destinationName: "lake" });
+         await readStoredEntries(site, { h: entry("held", "lake") }, bounds);
+         const skipped = said(infos, "still waiting on its catalog");
+         expect(skipped).toHaveLength(1);
+         expect(skipped[0][1]).toMatchObject({
+            destinationName: "lake",
+            tableCount: 1,
+         });
+         await new Promise((resolve) => setTimeout(resolve, 500));
+         const still = said(warns, "is still waiting");
+         expect(still).toHaveLength(1);
+         expect(still[0][1]).toMatchObject({ destinationName: "lake" });
+         // Never the destination's configuration.
+         for (const call of [...warns.mock.calls, ...infos.mock.calls]) {
+            expect(JSON.stringify(call)).not.toContain("ducklakeConnection");
+         }
+      } finally {
+         release();
+         spy.mockRestore();
+         warns.mockRestore();
+         infos.mockRestore();
+         await new Promise((resolve) => setTimeout(resolve, 200));
       }
    }, 30_000);
 });
