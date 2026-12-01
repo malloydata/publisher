@@ -4,6 +4,7 @@
 /// <reference types="bun-types" />
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import os from "os";
 import path from "path";
@@ -168,10 +169,13 @@ describe("fetchManifestEntries", () => {
       expect(await fetchManifestEntries(file)).toEqual({
          tableNameManifest: {},
          storageEntries: {},
+         digest: createHash("sha256")
+            .update(await fs.readFile(file, "utf8"))
+            .digest("hex"),
       });
 
       const file2 = await writeManifest({});
-      expect(await fetchManifestEntries(file2)).toEqual({
+      expect(await fetchManifestEntries(file2)).toMatchObject({
          tableNameManifest: {},
          storageEntries: {},
       });
