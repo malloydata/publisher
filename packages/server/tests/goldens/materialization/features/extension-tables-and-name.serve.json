@@ -312,6 +312,7 @@
         "considered": [
           {
             "code": "served_copy",
+            "declineCode": "served_copy_row_scope_inexact",
             "detail": "the query's source scopes its rows by a column a stored table does not hold exactly",
             "kind": "materialized",
             "origin": "materialize",
@@ -321,6 +322,7 @@
           },
           {
             "code": "served_copy",
+            "declineCode": "served_copy_row_scope_inexact",
             "detail": "the query's source scopes its rows by a column a stored table does not hold exactly",
             "kind": "materialized",
             "origin": "materialize",
@@ -330,6 +332,7 @@
           },
           {
             "code": "served_copy",
+            "declineCode": "served_copy_row_scope_inexact",
             "detail": "the query's source scopes its rows by a column a stored table does not hold exactly",
             "kind": "materialized",
             "origin": "materialize",

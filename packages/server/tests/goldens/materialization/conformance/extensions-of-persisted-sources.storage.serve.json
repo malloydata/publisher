@@ -371,6 +371,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_cross_connection",
             "detail": "The query uses the join `c` of `ext_joined` (connection 'duckdb' into storage destination 'lake'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
             "kind": "materialized",
             "origin": "persist",
