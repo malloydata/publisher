@@ -96,10 +96,10 @@ const CEILINGS = {
     */
    sessionsTenReloadsOfAVersion: 0,
    /**
-    * Ten queries at once on a server that loaded p1 at boot: the cold load's
-    * 30, and one session per query.
+    * Ten queries at once, counted once the boot's load has gone quiet: one
+    * session per query.
     */
-   sessionsTenQueries: 40,
+   sessionsTenQueries: 10,
    /**
     * The connection test, two table listings, a connection edit, and a
     * listing through the edited connection's new pool: one session each.
@@ -448,8 +448,14 @@ describe.skipIf(!enabled && !required)(
       });
 
       it("ten queries at once", async () => {
+         let baseline = 0;
          const step = await measure("ten queries", async () => {
             const server = await spawn(["p1"]);
+            // The boot load's collation reads run after the server serves. A
+            // query that arrives while they run takes their session, and the
+            // round opens another, so the queries wait for them to finish.
+            await waitQuiet();
+            baseline = parseSessionLog(readLog(), role).sessions.length;
             const res = await Promise.all(
                Array.from({ length: 10 }, (_, i) =>
                   fetch(
@@ -467,9 +473,11 @@ describe.skipIf(!enabled && !required)(
             expect(res.map((r) => r.status)).toEqual(Array(10).fill(200));
          });
          expectAtOnce(step);
-         expect(step.sessions.length).toBeLessThanOrEqual(
-            CEILINGS.sessionsTenQueries,
-         );
+         // Sessions the queries opened, without the boot load.
+         const queries =
+            parseSessionLog(readLog(), role).sessions.length - baseline;
+         console.log(`[session budget] ten queries alone: ${queries}`);
+         expect(queries).toBeLessThanOrEqual(CEILINGS.sessionsTenQueries);
       });
 
       it("connection routes, the connection test, and a connection edit", async () => {
