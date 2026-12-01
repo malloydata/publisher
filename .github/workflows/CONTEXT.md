@@ -97,7 +97,9 @@ if the browser is missing a library. GitHub's image does not have them all, so i
 package can come from its own file rather than from `build.yml`.** Know which job:
 
 - `skills-npm.yml`'s `check_pack` runs on PRs and on pushes to `main` that touch `skills/**`,
-  `packages/skills/**`, or the workflow file. It only builds and tests the package; skills carries
+  `packages/skills/**`, `packages/server/src/service/skills/skill_files.ts`,
+  `packages/server/src/compare_text.ts` (both loaded by path by the skills build), or the
+  workflow file. It only builds and tests the package; skills carries
   no PR-time version check any more (see *Skills and create-malloy-package version at release
   time* below).
 - `create-malloy-package-npm.yml` is genuinely dispatch-only: `workflow_dispatch` is its only

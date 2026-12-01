@@ -67,6 +67,7 @@ import type {
    PackageScope,
 } from "../service/package_manifest";
 import type { PackageRetrievalSettings } from "../service/package_retrieval_settings";
+import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type {
    CompileServedCopyRequest,
@@ -91,6 +92,7 @@ import type {
    SchemaForTablesResponse,
    SerializedModel,
    WorkerLogMessage,
+   WorkflowsRead,
    WorkerToMainMessage,
 } from "./protocol";
 import {
@@ -331,6 +333,8 @@ export interface LoadPackageJob {
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
    withEntities?: boolean;
+   /** See {@link LoadPackageRequest.readWorkflows}. */
+   readWorkflows?: { bundledSkillNames: readonly string[] };
    /**
     * Background work (a connection edit's build-plan re-derivation): stays on
     * this thread's queue behind every foreground job, so a publish or reload
@@ -386,8 +390,10 @@ export interface LoadPackageOutcome {
       deprecatedManifestKeys?: DeprecatedManifestKey[];
       /** See {@link LoadPackageResult.packageMetadata.retrieval}. */
       retrieval?: PackageRetrievalSettings;
-      /** See {@link LoadPackageResult.packageMetadata.agents}. */
-      agents?: unknown;
+      /** See {@link LoadPackageResult.packageMetadata.manifestFindings}. */
+      manifestFindings?: ApiPackageWarning[];
+      /** See {@link LoadPackageResult.packageMetadata.workflowsRead}. */
+      workflowsRead?: WorkflowsRead;
    };
    replacementMatchedExisting?: boolean;
    models: Array<
@@ -403,6 +409,8 @@ export interface LoadPackageOutcome {
    buildPlan?: LoadPackageResult["buildPlan"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
+   /** See {@link LoadPackageResult.sourceContentSha}. */
+   sourceContentSha?: string;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -723,6 +731,9 @@ export class PackageLoadPool {
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
          withEntities: qj.request.withEntities,
+         ...(qj.request.readWorkflows
+            ? { readWorkflows: qj.request.readWorkflows }
+            : {}),
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
          ...(qj.request.refreshSchemas
             ? { refreshTimestamp: nextRefreshTimestamp() }
@@ -1801,6 +1812,9 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       timings: result.timings,
       buildPlan: result.buildPlan,
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
+      ...(result.sourceContentSha !== undefined
+         ? { sourceContentSha: result.sourceContentSha }
+         : {}),
    };
 }
 
