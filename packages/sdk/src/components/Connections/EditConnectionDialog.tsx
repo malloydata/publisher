@@ -431,7 +431,23 @@ export default function EditConnectionDialog({
                }
             }
          } else if (type === "sqlserver") {
-            const requiredFields = ["server", "database", "user"];
+            // The form does not render the Microsoft Entra service principal
+            // fields, so an edit carries them over from the stored connection.
+            // Left out, the update would leave `authentication` unset (a SQL
+            // login), which the server refuses for a service principal.
+            const servicePrincipal =
+               existingConfig.authentication === "azure-service-principal";
+            if (servicePrincipal) {
+               for (const field of ["authentication", "tenantId", "clientId"]) {
+                  if (existingConfig[field] && !connectionConfig[field]) {
+                     connectionConfig[field] = existingConfig[field];
+                  }
+               }
+            }
+            // A service principal signs in without a user.
+            const requiredFields = servicePrincipal
+               ? ["server", "database"]
+               : ["server", "database", "user"];
             // A named instance is located through SQL Browser and the port is
             // then not used; otherwise the driver needs one.
             if (!connectionConfig.instanceName && !connectionConfig.port) {

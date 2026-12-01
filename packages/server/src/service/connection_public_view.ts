@@ -1,4 +1,5 @@
 import { components } from "../api";
+import { BadRequestError } from "../errors";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -646,10 +647,63 @@ export function mergeConnectionUpdate(
       delete shallow["configEtag"];
    }
    const hidden = hiddenFields(current, PUBLIC_CONNECTION);
-   if (!hidden || Object.keys(hidden).length === 0) {
-      return shallow as ApiConnection;
-   }
    // What the shallow spread cannot do is reach a credential nested inside a
    // sub-object the patch replaced wholesale.
-   return reinstate(shallow, hidden) as ApiConnection;
+   const merged =
+      !hidden || Object.keys(hidden).length === 0
+         ? shallow
+         : (reinstate(shallow, hidden) as Record<string, unknown>);
+   refuseDroppedServicePrincipal(current, incoming, merged);
+   return merged as ApiConnection;
+}
+
+const SERVICE_PRINCIPAL = "azure-service-principal";
+
+/**
+ * Refuse an update that would silently turn a SQL Server service principal
+ * connection into a SQL login.
+ *
+ * `authentication`, `tenantId` and `clientId` are public, so `reinstate` does
+ * not carry them forward: a client that resends `sqlserverConnection` with only
+ * the fields it renders (the Console's edit form did) leaves `authentication`
+ * unset, which means `sql`, while the hidden `clientSecret` is kept. The result
+ * is a SQL login with a stale secret and, usually, no password.
+ *
+ * Refused rather than carried forward because the patch's intent is ambiguous:
+ * an update that sends `user` and `password` with no `authentication` may be a
+ * switch to a SQL login, and carrying the service principal forward would then
+ * refuse it as missing a secret the caller just meant to drop. Naming
+ * `authentication` in the update, either method, is what lets it through.
+ */
+function refuseDroppedServicePrincipal(
+   stored: Record<string, unknown>,
+   patch: Record<string, unknown>,
+   merged: Record<string, unknown>,
+): void {
+   const storedSql = stored["sqlserverConnection"];
+   if (
+      !isPlainObject(storedSql) ||
+      storedSql["authentication"] !== SERVICE_PRINCIPAL
+   ) {
+      return;
+   }
+   const mergedSql = merged["sqlserverConnection"];
+   // A type change, or a sub-object cleared outright, is left to the
+   // connection's own validation.
+   if (merged["type"] !== "sqlserver" || !isPlainObject(mergedSql)) return;
+   if (mergedSql["authentication"] === SERVICE_PRINCIPAL) return;
+   const patchSql = patch["sqlserverConnection"];
+   if (isPlainObject(patchSql) && isSupplied(patchSql["authentication"])) {
+      return;
+   }
+   const name = typeof stored["name"] === "string" ? stored["name"] : "";
+   throw new BadRequestError(
+      `Connection '${name}' signs in with a Microsoft Entra service principal ` +
+         `(sqlserverConnection.authentication "${SERVICE_PRINCIPAL}"), but this ` +
+         `update's sqlserverConnection leaves authentication out, which would ` +
+         `make it a SQL login. To keep the service principal, send ` +
+         `authentication "${SERVICE_PRINCIPAL}" with tenantId and clientId ` +
+         `(clientSecret may be omitted to keep the stored one). To switch to a ` +
+         `SQL login, send authentication "sql" with user and password.`,
+   );
 }
