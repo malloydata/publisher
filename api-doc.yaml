@@ -6300,8 +6300,11 @@ components:
           type: ["string", "null"]
           readOnly: true
           description: >-
-            The sha256 (lowercase hex) of the bound manifest's bytes, as this
-            server fetched them; null whenever `boundManifestUri` is null.
+            The sha256 (lowercase hex) of the bound manifest's bytes as the
+            object stores them (a leading byte-order mark included; for a GCS
+            object stored with Content-Encoding gzip, the decompressed bytes);
+            null whenever `boundManifestUri` is null. A manifest that is not
+            UTF-8 is refused, never bound under a digest of other bytes.
             The identity of what is bound, where `boundManifestUri` is not: a host
             that rewrites one manifest URI in place for every build sees the same
             URI for two builds. To confirm that a bind it sent landed (one whose

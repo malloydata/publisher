@@ -30,14 +30,14 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 - the package resource, while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on;
 - `ManifestBinding.digest` in the v1 spec.
 
-It is null whenever the URI is. Some hosts write every build of a version to one manifest location, rewriting it in place; for them, the URI alone cannot tell two builds apart. **To confirm that a bind it sent landed** (a `PUT …/versions/{v}/manifest` whose response it did not get, say), a host checks that `manifestBindingStatus` is `bound` AND that `boundManifestDigest` equals the sha256 of the bytes it wrote. This is additive: existing fields are unchanged.
+It is null whenever the URI is. It covers the object's bytes as stored, a leading byte-order mark included (for a GCS object stored with `Content-Encoding: gzip`, the decompressed bytes); a manifest that is not UTF-8 is refused with `MANIFEST_INVALID`. An unchanged rebind still moves it to a rewrite's new bytes. Some hosts write every build of a version to one manifest location, rewriting it in place; for them, the URI alone cannot tell two builds apart. **To confirm that a bind it sent landed** (a `PUT …/versions/{v}/manifest` whose response it did not get, say), a host checks that `manifestBindingStatus` is `bound` AND that `boundManifestDigest` equals the sha256 of the bytes it wrote. This is additive: existing fields are unchanged.
 
 **[fix] A refused manifest bind restores the build it served before, and never reads as landing.** A bind that fails after it has moved the models is refused and undone. This applies to a version's `PUT …/manifest` and to a `PATCH` of an unversioned package's `manifestLocation`. Before this release, two things went wrong:
 
 - The undo fetched the previous manifest's location again. When a host had rewritten that location with the refused build, the package ended up serving the refused build.
 - On an unversioned package, `/status` read `loading: false` and `bound`, with the refused build's tables serving, for a moment before the undo began.
 
-Now the undo binds the manifest the package had bound, from memory. The bind and its undo run as one load, and the binding state reported throughout is the one from before the bind. A refused bind ends serving the previous build, with the previous digest. It never reads as `bound` with the new manifest's digest, and while it is not `loading` it reads as it did before.
+Now the undo binds the manifest the package had bound, from memory, recorded only once a bind can no longer be refused. With nothing in memory to restore from (a version that was not loaded when its PUT arrived), the undo serves what this server's own runs built, or live, reported `bind_failed`; it never fetches the location again. The bind and its undo run as one load, and the binding state reported throughout is the one from before the bind. A refused bind ends serving the previous build, with the previous digest. It never reads as `bound` with the new manifest's digest, and while it is not `loading` it reads as it did before.
 
 `manifestBindingStatus` was already reported `bound` only once queries serve from the new binding, since #2177. `boundManifestDigest` follows the same rule.
 
