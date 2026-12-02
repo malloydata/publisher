@@ -17,10 +17,11 @@ acting. This skill is the short list of what an agent is asked to do and how.
 
 - Every merge that changes shipped code publishes an npm `canary` within minutes and is in the next
   release. Nothing has to be remembered for a change to ship.
-- A release is tags on a commit already on `main`. Daily at 07:00 UTC the gates (macOS/Windows, the
-  main-thread check) run on `main`'s head and mark it with commit statuses; the release tags the
-  newest commit since the last release whose marks pass and publishes `latest`, the Docker image and
-  the GitHub Release from it.
+- A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check)
+  run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
+  each commit they test with commit statuses; daily at 07:00 UTC the release tags the newest commit
+  since the last release whose marks pass and publishes `latest`, the Docker image and the GitHub
+  Release from it.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
 - Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
   The `RELEASE_WINDOWS` repository variable decides how breaks land: off (the default), a `!` PR
@@ -112,7 +113,8 @@ versions, or re-tag to work around a failure.
 - A run nobody re-ran is finished by the next release run: it finds the tag without a GitHub Release
   and completes that release before anything new.
 - A gate failing holds nothing: the release takes the newest commit that passed. Fix the cause on
-  `main`; the next gate run marks the fixed commit.
+  `main`; the gate run the fix's push starts marks it. To gate a commit now, run `release-gates.yml`
+  by hand.
 - npm's trusted publishing cannot move a dist-tag. Moving `latest` back after a bad release is a
   person with npm rights acting by hand; otherwise fix forward.
 - Never delete a GitHub Release or a release tag: the next run treats a tag without a Release as

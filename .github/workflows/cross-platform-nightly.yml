@@ -9,7 +9,7 @@
 #   on every push to the PR while it carries the label;
 # - on `workflow_dispatch`, against whatever ref it is dispatched on.
 #
-# The daily run against main is release.yml's gate, which marks the commit it
+# The runs against main are release-gates.yml's, which mark the commit they
 # tested (publisher/cross-platform) so the release can choose a commit that
 # passed. Nothing here is a required check.
 

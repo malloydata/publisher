@@ -10,8 +10,8 @@
 #
 # - pull_request: the PR's head against its merge base, when it touches the
 #   server or the lockfile. Not a required check yet.
-# - workflow_call: release.yml's daily gate, main's head against the anchor
-#   release (anchor.json); the release marks the commit with the result
+# - workflow_call: release-gates.yml's gate, a commit on main against the
+#   anchor release (anchor.json); the gate marks the commit with the result
 #   (publisher/main-thread).
 # - workflow_dispatch: any two refs, for calibration or a bisect.
 

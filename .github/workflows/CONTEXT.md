@@ -125,8 +125,8 @@ when they fail); post a nightly result from that report, never from raw logs.
 (`packages/server/tests/perf/main-thread/README.md`): a storm-lite A/B of two server builds on
 one runner, added after Publisher 0.13.1 pinned the worker's main thread
 (https://github.com/ms2data/service/issues/7795). On a PR that touches `packages/server/**`
-or `bun.lock` it compares the PR's head with its merge base; as `release.yml`'s daily gate it
-compares `main`'s head with the anchor release in `anchor.json`, and the release marks that commit
+or `bun.lock` it compares the PR's head with its merge base; as a gate in `release-gates.yml` it
+compares a commit on `main` with the anchor release in `anchor.json`, and the gate marks that commit
 with the result. It holds no secret but stays on GitHub-hosted
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
@@ -247,23 +247,29 @@ it is the merge base and not the tag.
   name real packages; and a window's landing refused while `pending-breaks.json` still promises a
   break for its line. The variable is off (unset) by default, and `window.mjs` does nothing while it
   is off.
+- **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
+  and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
+  commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
+  `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
+  `main` that ships something (its `paths-ignore` mirrors `scripts/release/paths.mjs`), on dispatch,
+  and as `release.yml`'s `gates` job for a push to `release/0.*`. Its workflow-level `concurrency`
+  group per branch (`release-gates-<ref>`, `cancel-in-progress: false`) is the debounce: one run at
+  a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
+  about an hour the next one tests the newest commit.
 - **`release.yml`** routes each event to its jobs (`route`):
 
   | Event | Jobs |
   |---|---|
   | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
-  | push to `release/0.*` | `gate-*`, `mark-gates`, `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release` |
-  | daily, 07:00 UTC | `window`, then the same chain as a push to `release/0.*`, for `main` |
+  | push to `release/0.*` | `gates` (`release-gates.yml`), `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release` |
+  | daily, 07:00 UTC | `window`, then the same chain as a push to `release/0.*` without `gates`, for `main`, from the marks `release-gates.yml` left |
   | hourly | `docker-canary-plan`, `docker-canary` |
   | nightly | `next` |
-  | `workflow_dispatch` | `daily`, `gates` (mark the dispatched branch's head), `release` (from the marks already there), `release-branch` (create `release/<line>.x` at that line's newest tag), `docker-canary`, `next` or `window` |
+  | `workflow_dispatch` | `daily`, `release` (from the marks already there), `release-branch` (create `release/<line>.x` at that line's newest tag), `docker-canary`, `next` or `window` |
 
 The release chain:
 
-- **`gate-cross-platform` and `gate-main-thread`** call `cross-platform-tests.yml` (macOS and
-  Windows) and `main-thread-regression.yml`. Both check out `github.sha`, the commit the run started
-  on, and **`mark-gates`** marks that commit `publisher/cross-platform` and `publisher/main-thread`
-  with the result. A cancelled gate leaves no mark.
+- **`gates`**, for a release branch only, calls `release-gates.yml` on the pushed commit.
 - **`plan`** stops if the "Next release" issue carries `hold-release`. Otherwise
   `release-candidate.mjs` finishes an unfinished release first (a line's newest tag, on the branch's
   own history, whose commit has no GitHub Release), or else takes the newest of the branch's last
@@ -283,8 +289,8 @@ The release chain:
   for the steps that finished.
 
 The whole chain runs in one workflow-level `concurrency` group per branch (`release-chain-<ref>`), so
-a dispatched release waits for the daily one instead of racing it. Canaries, gate-only runs and the
-scheduled image and `next` jobs are outside it.
+a dispatched release waits for the daily one instead of racing it. Canaries and the scheduled image
+and `next` jobs are outside it, and so are `main`'s gates, which run in `release-gates.yml`.
 
 **A job that installs dependencies holds no App token.** `canary` and `publish` run `bun install`
 and the build, so they publish through npm's trusted publishing alone; the PR comments, tags,
@@ -297,18 +303,19 @@ App token is minted with only the permissions its job needs (`permission-*` inpu
 A mark is a commit status the CI evidence App posts. `statuses.mjs` reads only that App's (a
 status's `creator`, `EVIDENCE_BOT` in `release.yml`), newest per context: anyone with write access
 can post a status under any name, and a workflow on any branch can post one with `GITHUB_TOKEN`.
-Marks are posted from jobs of their own (`mark-gates`, `mark-canary`, `mark-release`) in the
+Marks are posted from jobs of their own (`release-gates.yml`'s `mark`, `mark-canary`, `mark-release`) in the
 `ci-evidence` environment, which hold no other key. Reading them needs no key: `plan` and `publish`
 read with `GITHUB_TOKEN`.
 
-`mark-gates` judges a gate by its jobs, not by the called workflow's result: a called workflow whose
-macOS or Windows leg was skipped still reports success, so `publisher/cross-platform` is a success
-only when both `Platform:` jobs ran and passed.
+The gates' `mark` judges a gate by its jobs, not by the called workflow's result: a called workflow
+whose macOS or Windows leg was skipped still reports success, so `publisher/cross-platform` is a
+success only when both `Platform:` jobs ran and passed. To take a platform out of the gate, drop its
+job name from that list.
 
 | Context | Posted by | Means |
 |---|---|---|
-| `publisher/cross-platform` | `mark-gates` | The macOS and Windows suite passed (or failed) on this commit |
-| `publisher/main-thread` | `mark-gates` | The main-thread check passed (or failed) on this commit |
+| `publisher/cross-platform` | `release-gates.yml` | The macOS and Windows suite passed (or failed) on this commit |
+| `publisher/main-thread` | `release-gates.yml` | The main-thread check passed (or failed) on this commit |
 | `publisher/canary` | `mark-canary` | This commit's npm canary published, and its version |
 | `publisher/npm` | `mark-release` | This commit was published to npm, and its tags |
 | `publisher/docker` | `mark-release` | This commit's release image was pushed |
