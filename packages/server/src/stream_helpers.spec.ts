@@ -42,8 +42,16 @@ function fakeStreamingConnection(opts: {
     * `rowLimit` (and the abortSignal it wired in).
     */
    capturedOptions?: { value: RunSQLOptions | undefined };
+   /** Stats the fake reports through `onRunStats` once its rows are out. */
+   runStats?: { queryCostBytes?: number };
 }): StreamingConnection {
-   const { rows, honorRowLimit = true, abortObserved, capturedOptions } = opts;
+   const {
+      rows,
+      honorRowLimit = true,
+      abortObserved,
+      capturedOptions,
+      runStats,
+   } = opts;
    return {
       canStream(): true {
          return true;
@@ -64,6 +72,13 @@ function fakeStreamingConnection(opts: {
                : rows.length;
          for (let i = 0; i < Math.min(rows.length, limit); i += 1) {
             yield rows[i];
+         }
+         if (runStats) {
+            (
+               options as {
+                  onRunStats?: (stats: { queryCostBytes?: number }) => void;
+               }
+            ).onRunStats?.(runStats);
          }
       },
    } as unknown as StreamingConnection;
@@ -90,6 +105,33 @@ describe("isStreamingConnection", () => {
 });
 
 describe("streamSqlWithBudget", () => {
+   it("carries the stats the driver reported, as runSQL's answer does", async () => {
+      const result = await streamSqlWithBudget(
+         fakeStreamingConnection({
+            rows: [{ a: 1 }],
+            runStats: { queryCostBytes: 1234 },
+         }),
+         "SELECT 1",
+         {},
+         { maxRows: 10, maxBytes: 0 },
+      );
+      expect(result).toEqual({
+         rows: [{ a: 1 }],
+         totalRows: 1,
+         runStats: { queryCostBytes: 1234 },
+      });
+   });
+
+   it("carries no stats when the driver reports none", async () => {
+      const result = await streamSqlWithBudget(
+         fakeStreamingConnection({ rows: [{ a: 1 }] }),
+         "SELECT 1",
+         {},
+         { maxRows: 10, maxBytes: 0 },
+      );
+      expect(result).toEqual({ rows: [{ a: 1 }], totalRows: 1 });
+   });
+
    it("returns all rows when both budgets are comfortably above the stream", async () => {
       const rows: QueryRecord[] = [{ a: 1 }, { a: 2 }, { a: 3 }];
       const conn = fakeStreamingConnection({ rows });
