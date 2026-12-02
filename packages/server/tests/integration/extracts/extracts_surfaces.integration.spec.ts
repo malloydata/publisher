@@ -13,8 +13,12 @@
  * - the raw-SQL and introspection routes, package scoped, and the MCP schema
  *   search over them;
  * - a notebook (`.malloynb`) and a linear report;
- * - a stored source over a reader, by every route (`extract-reader-stored`),
- *   a rollup's among them;
+ * - a query rooted at the extract query itself, by every query surface
+ *   (`EXTRACT_QUERY_NOT_RUNNABLE`, 400), never run against the origin;
+ * - a stored source over a reader, by every route (`extract-reader-stored`,
+ *   a declaration finding), a rollup's, a v1 `#@ persist` source's and
+ *   `#@ preaggregate`'s among them, and one reached through an import; and a
+ *   persisted view or query that never reads a reader, which loads;
  * - the scheduler, running a package whose file holds a reader beside a
  *   `storage=` source of its own origin (served from the served copy, which
  *   never reads the decoy) and a `storage=` source over the bound
@@ -83,6 +87,10 @@ const LINEAR = `##| artifact { layout=linear title="Orders story"
 import "sales.malloy"
 `;
 
+/** A selective import's rename of the extract query: still not runnable. */
+const RENAMED = `import { oe is orders_extract, customers } from "sales.malloy"
+`;
+
 /**
  * The scheduler's package: a reader beside a stored source of its own
  * origin (the served copy holds both), and a stored source over the bound
@@ -131,6 +139,54 @@ source: cust_rolled is credible.table('customers') extend {
   #(rollup) grain=["customer_name"]
   measure: k is count()
 }
+`;
+
+/** v1 routes: a `#@ persist` source and a `#@ preaggregate` over a reader. */
+const STORED_V1 = `##! experimental { persistence composite_sources }
+${EXTRACT}
+source: orders is credible.table('orders') extend {
+  measure: n is count()
+  #@ preaggregate grain="name"
+  measure: total is amount.sum()
+}
+
+#@ persist name="v1_daily"
+source: v1_daily is orders -> { group_by: name; aggregate: n }
+`;
+
+/** A reader declared in one file and stored in another that imports it. */
+const IMPORTED_READER = `${EXTRACT}
+source: orders is credible.table('orders') extend { measure: n is count() }
+`;
+const IMPORTING = `import "readers.malloy"
+
+#(materialize)
+source: imported_daily is orders -> { group_by: name; aggregate: n }
+`;
+
+/**
+ * A source joining a reader, with a persisted view and a persisted named
+ * query that never read it, and a view whose own extend joins a reader it
+ * never uses: none stores the extract's rows, so the package loads.
+ */
+const VIEWS_OK = `${EXTRACT}
+source: orders is credible.table('orders') extend { measure: n is count() }
+
+source: cust is credible.table('customers') extend {
+  join_many: o is orders on o.account_id = id
+  measure: k is count()
+  #@ persist
+  view: by_cust is { group_by: customer_name; aggregate: k }
+  #@ persist
+  view: by_cust_unjoined is {
+    extend: { join_one: x is orders on x.id = id }
+    group_by: customer_name
+    aggregate: k
+  }
+}
+
+#@ persist
+query: q_three is cust -> { group_by: customer_name; aggregate: k }
 `;
 
 /** No extract: reads the managed database's own `main.orders`, the decoy. */
@@ -328,6 +384,7 @@ describe.skipIf(!url)("extracts: readers fail closed on every surface", () => {
                "sales.malloy": SALES,
                "nb.malloynb": NOTEBOOK,
                "story.malloy": LINEAR,
+               "renamed.malloy": RENAMED,
             },
          },
          mixed: {
@@ -338,6 +395,14 @@ describe.skipIf(!url)("extracts: readers fail closed on every surface", () => {
             },
          },
          stored: { files: { "stored.malloy": STORED } },
+         stored_v1: { files: { "stored_v1.malloy": STORED_V1 } },
+         stored_import: {
+            files: {
+               "readers.malloy": IMPORTED_READER,
+               "importing.malloy": IMPORTING,
+            },
+         },
+         views_ok: { files: { "views_ok.malloy": VIEWS_OK } },
          plain: { files: { "plain.malloy": PLAIN } },
       };
       for (const [name, { files, manifest }] of Object.entries(packages)) {
@@ -353,7 +418,15 @@ describe.skipIf(!url)("extracts: readers fail closed on every surface", () => {
          dirs[name] = dir.dir;
       }
       server = await spawnServer({
-         config: config(["sales", "mixed", "stored", "plain"]),
+         config: config([
+            "sales",
+            "mixed",
+            "stored",
+            "stored_v1",
+            "stored_import",
+            "views_ok",
+            "plain",
+         ]),
          env: {
             PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED: "true",
             PUBLISHER_MATERIALIZATION_SCHEDULER_INTERVAL_MS: "1000",
@@ -480,32 +553,138 @@ describe.skipIf(!url)("extracts: readers fail closed on every surface", () => {
       );
    });
 
-   it("a stored source over a reader fails the load, by every route, a rollup's among them", async () => {
+   async function loadErrorOf(pkg: string): Promise<string> {
       const status = (await (
          await fetch(`${server!.baseUrl}/api/v0/status`)
-      ).json()) as {
-         loadErrors?: {
-            package?: string;
-            message?: string;
-            codes?: string[];
-         }[];
-      };
-      const failed = (status.loadErrors ?? []).find(
-         (e) => e.package === "stored",
+      ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+      return (
+         (status.loadErrors ?? []).find((e) => e.package === pkg)?.message ?? ""
       );
-      expect(failed?.message ?? "").toContain("extract-reader-stored");
-      for (const name of [
-         '"daily"',
-         '"daily_lake"',
-         '"cust_orders"',
-         "#(rollup)",
-         "a persisted view",
-         // A rollup whose base reads a reader only through a join.
-         "cust_rolled",
-      ]) {
-         expect([name, failed?.message?.includes(name)]).toEqual([name, true]);
+   }
+
+   /** Every `<file>:<line>: [extract-reader-stored] <name> stores …` line, by name. */
+   function readerStoredLines(message: string): Map<string, string> {
+      const out = new Map<string, string>();
+      for (const line of message.split("\n")) {
+         const m =
+            /^([^:\s]+\.malloy):(\d+): \[extract-reader-stored\] (\S+) stores a table over (\S+), which reads the extract into credible\.orders: an extract's refresh would not rebuild it\. Read \4 live, or store over the extract query's own source$/.exec(
+               line,
+            );
+         if (m) out.set(m[3], `${m[1]}:${m[2]}`);
       }
-      expect(failed?.message ?? "").not.toContain("upstream_unread");
+      return out;
+   }
+
+   it("a stored source over a reader fails the load, in the contract's words, by every route", async () => {
+      const message = await loadErrorOf("stored");
+      expect(message).toStartWith(
+         "The package's #(extract) declarations cannot be bound:\n",
+      );
+      const lines = readerStoredLines(message);
+      // By author name, never a plan's generated one.
+      expect([...lines.keys()].sort()).toEqual([
+         "by_name",
+         "cust_orders",
+         "cust_rolled",
+         "daily",
+         "daily_lake",
+         "orders",
+      ]);
+      expect(lines.get("daily")).toBe("stored.malloy:13");
+      expect(message).not.toContain("__rollup__");
+      expect(message).not.toContain("__view");
+      expect(message).not.toContain("upstream_unread");
+   });
+
+   it("a v1 #@ persist source and a #@ preaggregate over a reader fail the load too", async () => {
+      const lines = readerStoredLines(await loadErrorOf("stored_v1"));
+      expect([...lines.keys()].sort()).toEqual(["orders", "v1_daily"]);
+   });
+
+   it("a reader reached through an import is stored by no other file", async () => {
+      const lines = readerStoredLines(await loadErrorOf("stored_import"));
+      expect([...lines.entries()]).toEqual([
+         ["imported_daily", "importing.malloy:4"],
+      ]);
+   });
+
+   it("a persisted view or query that never reads a reader loads, a view whose own join to one goes unused included", async () => {
+      expect(await loadErrorOf("views_ok")).toBe("");
+      const plan = await get("packages/views_ok/build-plan");
+      expect(plan.status).toBe(200);
+   });
+
+   describe("a query rooted at the extract query is refused 400 EXTRACT_QUERY_NOT_RUNNABLE on every surface", () => {
+      function expectNotRunnable(answer: Answer) {
+         expect([answer.status, answer.body.reason]).toEqual([
+            400,
+            "EXTRACT_QUERY_NOT_RUNNABLE",
+         ]);
+         expect(answer.body.extract).toEqual({
+            target: "credible.orders",
+            queryName: "orders_extract",
+            modelPath: "sales.malloy",
+         });
+         // Never the origin's rows (Acme, Globex) nor the decoy's.
+         for (const text of ["Acme", "Globex", "DECOY"]) {
+            expect(JSON.stringify(answer.body)).not.toContain(text);
+         }
+      }
+
+      it("REST queryName, as a data app names it, and ad-hoc run: in every form", async () => {
+         expectNotRunnable(
+            await post("packages/sales/models/sales.malloy/query", {
+               queryName: "orders_extract",
+               compactJson: true,
+            }),
+         );
+         for (const malloy of [
+            "run: orders_extract",
+            "run: orders_extract -> { aggregate: c is count() }",
+            "run: orders_extract + { limit: 1 }",
+         ]) {
+            expectNotRunnable(await run("sales", "sales.malloy", malloy));
+         }
+         // A selective import's rename of it.
+         expectNotRunnable(
+            await run("sales", "renamed.malloy", "run: oe -> { select: id }"),
+         );
+      });
+
+      it("a report's tile and a notebook's cell", async () => {
+         expectNotRunnable(
+            await run("sales", "story.malloy", "run: orders_extract"),
+         );
+         expectNotRunnable(
+            await run("sales", "nb.malloynb", "run: orders_extract"),
+         );
+      });
+
+      it("MCP execute_query, as a resource error", async () => {
+         const result = (await mcp((client) =>
+            client.callTool({
+               name: "execute_query",
+               arguments: {
+                  environmentName: ENV,
+                  packageName: "sales",
+                  modelPath: "sales.malloy",
+                  queryName: "orders_extract",
+               },
+            }),
+         )) as { isError?: boolean; content?: unknown };
+         expect(result.isError).toBe(true);
+         const text = JSON.stringify(result.content);
+         expect(text).toContain("EXTRACT_QUERY_NOT_RUNNABLE");
+         expect(text).not.toContain("Acme");
+         expect(text).not.toContain("internal");
+      });
+
+      it("never by the scheduler: no plan entry stores the extract query", async () => {
+         const plan = await get("packages/mixed/build-plan");
+         expect(JSON.stringify(plan.body)).not.toContain(
+            '"name":"orders_extract"',
+         );
+      });
    });
 
    describe("the scheduler, over a file whose served copy holds a reader", () => {
@@ -521,11 +700,15 @@ describe.skipIf(!url)("extracts: readers fail closed on every surface", () => {
                      ? listed.body
                      : ((listed.body.materializations as unknown[]) ?? [])
                ) as { status?: string; error?: string }[];
-               return runs.some((r) =>
-                  ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(
-                     String(r.status),
-                  ),
+               const failed = runs.find((r) =>
+                  ["FAILED", "CANCELLED"].includes(String(r.status)),
                );
+               if (failed) {
+                  throw new Error(
+                     `the scheduled run ended ${failed.status}: ${failed.error}`,
+                  );
+               }
+               return runs.some((r) => r.status === "MANIFEST_FILE_READY");
             },
             150_000,
             1_000,

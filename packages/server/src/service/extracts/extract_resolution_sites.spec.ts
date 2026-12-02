@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Every place the server resolves a connection by name, enumerated, and
- * each one's answer for a package that declares extracts: it never hands
- * back the managed database's own `main.<target>` as the extract.
+ * Every place the server resolves a connection by name or builds a runtime
+ * over connections, enumerated, and each one's answer for a package that
+ * declares extracts: it never hands back the managed database's own
+ * `main.<target>` as the extract.
  *
- * The scan finds every `getMalloyConnection(` and `lookupConnection(` call in
- * the server's source (specs and test helpers aside) and holds each file to
- * a reviewed count and the reason its calls are safe. A new call site fails
- * here until someone decides which of these it is:
+ * The scan finds every `getMalloyConnection(`, `lookupConnection(` and
+ * `getApiConnection(` call, every `new Runtime(` and every
+ * `inMemoryRuntime(` in the server's source (specs and test helpers aside)
+ * and holds each file to a reviewed count and the reason its calls are
+ * safe. A new site fails here until someone decides which of these it is:
  *
  * - `package`: resolves through the package's own config, whose binder
  *   answers a declaring package's connection with its bound connection
@@ -28,7 +30,15 @@
  *   never as any package's extract.
  * - `route`: the connection routes; at package scope the route policy
  *   (extract_route_policy.ts) refuses raw SQL on a bound connection and a
- *   declared target's table, checked below method by method.
+ *   declared target's table, before any read, checked below method by
+ *   method.
+ * - `config`: a connection's API configuration (its type, catalog, query
+ *   metadata), which reads no data.
+ * - `storage`: a `storage=` build's source connection, refused on a bound
+ *   connection before it resolves (checked below); a build's in-memory
+ *   runtime compiles over its destination's stand-ins.
+ * - `extract-build`: the binder's own runtime, which compiles the extract
+ *   query alone: only the extract's build runs it.
  *
  * `storage=` builds read their source through the environment's API
  * connection, not a Malloy lookup, so they are checked separately: the
@@ -48,21 +58,35 @@ type Kind =
    | "destination"
    | "environment"
    | "route"
+   | "config"
+   | "storage"
+   | "extract-build"
    | "test-support";
 
 /** Each file's resolution calls: how many, and why each is safe. */
 const SITES: Record<string, { count: number; kind: Kind[] }> = {
-   "controller/connection.controller.ts": { count: 12, kind: ["route"] },
+   "controller/connection.controller.ts": {
+      count: 14,
+      kind: ["route", "config"],
+   },
    "package_load/package_load_pool.ts": { count: 5, kind: ["load"] },
-   "package_load/package_load_worker.ts": { count: 1, kind: ["load"] },
+   "package_load/package_load_worker.ts": { count: 3, kind: ["load"] },
+   "service/compile_source.ts": { count: 1, kind: ["package"] },
    "service/connection.ts": { count: 4, kind: ["environment"] },
+   "service/connection_service.ts": { count: 1, kind: ["config"] },
    "service/environment.ts": {
       count: 3,
       kind: ["environment", "destination"],
    },
    "service/entities/index_reach_record.ts": { count: 1, kind: ["package"] },
-   "service/entities/test_support.ts": { count: 1, kind: ["test-support"] },
-   "service/extracts/extract_binding.ts": { count: 1, kind: ["destination"] },
+   "service/entities/test_support.ts": {
+      count: 2,
+      kind: ["test-support"],
+   },
+   "service/extracts/extract_binding.ts": {
+      count: 2,
+      kind: ["destination", "extract-build"],
+   },
    "service/materialization/binding_lifecycle.ts": {
       count: 1,
       kind: ["destination"],
@@ -75,6 +99,18 @@ const SITES: Record<string, { count: number; kind: Kind[] }> = {
       count: 1,
       kind: ["package"],
    },
+   "service/materialization/run/build_query_tag.ts": {
+      count: 1,
+      kind: ["config"],
+   },
+   "service/materialization/run/materialization_build_session.ts": {
+      count: 1,
+      kind: ["storage"],
+   },
+   "service/materialization/run/materialization_instructed_run.ts": {
+      count: 1,
+      kind: ["config"],
+   },
    "service/materialization/run/materialization_service.ts": {
       count: 2,
       kind: ["package"],
@@ -82,15 +118,25 @@ const SITES: Record<string, { count: number; kind: Kind[] }> = {
    // The environment's lookup only when no package is loaded, to drop a
    // stored table by its recorded name.
    "service/materialization/run/reclaimer.ts": {
-      count: 2,
-      kind: ["package", "environment"],
+      count: 3,
+      kind: ["package", "environment", "config"],
+   },
+   "service/materialization/run/storage_build_strategy.ts": {
+      count: 1,
+      kind: ["storage"],
    },
    "service/materialization/serve/served_copy_config.ts": {
       count: 2,
       kind: ["served-copy"],
    },
+   "service/materialization/text/generated_files.ts": {
+      count: 3,
+      kind: ["storage"],
+   },
    "service/model.ts": { count: 1, kind: ["package"] },
+   "service/model_runtime.ts": { count: 2, kind: ["package"] },
    "service/package.ts": { count: 12, kind: ["package"] },
+   "service/query_metadata.ts": { count: 2, kind: ["config"] },
    "service/same_catalog_destination.ts": {
       count: 2,
       kind: ["served-copy"],
@@ -98,7 +144,8 @@ const SITES: Record<string, { count: number; kind: Kind[] }> = {
    "service/same_catalog_tables.ts": { count: 2, kind: ["served-copy"] },
 };
 
-const CALL = /\.(getMalloyConnection|lookupConnection)\(/g;
+const CALL =
+   /\.(getMalloyConnection|lookupConnection|getApiConnection)\(|\bnew Runtime\(|\binMemoryRuntime\(/g;
 
 function sourceFiles(dir: string): string[] {
    const out: string[] = [];
@@ -145,47 +192,62 @@ describe("every connection-resolution site, for a package that declares extracts
       );
    });
 
-   it("holds every package-scoped connection route to the route policy", () => {
+   it("holds every package-scoped connection route to the route policy, before it reads anything", () => {
       const text = fs.readFileSync(
          path.join(SRC, "controller/connection.controller.ts"),
          "utf8",
       );
-      // Each public method that takes a package, and what holds it.
+      // Each public method that takes a package.
       const methods = [
          ...text.matchAll(/\n {3}public async (\w+)\(([^)]*)\)/g),
       ].filter(([, , params]) => params.includes("packageName"));
+      // Its text in the order it runs: a call to a private method that does
+      // its work is read in place.
       const bodyOf = (name: string) => {
          const start = text.indexOf(`public async ${name}(`);
          const next = text.indexOf("\n   public async ", start + 1);
          const body = text.slice(start, next < 0 ? undefined : next);
-         // A method that hands its work to a private one is held by it.
-         const delegate = /this\.(run\w+|readTable)\(/.exec(body)?.[1];
-         if (!delegate) return body;
-         const at = text.indexOf(`private async ${delegate}(`);
+         const call = /this\.(run\w+|readTable)\(/.exec(body);
+         if (!call) return body;
+         const at = text.indexOf(`private async ${call[1]}(`);
          const end = text.indexOf("\n   p", at + 1);
-         return body + text.slice(at, end < 0 ? undefined : end);
+         const delegate = text.slice(at, end < 0 ? undefined : end);
+         return body.slice(0, call.index) + delegate + body.slice(call.index);
       };
+      const GUARDS: [RegExp, string][] = [
+         [/assertNoPackageExtractRawSql\(/, "raw SQL refused"],
+         [/packageExtractTargets\(/, "targets read"],
+      ];
+      // Every call that reads the database, a table or its rows.
+      const READS =
+         /fetchSelectSchema\(\{|\.runSQL\(|streamSqlWithBudget\(|manifestTemporaryTable\(|listTablesForSchema\(|this\.fetchTable\(|readTableStats\(|forwardedTableStats\(|this\.withCollations\(|getSchemasForConnection\(/g;
       const held: Record<string, string> = {};
       for (const [, name] of methods) {
          const body = bodyOf(name);
-         held[name] = body.includes("assertNoPackageExtractRawSql")
-            ? "raw SQL refused"
-            : body.includes("withoutDeclaredTargets")
-              ? "targets left out"
-              : body.includes("assertNotDeclaredTarget")
-                ? "target read refused"
-                : "unheld";
+         const guard = GUARDS.map(
+            ([re, what]) => [body.search(re), what] as const,
+         ).find(([at]) => at >= 0);
+         const firstRead = [...body.matchAll(READS)][0]?.index ?? -1;
+         held[name] = !guard
+            ? "unheld"
+            : firstRead >= 0 && firstRead < guard[0]
+              ? `${guard[1]} after a read`
+              : guard[1];
       }
       expect(held).toEqual({
          // Schema names only: no table, no row.
          listSchemas: "unheld",
-         listTables: "targets left out",
+         listTables: "targets read",
          getConnectionSqlSource: "raw SQL refused",
-         getTable: "target read refused",
-         getTableStats: "target read refused",
+         getTable: "targets read",
+         getTableStats: "targets read",
          getConnectionQueryData: "raw SQL refused",
          getConnectionTemporaryTable: "raw SQL refused",
       });
+      // And what each does with the targets it read.
+      expect(bodyOf("listTables")).toContain("withoutDeclaredTargets(");
+      expect(bodyOf("getTable")).toContain("assertNotDeclaredTarget(");
+      expect(bodyOf("getTableStats")).toContain("assertNotDeclaredTarget(");
    });
 
    it("refuses a storage= build over a bound connection before its source connection is resolved", () => {

@@ -16,7 +16,10 @@ import {
    withChainBuildText,
    type BuildEnvironment,
 } from "../materialization/run/build_upstreams";
-import { refuseStorageOverExtractBinding } from "../materialization/run/storage_build_strategy";
+import {
+   refuseStorageOverExtractBinding,
+   StorageBuildStrategy,
+} from "../materialization/run/storage_build_strategy";
 
 const SOURCE = { connectionName: "credible", name: "orders_daily" };
 
@@ -75,5 +78,46 @@ describe("a storage= build over an extract binding", () => {
          name: "x",
       });
       expect(asked).toEqual(["credible", "pg"]);
+   });
+
+   it("refuses the build itself, through a run's environment, before it resolves the source connection", async () => {
+      let resolved = false;
+      const environment = withChainBuildText<BuildEnvironment>(
+         {
+            getApiConnection: () => {
+               resolved = true;
+               throw new Error("the source connection is never resolved");
+            },
+            getStorageDestination: () =>
+               ({ name: "credible", type: "ducklake" }) as never,
+            getEnvironmentPath: () => "/",
+            getEnvironmentName: () => "e",
+         },
+         {
+            chainBuildText: () => ({ declined: "unused", code: "unused" }),
+            getPackagePath: () => "/pkg",
+            extractTargetsOf: async (name: string) =>
+               new Set(name === "credible" ? ["orders"] : []),
+         } as unknown as Parameters<typeof withChainBuildText>[1],
+      );
+      const refusal = await new StorageBuildStrategy()
+         .build({
+            persistSource: SOURCE,
+            instruction: {
+               sourceEntityId: "e1",
+               physicalTableName: "t",
+               destination: "credible",
+            },
+            environment,
+            lift: {},
+            manifest: {},
+            storedBuildSQL: "SELECT 1",
+            buildSQL: "SELECT 1",
+            builtEntries: {},
+            dependsOnStorageUpstream: false,
+         } as unknown as Parameters<StorageBuildStrategy["build"]>[0])
+         .catch((e: unknown) => e);
+      expect(refusal).toBeInstanceOf(MaterializationEligibilityError);
+      expect(resolved).toBe(false);
    });
 });
