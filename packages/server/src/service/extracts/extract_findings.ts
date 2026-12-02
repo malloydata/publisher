@@ -7,8 +7,9 @@
  * (never a physical table), a `message`, a `why`, and `fix`, ordered
  * alternatives each an ordered list of edits, first preferred. An
  * alternative that changes answers (a `bytewise` entry, a rounding cast)
- * carries `requires_confirmation`: an agent applies only unflagged ones and
- * asks about the rest.
+ * carries `requiresConfirmation`: an agent applies only unflagged ones and
+ * asks about the rest. Edits are `set_query_column` and `add_bytewise`
+ * (`docs/extracts.md`, `ExtractFinding` in the API documents).
  *
  * An `error` finding refuses the extract: a publish carrying one is rejected,
  * and the same finding at load refuses that extract alone. An `info` finding
@@ -40,17 +41,15 @@ export type ExtractEdit =
         readonly expression: string;
      }
    | {
-        /** Appends `value` to the extract annotation's `bytewise=` list, without duplicates. */
-        readonly kind: "set_key";
+        /** Adds each path in `value` to the extract annotation's `bytewise=` list, without duplicates. */
+        readonly kind: "add_bytewise";
         readonly query?: string;
-        readonly key: "bytewise";
-        readonly mode: "append";
         readonly value: readonly string[];
      };
 
 /** One alternative fix: its edits, applied in order. */
 export interface ExtractFix {
-   readonly requires_confirmation: boolean;
+   readonly requiresConfirmation: boolean;
    readonly note?: string;
    readonly edits: readonly ExtractEdit[];
 }
@@ -58,6 +57,8 @@ export interface ExtractFix {
 /** Where a finding is: model names only. */
 export interface ExtractFindingLocation {
    readonly file?: string;
+   /** 0-based line of the extract query's declaration, when known (the describe does not know it). */
+   readonly line?: number;
    readonly query?: string;
    /** The output column, or a path into it (`rec.field`, `tags[]`). */
    readonly column?: string;
@@ -79,14 +80,12 @@ export function bytewiseFix(
    path: string,
 ): ExtractFix {
    return {
-      requires_confirmation: true,
+      requiresConfirmation: true,
       note: "extracted, the column compares byte for byte; a filter, a grouping, a join or an access gate over it may answer differently",
       edits: [
          {
-            kind: "set_key",
+            kind: "add_bytewise",
             ...(query !== undefined ? { query } : {}),
-            key: "bytewise",
-            mode: "append",
             value: [path],
          },
       ],
@@ -102,7 +101,7 @@ export function castFix(
    note?: string,
 ): ExtractFix {
    return {
-      requires_confirmation: requiresConfirmation,
+      requiresConfirmation,
       ...(note !== undefined ? { note } : {}),
       edits: [
          {

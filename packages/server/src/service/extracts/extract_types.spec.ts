@@ -160,9 +160,7 @@ describe("judgeExtractColumns", () => {
             expression: 'c::"text"',
          },
       ]);
-      expect(d.findings.every((f) => f.fix[0].requires_confirmation)).toBe(
-         true,
-      );
+      expect(d.findings.every((f) => f.fix[0].requiresConfirmation)).toBe(true);
    });
 
    it("fixes a nested member by selecting it as its own column, cast", () => {
@@ -198,7 +196,7 @@ describe("judgeExtractColumns", () => {
             },
             fix: [
                {
-                  requires_confirmation: true,
+                  requiresConfirmation: true,
                   note: "adds the member as its own column, r_i; it does not remove r, which still refuses the extract until it is taken out of the query",
                   edits: [
                      {

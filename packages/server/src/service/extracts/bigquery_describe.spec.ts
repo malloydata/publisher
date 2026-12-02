@@ -148,7 +148,7 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
             location: { query: "q", column: "st.bn" },
             fix: [
                {
-                  requires_confirmation: true,
+                  requiresConfirmation: true,
                   note: expect.stringContaining(
                      "adds the member as its own column, st_bn; it does not remove st, which still refuses the extract until it is taken out of the query",
                   ),

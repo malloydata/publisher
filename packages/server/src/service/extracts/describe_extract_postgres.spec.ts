@@ -304,7 +304,7 @@ describe.skipIf(!POSTGRES_URL)(
          expect(bare.code).toBe("extract-numeric-unconstrained");
          expect(bare.message).toContain("a bare numeric column");
          expect(bare.fix[0]).toEqual({
-            requires_confirmation: true,
+            requiresConfirmation: true,
             note: expect.any(String),
             edits: [
                {
@@ -374,7 +374,7 @@ describe.skipIf(!POSTGRES_URL)(
                },
                fix: [
                   {
-                     requires_confirmation: true,
+                     requiresConfirmation: true,
                      note: expect.stringMatching(
                         /a member's citext or nondeterministic collation no longer applies.*or select each member \(street, zip, lines\) as its own column/,
                      ),
@@ -398,7 +398,7 @@ describe.skipIf(!POSTGRES_URL)(
          expect(f4.code).toBe("extract-type-unmapped");
          expect(f4.fix).toEqual([
             {
-               requires_confirmation: true,
+               requiresConfirmation: true,
                note: expect.stringContaining("float8"),
                edits: [
                   {
@@ -423,10 +423,8 @@ describe.skipIf(!POSTGRES_URL)(
                expression: 'code::"text"',
             },
             {
-               kind: "set_key",
+               kind: "add_bytewise",
                query: "projection",
-               key: "bytewise",
-               mode: "append",
                value: ["code"],
             },
          ]);
@@ -462,7 +460,7 @@ query: padded is orders -> { select: code is code::"text" }`;
          ]) {
             expect(findingsAt(d, column)[0].fix).toEqual([
                {
-                  requires_confirmation: true,
+                  requiresConfirmation: true,
                   note: expect.stringContaining(
                      "a sum past 38 digits cannot be held",
                   ),
@@ -615,14 +613,12 @@ query: padded is orders -> { select: code is code::"text" }`;
          const tags = d.findings.find((f) => f.location.column === "tags[]");
          expect(tags?.fix).toEqual([
             {
-               requires_confirmation: true,
+               requiresConfirmation: true,
                note: expect.any(String),
                edits: [
                   {
-                     kind: "set_key",
+                     kind: "add_bytewise",
                      query: "projection",
-                     key: "bytewise",
-                     mode: "append",
                      value: ["tags[]"],
                   },
                ],

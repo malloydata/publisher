@@ -209,7 +209,7 @@ function memberFix(
 ): ExtractFix {
    if (path.includes("[]")) {
       return {
-         requires_confirmation: true,
+         requiresConfirmation: true,
          note: `cast the member in the origin's SQL, or leave ${column} out of the query; ${fix.note ?? ""}`.trim(),
          edits: [],
       };

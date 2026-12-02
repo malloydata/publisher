@@ -132,7 +132,7 @@ describe.skipIf(!PROJECT)(
             d.findings.filter((f) => f.location.column === column);
          expect(at("bn")[0].code).toBe("extract-type-unmapped");
          expect(at("bn")[0].fix[0]).toMatchObject({
-            requires_confirmation: true,
+            requiresConfirmation: true,
             note: "rounds to 9 decimal places at the origin",
             edits: [{ column: "bn", expression: 'bn::"NUMERIC"' }],
          });
