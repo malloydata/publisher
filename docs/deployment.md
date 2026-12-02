@@ -148,21 +148,26 @@ costs its connection, never the process:
   an extension blocked on the network, say) is down until that instance closes: it is then freed, and the next
   lookup opens the file fresh.
 - A connection whose own setup step crashed DuckDB (an `ATTACH` in `attachedDatabases`, a `setupSQL` statement,
-  a DuckLake attach) is down for the rest of that config generation, since every fresh instance would crash the
-  same way and be abandoned. Editing the connection opens it fresh.
+  a DuckLake attach, a package sandbox's session setup) is not in this list: its configuration is the fault, so a
+  restart reruns the crash. It answers `424` with `reason: CONNECTION_SETUP_CRASHED` instead, and is latched under
+  that connection's own config so no request builds another instance to crash (each would be abandoned). Only an
+  edit of that connection clears it, not an unrelated edit. It is never in `/status` `unrecoverable` and never
+  fails the strict probe. A file connection whose `ATTACH` crashed also keeps its file refused until a restart, as
+  the first item says, and a lookup of the edited connection that meets that file is listed like any refused file.
 - An in-memory connection (`ducklake`, MotherDuck) whose instance was abandoned is replaced on the next lookup,
   while the process holds no more than four abandoned instances. Past that cap, one whose instance dies is held
   down. Editing its config so it opens under new settings makes it a different connection, which opens fresh.
 
 A connection that is down answers `503` with `reason: CONNECTION_UNRECOVERABLE` and no `Retry-After` until the
-server restarts or is redeployed (or, for the two cases above, until the drain ends or the connection is edited),
-so a router reruns its queries on another replica. The server's other
+server restarts or is redeployed (or, for a dead file instance still draining, until the drain ends, or, for an
+in-memory connection, until an edit opens it under new settings), so a router reruns its queries on another replica. The server's other
 connections keep serving. `GET /api/v0/status` and the MCP `get_status` list each one under `unrecoverable`, by
 `environment`, `kind` (`connection`, a storage `destination`, or a `package`, whose private `duckdb` sandbox is
 down), `name` and, for a package loaded as a version, its `versionId`, and omit the field when none is down. `?strict=true` reads that same list, so the probe fails
 exactly while the list is non-empty. An edit clears an entry only when it opens the connection under a new file or
-new settings; the same file stays refused, so reverting the edit lists it again. An entry held only because its
-dead instance was still draining clears when that instance closes. The entry clears at the connection's
+new settings; the same file stays refused, so an edit does not free a file whose instance was abandoned, and
+reverting an edit lists it again. An entry held only because its dead instance was still draining clears when that
+instance closes. The entry clears at the connection's
 first lookup after the edit, not at the edit itself: until then it stays listed and the strict probe keeps failing.
 
 Two consequences follow. A file `duckdb` connection with any `ATTACH` is one fatal query from down on a server.
@@ -206,7 +211,7 @@ livenessProbe:
 ```
 
 `strict` takes `true` or `false` only; any other value answers `400`, which a probe reads as a failure. A query
-that crashes DuckDB the same way every time makes the strict probe restart the server each time it arrives. See
+that crashes DuckDB the same way every time makes the strict probe restart the server each time it arrives; a connection whose own setup crashes DuckDB does not (`CONNECTION_SETUP_CRASHED` is not listed, since a restart reruns it). See
 [readiness probes](configuration.md#readiness-probes).
 
 The Docker image's `HEALTHCHECK` and the Compose example use the strict probe, but Docker and Compose only mark
@@ -222,7 +227,8 @@ and never carry a DuckDB message:
 | `duckdb_instance_invalidated` | A fatal error invalidated a shared instance (`fatalType`: `INTERNAL` or `FATAL`). |
 | `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog` (it attached a catalog or opened as one), `failed_disconnect` or `failed_close`. |
 | `duckdb_instance_unrecoverable` | Both probes now fail, once: `publisher.db` could not be reopened or closed (`source: store`, `scope: process`). A connection that is down is `duckdb_connection_unrecoverable` instead. |
-| `duckdb_connection_unrecoverable` | A connection is down, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits, which its close ends; `setup_killed_instance`: the connection's own setup step crashed DuckDB, which an edit ends), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name when a live environment, destination or package owns it; any other scope appears only here. |
+| `duckdb_connection_unrecoverable` | A connection is down, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits, which its close ends), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name when a live environment, destination or package owns it; any other scope appears only here. |
+| `duckdb_connection_setup_crashed` | A connection's own setup step (an attached database, its `setupSQL`, a DuckLake attach, a package sandbox's session setup) crashed DuckDB (`fatalType`, and the `owner`, `root`, `connection` and `kind` that say which connection to fix), once per config: it answers `424` `CONNECTION_SETUP_CRASHED` until that connection is edited. Not in `/status` `unrecoverable`; a restart reruns it. |
 | `ducklake_catalog_unavailable` | A DuckLake catalog is missing from its locked DuckDB instance (`connection`, `origin`, `instance`): the connection reopens once the instance's other holders are released, and a stored read of it answers live meanwhile ([materialization](materialization.md)). |
 | `duckdb_fatal_probe` | A fatal error that is not DuckDB's invalidated text is being confirmed with a `SELECT 1` on a fresh connection to the instance (`instance`, `fatalType`). At `warn`. |
 | `duckdb_fatal_survived` | The probe found the instance alive, so the statement's error stays its own and nothing is replaced (`instance`, `fatalType`, and `probeErrorCode` when the probe failed). At `warn`. |

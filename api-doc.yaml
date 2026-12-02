@@ -4733,7 +4733,9 @@ components:
             statement: retry shortly. With `reason: CONNECTION_UNRECOVERABLE`
             and no `Retry-After` the instance could not be closed safely, and
             this server does not reopen that connection until it restarts or
-            is redeployed; its other connections are unaffected. Either way
+            is redeployed (or, for a refusal held only while a dead instance
+            drains, until the drain ends); its other connections are
+            unaffected. Either way
             the fault is this pod's own and the query never ran to an answer,
             so a router reruns it on another replica. A DuckLake catalog lost
             from its locked instance answers the first form.
@@ -4781,11 +4783,13 @@ components:
       description: |
         The connection is misconfigured, so the query never ran. `reason`
         says how: CONNECTION_AUTH_FAILED (the database rejected the
-        connection's credentials) or CONNECTION_NOT_FOUND (the model names a
-        connection the environment does not have). The query is fine, and a
-        retry fails the same way until the connection is fixed. For
-        CONNECTION_AUTH_FAILED the body carries a fixed message, because the
-        driver's text can name a user; it is logged.
+        connection's credentials), CONNECTION_NOT_FOUND (the model names a
+        connection the environment does not have) or CONNECTION_SETUP_CRASHED
+        (the connection's own setup, an attached database or its setup SQL,
+        crashes its DuckDB engine). The query is fine, and a retry fails the
+        same way until the connection is fixed; a server restart does not
+        help either. For CONNECTION_AUTH_FAILED the body carries a fixed
+        message, because the driver's text can name a user; it is logged.
       content:
         application/json:
           schema:
@@ -5267,13 +5271,17 @@ components:
           readOnly: true
           description: >-
             The connections, storage destinations and package sandboxes that
-            answer 503 `CONNECTION_UNRECOVERABLE` until this server restarts: a
-            DuckDB instance a fatal error invalidated could not be closed
-            safely, so nothing reopens it in this process. The server's other
-            connections are unaffected. An edit that opens the connection
-            under a new file or new settings clears its entry; the same file
-            stays refused. An entry held only because its dead instance was
-            still draining clears when that instance closes. A connection or destination the environment's
+            answer 503 `CONNECTION_UNRECOVERABLE`: a DuckDB instance a fatal
+            error invalidated could not be closed safely, so nothing reopens
+            it in this process until a restart (an entry held only while its
+            dead instance drains clears on its own). The server's
+            other connections are unaffected. An entry clears on a restart, on
+            an edit that opens the connection under a new file or new settings
+            (the same file stays refused), and, for one held only because its
+            dead instance was still draining, when that instance closes. A
+            connection whose own setup crashes DuckDB is not listed: it
+            answers 424 `CONNECTION_SETUP_CRASHED`, which a restart does not
+            clear. A connection or destination the environment's
             current config no longer names drops out. Names only, never paths. Present only when
             something is down, so a healthy server omits the field.
             `GET /health/liveness?strict=true` reads this same list: it answers
@@ -11575,11 +11583,12 @@ components:
             CONNECTION_UNRECOVERABLE, on a 503 with no `Retry-After`, means
             the connection's DuckDB instance was invalidated by a fatal error
             and could not be closed safely, so this server does not reopen
-            that connection until it restarts or is redeployed. Its other
-            connections are unaffected. A router reruns the query on another
-            replica; retrying here fails the same way.
-            `/health/liveness?strict=true` answers 503, and plain
-            `/health/liveness` does not.
+            that connection until it restarts or is redeployed, unless the
+            connection recovers on its own (a drain that was its only reason
+            ends) or an edit opens it fresh. Its other connections are
+            unaffected. A router reruns the query on another replica;
+            retrying here fails the same way. `/health/liveness?strict=true`
+            answers 503, and plain `/health/liveness` does not.
 
             STORE_UNRECOVERABLE, on a 503 with `Retry-After: 30`, means this
             server's own database (publisher.db) could not be reopened after a
@@ -11615,6 +11624,17 @@ components:
             CONNECTION_NOT_FOUND, on a 424, means the model names a connection
             the environment does not have, usually one deleted after the
             package was loaded.
+
+            CONNECTION_SETUP_CRASHED, on a 424, means the connection's own
+            setup (an attached database, its setup SQL, a DuckLake attach, a
+            package sandbox's session setup) crashed its DuckDB engine with an
+            INTERNAL or FATAL error; the message names the class but not
+            DuckDB's text, which can quote a value. It is the connection's
+            configuration, so no request reruns the setup and a retry or a
+            server restart fails the same way. Fix the connection; an edit of
+            that connection clears it, and an unrelated edit does not.
+            `/status` `unrecoverable` does not list it and
+            `/health/liveness?strict=true` does not fail on it.
 
             STORAGE_ACCESS_DENIED, on a 403, means an object store refused the
             database's read under a data path the environment configures (a
@@ -11811,7 +11831,7 @@ components:
             Known values: TABLE_NOT_FOUND, CONNECTION_FAILED,
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND,
             CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
-            CONNECTION_CRASHED_BY_QUERY, RESULT_TRUNCATED,
+            CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,

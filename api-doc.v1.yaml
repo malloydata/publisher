@@ -1737,7 +1737,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+            setup crashes its database engine; a server restart does not help), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3591,7 +3592,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED` (the connection's own setup crashes its database
+            engine; a server restart does not help)."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3837,7 +3839,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+            setup crashes its database engine; a server restart does not help), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -4231,7 +4234,8 @@ components:
       description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
         `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated is being replaced (`CONNECTION_REPLACING`)
         or cannot be reopened until the server restarts or is redeployed (`CONNECTION_UNRECOVERABLE`, with no
-        `Retry-After`; the server's other connections are unaffected), or the server's own database could not be
+        `Retry-After`; it clears sooner when the connection recovers on its own, and the server's other connections are
+        unaffected), or the server's own database could not be
         reopened and the server is restarting (`STORE_UNRECOVERABLE`). Retry after `Retry-After` seconds where it is
         sent. A router reruns the request on another replica for any of the three.
       content:
@@ -5905,6 +5909,7 @@ components:
         - CONNECTION_UNRECOVERABLE
         - STORE_UNRECOVERABLE
         - CONNECTION_CRASHED_BY_QUERY
+        - CONNECTION_SETUP_CRASHED
         - RATE_LIMITED
         - CONNECTION_FAILED
         - CONNECTION_AUTH_FAILED
@@ -9632,9 +9637,10 @@ components:
           type: boolean
           description: "True while this connection or destination answers 503 `CONNECTION_UNRECOVERABLE` and this server
             will not reopen it until it restarts or is redeployed: a DuckDB instance a fatal error invalidated could not
-            be closed safely. Absent otherwise, as `LoadError.stale` is. An edit clears it only when it opens the handle
-            under a new file or new settings; the same file stays refused, unless it was held only for a dead instance
-            still draining, which frees it when it closes. `GET /health/liveness?strict=true` fails
+            be closed safely. Absent otherwise, as `LoadError.stale` is. It clears on a restart, on an edit that opens
+            the handle under a new file or new settings (the same file stays refused), and, for a handle held only for a
+            dead instance still draining, when that instance closes. A connection whose own setup crashes DuckDB is
+            never true here: it answers 424 `CONNECTION_SETUP_CRASHED`, which a restart does not clear. `GET /health/liveness?strict=true` fails
             exactly while a handle, or a version, is unrecoverable (or the server's own database is lost), and a
             scope no live environment or package owns is neither."
       readOnly: true
