@@ -117,6 +117,7 @@ import {
 import { Package, upstreamWithdrawalSentences } from "./package";
 import { canonicalJson } from "./package_revision";
 import { applyLoadGates } from "./package_load_gates";
+import type { ExtractEnvironment } from "./extracts/extract_binding";
 import { resolvePatchedSettings } from "./package_patch";
 import { environmentResource, packageResource } from "../api_resource";
 import { parsePackageName, type PackageName, VersionRef } from "./identity";
@@ -1419,6 +1420,19 @@ export class Environment {
     */
    public getStorageDestinationMalloyConfig() {
       return this.destinationMalloyConfig.malloyConfig;
+   }
+
+   /**
+    * What a package's extract binding reads of this environment, each call
+    * live: a destination list swap or rebuild needs no reload of a package,
+    * and a statement already running keeps the generation it started on.
+    */
+   public extractEnvironment(): ExtractEnvironment {
+      return {
+         environmentName: this.environmentName,
+         destinations: () => this.namedDestinations(),
+         destinationConfig: () => this.getStorageDestinationMalloyConfig(),
+      };
    }
 
    /** The stored destinations could not be read; see {@link destinationsAuthoritative}. */
@@ -3503,6 +3517,7 @@ export class Environment {
             false,
             {
                versionId: version.versionId,
+               extracts: this.extractEnvironment(),
                database: manifest?.then(
                   (fetched) => fetched.tableNameManifest,
                   () => undefined,
@@ -4279,7 +4294,10 @@ export class Environment {
                      packagePath,
                      () => this.malloyConfig.malloyConfig,
                      false,
-                     refreshSchemas ? { refreshSchemas } : {},
+                     {
+                        extracts: this.extractEnvironment(),
+                        ...(refreshSchemas ? { refreshSchemas } : {}),
+                     },
                   );
                   this.attachDestinationServeConfig(created);
                   await this.commitLoadedPackage(packageName, created, {
@@ -4492,7 +4510,10 @@ export class Environment {
                packagePath,
                () => this.malloyConfig.malloyConfig,
                false,
-               refreshSchemas ? { refreshSchemas } : {},
+               {
+                  extracts: this.extractEnvironment(),
+                  ...(refreshSchemas ? { refreshSchemas } : {}),
+               },
             );
             this.attachDestinationServeConfig(addedPackage);
             await this.commitLoadedPackage(packageName, addedPackage, {
@@ -4699,6 +4720,7 @@ export class Environment {
          true,
          {
             dryRun: options.dryRun,
+            extracts: this.extractEnvironment(),
             ...(options.versionId !== undefined
                ? { versionId: options.versionId }
                : {}),

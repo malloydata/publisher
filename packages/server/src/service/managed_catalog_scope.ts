@@ -36,7 +36,7 @@
  * inlined rows from a read-only attach, so this check is the control.
  */
 
-import { MAIN_ONLY } from "./connection_type";
+import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
 import { serializeSQL } from "./single_select";
 
 /**
@@ -172,6 +172,101 @@ function refusalOfNode(
       }
    }
    return undefined;
+}
+
+/** What a statement on an extract-bound connection reads, lower case. */
+export interface BoundReads {
+   /** `[schema, table]` in the managed connection's own schemas. */
+   moved: [string, string][];
+   /** The package's own extract tables. */
+   extracts: string[];
+}
+
+/** The CTE names a serialized parse declares anywhere in it. */
+function cteNamesIn(statements: unknown): Set<string> {
+   const names = new Set<string>();
+   const walk = (node: unknown): void => {
+      if (node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      const record = node as Record<string, unknown>;
+      const map = (record.cte_map as { map?: unknown } | undefined)?.map;
+      if (Array.isArray(map)) {
+         for (const entry of map) {
+            const key = (entry as { key?: unknown })?.key;
+            if (typeof key === "string") names.add(key.toLowerCase());
+         }
+      }
+      Object.values(record).forEach(walk);
+   };
+   walk(statements);
+   return names;
+}
+
+/**
+ * Why a statement on a package's extract-bound connection may not run (the
+ * first reference it may not make, described as written), or what it reads.
+ * Stricter than a managed connection's own check: the statement runs on a
+ * destination's session, which reads the whole catalog with a credential no
+ * scope narrows, so every table must be named in full, in `scope.catalog`,
+ * and be either in a schema the managed connection may read or one of this
+ * package's own extracts; an unqualified name is only a CTE the statement
+ * declares. Functions and table functions are held as on a managed connection.
+ */
+export function boundCatalogReadsInParse(
+   statements: unknown,
+   scope: BoundCatalogScope,
+): { refused: string } | { reads: BoundReads } {
+   const ctes = cteNamesIn(statements);
+   const reads: BoundReads = { moved: [], extracts: [] };
+   let refused: string | undefined;
+   const walk = (node: unknown): void => {
+      if (refused || node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+         node.forEach(walk);
+         return;
+      }
+      const record = node as Record<string, unknown>;
+      if (record.type === "BASE_TABLE") {
+         const [c, s, t] = [
+            str(record.catalog_name),
+            str(record.schema_name),
+            str(record.table_name),
+         ];
+         const shown = `'${[c, s, t].filter(Boolean).join(".")}'`;
+         if (!isPlainTableName(t)) refused = shown;
+         else if (!c && !s) {
+            if (!ctes.has(t)) refused = shown;
+         } else if (c !== scope.catalog) refused = shown;
+         else if (scope.schemas.has(s)) reads.moved.push([s, t]);
+         else if (s === scope.extractSchema && scope.extracts.has(t)) {
+            reads.extracts.push(t);
+         } else refused = shown;
+      } else {
+         refused = refusalOfNode(record, scope.catalog, scope.schemas);
+      }
+      if (refused) return;
+      Object.values(record).forEach(walk);
+   };
+   walk(statements);
+   return refused !== undefined ? { refused } : { reads };
+}
+
+/**
+ * {@link boundCatalogReadsInParse} of `sql`; SQL DuckDB's parser does not
+ * serialize as SELECT statements is refused.
+ */
+export async function boundCatalogReads(
+   sql: string,
+   scope: BoundCatalogScope,
+): Promise<{ refused: string } | { reads: BoundReads }> {
+   const parsed = await serializeSQL(sql);
+   if (parsed.error || !Array.isArray(parsed.statements)) {
+      return { refused: "SQL it cannot read as a SELECT" };
+   }
+   return boundCatalogReadsInParse(parsed.statements, scope);
 }
 
 /**

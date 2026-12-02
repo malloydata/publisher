@@ -44,6 +44,7 @@ import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
+import { identifier } from "../malloy_text";
 import { parseRouteTag } from "../motly";
 
 /** The route an extract is declared on: `#(extract)`. */
@@ -87,6 +88,13 @@ export interface ExtractDeclaration {
    ancestors: ExtractAncestor[];
    /** Every connection the query and its ancestors name, sorted. */
    readsConnections: string[];
+   /**
+    * A model that defines the query alone: the compiler flags of the files
+    * it reads, its ancestors (each before what reads it), and the query.
+    * Compiled before the package (the readers in its file need its table's
+    * schema first), so it never reads a reader.
+    */
+   compileText: string;
    /** Where its query is declared: a file URL and a zero-based line. */
    at: { url: string; line: number };
 }
@@ -343,6 +351,8 @@ interface Definition {
 interface FileStatements {
    file: ParsedFile;
    definitions: Definition[];
+   /** The file's compiler flags (`##!` notes), which its definitions compile under. */
+   flags: string[];
    /** Each import: its resolved URL, and its selected names (local -> remote), if selective. */
    imports: { url: string; select?: Map<string, string> }[];
 }
@@ -382,7 +392,15 @@ function headOf(
 function statementsOf(file: ParsedFile): FileStatements {
    const definitions: Definition[] = [];
    const imports: FileStatements["imports"] = [];
+   const flags: string[] = [];
    for (const statement of callList(file.root, "malloyStatement")) {
+      for (const note of callList(
+         call(statement, "docAnnotations"),
+         "docAnnotation",
+      )) {
+         const text = terminalText(call(note, "DOC_ANNOTATION"));
+         if (text.startsWith("##!")) flags.push(text.replace(/\r?\n$/, ""));
+      }
       const importStatement = call<ParseNode>(statement, "importStatement");
       if (importStatement) {
          const urlText = textOf(file, call(importStatement, "importURL"));
@@ -451,7 +469,7 @@ function statementsOf(file: ParsedFile): FileStatements {
          }
       }
    }
-   return { file, definitions, imports };
+   return { file, definitions, imports, flags };
 }
 
 /** The `#(extract)` tag on a definition's notes, as Malloy merges the route. */
@@ -645,10 +663,8 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
                line,
             });
          if (def.kind !== "query") {
-            finding(
-               "extract-not-query",
-               `#(extract) on source ${def.name}: an extract annotates a named query (query: ${def.name}_extract is … -> { select: … })`,
-            );
+            const message = `#(extract) on source ${def.name}: an extract annotates a named query, as query: ${def.name}_extract is … -> { select: … }`;
+            finding("extract-not-query", message);
             continue;
          }
          const before = findings.length;
@@ -661,29 +677,50 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
          const own = referencesOf(file.file, def.node);
          const connections = new Set(own.connections);
          const ancestors = new Map<string, ExtractAncestor>();
+         // Each ancestor's definition, after those it reads.
+         const ordered: string[] = [];
+         const flags = new Set(file.flags);
          const visit = (names: Iterable<string>, from: FileStatements) => {
             const visible = scopeOf(from, byUrl);
             for (const name of names) {
                const found = visible.get(name);
                if (!found || found.def === def) continue;
                const id = `${found.file.file.modelPath}\u0000${found.def.name}`;
-               if (ancestors.has(id)) continue;
-               ancestors.set(id, {
-                  name: found.def.name,
-                  modelPath: found.file.file.modelPath,
-                  text: canonicalText(found.file.file, found.def.node),
-               });
-               const refs = referencesOf(found.file.file, found.def.node);
-               for (const c of refs.connections) connections.add(c);
-               visit(refs.names, found.file);
+               const text = canonicalText(found.file.file, found.def.node);
+               if (!ancestors.has(id)) {
+                  ancestors.set(id, {
+                     name: found.def.name,
+                     modelPath: found.file.file.modelPath,
+                     text,
+                  });
+                  for (const flag of found.file.flags) flags.add(flag);
+                  const refs = referencesOf(found.file.file, found.def.node);
+                  for (const c of refs.connections) connections.add(c);
+                  visit(refs.names, found.file);
+                  ordered.push(`${found.def.kind}: ${text}`);
+               }
+               // A selective import's rename, as the reader spells it.
+               if (name !== found.def.name) {
+                  const alias = `${found.def.kind}: ${identifier(name)} is ${identifier(found.def.name)}`;
+                  if (!ordered.includes(alias)) ordered.push(alias);
+               }
             }
          };
          visit(own.names, file);
+         const queryText = canonicalText(file.file, def.node);
          declarations.push({
             modelPath: file.file.modelPath,
             queryName: def.name,
             ...declared,
-            queryText: canonicalText(file.file, def.node),
+            queryText,
+            compileText: [
+               // malloy-text: the author's own flags and definitions, re-emitted token for token
+               ...flags,
+               // malloy-text: the author's own definitions, re-emitted token for token
+               ...ordered,
+               // malloy-text: the author's own definition, re-emitted token for token
+               `query: ${queryText}`,
+            ].join("\n"),
             ancestors: [...ancestors.values()].sort((a, b) =>
                a.name === b.name
                   ? a.modelPath < b.modelPath

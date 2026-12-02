@@ -3288,6 +3288,111 @@
       ]
     }
   },
+  "ExtractUnavailableError not built": {
+    "class": "ExtractUnavailableError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "EXTRACT_NOT_BUILT: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
+        "reason": "EXTRACT_NOT_BUILT"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "EXTRACT_NOT_BUILT: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
+        "Retry once the extract is built."
+      ],
+      "reason": "EXTRACT_NOT_BUILT",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: EXTRACT_NOT_BUILT: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ExtractUnavailableError refused": {
+    "class": "ExtractUnavailableError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "EXTRACT_REFUSED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it was refused when the package loaded (extract-type-unmapped: orders_extract selects tags (array)). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+        "reason": "EXTRACT_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "EXTRACT_REFUSED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it was refused when the package loaded (extract-type-unmapped: orders_extract selects tags (array)). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
+        "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed."
+      ],
+      "reason": "EXTRACT_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: EXTRACT_REFUSED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it was refused when the package loaded (extract-type-unmapped: orders_extract selects tags (array)). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
+  "ExtractUnavailableError expired": {
+    "class": "ExtractUnavailableError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (built 7200s ago; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+        "reason": "EXTRACT_EXPIRED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (built 7200s ago; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
+        "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
+      ],
+      "reason": "EXTRACT_EXPIRED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "An unexpected internal error occurred during executeQuery (Setup).: EXTRACT_EXPIRED: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its table is older than its freshness.max= (built 7200s ago; freshness.max=\"1h\"). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "Try the request again later.",
+        "If the problem persists, check server logs or contact support."
+      ],
+      "logs": [
+        [
+          "error",
+          "[MCP Server Error] Error accessing package/model for query"
+        ]
+      ]
+    }
+  },
   "MaterializedTableDropRefusedError in use": {
     "class": "MaterializedTableDropRefusedError",
     "http": {

@@ -173,6 +173,11 @@ export type ErrorReason =
    // a retry once the table is built succeeds. The body's `unbuiltReason`
    // says why it is not ready.
    | "INDEX_SOURCE_UNBUILT"
+   // 409: a query read an extract whose table cannot answer it; never
+   // answered live. The reason says why: not built here, refused when the
+   // package loaded, or older than its freshness.max=. The same query
+   // succeeds once the extract's state changes.
+   | ExtractUnavailableReason
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
    | "MANIFEST_BIND_FAILED"
@@ -1719,6 +1724,57 @@ export class IndexSourceUnbuiltError extends Error {
    }
 }
 
+/**
+ * Why a reader of an extract was refused ({@link ExtractUnavailableError}):
+ * `EXTRACT_NOT_BUILT`, no table for the target here (not built, or not yet
+ * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
+ * the package loaded, the message saying why; `EXTRACT_EXPIRED`, its table
+ * is older than its `freshness.max=`.
+ */
+export type ExtractUnavailableReason =
+   | "EXTRACT_NOT_BUILT"
+   | "EXTRACT_REFUSED"
+   | "EXTRACT_EXPIRED";
+
+/** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
+const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
+   EXTRACT_NOT_BUILT: "it has no built table here yet",
+   EXTRACT_REFUSED: "it was refused when the package loaded",
+   EXTRACT_EXPIRED: "its table is older than its freshness.max=",
+};
+
+/**
+ * A query that reads an extract's target (`credible.table('orders')` in a
+ * package that declares `#(extract) into="credible.orders"`) refused because
+ * the extract's table cannot answer it: an extract is never answered live,
+ * from its origin or from a same-named table of the managed database. 409,
+ * with the reason: the extract's state refuses the query, and the same query
+ * succeeds once the state changes. Names the target as the model writes it
+ * and the extract query, never a physical table.
+ */
+export class ExtractUnavailableError extends Error {
+   get kind(): "extract_unavailable" {
+      return "extract_unavailable";
+   }
+
+   constructor(
+      readonly reason: ExtractUnavailableReason,
+      /** `<connection>.<name>`, as `into=` names it. */
+      readonly target: string,
+      /** The extract query, and the file that declares it. */
+      readonly declaredBy: { queryName: string; modelPath: string },
+      /** Why, beyond the reason: a refusal's finding, a table's age. */
+      readonly detail?: string,
+   ) {
+      super(
+         `${reason}: the extract into ${target} (query ${declaredBy.queryName} in ${declaredBy.modelPath}) cannot answer: ` +
+            `${EXTRACT_UNAVAILABLE_PHRASES[reason]}${detail ? ` (${detail})` : ""}. ` +
+            `Its readers are answered only from its own table, never from its origin or from another table of ${target.split(".")[0]}.`,
+      );
+      this.name = "ExtractUnavailableError";
+   }
+}
+
 export class MaterializationConflictError extends Error {
    get kind(): "materialization_conflict" {
       return "materialization_conflict";
@@ -2228,6 +2284,7 @@ interface ErrorByKind {
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
+   extract_unavailable: ExtractUnavailableError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
    installed_from_location: InstalledFromLocationError;
@@ -2328,6 +2385,7 @@ const ERROR_CLASSES: {
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
+   extract_unavailable: ExtractUnavailableError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
    installed_from_location: InstalledFromLocationError,
@@ -2868,6 +2926,22 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             error.unbuiltReason === "refused"
                ? "The package's build plan refuses to build that table (its refusedSources says why), so a retry fails the same way until the package or the server's settings change."
                : "Retry once the source's table is built.",
+         ],
+      },
+   },
+   extract_unavailable: {
+      status: 409,
+      reason: (error) => error.reason,
+      // Deferred, not broken: an extract answers only from its own table.
+      mcp: {
+         advice: "fixed",
+         suggestions: (error) => [
+            "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
+            error.reason === "EXTRACT_NOT_BUILT"
+               ? "Retry once the extract is built."
+               : error.reason === "EXTRACT_EXPIRED"
+                 ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
+                 : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
          ],
       },
    },

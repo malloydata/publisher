@@ -73,7 +73,9 @@ import {
    isIntrospectionCall,
    isIntrospectionName,
 } from "./duckdb_introspection";
+import type { BoundCatalogScope } from "./connection_type";
 import {
+   boundCatalogReads,
    managedCatalogMessage,
    managedCatalogRefusal,
 } from "./managed_catalog_scope";
@@ -1321,6 +1323,16 @@ export async function authorSqlRefusals(
       managedSchemas?: (
          connectionName: string,
       ) => Promise<ReadonlySet<string> | undefined>;
+      /**
+       * What SQL on the connection of that name may name when it is a
+       * package's extract-bound connection (extracts/extract_binding.ts),
+       * undefined when it is not. Author SQL on one is refused outright: a
+       * `.sql()` source or a `sql_*` expression would run on the storage
+       * destination's session, which reads every package's tables.
+       */
+      extractScope?: (
+         connectionName: string,
+      ) => Promise<BoundCatalogScope | undefined>;
    } = {},
 ): Promise<string[]> {
    const checks = new Map<string, string>();
@@ -1402,9 +1414,35 @@ export async function authorSqlRefusals(
    };
    walk(modelDef, undefined, undefined, 0);
    const refusals: string[] = [];
+   const bound = new Map<string, BoundCatalogScope | undefined>();
+   if (options.extractScope) {
+      for (const { connection } of byConnection) {
+         if (!bound.has(connection)) {
+            bound.set(connection, await options.extractScope(connection));
+         }
+      }
+   }
+   for (const { connection, what, sql } of byConnection) {
+      const scope = bound.get(connection);
+      if (!scope) continue;
+      if (what !== "A .table() source") {
+         refusals.push(
+            `${modelPath}: extract-raw-sql: ${what} on '${connection}' is refused in a package that declares extracts into '${connection}': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with ${connection}.table() instead.`,
+         );
+         continue;
+      }
+      const read = await boundCatalogReads(sql, scope);
+      if ("refused" in read) {
+         refusals.push(
+            `${modelPath}: ${managedCatalogMessage(what, connection, read.refused)}`,
+         );
+      }
+   }
    if (options.managedSchemas) {
       const managed = new Map<string, ReadonlySet<string> | undefined>();
       for (const { connection, what, sql } of byConnection) {
+         // An extract-bound connection's SQL is held above, to its own scope.
+         if (bound.get(connection)) continue;
          if (!managed.has(connection)) {
             managed.set(connection, await options.managedSchemas(connection));
          }

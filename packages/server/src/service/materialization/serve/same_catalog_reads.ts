@@ -50,6 +50,7 @@
 
 import { lexAll, type Token } from "../../malloy_lexer_core";
 import { identifier, stringLiteral } from "../../malloy_text";
+import { destinationTablePath } from "../domain/destination_table_path";
 import { authorSqlCause } from "../domain/same_catalog_build";
 import { authorModelReachContext } from "../text/author_model";
 import { refusedJoinPairs } from "../text/cross_connection_text";
@@ -67,9 +68,6 @@ export interface SameCatalogTables {
    tables: readonly (readonly [string, string, string])[];
 }
 
-/** A plain SQL identifier, as a managed connection's scope check admits one. */
-const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
 /** One connection whose tables a copy reads through a destination. */
 interface SameCatalogMove {
    /** The connection the author's text names. */
@@ -80,44 +78,6 @@ interface SameCatalogMove {
    destination: string;
    /** The schemas the managed connection may read. */
    schemas: ReadonlySet<string>;
-}
-
-/**
- * `path` as the managed connection `connection` resolves it, qualified with
- * the catalog's name on the destination's session: `t`, `main.t`,
- * `<connection>.t` and `<connection>.main.t` are `main`'s; `s.t` and
- * `<connection>.s.t` are schema `s`'s, for a schema `schemas` holds.
- * Undefined for any other path, or one a name of which is not plain.
- * Case-insensitive, as DuckDB resolves names.
- */
-export function destinationTablePath(
-   path: string,
-   move: Pick<SameCatalogMove, "connection" | "destination" | "schemas">,
-): string | undefined {
-   const parts = path.split(".");
-   if (!PLAIN.test(move.destination) || !parts.every((p) => PLAIN.test(p))) {
-      return undefined;
-   }
-   const self = move.connection.toLowerCase();
-   const readable = (s: string) => move.schemas.has(s.toLowerCase());
-   const at = (schema: string, table: string) =>
-      `${move.destination}.${schema}.${table}`;
-   if (parts.length === 1) return at("main", parts[0]);
-   if (parts.length === 2) {
-      const [first, table] = parts;
-      // `<connection>.t` is main's, unless a schema of that name makes it ambiguous.
-      if (first.toLowerCase() === self) {
-         return readable(first) ? undefined : at("main", table);
-      }
-      return readable(first) ? at(first, table) : undefined;
-   }
-   if (parts.length === 3) {
-      const [catalog, schema, table] = parts;
-      return catalog.toLowerCase() === self && readable(schema)
-         ? at(schema, table)
-         : undefined;
-   }
-   return undefined;
 }
 
 /** A Malloy single- or double-quoted string literal's value, with no escape in it. */

@@ -46,6 +46,7 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
+   ExtractUnavailableError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
    TableOwnershipError,
@@ -555,6 +556,34 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "IndexSourceUnbuiltError refused",
       () => new IndexSourceUnbuiltError("orders", "refused"),
+   ],
+   [
+      "ExtractUnavailableError not built",
+      () =>
+         new ExtractUnavailableError("EXTRACT_NOT_BUILT", "credible.orders", {
+            queryName: "orders_extract",
+            modelPath: "sales.malloy",
+         }),
+   ],
+   [
+      "ExtractUnavailableError refused",
+      () =>
+         new ExtractUnavailableError(
+            "EXTRACT_REFUSED",
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            "extract-type-unmapped: orders_extract selects tags (array)",
+         ),
+   ],
+   [
+      "ExtractUnavailableError expired",
+      () =>
+         new ExtractUnavailableError(
+            "EXTRACT_EXPIRED",
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+            'built 7200s ago; freshness.max="1h"',
+         ),
    ],
    [
       "MaterializedTableDropRefusedError in use",

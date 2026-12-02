@@ -149,6 +149,24 @@ query: orders_extract is b -> { select: id, big }
          ["base_orders", "base.malloy"],
       ]);
       expect(d.readsConnections).toEqual(["pg", "wh"]);
+      // The query alone, its ancestors first, the rename as the query spells it.
+      const lines = d.compileText.split("\n");
+      expect(lines[0]).toStartWith("source: accounts is wh");
+      expect(lines[1]).toStartWith("source: base_orders is pg");
+      expect(lines[2]).toBe("source: b is base_orders");
+      expect(lines[3]).toStartWith("query: orders_extract is b ->");
+      expect(d.compileText).not.toContain("unrelated");
+   });
+
+   it("compiles the query under its files' compiler flags", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.sql_functions\n${SHAPE}`,
+         }),
+      });
+      expect(scan.declarations[0].compileText).toStartWith(
+         "##! experimental.sql_functions\nquery: orders_extract is",
+      );
    });
 
    it("reads an ancestor's text without its notes, comments or layout", async () => {

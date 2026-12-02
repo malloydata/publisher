@@ -1,0 +1,1014 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A package's extracts, bound at load: its readers compile to its own
+ * physical tables, so never-live is a property of the compiled model, not of
+ * each place a query might decline.
+ *
+ * A package that declares `#(extract) into="credible.orders"` reads
+ * `credible` through its own connection object, an {@link
+ * ExtractBoundConnection}, never the environment's:
+ *
+ * - `credible.table('orders')` (any spelling of the managed catalog's
+ *   `main.orders`) compiles to the extract's table in the storage destination
+ *   over the same catalog, `<destination>.<schema>.<physical>`: the built
+ *   table's columns once it exists, a prediction before
+ *   (extract_columns.ts). A declared target never resolves to `main`.
+ * - every other `credible` table moves to the destination's name for it, as
+ *   the served copy's same-catalog move does (`destinationTablePath`), held
+ *   to the managed connection's own scope;
+ * - `.sql()` on it is refused, and a `sql_*` expression is refused at load
+ *   (duckdb_lockdown.ts reads {@link extractScopeOf}).
+ *
+ * Its SQL runs on the destination's session, which reads the whole catalog,
+ * so it is the security boundary between packages, and each statement it
+ * runs is checked first: every table named in full, in a schema the managed
+ * connection may read (each a base table made only of files its storage
+ * scope reaches, same_catalog_tables.ts) or one of this package's own
+ * extract tables, never a declared target's name in `main`. An extract table
+ * it reads must exist (`EXTRACT_NOT_BUILT`), not have been refused at load
+ * (`EXTRACT_REFUSED`), and be younger than its `freshness.max=`
+ * (`EXTRACT_EXPIRED`); none of these is ever answered from anywhere else.
+ *
+ * Each statement looks the destination up again, so the destination's
+ * session pool spreads statements over its members and a destination
+ * rebuild's new generation serves the next one. The object is real, not a
+ * proxy, and carries the managed connection's identity
+ * (`recordExtractBoundConnection`), so every check keyed on a connection's
+ * identity holds inside a declaring package. It has its own digest, naming
+ * the package and its binding, so the load worker's schema cache never hands
+ * one package's answer to another, or a binding's answer to the next.
+ *
+ * The targets are read from disk ({@link ExtractBinder.scan}) at every
+ * compile the load pool runs, a what-if's text included, never once per
+ * package, so an edit's targets are the ones its compile binds.
+ */
+
+import {
+   Runtime,
+   type Connection,
+   type FetchSchemaOptions,
+   type LookupConnection,
+   type MalloyConfig,
+   type MalloyQueryData,
+   type PersistSQLResults,
+   type PooledConnection,
+   type QueryRecord,
+   type QueryRunStats,
+   type RunSQLOptions,
+   type SQLSourceDef,
+   type StreamingConnection,
+   type TableSourceDef,
+} from "@malloydata/malloy";
+import { AsyncLocalStorage } from "async_hooks";
+import { createHash } from "crypto";
+import { logger } from "../../logger";
+import type { components } from "../../api";
+import {
+   BadRequestError,
+   ExtractUnavailableError,
+   type ExtractUnavailableReason,
+} from "../../errors";
+import {
+   connectionConfigOf,
+   isManagedConnection,
+   managedSchemasOf,
+   MAIN_ONLY,
+   recordExtractBoundConnection,
+   type BoundCatalogScope,
+} from "../connection_type";
+import { runInternalSQL } from "../duckdb_lockdown";
+import {
+   boundCatalogReads,
+   managedCatalogMessage,
+   managedTablePathRefusal,
+} from "../managed_catalog_scope";
+import { destinationTablePath } from "../materialization/domain/destination_table_path";
+import { freshnessWindowSeconds } from "../materialization/domain/freshness";
+import { isSameCatalog } from "../materialization/domain/same_catalog_build";
+import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
+import { managedTablesReadableOn } from "../same_catalog_tables";
+import {
+   malloyTypePredictor,
+   type CompiledExtractQuery,
+   type ExtractColumn,
+   type ExtractColumnPredictor,
+} from "./extract_columns";
+import { extractPhysicalName } from "./extract_name";
+import {
+   formatExtractFindings,
+   NO_EXTRACTS,
+   scanExtracts,
+   type ExtractDeclaration,
+   type ExtractScan,
+} from "./extract_scan";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+/** What a package's binding reads of its environment, each call live. */
+export interface ExtractEnvironment {
+   environmentName: string;
+   /** The storage destinations, with their configs. */
+   destinations(): readonly ApiConnection[];
+   /** The current generation of destination connections. */
+   destinationConfig(): MalloyConfig;
+}
+
+/** The package a binder binds. */
+export interface ExtractPackage {
+   packageName: string;
+   packagePath: string;
+}
+
+/** A declaration that cannot be bound fails the load, with every finding. */
+export class ExtractDeclarationError extends BadRequestError {
+   constructor(findings: Parameters<typeof formatExtractFindings>[0]) {
+      super(
+         `The package's #(extract) declarations cannot be bound:\n${formatExtractFindings(findings)}`,
+      );
+   }
+}
+
+/** One target as a binding resolves it. */
+interface BoundTarget {
+   declaration: ExtractDeclaration;
+   /** The physical table, lower case. */
+   physical: string;
+   /** `<destination>.<schema>.<physical>`. */
+   qualified: string;
+}
+
+/** The destination a managed connection's extracts are built in. */
+interface ExtractDestination {
+   name: string;
+   schema: string;
+}
+
+/**
+ * The destination over the same catalog as managed connection `name`
+ * (`isSameCatalog`): one of that name first, else the first by name.
+ */
+function destinationFor(
+   name: string,
+   managed: ApiConnection | undefined,
+   destinations: readonly ApiConnection[],
+): ExtractDestination | undefined {
+   const same = destinations
+      .filter((d) => !!d.name && isSameCatalog(managed, d))
+      .sort((a, b) =>
+         a.name === name
+            ? -1
+            : b.name === name
+              ? 1
+              : (a.name ?? "") < (b.name ?? "")
+                ? -1
+                : 1,
+      );
+   const chosen = same[0];
+   return chosen?.name
+      ? { name: chosen.name, schema: destinationSchemaOf(chosen) }
+      : undefined;
+}
+
+/** A SQL string literal. */
+const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
+
+/** What the catalog says of an extract table now. */
+interface ExtractTableFacts {
+   exists: boolean;
+   baseTable: boolean;
+}
+
+/**
+ * A package's view of one managed connection with its extracts bound: a real
+ * connection, carrying the managed connection's identity. Its statements run
+ * on the destination's session after {@link ExtractBoundConnection.admit}.
+ */
+export class ExtractBoundConnection implements Connection {
+   /** Extract tables refused at load, by physical name: why. */
+   private readonly refusals = new Map<string, string>();
+   /** Predictions in flight or made, by physical name. */
+   private readonly predictions = new Map<
+      string,
+      Promise<
+         { columns: ExtractColumn[]; refused?: string } | { error: string }
+      >
+   >();
+
+   constructor(
+      private readonly args: {
+         name: string;
+         managed: Connection;
+         env: ExtractEnvironment;
+         destination: ExtractDestination | undefined;
+         /** Why there is no destination, when there is none. */
+         unreachable?: string;
+         targets: ReadonlyMap<string, BoundTarget>;
+         digest: string;
+         /** This package's extract tables on the connection, every binding's. */
+         ownTables: () => ReadonlySet<string>;
+         predictor: ExtractColumnPredictor;
+         compile: (d: ExtractDeclaration) => Promise<CompiledExtractQuery>;
+      },
+   ) {
+      recordExtractBoundConnection(this, args.managed, () => this.scope());
+   }
+
+   get name(): string {
+      return this.args.name;
+   }
+
+   get dialectName(): string {
+      return this.args.managed.dialectName;
+   }
+
+   getDigest(): string {
+      return this.args.digest;
+   }
+
+   /** The physical tables this binding binds, lower case. */
+   get boundTables(): ReadonlySet<string> {
+      return new Set([...this.args.targets.values()].map((t) => t.physical));
+   }
+
+   /** The schemas the managed connection may read, lower case, the extract schema never among them. */
+   private readable(): ReadonlySet<string> {
+      const schemas = managedSchemasOf(this.args.managed) ?? MAIN_ONLY;
+      const extractSchema = this.args.destination?.schema.toLowerCase();
+      return new Set(
+         [...schemas]
+            .map((s) => s.toLowerCase())
+            .filter((s) => s !== extractSchema),
+      );
+   }
+
+   /**
+    * What this connection's statements may name; undefined with no
+    * destination, when it reads through the managed connection itself, held
+    * to that connection's own scope.
+    */
+   private scope(): BoundCatalogScope | undefined {
+      const destination = this.args.destination;
+      if (!destination) return undefined;
+      return {
+         catalog: destination.name.toLowerCase(),
+         schemas: this.readable(),
+         extractSchema: destination.schema.toLowerCase(),
+         extracts: new Set([...this.args.ownTables(), ...this.boundTables]),
+      };
+   }
+
+   /** The declared target a `.table()` path names, when it names one. */
+   private targetOf(path: string): BoundTarget | undefined {
+      const placed = destinationTablePath(path, {
+         connection: this.args.name,
+         destination: "x",
+         schemas: MAIN_ONLY,
+      });
+      if (!placed) return undefined;
+      const [, schema, table] = placed.split(".");
+      return schema.toLowerCase() === "main"
+         ? this.args.targets.get(table.toLowerCase())
+         : undefined;
+   }
+
+   /** The destination's connection now: a pool member of the current generation. */
+   private async destinationConnection(): Promise<Connection> {
+      const destination = this.args.destination;
+      if (!destination) {
+         throw new BadRequestError(
+            this.args.unreachable ?? "extract-destination-unreachable",
+         );
+      }
+      return (await this.args.env
+         .destinationConfig()
+         .connections.lookupConnection(destination.name)) as Connection;
+   }
+
+   async fetchSchemaForTables(
+      tables: Record<string, string>,
+      options: FetchSchemaOptions,
+   ): Promise<{
+      schemas: Record<string, TableSourceDef>;
+      errors: Record<string, string>;
+   }> {
+      const schemas: Record<string, TableSourceDef> = {};
+      const errors: Record<string, string> = {};
+      const pending: Record<string, string> = {};
+      for (const [key, path] of Object.entries(tables)) {
+         const target = this.targetOf(path);
+         if (target) {
+            const read = await this.targetSchema(key, path, target, options);
+            if ("error" in read) errors[key] = read.error;
+            else schemas[key] = read.schema;
+            continue;
+         }
+         pending[key] = path;
+      }
+      if (Object.keys(pending).length === 0) return { schemas, errors };
+      // No destination: the managed connection reads its own tables, as it
+      // would with no extract declared; only the targets fail.
+      if (!this.args.destination) {
+         const own = await this.args.managed.fetchSchemaForTables(
+            pending,
+            options,
+         );
+         return {
+            schemas: { ...schemas, ...own.schemas },
+            errors: { ...errors, ...own.errors },
+         };
+      }
+      const destination = await this.destinationConnection();
+      for (const [key, path] of Object.entries(pending)) {
+         const moved = this.moved(path);
+         if (typeof moved !== "string") {
+            errors[key] = moved.error;
+            continue;
+         }
+         const refusal = await managedTablePathRefusal(
+            path,
+            this.args.name,
+            this.readable(),
+         );
+         if (refusal) {
+            errors[key] = managedCatalogMessage(
+               "A .table() source",
+               this.args.name,
+               refusal,
+            );
+            continue;
+         }
+         const [catalog, schema, table] = moved.split(".");
+         const readable = await managedTablesReadableOn(
+            destination,
+            this.args.managed,
+            { connection: this.args.name, tables: [[catalog, schema, table]] },
+         ).catch(() => false);
+         if (!readable) {
+            errors[key] =
+               `${this.args.name}.table('${path}') is not a base table made only of files ${this.args.name} may read`;
+            continue;
+         }
+         const fetched = await destination.fetchSchemaForTables(
+            { [key]: moved },
+            options,
+         );
+         const schemaOf = fetched.schemas[key];
+         if (schemaOf) {
+            schemas[key] = {
+               ...schemaOf,
+               connection: this.args.name,
+               tablePath: moved,
+            };
+         } else {
+            errors[key] = fetched.errors[key] ?? `no schema for ${path}`;
+         }
+      }
+      return { schemas, errors };
+   }
+
+   /** Where a non-target path moves on the destination, or why it may not. */
+   private moved(path: string): string | { error: string } {
+      const destination = this.args.destination!;
+      const placed = destinationTablePath(path, {
+         connection: this.args.name,
+         destination: destination.name,
+         schemas: this.readable(),
+      });
+      if (!placed) {
+         return {
+            error: managedCatalogMessage(
+               "A .table() source",
+               this.args.name,
+               `'${path}'`,
+            ),
+         };
+      }
+      return placed;
+   }
+
+   /** A target's schema: its built table's, else a prediction's. */
+   private async targetSchema(
+      key: string,
+      path: string,
+      target: BoundTarget,
+      options: FetchSchemaOptions,
+   ): Promise<{ schema: TableSourceDef } | { error: string }> {
+      const declared = `${this.args.name}.${target.declaration.target}`;
+      if (!this.args.destination) {
+         return {
+            error: `extract-destination-unreachable: ${declared} (${this.args.unreachable ?? "no destination"})`,
+         };
+      }
+      const destination = await this.destinationConnection();
+      const built = await destination
+         .fetchSchemaForTables({ [key]: target.qualified }, options)
+         .catch(() => undefined);
+      const schemaOf = built?.schemas[key];
+      if (schemaOf) {
+         this.refusals.delete(target.physical);
+         return {
+            schema: {
+               ...schemaOf,
+               connection: this.args.name,
+               tablePath: target.qualified,
+            },
+         };
+      }
+      if (options.refreshTimestamp !== undefined) {
+         this.predictions.delete(target.physical);
+      }
+      let predicted = this.predictions.get(target.physical);
+      if (!predicted) {
+         predicted = this.predict(target);
+         this.predictions.set(target.physical, predicted);
+      }
+      const prediction = await predicted;
+      if ("error" in prediction) {
+         this.predictions.delete(target.physical);
+         return { error: prediction.error };
+      }
+      if (prediction.refused) {
+         this.refusals.set(target.physical, prediction.refused);
+      } else {
+         this.refusals.delete(target.physical);
+      }
+      const select = prediction.columns
+         .map(
+            (c) =>
+               `CAST(NULL AS ${c.duckdbType}) AS "${c.name.replace(/"/g, '""')}"`,
+         )
+         .join(", ");
+      const struct = await destination.fetchSchemaForSQLStruct(
+         {
+            connection: this.args.destination.name,
+            selectStr: `SELECT ${select}`,
+         } as Parameters<Connection["fetchSchemaForSQLStruct"]>[0],
+         {},
+      );
+      if (struct.error || !struct.structDef) {
+         return {
+            error: `${declared}: its predicted columns do not describe (${struct.error ?? "no schema"})`,
+         };
+      }
+      const def = struct.structDef as SQLSourceDef;
+      return {
+         schema: {
+            type: "table",
+            name: `${this.args.name}:${path}`,
+            dialect: def.dialect,
+            connection: this.args.name,
+            tablePath: target.qualified,
+            fields: def.fields,
+         } as TableSourceDef,
+      };
+   }
+
+   private async predict(
+      target: BoundTarget,
+   ): Promise<
+      { columns: ExtractColumn[]; refused?: string } | { error: string }
+   > {
+      const declared = `${this.args.name}.${target.declaration.target}`;
+      let compiled: CompiledExtractQuery;
+      try {
+         compiled = await this.args.compile(target.declaration);
+      } catch (error) {
+         return {
+            error: `${declared}: its extract query ${target.declaration.queryName} does not compile on its own (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`,
+         };
+      }
+      const prediction = await this.args.predictor.predict(
+         compiled,
+         target.declaration,
+      );
+      return "refused" in prediction
+         ? {
+              columns: prediction.standIn,
+              refused: `${prediction.refused.code}: ${prediction.refused.message}`,
+           }
+         : { columns: prediction.columns };
+   }
+
+   async fetchSchemaForSQLStruct(): Promise<{ error: string }> {
+      return {
+         error: `extract-raw-sql: ${this.args.name}.sql() is refused in a package that declares extracts into ${this.args.name}: its SQL would run on the destination's session, which reads every package's tables`,
+      };
+   }
+
+   /**
+    * Refuse `sql` unless it may run here (the module comment says what it
+    * may read), and unless every extract table it reads can answer.
+    */
+   async admit(sql: string, destination: Connection): Promise<void> {
+      const scope = this.scope()!;
+      const read = await boundCatalogReads(sql, scope);
+      if ("refused" in read) {
+         throw new BadRequestError(
+            managedCatalogMessage(
+               "A statement",
+               this.args.name,
+               `${read.refused}, which a package's extracts may not read`,
+            ),
+         );
+      }
+      // A declared target's name in `main` is never read in its place.
+      const targets = new Set(this.args.targets.keys());
+      const decoy = read.reads.moved.find(
+         ([schema, table]) => schema === "main" && targets.has(table),
+      );
+      if (decoy) {
+         const target = this.args.targets.get(decoy[1])!;
+         throw this.unavailable(
+            "EXTRACT_NOT_BUILT",
+            target,
+            `${this.args.name}.main.${decoy[1]} is not the extract`,
+         );
+      }
+      if (read.reads.extracts.length > 0) {
+         await this.admitExtracts(read.reads.extracts, destination);
+      }
+      if (read.reads.moved.length > 0) {
+         const ok = await managedTablesReadableOn(
+            destination,
+            this.args.managed,
+            {
+               connection: this.args.name,
+               tables: read.reads.moved.map(
+                  ([s, t]) => [scope.catalog, s, t] as const,
+               ),
+            },
+         ).catch(() => false);
+         if (!ok) {
+            throw new BadRequestError(
+               `A statement on ${this.args.name} reads a table that is not a base table made only of files ${this.args.name} may read`,
+            );
+         }
+      }
+   }
+
+   private unavailable(
+      reason: ExtractUnavailableReason,
+      target: BoundTarget,
+      detail?: string,
+   ): ExtractUnavailableError {
+      return new ExtractUnavailableError(
+         reason,
+         `${this.args.name}.${target.declaration.target}`,
+         {
+            queryName: target.declaration.queryName,
+            modelPath: target.declaration.modelPath,
+         },
+         detail,
+      );
+   }
+
+   /** The bound target of physical table `physical`, this binding's. */
+   private targetByPhysical(physical: string): BoundTarget | undefined {
+      for (const t of this.args.targets.values()) {
+         if (t.physical === physical) return t;
+      }
+      return undefined;
+   }
+
+   private async admitExtracts(
+      physicals: readonly string[],
+      destination: Connection,
+   ): Promise<void> {
+      const facts = await this.extractFacts(physicals, destination);
+      for (const physical of new Set(physicals)) {
+         const target = this.targetByPhysical(physical);
+         // An older binding's table, read by a model compiled before it:
+         // this package's own, so it may be read, held to existence only.
+         const fact = facts.get(physical);
+         if (!target) {
+            if (!fact?.exists || !fact.baseTable) {
+               throw new BadRequestError(
+                  `A statement on ${this.args.name} reads an extract table this package no longer binds; reload the package`,
+               );
+            }
+            continue;
+         }
+         const refused = this.refusals.get(physical);
+         if (refused)
+            throw this.unavailable("EXTRACT_REFUSED", target, refused);
+         if (!fact?.exists) throw this.unavailable("EXTRACT_NOT_BUILT", target);
+         if (!fact.baseTable) {
+            throw this.unavailable(
+               "EXTRACT_NOT_BUILT",
+               target,
+               "its table is not a base table",
+            );
+         }
+         const max = target.declaration.freshnessMax;
+         if (max !== undefined) {
+            const limit = freshnessWindowSeconds(max)!;
+            const builtAt = await this.builtAt(physical, destination);
+            if (builtAt === undefined) {
+               throw this.unavailable(
+                  "EXTRACT_EXPIRED",
+                  target,
+                  `its table's age cannot be read, and freshness.max="${max}" holds`,
+               );
+            }
+            const ageSeconds = (Date.now() - builtAt.getTime()) / 1000;
+            if (ageSeconds > limit) {
+               throw this.unavailable(
+                  "EXTRACT_EXPIRED",
+                  target,
+                  `built ${Math.round(ageSeconds)}s ago; freshness.max="${max}"`,
+               );
+            }
+         }
+      }
+   }
+
+   /** Whether each extract table exists and is a base table, now. */
+   private async extractFacts(
+      physicals: readonly string[],
+      destination: Connection,
+   ): Promise<Map<string, ExtractTableFacts>> {
+      const d = this.args.destination!;
+      const rows = (
+         await runInternalSQL(
+            destination,
+            "SELECT lower(table_name) AS t, table_type FROM information_schema.tables " +
+               `WHERE lower(table_catalog) = ${literal(d.name.toLowerCase())} ` +
+               `AND lower(table_schema) = ${literal(d.schema.toLowerCase())} ` +
+               `AND lower(table_name) IN (${[...new Set(physicals)].map(literal).join(", ")})`,
+         )
+      ).rows as { t?: unknown; table_type?: unknown }[];
+      const facts = new Map<string, ExtractTableFacts>();
+      for (const row of rows) {
+         const t = String(row.t);
+         const known = facts.get(t);
+         facts.set(t, {
+            exists: true,
+            // Two rows of one name is not one base table.
+            baseTable: !known && row.table_type === "BASE TABLE",
+         });
+      }
+      return facts;
+   }
+
+   /**
+    * When an extract table was built: the catalog snapshot that created it.
+    * A generational table is created once, by its build, and never
+    * refreshed in place, so its creation is its data's age.
+    */
+   private async builtAt(
+      physical: string,
+      destination: Connection,
+   ): Promise<Date | undefined> {
+      const d = this.args.destination!;
+      const created = `${d.schema.toLowerCase()}.${physical}`;
+      try {
+         const rows = (
+            await runInternalSQL(
+               destination,
+               `SELECT epoch_ms(max(snapshot_time)) AS at FROM ducklake_snapshots(${literal(d.name)}) ` +
+                  `WHERE list_contains(changes['tables_created'], ${literal(created)})`,
+            )
+         ).rows as { at?: unknown }[];
+         const at = Number(rows[0]?.at);
+         return Number.isFinite(at) && at > 0 ? new Date(at) : undefined;
+      } catch {
+         return undefined;
+      }
+   }
+
+   async runSQL(
+      sql: string,
+      options?: RunSQLOptions,
+   ): Promise<MalloyQueryData> {
+      if (!this.args.destination) return this.args.managed.runSQL(sql, options);
+      const destination = await this.destinationConnection();
+      await this.admit(sql, destination);
+      return destination.runSQL(sql, options);
+   }
+
+   async *runSQLStream(
+      sql: string,
+      options?: RunSQLOptions,
+   ): AsyncIterableIterator<QueryRecord> {
+      if (!this.args.destination) {
+         const managed = this.args.managed;
+         if (managed.canStream()) {
+            yield* managed.runSQLStream(sql, options);
+         } else {
+            yield* (await managed.runSQL(sql, options)).rows;
+         }
+         return;
+      }
+      const destination = await this.destinationConnection();
+      await this.admit(sql, destination);
+      if (!destination.canStream()) {
+         const result = await destination.runSQL(sql, options);
+         for (const row of result.rows) yield row;
+         return;
+      }
+      yield* destination.runSQLStream(sql, options);
+   }
+
+   async estimateQueryCost(sql: string): Promise<QueryRunStats> {
+      if (!this.args.destination) {
+         return this.args.managed.estimateQueryCost(sql);
+      }
+      const destination = await this.destinationConnection();
+      await this.admit(sql, destination);
+      return destination.estimateQueryCost(sql);
+   }
+
+   isPool(): this is PooledConnection {
+      return false;
+   }
+
+   canPersist(): this is PersistSQLResults {
+      return false;
+   }
+
+   canStream(): this is StreamingConnection {
+      return true;
+   }
+
+   async fetchMetadata(): Promise<Record<string, never>> {
+      return {};
+   }
+
+   async fetchTableMetadata(): Promise<Record<string, never>> {
+      return {};
+   }
+
+   /** Owns nothing: the managed connection and the destination are the environment's. */
+   async close(): Promise<void> {}
+
+   async idle(): Promise<void> {}
+}
+
+/** The binder of each package config that has one. */
+const binders = new WeakMap<object, ExtractBinder>();
+
+/** A main-thread compile's own scan (a what-if's), over the served one. */
+const whatIf = new AsyncLocalStorage<{
+   binder: ExtractBinder;
+   scan: ExtractScan;
+}>();
+
+/** The extract binder of package config `config`, when its package has one. */
+export function extractBinderOf(
+   config: MalloyConfig | object | undefined,
+): ExtractBinder | undefined {
+   return config ? binders.get(config) : undefined;
+}
+
+/**
+ * A package's extract bindings: which targets it declares, read at each
+ * compile, and the bound connection each set of targets compiles against.
+ */
+export class ExtractBinder {
+   /** The scan the package's served models were compiled from. */
+   private adopted: ExtractScan | undefined;
+   private first: Promise<ExtractScan> | undefined;
+   /** Bound connections, by managed connection object, then binding key. */
+   private readonly bound = new WeakMap<
+      object,
+      Map<string, ExtractBoundConnection>
+   >();
+   /** Each connection's extract tables any adopted binding bound. */
+   private readonly adoptedTables = new Map<string, Set<string>>();
+   /**
+    * Each scan's bound connection by name, with the managed connection and
+    * destination it was bound over: a query's lookup reads it, and hashes
+    * nothing again, until either changes.
+    */
+   private readonly resolved = new WeakMap<
+      ExtractScan,
+      Map<
+         string,
+         { managed: Connection; destination: string; bound: Connection }
+      >
+   >();
+
+   constructor(
+      private readonly pkg: ExtractPackage,
+      private readonly env: ExtractEnvironment,
+      /** The package's connections with no binding: the environment's and its sandbox. */
+      private readonly base: (name?: string) => Promise<Connection>,
+      private readonly predictor: ExtractColumnPredictor = malloyTypePredictor,
+   ) {}
+
+   /** Bind `config`'s lookups through this binder. */
+   register(config: MalloyConfig): this {
+      binders.set(config, this);
+      return this;
+   }
+
+   /**
+    * The package's declarations, read now from disk and `overlay`. Throws
+    * {@link ExtractDeclarationError} when any cannot be bound.
+    */
+   async scan(overlay?: ReadonlyMap<string, string>): Promise<ExtractScan> {
+      const scan = await scanExtracts({
+         packagePath: this.pkg.packagePath,
+         ...(overlay && overlay.size > 0 ? { overlay } : {}),
+      });
+      if (scan.findings.length > 0) {
+         throw new ExtractDeclarationError(scan.findings);
+      }
+      return scan;
+   }
+
+   /** Serve `scan`'s bindings: the package's models now compile from it. */
+   async adopt(scan: ExtractScan): Promise<void> {
+      this.adopted = scan;
+      for (const name of new Set(scan.declarations.map((d) => d.connection))) {
+         const bound = await this.lookup(name, scan).catch(() => undefined);
+         if (!(bound instanceof ExtractBoundConnection)) continue;
+         const tables = this.adoptedTables.get(name) ?? new Set<string>();
+         for (const t of bound.boundTables) tables.add(t);
+         this.adoptedTables.set(name, tables);
+      }
+   }
+
+   /** The adopted scan, read from disk once when no compile has adopted one. */
+   private async current(): Promise<ExtractScan> {
+      if (this.adopted) return this.adopted;
+      this.first ??= this.scan().then(async (scan) => {
+         if (!this.adopted) await this.adopt(scan);
+         return this.adopted ?? scan;
+      });
+      return this.first;
+   }
+
+   /** The targets `connection` binds in the served models' scan, lower case. */
+   async targetsOf(connection: string): Promise<ReadonlySet<string>> {
+      const scan = await this.current().catch(() => NO_EXTRACTS);
+      return new Set(
+         scan.declarations
+            .filter((d) => d.connection === connection)
+            .map((d) => d.target.toLowerCase()),
+      );
+   }
+
+   /**
+    * `name`'s bound connection under `scan` (the served one when absent), or
+    * undefined when `scan` declares no extract into it.
+    */
+   async lookup(
+      name: string,
+      scan?: ExtractScan,
+   ): Promise<Connection | undefined> {
+      const scoped = whatIf.getStore();
+      const s =
+         scan ??
+         (scoped?.binder === this ? scoped.scan : undefined) ??
+         (await this.current());
+      const declared = s.declarations.filter((d) => d.connection === name);
+      if (declared.length === 0) return undefined;
+      const managed = await this.base(name);
+      const destination = isManagedConnection(managed)
+         ? destinationFor(
+              name,
+              connectionConfigOf(managed) as ApiConnection | undefined,
+              this.env.destinations(),
+           )
+         : undefined;
+      const destinationKey = `${destination?.name ?? ""}\u0000${destination?.schema ?? ""}`;
+      const memo = this.resolved.get(s)?.get(name);
+      if (memo?.managed === managed && memo.destination === destinationKey) {
+         return memo.bound;
+      }
+      const remember = (bound: Connection): Connection => {
+         let byName = this.resolved.get(s);
+         if (!byName) {
+            byName = new Map();
+            this.resolved.set(s, byName);
+         }
+         byName.set(name, { managed, destination: destinationKey, bound });
+         return bound;
+      };
+      const unreachable = !isManagedConnection(managed)
+         ? `into="${name}.…": ${name} is not a managed database`
+         : !destination
+           ? `into="${name}.…": no storage destination is over ${name}'s catalog`
+           : undefined;
+      const targets = new Map<string, BoundTarget>();
+      for (const d of declared) {
+         const identities: Record<string, string | undefined> = {};
+         for (const c of d.readsConnections) {
+            identities[c] = await this.base(c)
+               .then((conn) => conn.getDigest())
+               .catch(() => undefined);
+         }
+         const physical = extractPhysicalName({
+            environmentName: this.env.environmentName,
+            packageName: this.pkg.packageName,
+            declaration: d,
+            connectionIdentities: identities,
+         });
+         targets.set(d.target.toLowerCase(), {
+            declaration: d,
+            physical,
+            qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${physical}`,
+         });
+      }
+      const key = JSON.stringify([
+         destination?.name ?? null,
+         destination?.schema ?? null,
+         [...targets.values()]
+            .map((t) => [t.declaration.target.toLowerCase(), t.physical])
+            .sort(),
+      ]);
+      let byKey = this.bound.get(managed);
+      if (!byKey) {
+         byKey = new Map();
+         this.bound.set(managed, byKey);
+      }
+      const known = byKey.get(key);
+      if (known) return remember(known);
+      const digest = `extract:${createHash("sha256")
+         .update(
+            JSON.stringify([
+               this.env.environmentName,
+               this.pkg.packageName,
+               key,
+               managed.getDigest(),
+            ]),
+         )
+         .digest("hex")
+         .slice(0, 32)}`;
+      const bound = new ExtractBoundConnection({
+         name,
+         managed,
+         env: this.env,
+         destination,
+         ...(unreachable ? { unreachable } : {}),
+         targets,
+         digest,
+         ownTables: () => this.adoptedTables.get(name) ?? new Set(),
+         predictor: this.predictor,
+         compile: (d) => this.compile(d, s),
+      });
+      byKey.set(key, bound);
+      // Physical names are computable from the model, so naming them leaks
+      // nothing; isolation rests on the scope checks, not on the name.
+      for (const t of targets.values()) {
+         logger.info("Extract target bound", {
+            environmentName: this.env.environmentName,
+            packageName: this.pkg.packageName,
+            target: `${name}.${t.declaration.target}`,
+            table: t.qualified,
+            ...(unreachable ? { unreachable } : {}),
+         });
+      }
+      return remember(bound);
+   }
+
+   /**
+    * Run `fn`, a main-thread compile of the package with `overlay` in place
+    * of (or beside) its files on disk, against the targets that text
+    * declares: a what-if binds its own edit, never the served models'.
+    */
+   async withWhatIf<T>(
+      overlay: ReadonlyMap<string, string>,
+      fn: () => Promise<T>,
+   ): Promise<T> {
+      const scan = await this.scan(overlay);
+      return whatIf.run({ binder: this, scan }, fn);
+   }
+
+   /** A compile's connections under `scan`: its bound ones, else the package's own. */
+   connectionsFor(scan: ExtractScan): LookupConnection<Connection> {
+      return {
+         lookupConnection: async (name?: string) =>
+            (name !== undefined && name !== "duckdb"
+               ? await this.lookup(name, scan)
+               : undefined) ?? this.base(name),
+      };
+   }
+
+   /** The extract query compiled on its own, from its declaration's text. */
+   private async compile(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+   ): Promise<CompiledExtractQuery> {
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async () => {
+               throw new Error("an extract query compiles from its own text");
+            },
+         },
+         connections: this.connectionsFor(scan),
+      });
+      const prepared = await runtime
+         .loadModel(d.compileText)
+         .loadQueryByName(d.queryName)
+         .getPreparedResult();
+      return {
+         sql: prepared.sql,
+         connectionName: prepared.connectionName,
+         fields: prepared.resultExplore.structDef.fields,
+      };
+   }
+}

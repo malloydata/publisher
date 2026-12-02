@@ -255,6 +255,73 @@ export function resolveManagedConnections(
       .sort();
 }
 
+/**
+ * What SQL on a package's extract-bound connection may name
+ * (extracts/extract_binding.ts): it runs on a storage destination's session,
+ * which reads the whole catalog, so its statements are held to the managed
+ * connection's own schemas there and to this package's own extract tables.
+ */
+export interface BoundCatalogScope {
+   /** The destination's catalog name on its session, lower case. */
+   catalog: string;
+   /** The schemas the managed connection may read, lower case; never the extract schema. */
+   schemas: ReadonlySet<string>;
+   /** The destination schema extracts are built in, lower case. */
+   extractSchema: string;
+   /** The package's own extract tables in it, lower case. */
+   extracts: ReadonlySet<string>;
+}
+
+/** Each extract-bound connection's scope ({@link extractScopeOf}). */
+const boundScopes = new WeakMap<object, () => BoundCatalogScope | undefined>();
+/** Each extract-bound connection's managed connection, whose identity it carries. */
+const identities = new WeakMap<object, object>();
+
+/**
+ * Record `bound`, a package's extract-bound view of the managed connection
+ * `of`, as carrying `of`'s identity: its recorded type, remote type,
+ * configuration and managed schemas answer for `bound` too, so every check
+ * keyed on a connection's identity (the managed `.table()` scope, the
+ * author-SQL refusal, the same-catalog checks) holds inside a package that
+ * declares extracts. `scope` is what its statements may name; returns `bound`.
+ */
+export function recordExtractBoundConnection<T extends object>(
+   bound: T,
+   of: object,
+   scope: () => BoundCatalogScope | undefined,
+): T {
+   const type = recorded.get(of);
+   if (type !== undefined) recorded.set(bound, type);
+   const remote = remoteTypes.get(of);
+   if (remote !== undefined) remoteTypes.set(bound, remote);
+   const config = configs.get(of);
+   if (config !== undefined) configs.set(bound, config);
+   const schemas = managed.get(of);
+   if (schemas !== undefined) managed.set(bound, schemas);
+   identities.set(bound, of);
+   boundScopes.set(bound, scope);
+   return bound;
+}
+
+/**
+ * What an extract-bound connection's statements may name; undefined for any
+ * other connection, and for one with no destination, which reads through its
+ * managed connection, held to that connection's own scope.
+ */
+export function extractScopeOf(
+   connection: object | null | undefined,
+): BoundCatalogScope | undefined {
+   return connection ? boundScopes.get(connection)?.() : undefined;
+}
+
+/**
+ * The connection whose identity `connection` carries: the managed connection
+ * of an extract-bound one ({@link recordExtractBoundConnection}), else itself.
+ */
+export function identityOf(connection: object): object {
+   return identities.get(connection) ?? connection;
+}
+
 /** The type recorded for `connection`, or undefined when none was. */
 export function connectionTypeOf(
    connection: object | null | undefined,

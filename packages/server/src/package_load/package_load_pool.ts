@@ -96,6 +96,7 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
+import { extractBinderOf } from "../service/extracts/extract_binding";
 import {
    connectionTypeOf,
    managedSchemasOf,
@@ -240,6 +241,8 @@ type QueuedJob =
    | {
         kind: "load";
         request: LoadPackageJob;
+        /** The job's connections: the package's, its extracts bound for this compile. */
+        connections: LookupConnection<InfoConnection>;
         /** See JobContext.refreshRequestedAt. */
         refreshRequestedAt?: number;
         /** When it was queued, for {@link nextQueuedJobIndex}'s aging. */
@@ -503,10 +506,12 @@ export class PackageLoadPool {
       if (this.shuttingDown) {
          throw new Error("PackageLoadPool is shutting down");
       }
+      const connections = await compileConnections(request);
       return new Promise<LoadPackageOutcome>((resolve, reject) => {
          this.queue.push({
             kind: "load",
             request,
+            connections,
             resolve,
             reject,
             enqueuedAt: Date.now(),
@@ -677,7 +682,7 @@ export class PackageLoadPool {
       this.jobs.set(jobId, {
          jobId,
          pw,
-         connections: qj.request.malloyConfig.connections,
+         connections: qj.connections,
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
             ? { upstreamSchemas: qj.request.upstreamSchemas }
@@ -1705,6 +1710,32 @@ function buildFetchOptions(options: {
       out.refreshTimestamp = options.refreshTimestamp;
    }
    return out;
+}
+
+/**
+ * The connections a load compiles against: the package's own, with the
+ * extracts it declares bound as its files say now. Every compile reads the
+ * targets again (extracts/extract_binding.ts), so a reload or a what-if after
+ * an edit binds the edit's targets, never the first load's. A compile of the
+ * files on disk (no replacement, no overlay) is what the package then
+ * serves, so its binding is adopted for the package's queries; a what-if's
+ * is its own. A declaration that cannot be bound fails the load.
+ */
+async function compileConnections(
+   request: LoadPackageJob,
+): Promise<LookupConnection<InfoConnection>> {
+   const binder = extractBinderOf(request.malloyConfig);
+   if (!binder) return request.malloyConfig.connections;
+   const overlay = new Map<string, string>();
+   for (const file of request.overlay ?? []) {
+      overlay.set(file.modelPath, file.source);
+   }
+   if (request.replacement) {
+      overlay.set(request.replacement.modelPath, request.replacement.source);
+   }
+   const scan = await binder.scan(overlay);
+   if (overlay.size === 0) await binder.adopt(scan);
+   return binder.connectionsFor(scan);
 }
 
 const connectionGenerations = new WeakMap<object, number>();
