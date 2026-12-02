@@ -165,7 +165,7 @@ describe("judgeExtractColumns", () => {
       );
    });
 
-   it("offers no cast for a nested member, which a query column cannot cast alone", () => {
+   it("fixes a nested member by selecting it as its own column, cast", () => {
       const d = judgeExtractColumns(
          [
             {
@@ -196,7 +196,20 @@ describe("judgeExtractColumns", () => {
                query: "orders_extract",
                column: "r.i",
             },
-            fix: [],
+            fix: [
+               {
+                  requires_confirmation: true,
+                  note: "select the member as its own column and leave r out of the query",
+                  edits: [
+                     {
+                        kind: "set_query_column",
+                        query: "orders_extract",
+                        column: "r_i",
+                        expression: 'r.i::"text"',
+                     },
+                  ],
+               },
+            ],
          }),
       ]);
    });

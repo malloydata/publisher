@@ -115,7 +115,7 @@ describe.skipIf(!PROJECT)(
          });
       });
 
-      it("maps NUMERIC, refuses BIGNUMERIC and DATETIME with casts, and reads collation through STRUCT and ARRAY", async () => {
+      it("maps NUMERIC and DATETIME, refuses BIGNUMERIC with a cast, and reads collation through STRUCT and ARRAY", async () => {
          const d = await describeQuery("kinds");
          expect(typesOf(d)).toEqual({
             word: "VARCHAR",
@@ -126,7 +126,7 @@ describe.skipIf(!PROJECT)(
             st: undefined,
             arr: "VARCHAR[]",
             arr_st: "STRUCT(w VARCHAR)[]",
-            dt: undefined,
+            dt: "TIMESTAMP",
          });
          const at = (column: string) =>
             d.findings.filter((f) => f.location.column === column);
@@ -136,9 +136,7 @@ describe.skipIf(!PROJECT)(
             note: "rounds to 9 decimal places at the origin",
             edits: [{ column: "bn", expression: 'bn::"NUMERIC"' }],
          });
-         expect(at("dt")[0].fix[0].edits[0]).toMatchObject({
-            expression: 'dt::"TIMESTAMP"',
-         });
+         expect(at("dt")).toEqual([]);
          expect(at("ci")[0].message).toBe(
             "kinds.ci compares under the collation und:ci on bq, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'",
          );
@@ -166,7 +164,6 @@ describe.skipIf(!PROJECT)(
       it("takes bytewise= as the acknowledgement of each collated path", async () => {
          const d = await describeQuery("kinds", ["ci", "st.cc"]);
          expect(d.findings.map((f) => f.code).sort()).toEqual([
-            "extract-type-unmapped",
             "extract-type-unmapped",
          ]);
          expect(typesOf(d).st).toBe("STRUCT(w VARCHAR, c BIGINT, cc VARCHAR)");

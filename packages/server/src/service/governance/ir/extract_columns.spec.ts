@@ -7,8 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { extractColumnShapes } from "./extract_columns";
 
 const MODEL = `
-source: customers is duckdb.table('customers')
-source: orders is duckdb.table('orders') extend {
+source: customers is duckdb.table('xc_customers')
+source: orders is duckdb.table('xc_orders') extend {
   rename: amt is amount
   dimension: amt2 is amt
   dimension: doubled is amt * 2
@@ -35,10 +35,10 @@ let runtime: SingleConnectionRuntime;
 beforeAll(async () => {
    duckdb = new DuckDBConnection("duckdb", ":memory:");
    await duckdb.runSQL(
-      "CREATE TABLE customers (id BIGINT, name VARCHAR, credit DECIMAL(10,3))",
+      "CREATE OR REPLACE TABLE xc_customers (id BIGINT, name VARCHAR, credit DECIMAL(10,3))",
    );
    await duckdb.runSQL(
-      "CREATE TABLE orders (id BIGINT, account_id BIGINT, amount DECIMAL(12,2))",
+      "CREATE OR REPLACE TABLE xc_orders (id BIGINT, account_id BIGINT, amount DECIMAL(12,2))",
    );
    runtime = new SingleConnectionRuntime({ connection: duckdb } as never);
 });
@@ -57,7 +57,7 @@ async function shapes(query: string) {
    );
 }
 
-const ORDERS = { kind: "table", tablePath: "orders" } as const;
+const ORDERS = { kind: "table", tablePath: "xc_orders" } as const;
 
 describe("extractColumnShapes", () => {
    it("reads a projection through renames, reference dimensions and joins, and not through arithmetic", async () => {
@@ -69,7 +69,7 @@ describe("extractColumnShapes", () => {
       expect(s.doubled.aggregate).toBeUndefined();
       expect(s.name.projection).toEqual({
          kind: "table",
-         tablePath: "customers",
+         tablePath: "xc_customers",
          column: "name",
       });
    });
@@ -88,7 +88,11 @@ describe("extractColumnShapes", () => {
       expect(s.n.aggregate?.operand).toBeUndefined();
       expect(s.joined.aggregate).toEqual({
          fn: "sum",
-         operand: { kind: "table", tablePath: "customers", column: "credit" },
+         operand: {
+            kind: "table",
+            tablePath: "xc_customers",
+            column: "credit",
+         },
       });
       expect(s.expr.aggregate).toEqual({ fn: "sum" });
       expect(s.account_id.projection).toEqual({

@@ -25,6 +25,7 @@ import {
    type ExtractDescription,
    extractQueryOf,
 } from "./describe_extract";
+import { unfinalizedPostgresSQL } from "../materialization";
 
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const STANDBY_URL = process.env.PUBLISHER_TEST_POSTGRES_STANDBY_URL;
@@ -72,22 +73,27 @@ CREATE TYPE addr AS (street text COLLATE "C", zip citext, lines int[]);
 CREATE TABLE places (a addr);
 CREATE TABLE orders (
   id bigint, account_id bigint, amount numeric(12,2), bare numeric, big numeric(50,2),
-  dnum money2, ts timestamptz, tsn timestamp, d date, ints int[], f float8, i4 int, b boolean,
-  plain text, cname text COLLATE "C", name citext, dname cidom2, tags citext[],
+  dnum money2, ts timestamptz, tsn timestamp, d date, ints int[], f float8, f4 float4, i4 int, b boolean,
+  plain text, cname text COLLATE "C", txts text[], name citext, dname cidom2, tags citext[],
   ciname text COLLATE ci, code char(3), iv interval, j jsonb
 );
 INSERT INTO orders VALUES
-  (9007199254740993, 1, 10.25, 1.5, 3.00, 7.10, '2026-01-02 03:04:05.123456+00', '2026-01-02 03:04:05', '2026-01-02',
-   '{1,2}', 1.5, 3, true, 'x', 'x', 'Acme', 'Acme', '{a,B}', 'Acme', 'ab', '1 day', '{}'),
-  (2, 2, 20.10, 2.5, 4.00, 8.20, '2026-01-03 00:00:00+00', '2026-01-03 00:00:00', '2026-01-03',
-   '{3}', 2.5, 4, false, 'y', 'y', 'ACME', 'ACME', '{c}', 'ACME', 'cd', '2 days', '{}');
+  (9007199254740993, 1, 10.25, 1.5, 3.00, 7.10, '2026-01-02 03:04:05.123456+00', '2026-01-02 03:04:05.654321', '2026-01-02',
+   '{1,2}', 1.5, 0.1, 3, true, 'x', 'x', '{"a b",c}', 'Acme', 'Acme', '{a,B}', 'Acme', 'ab', '1 day', '{}'),
+  (2, 1, 20.10, 2.5, 4.00, 8.20, '2026-01-03 00:00:00+00', '2026-01-03 00:00:00', '2026-01-03',
+   '{3}', 2.5, 0.2, 4, false, 'y', 'y', '{}', 'ACME', 'ACME', '{c}', 'ACME', 'cd', '2 days', '{}');
+CREATE TABLE wide (k int, w38 numeric(38,2), w28 numeric(28,2), w30 numeric(38,30));
+INSERT INTO wide VALUES
+  (1, 999999999999999999999999999999999999.99, 99999999999999999999999999.99, 1.5),
+  (1, 999999999999999999999999999999999999.99, 99999999999999999999999999.99, 2.5);
+CREATE VIEW orders_v AS SELECT ciname, plain, name FROM orders;
 `;
 
 const MODEL = `
 source: orders is pg.table('public.orders')
 query: projection is orders -> {
-  select: id, amount, bare, big, dnum, ts, tsn, d, ints, f, i4, b,
-    plain, cname, name, dname, tags, ciname, code, iv, j,
+  select: id, amount, bare, big, dnum, ts, tsn, d, ints, f, f4, i4, b,
+    plain, cname, txts, name, dname, tags, ciname, code, iv, j,
     x is amount * 2, cplain is concat(plain, 'x'), ciexpr is concat(ciname, '')
 }
 query: places is pg.table('public.places') -> { select: a }
@@ -96,6 +102,13 @@ query: aggregates is orders -> {
   aggregate: s is amount.sum(), mn is amount.min(), mx is amount.max(),
     av is amount.avg(), sb is bare.sum(), si is id.sum(), sd is dnum.sum(), n is count()
 }
+query: wide_sums is pg.table('public.wide') -> {
+  group_by: k
+  aggregate: s38 is w38.sum(), s28 is w28.sum(), s30 is w30.sum(), m38 is w38.max(), m30 is w30.min()
+}
+query: through_view is pg.table('public.orders_v') -> { select: ciname, plain, name }
+query: through_union is pg.sql("""SELECT ciname AS u FROM orders UNION ALL SELECT ciname FROM orders""") -> { select: u }
+query: through_sql is pg.sql("""SELECT name AS n, cname AS c, ciname || '' AS e FROM orders""") -> { select: n, c, e }
 `;
 
 /** A Malloy Postgres connection to `url`. */
@@ -108,17 +121,85 @@ async function describeQuery(
    model: string,
    query: string,
    bytewise: string[] = [],
-): Promise<ExtractDescription> {
+   timeoutMs?: number,
+): Promise<Described> {
    const runtime = new SingleConnectionRuntime({ connection } as never);
    const prepared = await runtime
       .loadModel(model)
       .loadQueryByName(query)
       .getPreparedQuery();
-   return describeExtractColumns(connection, extractQueryOf(prepared), {
+   const extract = extractQueryOf(prepared);
+   const d = await describeExtractColumns(connection, extract, {
       file: "orders.malloy",
       query,
       bytewise,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
    });
+   return { ...d, sql: extract.sql };
+}
+
+/** A description with the SQL it describes. */
+type Described = ExtractDescription & { sql: string };
+
+/**
+ * Every mapped column of `d`'s query, read from Postgres as text and
+ * written into DuckDB (table `rt`) as its predicted type: DuckDB must read
+ * back the same text (an array as JSON), so the type holds each value
+ * exactly.
+ */
+async function roundTrip(
+   duck: DuckDBConnection,
+   url: string,
+   d: Described,
+): Promise<void> {
+   const typed = d.columns.filter((c) => c.duckdbType !== undefined);
+   const isList = (t: string | undefined) => (t ?? "").endsWith("[]");
+   const read = typed
+      .map((c) =>
+         isList(c.duckdbType)
+            ? `array_to_json(q."${c.name}")::text AS "${c.name}"`
+            : `q."${c.name}"::text AS "${c.name}"`,
+      )
+      .join(", ");
+   const { rows } = await admin(url, async (c) => {
+      await c.query("SET TimeZone = 'UTC'");
+      return c.query(
+         `SELECT ${read} FROM (${unfinalizedPostgresSQL(d.sql)}) q`,
+      );
+   });
+   expect(rows.length).toBeGreaterThan(0);
+   await duck.runSQL("SET TimeZone = 'UTC'");
+   await duck.runSQL("DROP TABLE IF EXISTS rt");
+   await duck.runSQL(
+      `CREATE TABLE rt (${typed.map((c) => `"${c.name}" ${c.duckdbType}`).join(", ")})`,
+   );
+   const literal = (v: unknown, t: string) => {
+      if (v === null) return "NULL";
+      const text = `'${String(v).replace(/'/g, "''")}'`;
+      return isList(t)
+         ? `CAST(CAST(${text} AS JSON) AS ${t})`
+         : `CAST(${text} AS ${t})`;
+   };
+   for (const r of rows) {
+      await duck.runSQL(
+         `INSERT INTO rt VALUES (${typed.map((c) => literal(r[c.name], c.duckdbType as string)).join(", ")})`,
+      );
+   }
+   const back = await duck.runSQL(
+      `SELECT ${typed
+         .map((c) =>
+            isList(c.duckdbType)
+               ? `to_json("${c.name}")::VARCHAR AS "${c.name}"`
+               : `"${c.name}"::VARCHAR AS "${c.name}"`,
+         )
+         .join(", ")} FROM rt`,
+      { rowLimit: 1000 },
+   );
+   // Postgres spells a boolean `true`/`false` as DuckDB does once cast to
+   // text; every other value must match character for character.
+   const cells = (r: Record<string, unknown>) =>
+      typed.map((c) => (r[c.name] === null ? null : String(r[c.name])));
+   expect(back.rows.map(cells)).toEqual(rows.map(cells));
 }
 
 function typesOf(d: ExtractDescription): Record<string, string | undefined> {
@@ -191,10 +272,12 @@ describe.skipIf(!POSTGRES_URL)(
             d: "DATE",
             ints: "BIGINT[]",
             f: "DOUBLE",
+            f4: undefined,
             i4: "BIGINT",
             b: "BOOLEAN",
             plain: "VARCHAR",
             cname: "VARCHAR",
+            txts: "VARCHAR[]",
             name: "VARCHAR",
             dname: "VARCHAR",
             tags: "VARCHAR[]",
@@ -253,13 +336,13 @@ describe.skipIf(!POSTGRES_URL)(
          expect(findingsAt(d, "j")[0].code).toBe("extract-type-unmapped");
       });
 
-      it("keeps the scale of sum, min and max over numeric(p,s), and refuses avg and a sum of a bare numeric", async () => {
+      it("keeps the scale of sum over numeric(p,s) and the type of min and max, and refuses avg and a sum of a bare numeric", async () => {
          const d = await describeQuery(reader, MODEL, "aggregates");
          expect(typesOf(d)).toEqual({
             account_id: "BIGINT",
             s: "DECIMAL(38,2)",
-            mn: "DECIMAL(38,2)",
-            mx: "DECIMAL(38,2)",
+            mn: "DECIMAL(12,2)",
+            mx: "DECIMAL(12,2)",
             av: undefined,
             sb: undefined,
             si: "DECIMAL(38,0)",
@@ -276,34 +359,194 @@ describe.skipIf(!POSTGRES_URL)(
          );
       });
 
-      it("maps a composite type to a STRUCT, judging each member's text by its own type and collation", async () => {
+      it("refuses a composite type, with a cast to text and a note to select its members", async () => {
          const d = await describeQuery(reader, MODEL, "places");
          expect(d.columns).toEqual([
-            {
-               name: "a",
-               originType: "addr",
-               strings: [
+            { name: "a", originType: "addr", strings: [] },
+         ]);
+         expect(d.findings).toEqual([
+            expect.objectContaining({
+               code: "extract-type-unmapped",
+               location: {
+                  file: "orders.malloy",
+                  query: "places",
+                  column: "a",
+               },
+               fix: [
                   {
-                     path: "a.street",
-                     comparison: { kind: "bytewise" },
-                     acknowledged: false,
+                     requires_confirmation: true,
+                     note: expect.stringContaining(
+                        "or select each member (street, zip, lines) as its own column",
+                     ),
+                     edits: [
+                        {
+                           kind: "set_query_column",
+                           query: "places",
+                           column: "a",
+                           expression: 'a::"text"',
+                        },
+                     ],
                   },
+               ],
+            }),
+         ]);
+      });
+
+      it("refuses float4, with a cast to float8 the author confirms", async () => {
+         const d = await describeQuery(reader, MODEL, "projection");
+         const [f4] = findingsAt(d, "f4");
+         expect(f4.code).toBe("extract-type-unmapped");
+         expect(f4.fix).toEqual([
+            {
+               requires_confirmation: true,
+               note: expect.stringContaining("float8"),
+               edits: [
                   {
-                     path: "a.zip",
-                     comparison: {
-                        kind: "equality",
-                        reason: "is citext, which compares case-insensitively",
-                     },
-                     acknowledged: false,
+                     kind: "set_query_column",
+                     query: "projection",
+                     column: "f4",
+                     expression: 'f4::"float8"',
                   },
                ],
             },
          ]);
-         expect(d.findings.map((f) => f.location.column)).toEqual(["a.zip"]);
-         const ok = await describeQuery(reader, MODEL, "places", ["a.zip"]);
-         expect(ok.columns[0].duckdbType).toBe(
-            "STRUCT(street VARCHAR, zip VARCHAR, lines BIGINT[])",
-         );
+      });
+
+      it("offers char(n) a cast to text first, then bytewise=", async () => {
+         const d = await describeQuery(reader, MODEL, "projection");
+         const [code] = findingsAt(d, "code");
+         expect(code.fix.map((f) => f.edits[0])).toEqual([
+            {
+               kind: "set_query_column",
+               query: "projection",
+               column: "code",
+               expression: 'code::"text"',
+            },
+            {
+               kind: "set_key",
+               query: "projection",
+               key: "bytewise",
+               mode: "append",
+               value: ["code"],
+            },
+         ]);
+         const model = `${MODEL}
+query: padded is orders -> { select: code is code::"text" }`;
+         const after = await describeQuery(reader, model, "padded");
+         expect(after.findings.map((f) => f.code)).toEqual([
+            "extract-collation-order",
+         ]);
+         expect(typesOf(after)).toEqual({ code: "VARCHAR" });
+      });
+
+      it("keeps sum's scale only where numeric(p,s) leaves ten digits of headroom, and min and max as typed", async () => {
+         const d = await describeQuery(reader, MODEL, "wide_sums");
+         expect(typesOf(d)).toEqual({
+            k: "BIGINT",
+            s38: undefined,
+            s28: "DECIMAL(38,2)",
+            s30: undefined,
+            m38: "DECIMAL(38,2)",
+            m30: "DECIMAL(38,30)",
+         });
+         expect(findingsAt(d, "s38")[0]).toMatchObject({
+            code: "extract-numeric-unconstrained",
+            message: expect.stringContaining(
+               "sum() of numeric(38,2), which may overflow DECIMAL(38,2)",
+            ),
+         });
+         // What the refusal saves: the sum does not fit DECIMAL(38,2).
+         const [row] = (
+            await admin(readerUrl, (c) =>
+               c.query("SELECT sum(w38)::text AS s FROM wide"),
+            )
+         ).rows;
+         const duck = new DuckDBConnection("duck", ":memory:");
+         try {
+            await expect(
+               duck.runSQL(`SELECT CAST('${row.s}' AS DECIMAL(38,2)) AS v`),
+            ).rejects.toThrow(/Could not convert|out of range/i);
+            await roundTrip(duck, readerUrl, d);
+         } finally {
+            await duck.close();
+         }
+      });
+
+      it("holds the values of every mapped column exactly, through DuckDB", async () => {
+         const duck = new DuckDBConnection("duck", ":memory:");
+         try {
+            const projection = await describeQuery(reader, MODEL, "projection");
+            await roundTrip(duck, readerUrl, projection);
+            // The values that lose precision anywhere else are among them:
+            // a bigint past 2^53, a naive microsecond timestamp, arrays.
+            const ids = await duck.runSQL(
+               "SELECT id::VARCHAR AS id, tsn::VARCHAR AS tsn, to_json(txts)::VARCHAR AS txts FROM rt ORDER BY id DESC",
+            );
+            expect(ids.rows[0]).toEqual({
+               id: "9007199254740993",
+               tsn: "2026-01-02 03:04:05.654321",
+               txts: '["a b","c"]',
+            });
+            const aggregates = await describeQuery(reader, MODEL, "aggregates");
+            await roundTrip(duck, readerUrl, aggregates);
+            const sums = await duck.runSQL(
+               "SELECT s::VARCHAR AS s, mn::VARCHAR AS mn, si::VARCHAR AS si FROM rt",
+            );
+            expect(sums.rows).toEqual([
+               { s: "30.35", mn: "10.25", si: "9007199254740995" },
+            ]);
+         } finally {
+            await duck.close();
+         }
+      });
+
+      it("reads collation through a view, a UNION and a SQL source", async () => {
+         const kinds = async (query: string) =>
+            Object.fromEntries(
+               (await describeQuery(reader, MODEL, query)).columns.flatMap(
+                  (c) => c.strings.map((s) => [s.path, s.comparison.kind]),
+               ),
+            );
+         expect(await kinds("through_view")).toEqual({
+            ciname: "equality",
+            plain: "order",
+            name: "equality",
+         });
+         expect(await kinds("through_union")).toEqual({ u: "equality" });
+         expect(await kinds("through_sql")).toEqual({
+            n: "equality",
+            c: "bytewise",
+            e: "equality",
+         });
+      });
+
+      it("gives up on a locked table within its timeout, as an unreachable origin", async () => {
+         const holder = new Client({
+            connectionString: urlFor(POSTGRES_URL as string, DB),
+         });
+         await holder.connect();
+         try {
+            await holder.query("BEGIN");
+            await holder.query("LOCK TABLE orders IN ACCESS EXCLUSIVE MODE");
+            const started = Date.now();
+            const d = await describeQuery(
+               reader,
+               MODEL,
+               "projection",
+               [],
+               1500,
+            );
+            expect(Date.now() - started).toBeLessThan(10_000);
+            expect(d.findings).toEqual([
+               expect.objectContaining({
+                  code: "extract-origin-unreachable",
+                  message: expect.stringMatching(/timeout/i),
+               }),
+            ]);
+         } finally {
+            await holder.query("ROLLBACK");
+            await holder.end();
+         }
       });
 
       it("catches citext by type, through domains and in arrays, a nondeterministic collation, and char(n)", async () => {
@@ -380,7 +623,7 @@ describe.skipIf(!POSTGRES_URL)(
             d.findings
                .filter((f) => f.code === "extract-collation-order")
                .map((f) => f.location.column),
-         ).toEqual(["plain", "cplain"]);
+         ).toEqual(["plain", "txts[]", "cplain"]);
       });
 
       it("takes bytewise= as the acknowledgement, path by path", async () => {
@@ -434,7 +677,7 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
          });
       });
 
-      it("DuckDB describes every predicted type as written, and holds the origin's values exactly", async () => {
+      it("DuckDB describes every predicted type as written", async () => {
          const d = await describeQuery(reader, MODEL, "projection");
          const typed = d.columns.filter((c) => c.duckdbType !== undefined);
          const duck = new DuckDBConnection("duck", ":memory:");
@@ -452,34 +695,33 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
             ).toEqual(
                Object.fromEntries(typed.map((c) => [c.name, c.duckdbType])),
             );
-            // The values that lose precision anywhere else: a bigint past
-            // 2^53, an exact decimal, a microsecond timestamp.
-            const [row] = (
-               await admin(readerUrl, (c) =>
-                  c.query(
-                     "SELECT id::text AS id, amount::text AS amount, to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') AS ts FROM orders WHERE account_id = 1",
-                  ),
-               )
-            ).rows;
-            await duck.runSQL(
-               `CREATE TABLE v (id ${typesOf(d).id}, amount ${typesOf(d).amount}, ts ${typesOf(d).ts})`,
-            );
-            await duck.runSQL(
-               `INSERT INTO v VALUES ('${row.id}'::BIGINT, '${row.amount}', '${row.ts}+00')`,
-            );
-            const [back] = (
-               await duck.runSQL(
-                  "SELECT id::VARCHAR AS id, amount::VARCHAR AS amount, strftime(timezone('UTC', ts), '%Y-%m-%d %H:%M:%S.%f') AS ts FROM v",
-               )
-            ).rows;
-            expect(back).toEqual({
-               id: "9007199254740993",
-               amount: "10.25",
-               ts: "2026-01-02 03:04:05.123456",
-            });
          } finally {
             await duck.close();
          }
+      });
+
+      it("gives up on a host that never answers within its timeout", async () => {
+         const runtime = new SingleConnectionRuntime({
+            connection: reader,
+         } as never);
+         const prepared = await runtime
+            .loadModel(MODEL)
+            .loadQueryByName("aggregates")
+            .getPreparedQuery();
+         // A non-routable address: the connect is never answered.
+         const blackholed = pgConnection(
+            "postgresql://u:p@10.255.255.1:5432/x",
+         );
+         const started = Date.now();
+         const d = await describeExtractColumns(
+            blackholed,
+            extractQueryOf(prepared),
+            { query: "aggregates", timeoutMs: 1500 },
+         );
+         expect(Date.now() - started).toBeLessThan(10_000);
+         expect(d.findings.map((f) => f.code)).toEqual([
+            "extract-origin-unreachable",
+         ]);
       });
 
       it("an origin it cannot reach is a finding, never Malloy's types", async () => {

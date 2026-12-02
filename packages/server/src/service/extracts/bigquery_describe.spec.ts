@@ -24,6 +24,10 @@ interface StandIn {
    tables?: Record<string, unknown>;
    canary?: boolean;
    fail?: boolean;
+   /** The query's dry run never answers. */
+   hang?: boolean;
+   /** `tables.get` never answers. */
+   hangTableGet?: boolean;
 }
 
 function standIn(s: StandIn): Connection {
@@ -37,6 +41,7 @@ function standIn(s: StandIn): Connection {
             return { metadata: recordedDryRuns.jobs.canary.metadata };
          }
          if (s.fail) throw new Error("Access Denied: Table p:d.t");
+         if (s.hang) await new Promise(() => undefined);
          return {
             metadata: {
                statistics: {
@@ -57,6 +62,7 @@ function standIn(s: StandIn): Connection {
          dataset: () => ({
             table: (name: string) => ({
                async getMetadata() {
+                  if (s.hangTableGet) await new Promise(() => undefined);
                   const listed = s.referenced?.find((t) => t.table === name);
                   const own = s.tables?.[name];
                   if (own) return [own];
@@ -110,6 +116,94 @@ async function kindOf(s: StandIn, projection = false) {
 }
 
 describe("describeExtractColumns on a BigQuery stand-in", () => {
+   it("maps DATETIME to TIMESTAMP, and gives a STRUCT with an unmapped member a fix", async () => {
+      const d = await describeExtractColumns(
+         standIn({
+            fields: [
+               { name: "dt", type: "DATETIME", mode: "NULLABLE" },
+               {
+                  name: "st",
+                  type: "RECORD",
+                  mode: "NULLABLE",
+                  fields: [
+                     { name: "bn", type: "BIGNUMERIC" },
+                     { name: "n", type: "INTEGER" },
+                  ],
+               },
+            ],
+            referenced: [{ table: "t", type: "TABLE" }],
+         }),
+         { sql: "SELECT dt, st FROM d.t", columns: [] },
+         { query: "q" },
+      );
+      expect(
+         d.columns.map((c) => [c.name, c.originType, c.duckdbType]),
+      ).toEqual([
+         ["dt", "DATETIME", "TIMESTAMP"],
+         ["st", "STRUCT<bn BIGNUMERIC, n INT64>", undefined],
+      ]);
+      expect(d.findings).toEqual([
+         expect.objectContaining({
+            code: "extract-type-unmapped",
+            location: { query: "q", column: "st.bn" },
+            fix: [
+               {
+                  requires_confirmation: true,
+                  note: expect.stringContaining(
+                     "select the member as its own column and leave st out of the query",
+                  ),
+                  edits: [
+                     {
+                        kind: "set_query_column",
+                        query: "q",
+                        column: "st_bn",
+                        expression: 'st.bn::"NUMERIC"',
+                     },
+                  ],
+               },
+            ],
+         }),
+      ]);
+   });
+
+   it("takes the collation the result schema names, even when the dry run lists no table it reads", async () => {
+      // An authorized view's tables are left out of the list; the result
+      // schema still carries the collation (serve/collation/bigquery.ts).
+      const { comparison } = await kindOf({
+         fields: [{ ...STRING, collation: "und:ci" }],
+         referenced: [],
+      });
+      expect(comparison).toEqual({
+         kind: "equality",
+         reason: "compares under the collation und:ci",
+      });
+   });
+
+   it("gives up on a dry run or a tables.get that never answers, as an unreachable origin", async () => {
+      for (const s of [
+         { fields: [STRING], hang: true },
+         {
+            fields: [STRING],
+            referenced: [{ table: "t", type: "TABLE" }],
+            hangTableGet: true,
+         },
+      ]) {
+         const started = Date.now();
+         const d = await describeExtractColumns(
+            standIn(s),
+            { sql: "SELECT s FROM d.t", columns: [] },
+            { query: "q", timeoutMs: 300 },
+         );
+         expect(Date.now() - started).toBeLessThan(5_000);
+         expect(d.findings).toEqual([
+            expect.objectContaining({
+               code: "extract-origin-unreachable",
+               message: expect.stringMatching(/timeout|timed out/i),
+            }),
+         ]);
+      }
+   });
+
    it("proves a string byte-wise when every listed table is a base table holding no collation", async () => {
       const { comparison } = await kindOf({
          fields: [STRING],
