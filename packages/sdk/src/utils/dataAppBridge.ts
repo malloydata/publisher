@@ -8,17 +8,18 @@
 // specs run utils/dataAppBus.fixture.json, which is what keeps the two on one protocol.
 //
 // Window messages carry only the handshake: the page posts `offer`, the host answers every offer
-// and every iframe load with `hello`, transferring a fresh MessagePort. All else rides the port.
-// The page proves the nonce on it with the request `hello`, and the host sends nothing on a port
-// until that checks out, so a document that navigated into the frame gets nothing. The reply to
-// the proof is the bind { kind: "bind", token?, givens? }, once per document per host; a later proof
-// of that document is answered the ack { kind: "ack" }, which only tells the page the host holds that
-// port too. A page binds only on a bind and takes any other reply for an ack.
+// and every iframe load with `hello` { host, n } (its instance and its hello count), transferring a
+// fresh MessagePort. All else rides the port. The page keeps one link, to one host, and proves the
+// nonce on the port of its newest hello with the request `hello` { nonce, handles, n }; the host sends
+// nothing on a port until that checks out, so a document that navigated into the frame gets nothing.
+// The one reply to the proof is the bind { kind: "bind", token?, givens }. A later hello the page
+// sees from this host is answered with the event `hello.seen` { n }, which releases the host's sends.
 
 /** Payload of each known event type. */
 export interface PublisherPayloads {
    offer: undefined;
-   hello: PublisherHelloProof | PublisherHelloReply | PublisherHelloAck;
+   hello: PublisherHello | PublisherHelloProof | PublisherHelloReply;
+   "hello.seen": PublisherHelloSeen;
    "handles.changed": HandlesPayload;
    "givens.set": PublisherGivensPayload;
    "givens.changed": PublisherGivensPayload;
@@ -39,22 +40,28 @@ export interface HandlesPayload {
    handles: string[];
 }
 
-/** The page's request `hello`: it proves the nonce, names the document, and lists its handles. */
-export interface PublisherHelloProof extends HandlesPayload {
-   nonce: string;
-   doc: string;
+/** The host's window `hello`: this host instance, and how many hellos it has posted, this one included. */
+export interface PublisherHello {
+   host: string;
+   n: number;
 }
 
-/** The host's reply to the proof, the bind: what the new document starts with. */
+/** The page's request `hello`: it proves the nonce, lists its handles, and names the newest hello it has seen. */
+export interface PublisherHelloProof extends HandlesPayload {
+   nonce: string;
+   n: number;
+}
+
+/** The host's reply to the proof, the bind: what the page starts with. */
 export interface PublisherHelloReply {
    kind: "bind";
    token?: string;
-   givens?: Record<string, unknown>;
+   givens: Record<string, unknown>;
 }
 
-/** The host's reply to a proof of a document it already bound: the host holds this port too, and nothing else. */
-export interface PublisherHelloAck {
-   kind: "ack";
+/** The page's event on the link: it has seen this host's hello number `n`. */
+export interface PublisherHelloSeen {
+   n: number;
 }
 
 export interface PublisherGivensPayload {
@@ -172,6 +179,7 @@ export class PublisherBridgeError extends Error {
 
 const SEND_TIMEOUT_MS = 5000;
 const TOKEN_WAIT_MS = 10000;
+const MAX_CANDIDATES = 4;
 const SEND_TYPES = ["givens.set"];
 const ON_TYPES = [
    "query.ran",
@@ -309,12 +317,14 @@ export function createDataAppBridge(
    const handlers = new Map<string, PublisherHandler[]>();
    let queued: (() => void)[] = [];
    let seq = 0;
-   // The host's end of the latest hello's channel, until its proof arrives.
-   let candidate: MessagePort | null = null;
-   // The document that proved last: its ports (kept until another proves), its handles, whether its bind has gone out, and whether it has had the held givens.
-   let doc: {
-      id: string;
-      ports: MessagePort[];
+   const hostId = createDataAppNonce();
+   let helloN = 0; // hellos posted; the page names the newest it has seen
+   // The host's end of each hello's channel, by hello number, until its proof arrives.
+   const candidates = new Map<number, MessagePort>();
+   // The page's link: the port of the proof that was adopted, the newest hello it has seen, its handles, whether its bind has gone out, and whether it has had the held givens.
+   let link: {
+      port: MessagePort;
+      seen: number;
       handles: string[];
       bound: boolean;
       delivered: boolean;
@@ -352,27 +362,37 @@ export function createDataAppBridge(
       }
    }
 
-   function newestPort(): MessagePort {
-      return doc!.ports[doc!.ports.length - 1];
-   }
-
-   // A fresh channel per hello: the page's end rides the message, ours is the candidate until it proves the nonce.
+   // A fresh channel per hello: the page's end rides the message, ours is a candidate until it proves the nonce.
    function sayHello() {
       if (gone) return;
       const channel = new MessageChannel();
-      candidate?.close();
-      candidate = channel.port1;
-      const port = candidate;
-      port.onmessage = (e) => onPortMessage(port, e);
+      const port = channel.port1;
+      const n = helloN + 1;
+      port.onmessage = (e) => onPortMessage(port, n, e);
       try {
-         iframe.contentWindow!.postMessage(makeEnvelope("hello"), pageOrigin, [
-            channel.port2,
-         ]);
+         const hello: PublisherHello = { host: hostId, n };
+         iframe.contentWindow!.postMessage(
+            makeEnvelope("hello", hello),
+            pageOrigin,
+            [channel.port2],
+         );
       } catch {
-         candidate = null;
          port.close();
          channel.port2.close();
+         return;
       }
+      helloN = n;
+      candidates.set(n, port);
+      if (candidates.size > MAX_CANDIDATES) {
+         const oldest = candidates.keys().next().value!;
+         candidates.get(oldest)!.close();
+         candidates.delete(oldest);
+      }
+   }
+
+   // Posts the sends that waited for the page to have seen the newest hello.
+   function flushQueued() {
+      queued.splice(0).forEach((go) => go());
    }
 
    function holdGivens(payload: unknown) {
@@ -386,28 +406,28 @@ export function createDataAppBridge(
       heldGivens = next;
    }
 
-   // The document's report, which lay under the held givens, becomes part of them.
+   // The link's report, which lay under the held givens, becomes part of them.
    function foldReport() {
       heldGivens = { ...docReport, ...heldGivens };
       docReport = null;
    }
 
-   // The held givens, once per document and only once it handles givens.set (a push sooner would be dropped unheard).
+   // The held givens, once per link and only once it handles givens.set (a push sooner would be dropped unheard).
    function takeGivens(): Record<string, unknown> | undefined {
-      if (!doc || doc.delivered || !doc.handles.includes("givens.set")) {
+      if (!link || link.delivered || !link.handles.includes("givens.set")) {
          return undefined;
       }
-      doc.delivered = true;
+      link.delivered = true;
       foldReport();
       return Object.keys(heldGivens).length > 0 ? heldGivens : undefined;
    }
 
    function setHandles(handles: string[]) {
-      doc!.handles = handles;
+      link!.handles = handles;
       // A bind still waiting takes the givens itself when it is built.
-      if (!doc!.bound) return;
+      if (!link!.bound) return;
       const givens = takeGivens();
-      if (givens) hostPost(newestPort(), "givens.set", { givens });
+      if (givens) hostPost(link!.port, "givens.set", { givens });
    }
 
    // One getToken at a time, shared by the bind and the page's auth.token.request. One that has not settled in
@@ -451,22 +471,17 @@ export function createDataAppBridge(
       });
    }
 
-   // The bind: the reply to a new document's proof, with the token (a failing getToken sends none) and the givens held for it.
-   function bindReply(
-      port: MessagePort,
-      id: string | number,
-      forDoc: NonNullable<typeof doc>,
-   ) {
+   // The bind: the one reply to a proof, with the token (a failing getToken sends none) and the givens held for it.
+   function bindReply(id: string | number, forLink: NonNullable<typeof link>) {
       Promise.resolve(
          opts.getToken ? fetchToken().catch(() => undefined) : undefined,
       ).then((token) => {
-         if (gone || doc !== forDoc) return;
-         const state: PublisherHelloReply = { kind: "bind" };
+         if (gone || link !== forLink) return;
+         const state: Partial<PublisherHelloReply> = { kind: "bind" };
          if (token) state.token = String(token);
-         const givens = takeGivens();
-         if (givens) state.givens = givens;
-         forDoc.bound = true;
-         hostPost(port, "hello", state, { id, reply: true });
+         state.givens = takeGivens() ?? {};
+         forLink.bound = true;
+         hostPost(forLink.port, "hello", state, { id, reply: true });
       });
    }
 
@@ -479,48 +494,48 @@ export function createDataAppBridge(
       return waiting;
    }
 
-   // The page's proof, on the candidate port. Until the nonce checks out the host sends nothing on it.
+   // The page's proof, on candidate `k`'s port. Until the nonce checks out the host sends nothing on it.
    function onProof(
       port: MessagePort,
+      k: number,
       m: PublisherEnvelope & { id: string | number },
    ) {
       const p = m.payload as Partial<PublisherHelloProof> | undefined;
-      if (
-         !isPlainObject(p) ||
-         p.nonce !== nonce ||
-         typeof p.doc !== "string" ||
-         p.doc === ""
-      ) {
-         return;
+      if (!isPlainObject(p) || p.nonce !== nonce) return;
+      // The newest hello the page says it has seen; a number that cannot be one counts as the proof's own.
+      const n = Number.isInteger(p.n) && p.n! >= k && p.n! <= helloN ? p.n! : k;
+      link?.port.close();
+      candidates.delete(k);
+      for (const [num, other] of candidates) {
+         if (num <= n) {
+            other.close();
+            candidates.delete(num);
+         }
       }
-      candidate = null;
-      const fresh = !doc || doc.id !== p.doc;
-      if (fresh) {
-         doc?.ports.forEach((old) => old.close());
-         foldReport();
-         doc = {
-            id: p.doc,
-            ports: [port],
-            handles: handlesOf(p),
-            bound: false,
-            delivered: false,
-         };
-      } else {
-         doc!.ports.push(port);
-      }
+      foldReport();
+      link = {
+         port,
+         seen: n,
+         handles: handlesOf(p),
+         bound: false,
+         delivered: false,
+      };
       if (!readySettled) {
          readySettled = true;
-         resolveReady({ handles: doc!.handles.slice() });
+         resolveReady({ handles: link.handles.slice() });
       }
-      queued.splice(0).forEach((go) => go());
-      if (fresh) {
-         bindReply(port, m.id, doc!);
-      } else {
-         // The bind goes once per document per host; a later proof gets only the word that the host holds this port too.
-         const ack: PublisherHelloAck = { kind: "ack" };
-         hostPost(port, "hello", ack, { id: m.id, reply: true });
-         setHandles(handlesOf(p));
-      }
+      if (link.seen === helloN) flushQueued();
+      bindReply(m.id, link);
+   }
+
+   // The page has seen hello `n` of this host.
+   function onHelloSeen(payload: unknown) {
+      const n = (payload as Partial<PublisherHelloSeen> | undefined)?.n;
+      if (!Number.isInteger(n) || n! <= link!.seen || n! > helloN) return;
+      link!.seen = n!;
+      candidates.get(n!)?.close();
+      candidates.delete(n!);
+      if (n === helloN) flushQueued();
    }
 
    // Runs an inbound message's handlers; a request is answered through reply(payload, extra) with the first defined result, "unhandled", or handler_error.
@@ -571,17 +586,25 @@ export function createDataAppBridge(
       );
    }
 
-   // Only the latest hello's port can prove; once a document has, only its ports are heard.
-   function onPortMessage(port: MessagePort, e: MessageEvent) {
+   // Candidates take only a proof; the link's port is the one the page is heard on.
+   function onPortMessage(port: MessagePort, k: number, e: MessageEvent) {
       const m = e.data;
       if (gone || !isEnvelope(m)) return;
-      if (port === candidate) {
-         if (m.type === "hello" && m.id !== undefined && !m.reply) {
-            onProof(port, m as PublisherEnvelope & { id: string | number });
+      if (!link || port !== link.port) {
+         if (
+            candidates.get(k) === port &&
+            m.type === "hello" &&
+            m.id !== undefined &&
+            !m.reply
+         ) {
+            onProof(port, k, m as PublisherEnvelope & { id: string | number });
          }
          return;
       }
-      if (!doc || !doc.ports.includes(port)) return;
+      if (m.type === "hello.seen") {
+         onHelloSeen(m.payload);
+         return;
+      }
       if (m.reply) {
          const waiting = takePending(m.id);
          if (!waiting) return;
@@ -601,7 +624,7 @@ export function createDataAppBridge(
          const report = givensOf(m.payload);
          // Until the document has been given the held givens, its report is only its startup defaults, and they lose to them.
          if (report) {
-            if (doc.delivered) heldGivens = { ...report };
+            if (link.delivered) heldGivens = { ...report };
             else docReport = { ...report };
          }
       }
@@ -638,10 +661,10 @@ export function createDataAppBridge(
       gone = true;
       win.removeEventListener("message", onMessage);
       iframe.removeEventListener("load", sayHello);
-      candidate?.close();
-      doc?.ports.forEach((port) => port.close());
-      candidate = null;
-      doc = null;
+      candidates.forEach((port) => port.close());
+      candidates.clear();
+      link?.port.close();
+      link = null;
       pending.forEach((waiting) => {
          clearTimeout(waiting.timer);
          waiting.reject(
@@ -680,11 +703,11 @@ export function createDataAppBridge(
             pending.set(id, { resolve, reject, timer });
             function go() {
                if (!pending.has(id)) return;
-               hostPost(newestPort(), type, payload, { id }, (err) => {
+               hostPost(link!.port, type, payload, { id }, (err) => {
                   takePending(id)?.reject(err as Error);
                });
             }
-            if (doc && !candidate) go();
+            if (link && link.seen === helloN) go();
             else queued.push(go);
          });
       },
@@ -699,7 +722,7 @@ export function createDataAppBridge(
          };
       },
       ready,
-      handles: () => (doc ? doc.handles.slice() : []),
+      handles: () => (link ? link.handles.slice() : []),
       destroy() {
          if (!gone) cleanup();
       },

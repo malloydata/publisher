@@ -270,7 +270,7 @@ interface Expectation {
    bindGivens: Json;
    // Why an emit (by step index) need not arrive: the four reasons the contract gives.
    exempt: Record<number, Exemption>;
-   // What each emit returns: true when posted or queued, false when nothing could carry it. Absent where the contract is silent.
+   // What each emit returns: true when posted or queued, false when nothing could carry it.
    returns: Record<number, boolean>;
    // A reload at rest, whose new document takes givens, starts with the previous document's store.
    carries: boolean;
@@ -288,6 +288,8 @@ const apply = (base: Json, patch: Json): Json => {
 
 const BIND_WAIT_MS = 5000;
 const PROOF_WAIT_MS = 15000;
+// Events a page holds for a bind; the next emit returns false.
+const EVENT_LIMIT = 100;
 
 interface ModelHost {
    held: Json;
@@ -313,6 +315,11 @@ interface ModelDoc {
 }
 
 function reference(steps: readonly Step[]): Expectation {
+   // I3 counts arrivals by name across every host, so a name stands for one emit.
+   const emitNames = steps.flatMap((x) => (x.t === "emit" ? [x.name] : []));
+   if (new Set(emitNames).size !== emitNames.length) {
+      throw new Error(`a scenario's emit names must be unique: ${emitNames}`);
+   }
    let time = 0;
    let doc = null as ModelDoc | null;
    let host = null as ModelHost | null;
@@ -467,15 +474,16 @@ function reference(steps: readonly Step[]): Expectation {
                time - host.proofAt > PROOF_WAIT_MS
             ) {
                returns[i] = false;
+            } else if (
+               !isBound() &&
+               [...waiting.values()].filter((madeBound) => !madeBound).length >=
+                  EVENT_LIMIT
+            ) {
+               returns[i] = false;
             } else {
+               // Queued or posted: only the link's 15 s wait from the proof, or the cap, makes it false.
                waiting.set(i, isBound());
-               // Before 5 s the event is queued, so it returns true; a hello with no proof after 5 s leaves the contract silent.
-               if (
-                  time < d.startAt + BIND_WAIT_MS ||
-                  host?.proofAt !== undefined
-               ) {
-                  returns[i] = true;
-               }
+               returns[i] = true;
             }
             dirty = true;
             break;
@@ -525,6 +533,11 @@ function reference(steps: readonly Step[]): Expectation {
          `the model has no fate for the emit at step ${[...waiting.keys()][0]}`,
       );
    }
+   steps.forEach((step, i) => {
+      if (step.t === "emit" && returns[i] === undefined) {
+         throw new Error(`the model has no return for the emit at step ${i}`);
+      }
+   });
    return {
       store: doc!.store,
       hostHears: isBound(),
@@ -727,7 +740,7 @@ function check(w: World, want: Expectation): Violation[] {
       out.push({ invariant: "I1 store", expected: want.store, seen: store });
    }
    if (want.hostHears && w.host) {
-      // Only what this host heard from this document counts; the ack's flush legitimately comes before the bind.
+      // Only what this host heard from this document counts.
       const since = w.host.seen.givens.slice(w.mark);
       if (since.length > 0) {
          const last = since[since.length - 1].givens;
@@ -1150,7 +1163,7 @@ const SCENARIOS: Scenario[] = [
    },
    {
       id: "early-hello-late-dom-content-loaded",
-      name: "an emit made before 5 s reaches the host once when the page's hello came early but DOMContentLoaded comes after 5 s",
+      name: "an emit made before 5 s, and one made at 6 s, reach the host once when the page's hello came early but DOMContentLoaded comes after 5 s",
       steps: [
          s.mount("sync"),
          s.page({ loading: true }),
@@ -1159,6 +1172,7 @@ const SCENARIOS: Scenario[] = [
          s.settle,
          s.emit("app.early"),
          s.advance(6000),
+         s.emit("app.six"),
          s.dcl,
          s.bound,
       ],
@@ -1206,8 +1220,22 @@ const SCENARIOS: Scenario[] = [
       store: { region: "EMEA" },
    },
    {
+      id: "emit-cap",
+      name: "the 101st emit made before a bind returns false and never arrives, and the first 100 each arrive once",
+      steps: [
+         s.mount("deferred"),
+         s.page(),
+         s.settle,
+         ...Array.from({ length: EVENT_LIMIT + 1 }, (_, i) =>
+            s.emit(`app.cap-${i}`),
+         ),
+         s.token,
+      ],
+      store: {},
+   },
+   {
       id: "duplicate-snapshots",
-      name: "a startup report made while two proofs are out is heard once, though the ack's flush comes before the bind",
+      name: "a startup report made while the host's second hello is out is heard once, after the bind",
       steps: [
          s.mount("deferred"),
          s.page(),
@@ -1331,6 +1359,14 @@ describe("the data-app bus, under every order of the browser's task sources", ()
          }, 300000);
       }
    }
+});
+
+describe("the explorer's reference model", () => {
+   it("refuses a scenario whose emit names repeat, which I3 would count together", () => {
+      expect(() =>
+         reference([s.mount(), s.page(), s.emit("app.a"), s.emit("app.a")]),
+      ).toThrow("unique");
+   });
 });
 
 describe("the explorer's own schedule enumeration", () => {

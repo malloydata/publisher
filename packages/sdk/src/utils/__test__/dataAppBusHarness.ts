@@ -50,13 +50,6 @@ export function chooseTasks(next: TaskChooser | null) {
    chooser = next;
 }
 
-// Each MessagePort is its own task source (HTML spec), so a message posted on one port may run after
-// one posted later on another. Off by default: tasks run in the order they were posted. On, a
-// port's messages still keep their order, but the port that heard last runs first.
-export function overtakeAcrossPorts(on: boolean) {
-   chooseTasks(on ? (sources) => sources.length - 1 : null);
-}
-
 // Queues `run` as a task of `source`, and drains one task per real macrotask.
 export function queueTask(source: unknown, run: () => void) {
    tasks.push({ source, run });
@@ -158,7 +151,7 @@ export interface BusFrame {
    ends: FakePort[];
    pageEnd(label?: string): FakePort;
    ofType(type: string): Json[];
-   // The page proving itself on a port (by default the latest hello's).
+   // The page proving itself on a port (by default the latest hello's), naming the newest hello it has seen (by default the latest's).
    proof(o?: Json): void;
    fromPage(label: string | undefined, data: Json): void;
 }
@@ -192,12 +185,16 @@ export function fakeFrame(nonceOf: () => string): BusFrame {
       ofType: (type) => transcript.filter((t) => t.type === type),
       proof: (o = {}) => {
          const label = o.port ?? `p${ends.length}`;
+         const hellos = transcript.filter(
+            (t) => t.via === "window" && t.type === "hello",
+         );
          const payload: Json = {
             nonce: o.nonce === undefined ? nonceOf() : o.nonce,
-            doc: o.doc ?? "d1",
             handles: o.handles ?? [],
+            n: o.n === undefined ? hellos.at(-1)?.payload.n : o.n,
          };
          if (o.nonce === null) delete payload.nonce;
+         if (o.n === null) delete payload.n;
          pageEnd(label).postMessage(
             envelope("hello", { id: o.id ?? `proof-${label}`, payload }),
          );
@@ -292,7 +289,7 @@ export interface BusFixtureEnv {
    settle(): Promise<void>;
 }
 
-// "$NONCE" and "$ID" in the fixture stand for the host's nonce and the last request's id.
+// "$NONCE", "$HOST" and "$ID" in the fixture stand for the host's nonce, its hello `host` id and the last request's id.
 const fill = (v: unknown, subs: Record<string, string>): unknown => {
    if (typeof v === "string") return subs[v] ?? v;
    if (Array.isArray(v)) return v.map((x) => fill(x, subs));
@@ -338,6 +335,25 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
          expect(host.ofType("hello")).toHaveLength(c.hello ? 1 : 0);
       });
    }
+
+   it("hello: each host instance names itself with a fresh random id, and numbers its hellos from 1", () => {
+      const env = newEnv();
+      const hosts = [env.mount({}), env.mount({})];
+      for (const host of hosts) {
+         host.load();
+         host.load();
+      }
+      const payloads = hosts.map((host) =>
+         host.ofType("hello").map((t) => t.payload),
+      );
+      for (const [i, list] of payloads.entries()) {
+         expect(list.map((p) => p.n)).toEqual([1, 2]);
+         expect(list[0].host).toMatch(/^[0-9a-f]{32}$/);
+         expect(list[1].host).toBe(list[0].host);
+         hosts[i].destroy();
+      }
+      expect(payloads[0][0].host).not.toBe(payloads[1][0].host);
+   });
 
    for (const [what, rules] of Object.entries(fixture.names) as [
       string,
@@ -394,7 +410,13 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
             [...m.transcript]
                .reverse()
                .find((t) => t.id !== undefined && !t.reply)?.id;
-         const subs = () => ({ $NONCE: m.nonce, $ID: lastRequestId() });
+         const subs = () => ({
+            $NONCE: m.nonce,
+            $HOST: m.transcript.find(
+               (t) => t.via === "window" && t.type === "hello",
+            )?.payload.host,
+            $ID: lastRequestId(),
+         });
 
          for (const step of c.steps) {
             if (step.load) m.load();
@@ -442,7 +464,7 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
                const got = m.transcript.slice(mark).map(shape);
                mark = m.transcript.length;
                // A window post is expected at the app origin unless the step names another.
-               const want = (step.expect as Json[]).map((t) =>
+               const want = (fill(step.expect, subs()) as Json[]).map((t) =>
                   shape(
                      t.via === "window"
                         ? { targetOrigin: fixture.appOrigin, ...t }

@@ -57,21 +57,20 @@
 // type, id?, reply?, payload?, error?: { code, message } }; an id makes it a request, and its reply
 // repeats type and id. Window messages, to an exact origin, carry only the handshake: the page posts
 // `offer` (to its parent's origin when that is known and allowed, else to each exact host origin); the
-// host answers every offer and every iframe load with `hello`, transferring a MessagePort. All else rides
-// the port. On each hello the page proves itself with the request `hello` { nonce, doc, handles }, at
-// DOMContentLoaded or its first query. The reply is the bind { kind: "bind", token?, givens? }, once per
-// document per host, or, to a proof of a document the host already bound, the ack { kind: "ack" }; a page
-// binds only on a bind, and takes any other reply for an ack. The host sends nothing on a port until the
-// nonce checks out, so a document that navigated into the frame gets nothing. The page sends only on the
-// port of the newest proof the host has replied to: while a newer proof is unanswered it holds what it
-// would post (events and requests) for up to 15 s from the proof, a host answering one within 10 s, and
-// then posts it on the port that did answer; before any reply it holds for up to 5 s from start, then
-// drops it. A query
-// waits up to 5 s from start for the bind; on a 401 it retries once, at once if a newer token arrived,
-// else after auth.token.request (10 s from its post), which a page whose proof is still unanswered sends
-// after the reply. Page → host: handles.changed, givens.changed (the page's own givens too, at each bind
-// whose reply brought none), query.ran, version.unavailable, auth.token.request, app.*. Host → page:
-// givens.set (applies once the page has called onGivensChange, which also advertises it) and app.*.
+// host answers every offer and every iframe load with `hello` { host, n } (its instance and its hello
+// count), transferring a MessagePort. All else rides the port. The page keeps one link, to one host: a hello
+// from another host replaces it, and a later hello from the linked host is answered with the event
+// `hello.seen` { n } (or, before the proof, moves the link to its newer port). It proves itself on the link
+// with the request `hello` { nonce, handles, n } (n: the newest hello it has seen), at DOMContentLoaded or
+// its first query. The one reply is the bind { kind: "bind", token?, givens }; the page binds on nothing else.
+// The host sends nothing on a port until the nonce checks out, so a document that navigated into the frame
+// gets nothing. Events (app.*, query.ran, version.unavailable) queue, up to 100, until the link binds, and
+// are dropped if no host has said hello in 5 s from start or no bind comes in 15 s from the proof; the page
+// tells a bound link its handles and givens, as snapshots, whenever they differ from what it has heard. A
+// query waits up to 5 s from start for the bind; on a 401 it retries once, at once if a newer token arrived,
+// else after auth.token.request (10 s from its post), which is only posted on a bound link. Page → host:
+// handles.changed, givens.changed, query.ran, version.unavailable, auth.token.request, hello.seen, app.*.
+// Host → page: givens.set (applies once the page has called onGivensChange, which also advertises it) and app.*.
 // An unknown event is ignored; an unknown request gets error "unhandled".
 //
 // When loaded inside an iframe served from /environments/<env>/packages/<pkg>/...,
@@ -234,8 +233,9 @@
    var QUERY_TEXT_LIMIT = 2000;
    var TOKEN_WAIT_MS = 10000;
    var BIND_WAIT_MS = 5000;
-   // A host answers a proof within TOKEN_WAIT_MS of receiving it, so the page holds longer than that before it gives up on one.
-   var HOLD_WAIT_MS = TOKEN_WAIT_MS + BIND_WAIT_MS;
+   // A host answers a proof within TOKEN_WAIT_MS of receiving it, so a link waits longer than that for its bind.
+   var LINK_WAIT_MS = TOKEN_WAIT_MS + BIND_WAIT_MS;
+   var OUTBOX_LIMIT = 100;
 
    var hostOrigins =
       pageContext && Array.isArray(pageContext.hostOrigins)
@@ -305,19 +305,12 @@
       hostOrigins.length > 0 &&
       !!pageNonce &&
       typeof window.addEventListener === "function";
-   var docId = busEnabled ? randomId() : null; // this document, across every port a host hands it
-   var helloPorts = []; // { port, origin, n, proved, proofId, handles, holdTimer, waived } per hello; never closed, the host closes its end
-   var sendPort = null; // the port of the newest proof the host has replied to: where events and requests go
-   var sendFrom = -1; // that port's `n`
-   var outbox = []; // { type, payload, extra, posted } held, in order, until the reply they wait for
-   var advertised = null; // what the answering host has heard of the page's handles (a proof's, or the last handles.changed), as JSON
-   var lastReported = null; // what it has heard of the page's givens: the store of the last givens.changed posted
-   var advertisedOn = -1; // the `n` of the port each went out on
-   var reportedOn = -1;
-   var boundOrigin = null; // the newest hello's origin; the legacy publisher:resize targets it
+   // The host the page is linked to, or null: { host, n (its newest hello), port, origin, proofId, bound, lost (no bind within
+   // LINK_WAIT_MS of the proof), told: { handles, givens } (what that host has heard), timer, settled, settle }.
+   var link = null;
+   var outbox = []; // { type, payload } events held, in order, until a link binds
    var proofReleased = false;
-   var proofSent = false;
-   var bound = false;
+   var bound = false; // a link has bound
    var boundPromise = null; // resolves true at the first bind
    var resolveBound = null;
    var bindExpiry = null; // resolves false BIND_WAIT_MS after runtime start; null when no host could bind
@@ -485,42 +478,21 @@
       );
    }
 
-   // false when nothing could be sent: no answered port, or a payload that cannot be cloned.
-   function portPost(type, payload, extra, entry) {
-      var port = entry ? entry.port : sendPort;
-      if (!port) return false;
+   // false when the post threw: a payload that cannot be cloned throws DataCloneError.
+   function portPost(port, type, payload, extra) {
       try {
          port.postMessage(makeEnvelope(type, payload, extra));
+         return true;
       } catch (_e) {
          return false;
       }
-      var n = entry ? entry.n : sendFrom;
-      // A reply to a host's request of either name (an unhandled one, say) tells the host nothing.
-      if (extra && extra.reply) return true;
-      if (type === "handles.changed") {
-         advertised = JSON.stringify(payload.handles);
-         advertisedOn = n;
-      } else if (type === "givens.changed") {
-         lastReported = payload.givens;
-         reportedOn = n;
-      }
-      return true;
    }
-   // A proof out on a port newer than the answered one, not given up on: its host may be the one that replaced the answered port's.
-   function newerProofOut() {
-      return helloPorts.some(function (e) {
-         return e.n > sendFrom && e.proofId !== null && !e.waived;
-      });
-   }
-   // An event or request for the host: posted on the answered port, else held for the reply it waits for, the first one while a
-   // bind is still expected. `posted` runs once it is on a port. false when it can go nowhere or its payload cannot be cloned.
-   function sendEvent(type, payload, extra, posted) {
-      if (sendPort && !newerProofOut()) {
-         var ok = portPost(type, payload, extra);
-         if (ok && posted) posted();
-         return ok;
-      }
-      if (!sendPort && (!bindExpiry || bindExpired)) return false;
+   // An event for the host: posted on a bound link, else held, in order, for the bind. false when it can go nowhere (the bus
+   // is off, no host answered in time, the hold is full) or its payload cannot be cloned.
+   function sendEvent(type, payload) {
+      if (link && link.bound) return portPost(link.port, type, payload);
+      if (link ? link.lost : !bindExpiry || bindExpired) return false;
+      if (outbox.length >= OUTBOX_LIMIT) return false;
       try {
          // A snapshot, as a post would take; older browsers have no structuredClone, so their bad payloads fail at the post.
          outbox.push({
@@ -529,23 +501,33 @@
                typeof structuredClone === "function"
                   ? structuredClone(payload)
                   : payload,
-            extra: extra,
-            posted: posted,
          });
          return true;
       } catch (_e) {
          return false;
       }
    }
-   // Posts what was held once nothing newer is awaited.
    function flushOutbox() {
-      if (!sendPort || newerProofOut()) return;
       outbox.splice(0).forEach(function (e) {
-         // A token request whose wait has settled, as when the bind brought a token, asks the host for nothing.
-         if (e.type === "auth.token.request" && e.extra.id !== tokenRequestId) {
-            return;
-         }
-         if (portPost(e.type, e.payload, e.extra) && e.posted) e.posted();
+         portPost(link.port, e.type, e.payload);
+      });
+   }
+   // handles.changed and givens.changed are snapshots, not events: a bound link is told each when it differs from what it has heard.
+   function tellHandles() {
+      if (!link || !link.bound) return;
+      var handles = handleTypes();
+      var json = JSON.stringify(handles);
+      if (json === link.told.handles) return;
+      link.told.handles = json;
+      portPost(link.port, "handles.changed", { handles: handles });
+   }
+   function tellGivens() {
+      if (!link || !link.bound || sameValue(link.told.givens, givensStore)) {
+         return;
+      }
+      link.told.givens = cloneGivens(givensStore);
+      portPost(link.port, "givens.changed", {
+         givens: cloneGivens(givensStore),
       });
    }
 
@@ -558,13 +540,13 @@
       }
       return types;
    }
-   // One handles.changed per task however many handlers a page adds in a row; before the proof, the proof carries them.
+   // One handles.changed per task however many handlers a page adds in a row; before the bind, the proof carries them and the bind tells the rest.
    function scheduleHandlesChanged() {
-      if (!proofSent || handlesScheduled) return;
+      if (handlesScheduled) return;
       handlesScheduled = true;
       Promise.resolve().then(function () {
          handlesScheduled = false;
-         sendEvent("handles.changed", { handles: handleTypes() });
+         tellHandles();
       });
    }
 
@@ -635,7 +617,7 @@
             /* one listener must not stop the rest */
          }
       });
-      sendEvent("givens.changed", { givens: cloneGivens(givensStore) });
+      tellGivens();
    }
    function onGivensChange(fn) {
       if (typeof fn !== "function") {
@@ -667,73 +649,48 @@
       if (tokenSettle) tokenSettle(true);
       return { applied: true };
    }
-   // What the host that just answered has not heard of the page: its givens (unless a bind just brought it its own) and its
-   // handles. Not while a newer proof is out, whose reply flushes what is held and asks again.
-   function catchUp(tellGivens) {
-      if (newerProofOut()) return;
-      if (
-         tellGivens &&
-         Object.keys(givensStore).length > 0 &&
-         !(lastReported && sameValue(lastReported, givensStore))
-      ) {
-         sendEvent("givens.changed", { givens: cloneGivens(givensStore) });
-      }
-      var handles = handleTypes();
-      if (JSON.stringify(handles) !== advertised) {
-         sendEvent("handles.changed", { handles: handles });
-      }
-   }
-   // The bind: what the host holds for this document. Its token applies first, so a token request held for this host is
-   // dropped; what was held goes; its givens apply (through the givens.set handlers, so they beat the page's startup
-   // defaults); and the waiting queries go.
-   function onBind(state, entry) {
+   // The bind, the one reply to the proof: the token applies first; what was held goes; the page tells the host the handles that
+   // changed since the proof; its givens apply (through the givens.set handlers, so they beat the page's startup defaults) and
+   // the host hears the store if that differs from them; and the waiting queries go.
+   function onBind(state) {
       if (isString(state.token) && state.token) applyAuthToken(state);
+      link.bound = true;
+      link.lost = false;
+      clearTimeout(link.timer);
+      link.settle();
       flushOutbox();
-      var carried = isPlainObject(state.givens);
-      if (carried) {
+      tellHandles();
+      var carried = isPlainObject(state.givens) ? state.givens : {};
+      // Set before they apply, so applying them is not reported back to the host that sent them.
+      link.told.givens = cloneGivens(carried);
+      if (Object.keys(carried).length > 0) {
          dispatchMessage(
             handlersFor("givens.set"),
-            { type: "givens.set", payload: { givens: state.givens } },
-            { type: "givens.set", origin: entry.origin },
+            { type: "givens.set", payload: { givens: carried } },
+            { type: "givens.set", origin: link.origin },
             function () {},
          );
       }
-      catchUp(!carried);
+      tellGivens();
       if (!bound) {
          bound = true;
          clearTimeout(bindExpiryTimer);
          resolveBound(true);
       }
    }
-   // The host's answer to a proof. Its port becomes the one we send on when newer, and what was held for it goes. Only
-   // { kind: "bind" } binds; any other answer is taken for an ack, which says only that the host holds this port too.
-   function onProofReply(m, entry) {
-      entry.proofId = null;
-      clearTimeout(entry.holdTimer);
-      if (m.error) {
-         flushOutbox();
-         return;
-      }
-      var state = isPlainObject(m.payload) ? m.payload : {};
-      var bind = state.kind === "bind";
-      // A binding host, perhaps one that replaced the host the page told, heard its proof and what went on its port or a newer one.
-      if (bind && advertisedOn < entry.n) advertised = entry.handles;
-      if (bind && reportedOn < entry.n) lastReported = null;
-      if (entry.n > sendFrom) {
-         sendFrom = entry.n;
-         sendPort = entry.port;
-      }
-      if (bind) {
-         onBind(state, entry);
-      } else {
-         flushOutbox();
-         catchUp(true);
-      }
-   }
-   // The host's answer to the proof, or to our auth.token.request: { token }, or an error ("unhandled" when it has no token to give).
-   function onPortReply(m, entry) {
-      if (m.type === "hello" && entry.proofId === m.id) {
-         onProofReply(m, entry);
+   // A reply on the link's port: the bind to the proof, or the host's answer to our auth.token.request ({ token }, or an error
+   // ("unhandled" when it has no token to give)). Anything else is ignored.
+   function onPortReply(m) {
+      if (m.type === "hello") {
+         var state = isPlainObject(m.payload) ? m.payload : {};
+         if (
+            m.id === link.proofId &&
+            !link.bound &&
+            !m.error &&
+            state.kind === "bind"
+         ) {
+            onBind(state);
+         }
          return;
       }
       if (m.type !== "auth.token.request" || m.id !== tokenRequestId) return;
@@ -765,8 +722,8 @@
          });
       });
    }
-   // Resolves true when a token arrives (as the reply), false on an error reply or TOKEN_WAIT_MS after the request is posted
-   // (one held behind a newer proof has not been asked yet). Concurrent callers share one wait.
+   // Resolves true when a token arrives (as the reply), false on an error reply or TOKEN_WAIT_MS after the request is posted.
+   // Concurrent callers share one wait. Only a bound link can be asked.
    function awaitToken() {
       if (!tokenWait) {
          var done = false;
@@ -783,39 +740,28 @@
             };
          });
          var settle = tokenSettle;
-         var start = function () {
-            if (!done) {
-               timer = setTimeout(function () {
-                  settle(false);
-               }, TOKEN_WAIT_MS);
-            }
-         };
+         timer = setTimeout(function () {
+            settle(false);
+         }, TOKEN_WAIT_MS);
          tokenRequestId = "p" + ++requestSeq;
-         if (
-            !sendEvent(
-               "auth.token.request",
-               undefined,
-               { id: tokenRequestId },
-               start,
-            )
-         ) {
-            start();
-         }
+         portPost(link.port, "auth.token.request", undefined, {
+            id: tokenRequestId,
+         });
       }
       return tokenWait;
    }
    // After a 401 to a request that carried `sent`: true when a retry could succeed, never with `sent` itself.
    function refreshToken(sent) {
       if (bearerToken !== sent) return Promise.resolve(true);
-      if (bound) {
+      if (link && link.bound) {
          return awaitToken().then(function (ok) {
             return ok && bearerToken !== sent;
          });
       }
-      if (!proofSent) return Promise.resolve(false);
-      // A proof is out: its reply may bring a token, and a bound page whose reply brought none asks.
-      return within(boundPromise, TOKEN_WAIT_MS).then(function (replied) {
-         return replied && refreshToken(sent);
+      if (!link || link.proofId === null) return Promise.resolve(false);
+      // A proof is out: its bind may bring a token, and a link that binds with none is asked.
+      return within(link.settled, TOKEN_WAIT_MS).then(function (settled) {
+         return settled && refreshToken(sent);
       });
    }
    // fetch carrying the bearer token. A 401 earns one retry once a token is to be had; a retry is never retried.
@@ -854,71 +800,103 @@
       sendProof();
    }
    function sendProof() {
-      var entry = helloPorts[helloPorts.length - 1];
-      if (!proofReleased || !entry || entry.proved) return;
-      entry.proved = true;
-      proofSent = true;
-      entry.proofId = "p" + ++requestSeq;
+      var proved = link;
+      if (!proofReleased || !proved || proved.proofId !== null) return;
+      proved.proofId = "p" + ++requestSeq;
       var handles = handleTypes();
-      entry.handles = advertised = JSON.stringify(handles);
-      advertisedOn = entry.n;
+      proved.told.handles = JSON.stringify(handles);
       portPost(
+         proved.port,
          "hello",
-         { nonce: pageNonce, doc: docId, handles: handles },
-         { id: entry.proofId },
-         entry,
+         { nonce: pageNonce, handles: handles, n: proved.n },
+         { id: proved.proofId },
       );
-      // A host that never answers must not hold the page's events for good: after that, they go to the port that did answer.
-      entry.holdTimer = setTimeout(function () {
-         if (entry.proofId !== null) {
-            entry.waived = true;
-            flushOutbox();
-         }
-      }, HOLD_WAIT_MS);
+      // A host that never answers must not hold the page's events for good.
+      proved.timer = setTimeout(function () {
+         proved.lost = true;
+         outbox.length = 0;
+      }, LINK_WAIT_MS);
    }
 
-   // A hello is the host's offer of a port. The latest wins; every port stays handled, since the host keeps its end of each.
+   // The link's port, wired to hear the host.
+   function listen(port) {
+      port.onmessage = function (ev) {
+         onPortMessage(ev, port);
+      };
+   }
+   // A hello is a host offering a port, numbered per host. A host the page is not linked to replaces the link; a linked host's
+   // later hello is answered with hello.seen, or, before the proof, moves the link to the newer port.
    function onWindowMessage(e) {
       if (e.source !== window.parent || !originAllowed(e.origin)) return;
       var m = e.data;
       if (!isEnvelope(m) || m.type !== "hello" || m.reply) return;
       var port = e.ports && e.ports[0];
-      if (!port) return;
-      var entry = {
+      var p = m.payload;
+      if (
+         !port ||
+         !isPlainObject(p) ||
+         !isString(p.host) ||
+         p.host === "" ||
+         !Number.isInteger(p.n) ||
+         p.n < 1
+      ) {
+         return;
+      }
+      if (link && link.host === p.host && !link.lost) {
+         if (link.proofId === null) {
+            link.port.close();
+            link.port = port;
+            link.origin = e.origin;
+            listen(port);
+         } else {
+            portPost(link.port, "hello.seen", { n: p.n });
+            port.close();
+         }
+         link.n = p.n;
+         return;
+      }
+      if (link) {
+         link.port.close();
+         clearTimeout(link.timer);
+         link.settle();
+      }
+      var settle;
+      link = {
+         host: p.host,
+         n: p.n,
          port: port,
          origin: e.origin,
-         n: helloPorts.length,
-         proved: false,
          proofId: null,
-         handles: null,
-         holdTimer: null,
-         waived: false,
+         bound: false,
+         lost: false,
+         told: { handles: null, givens: null },
+         timer: null,
+         settled: new Promise(function (resolve) {
+            settle = resolve;
+         }),
+         settle: settle,
       };
-      helloPorts.push(entry);
-      boundOrigin = e.origin;
-      port.onmessage = function (ev) {
-         onPortMessage(ev, entry);
-      };
+      listen(port);
       sendProof();
    }
 
-   function onPortMessage(e, entry) {
+   function onPortMessage(e, port) {
       var m = e.data;
-      if (!isEnvelope(m)) return;
+      if (!isEnvelope(m) || !link || port !== link.port) return;
       if (m.reply) {
-         onPortReply(m, entry);
+         onPortReply(m);
          return;
       }
       dispatchMessage(
          handlersFor(m.type),
          m,
-         { type: m.type, origin: entry.origin, id: m.id },
+         { type: m.type, origin: link.origin, id: m.id },
          function (payload, extra) {
             portPost(
+               port,
                m.type,
                payload,
                Object.assign({ id: m.id, reply: true }, extra),
-               entry,
             );
          },
       );
@@ -936,7 +914,7 @@
          bindExpiry = new Promise(function (resolve) {
             bindExpiryTimer = setTimeout(function () {
                bindExpired = true;
-               if (!sendPort) outbox.length = 0;
+               if (!link) outbox.length = 0;
                resolve(false);
             }, BIND_WAIT_MS);
          });
@@ -1057,7 +1035,7 @@
       // The server's QueryResult always has `result` as a JSON-encoded string.
       // Parse it before handing it back so callers see real JS values.
       var result = JSON.parse(json.result);
-      if (sendPort) {
+      if (link) {
          var ran = {
             environment: target.env,
             package: target.pkg,
@@ -1221,6 +1199,7 @@
 
    // --- Embed helper (host page) -----------------------------------------
    var SEND_TIMEOUT_MS = 5000;
+   var MAX_CANDIDATES = 4;
    var HOST_ON_TYPES = [
       "query.ran",
       "givens.changed",
@@ -1305,10 +1284,12 @@
       var hostHandlers = new Map();
       var queued = [];
       var seq = 0;
-      // The host's end of the latest hello's channel, until its proof arrives.
-      var candidate = null;
-      // The document that proved last: its ports (kept until another proves), its handles, whether its bind has gone out, and whether it has had the held givens.
-      var doc = null;
+      var hostId = randomId();
+      var helloN = 0; // hellos posted; the page names the newest it has seen
+      // The host's end of each hello's channel, by hello number, until its proof arrives.
+      var candidates = new Map();
+      // The page's link: the port of the proof that was adopted, the newest hello it has seen, its handles, whether its bind has gone out, and whether it has had the held givens.
+      var link = null;
       // The givens the host holds for the page: what it sent with givens.set (merged) and what earlier documents left, apart
       // from the current document's own latest report, which lies under them until the document has been given the held ones.
       var heldGivens = null;
@@ -1327,31 +1308,40 @@
          }
       }
 
-      function newestPort() {
-         return doc.ports[doc.ports.length - 1];
-      }
-
-      // A fresh channel per hello: the page's end rides the message, ours is the candidate until it proves the nonce.
+      // A fresh channel per hello: the page's end rides the message, ours is a candidate until it proves the nonce.
       function sayHello() {
          if (gone) return;
          var channel = new MessageChannel();
-         if (candidate) candidate.close();
-         candidate = channel.port1;
-         var port = candidate;
+         var port = channel.port1;
+         var n = helloN + 1;
          port.onmessage = function (e) {
-            onPortMessage(port, e);
+            onPortMessage(port, n, e);
          };
          try {
             iframe.contentWindow.postMessage(
-               makeEnvelope("hello"),
+               makeEnvelope("hello", { host: hostId, n: n }),
                pageOrigin,
                [channel.port2],
             );
          } catch (_e) {
-            candidate = null;
             port.close();
             channel.port2.close();
+            return;
          }
+         helloN = n;
+         candidates.set(n, port);
+         if (candidates.size > MAX_CANDIDATES) {
+            var oldest = candidates.keys().next().value;
+            candidates.get(oldest).close();
+            candidates.delete(oldest);
+         }
+      }
+
+      // Posts the sends that waited for the page to have seen the newest hello.
+      function flushQueued() {
+         queued.splice(0).forEach(function (go) {
+            go();
+         });
       }
 
       function holdGivens(payload) {
@@ -1365,32 +1355,32 @@
          heldGivens = next;
       }
 
-      // The document's report, which lay under the held givens, becomes part of them.
+      // The link's report, which lay under the held givens, becomes part of them.
       function foldReport() {
          heldGivens = Object.assign({}, docReport, heldGivens);
          docReport = null;
       }
 
-      // The held givens, once per document and only once it handles givens.set (a push sooner would be dropped unheard).
+      // The held givens, once per link and only once it handles givens.set (a push sooner would be dropped unheard).
       function takeGivens() {
          if (
-            !doc ||
-            doc.delivered ||
-            doc.handles.indexOf("givens.set") === -1
+            !link ||
+            link.delivered ||
+            link.handles.indexOf("givens.set") === -1
          ) {
             return undefined;
          }
-         doc.delivered = true;
+         link.delivered = true;
          foldReport();
          return Object.keys(heldGivens).length > 0 ? heldGivens : undefined;
       }
 
       function setHandles(handles) {
-         doc.handles = handles;
+         link.handles = handles;
          // A bind still waiting takes the givens itself when it is built.
-         if (!doc.bound) return;
+         if (!link.bound) return;
          var givens = takeGivens();
-         if (givens) hostPost(newestPort(), "givens.set", { givens: givens });
+         if (givens) hostPost(link.port, "givens.set", { givens: givens });
       }
 
       // One getToken at a time, shared by the bind and the page's auth.token.request. One that has not settled in
@@ -1432,18 +1422,17 @@
          });
       }
 
-      // The bind: the reply to a new document's proof, with the token (a failing getToken sends none) and the givens held for it.
-      function bindReply(port, id, forDoc) {
+      // The bind: the one reply to a proof, with the token (a failing getToken sends none) and the givens held for it.
+      function bindReply(id, forLink) {
          Promise.resolve(
             options.getToken ? fetchToken().catch(function () {}) : undefined,
          ).then(function (token) {
-            if (gone || doc !== forDoc) return;
+            if (gone || link !== forLink) return;
             var state = { kind: "bind" };
             if (token) state.token = String(token);
-            var givens = takeGivens();
-            if (givens) state.givens = givens;
-            forDoc.bound = true;
-            hostPost(port, "hello", state, { id: id, reply: true });
+            state.givens = takeGivens() || {};
+            forLink.bound = true;
+            hostPost(forLink.port, "hello", state, { id: id, reply: true });
          });
       }
 
@@ -1461,59 +1450,62 @@
          return Array.isArray(h) ? h.filter(isString) : [];
       }
 
-      // The page's proof, on the candidate port. Until the nonce checks out the host sends nothing on it.
-      function onProof(port, m) {
+      // The page's proof, on candidate `k`'s port. Until the nonce checks out the host sends nothing on it.
+      function onProof(port, k, m) {
          var p = m.payload;
-         if (
-            !isPlainObject(p) ||
-            p.nonce !== nonce ||
-            !isString(p.doc) ||
-            p.doc === ""
-         ) {
-            return;
-         }
-         candidate = null;
-         var fresh = !doc || doc.id !== p.doc;
-         if (fresh) {
-            if (doc) {
-               doc.ports.forEach(function (old) {
-                  old.close();
-               });
+         if (!isPlainObject(p) || p.nonce !== nonce) return;
+         // The newest hello the page says it has seen; a number that cannot be one counts as the proof's own.
+         var n = Number.isInteger(p.n) && p.n >= k && p.n <= helloN ? p.n : k;
+         if (link) link.port.close();
+         candidates.delete(k);
+         candidates.forEach(function (other, num) {
+            if (num <= n) {
+               other.close();
+               candidates.delete(num);
             }
-            foldReport();
-            doc = {
-               id: p.doc,
-               ports: [port],
-               handles: handlesOf(p),
-               bound: false,
-               delivered: false,
-            };
-         } else {
-            doc.ports.push(port);
-         }
-         queued.splice(0).forEach(function (go) {
-            go();
          });
-         if (fresh) {
-            bindReply(port, m.id, doc);
-         } else {
-            // The bind goes once per document per host; a later proof gets only the word that the host holds this port too.
-            hostPost(port, "hello", { kind: "ack" }, { id: m.id, reply: true });
-            setHandles(handlesOf(p));
-         }
+         foldReport();
+         link = {
+            port: port,
+            seen: n,
+            handles: handlesOf(p),
+            bound: false,
+            delivered: false,
+         };
+         if (link.seen === helloN) flushQueued();
+         bindReply(m.id, link);
       }
 
-      // Only the latest hello's port can prove; once a document has, only its ports are heard.
-      function onPortMessage(port, e) {
+      // The page has seen hello `n` of this host.
+      function onHelloSeen(payload) {
+         var n = payload && payload.n;
+         if (!Number.isInteger(n) || n <= link.seen || n > helloN) return;
+         link.seen = n;
+         var seen = candidates.get(n);
+         if (seen) seen.close();
+         candidates.delete(n);
+         if (n === helloN) flushQueued();
+      }
+
+      // Candidates take only a proof; the link's port is the one the page is heard on.
+      function onPortMessage(port, k, e) {
          var m = e.data;
          if (gone || !isEnvelope(m)) return;
-         if (port === candidate) {
-            if (m.type === "hello" && m.id !== undefined && !m.reply) {
-               onProof(port, m);
+         if (!link || port !== link.port) {
+            if (
+               candidates.get(k) === port &&
+               m.type === "hello" &&
+               m.id !== undefined &&
+               !m.reply
+            ) {
+               onProof(port, k, m);
             }
             return;
          }
-         if (!doc || doc.ports.indexOf(port) === -1) return;
+         if (m.type === "hello.seen") {
+            onHelloSeen(m.payload);
+            return;
+         }
          if (m.reply) {
             var waiting = takePending(m.id);
             if (!waiting) return;
@@ -1535,7 +1527,8 @@
             isPlainObject(m.payload && m.payload.givens)
          ) {
             // Until the document has been given the held givens, its report is only its startup defaults, and they lose to them.
-            if (doc.delivered) heldGivens = Object.assign({}, m.payload.givens);
+            if (link.delivered)
+               heldGivens = Object.assign({}, m.payload.givens);
             else docReport = Object.assign({}, m.payload.givens);
          }
          if (m.type === "handles.changed") setHandles(handlesOf(m.payload));
@@ -1583,14 +1576,12 @@
          window.removeEventListener("message", onMessage);
          iframe.removeEventListener("load", sayHello);
          observer.disconnect();
-         if (candidate) candidate.close();
-         if (doc) {
-            doc.ports.forEach(function (port) {
-               port.close();
-            });
-         }
-         candidate = null;
-         doc = null;
+         candidates.forEach(function (port) {
+            port.close();
+         });
+         candidates.clear();
+         if (link) link.port.close();
+         link = null;
          pending.forEach(function (waiting) {
             clearTimeout(waiting.timer);
             waiting.reject(new Error("Publisher.embed: destroyed"));
@@ -1611,7 +1602,7 @@
             cleanup();
             if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
          },
-         // A request to the page; queued until a document has proved itself on the latest hello, rejected after 5 s.
+         // A request to the page; queued until a proved page has seen the latest hello, rejected after 5 s.
          send: function (type, payload) {
             checkType(type, ["givens.set"], "Publisher.embed send");
             return new Promise(function (resolve, reject) {
@@ -1639,7 +1630,7 @@
                function go() {
                   if (!pending.has(id)) return;
                   hostPost(
-                     newestPort(),
+                     link.port,
                      type,
                      payload,
                      { id: id },
@@ -1648,7 +1639,7 @@
                      },
                   );
                }
-               if (doc && !candidate) go();
+               if (link && link.seen === helloN) go();
                else queued.push(go);
             });
          },
@@ -1729,7 +1720,7 @@
                // Bound: a host has said hello. Legacy hosts never do, and resize is only a height.
                window.parent.postMessage(
                   { type: "publisher:resize", height: h },
-                  boundOrigin || "*",
+                  (link && link.origin) || "*",
                );
             } catch (_e) {
                /* ignore */

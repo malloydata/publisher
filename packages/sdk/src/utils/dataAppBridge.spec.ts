@@ -18,7 +18,6 @@ import {
    type DataAppBridge,
    type DataAppBridgeOptions,
    PublisherBridgeError,
-   type PublisherHelloAck,
    type PublisherHelloReply,
    type PublisherPayloads,
    withDataAppNonce,
@@ -239,6 +238,7 @@ describe("a frame that had already loaded, and a remount", () => {
             protocol: "publisher",
             v: 1,
             type: "hello",
+            payload: { host: expect.stringMatching(/^[0-9a-f]{32}$/), n: 1 },
             ports: 1,
          },
       ]);
@@ -255,7 +255,7 @@ describe("a frame that had already loaded, and a remount", () => {
       expect(m.ofType("hello")).toHaveLength(2);
    });
 
-   it("re-proves to a bridge created again on the same iframe with the same nonce, and binds it", async () => {
+   it("is proved to afresh by a page whose bridge was created again on the same iframe with the same nonce, and binds it", async () => {
       const nonce = createDataAppNonce();
       const src = withDataAppNonce(SRC, nonce);
       const el = frameEl(src);
@@ -264,7 +264,7 @@ describe("a frame that had already loaded, and a remount", () => {
          undefined,
          el,
       );
-      first.proof({ doc: "d1", handles: ["givens.set"] });
+      first.proof({ handles: ["givens.set"] });
       await settle();
       first.destroy();
       expect(el.frame.ends[0].peer!.closed).toBe(true);
@@ -276,14 +276,21 @@ describe("a frame that had already loaded, and a remount", () => {
          el,
       );
       expect(second.nonce).toBe(first.nonce);
-      second.proof({ doc: "d1", handles: ["givens.set"] }); // the same document, proving again
+      second.proof({ handles: ["givens.set"] }); // the same page, proving to its new host
       await settle();
       const since = el.frame.transcript.slice(mark);
       expect(since.map((t) => [t.via, t.type, !!t.reply])).toEqual([
          ["window", "hello", false],
          ["p2", "hello", true],
       ]);
-      expect(since[1].payload).toEqual({ kind: "bind", token: "tok-2" });
+      expect(since[1].payload).toEqual({
+         kind: "bind",
+         token: "tok-2",
+         givens: {},
+      });
+      expect(since[0].payload.host).not.toBe(
+         el.frame.transcript[0].payload.host,
+      );
       expect(await outcome(second.bridge.ready)).toEqual({
          value: { handles: ["givens.set"] },
       });
@@ -350,31 +357,24 @@ describe("what a host may send and listen for", () => {
       );
    });
 
-   it("types a hello's reply by its kind: a bind has the token and givens, an ack has neither, and a proof has no kind", () => {
-      // @ts-expect-error a reply with no kind is neither
-      const unkinded: PublisherHelloReply = { token: "t" };
-      // @ts-expect-error an ack is not a bind
-      const notAck: PublisherHelloAck = { kind: "bind" };
+   it("types a hello by what it carries: the window hello {host, n}, the proof, and the bind, whose givens are always there", () => {
+      // @ts-expect-error a reply with no kind is not a bind
+      const unkinded: PublisherHelloReply = { token: "t", givens: {} };
+      // @ts-expect-error a bind always carries givens
+      const noGivens: PublisherHelloReply = { kind: "bind" };
       // Parameters, so that nothing is narrowed by an assignment before the check.
-      const narrows = (
-         reply: PublisherHelloReply | PublisherHelloAck,
-         hello: PublisherPayloads["hello"],
-      ) => {
-         // @ts-expect-error an unnarrowed reply may be an ack, which has no token
-         void reply.token;
-         if (reply.kind === "bind") {
-            const token: string | undefined = reply.token;
-            void token;
-         }
-         // @ts-expect-error a proof or an ack has no token either
+      const narrows = (hello: PublisherPayloads["hello"]) => {
+         // @ts-expect-error a window hello or a proof has no token
          void hello.token;
-         if ("kind" in hello && hello.kind === "bind") {
-            const givens: Record<string, unknown> | undefined = hello.givens;
+         if ("kind" in hello) {
+            const token: string | undefined = hello.token;
+            const givens: Record<string, unknown> = hello.givens;
+            void token;
             void givens;
          }
       };
-      narrows({ kind: "bind", token: "t" }, { kind: "ack" });
-      expect([unkinded, notAck].length).toBe(2);
+      narrows({ kind: "bind", token: "t", givens: {} });
+      expect([unkinded, noGivens].length).toBe(2);
    });
 });
 
@@ -393,9 +393,9 @@ describe("ready and handles", () => {
       expect(settled).toBe(true);
       const first = { value: { handles: ["app.x", "givens.set"] } };
       expect(await outcome(m.bridge.ready)).toEqual(first);
-      // a later document does not change what it resolved with
+      // a later proof does not change what it resolved with
       m.load();
-      m.proof({ doc: "d2", handles: [] });
+      m.proof({ handles: [] });
       await settle();
       expect(await outcome(m.bridge.ready)).toEqual(first);
    });
@@ -457,6 +457,7 @@ describe("the token", () => {
       expect(m.ofType("hello").find((t) => t.reply)!.payload).toEqual({
          kind: "bind",
          token: "tok-first",
+         givens: {},
       });
       expect(seen).toEqual(["mine"]);
 
@@ -476,34 +477,35 @@ describe("the token", () => {
       await settle();
       expect(m.ofType("hello").find((t) => t.reply)!.payload).toEqual({
          kind: "bind",
+         givens: {},
       });
       expect(m.ofType("auth.token.request")[0].error.code).toBe("unhandled");
    });
 });
 
 describe("a port the host has closed", () => {
-   it("is ignored if something still reaches its handler, whichever document owned it", async () => {
+   it("is ignored if something still reaches its handler, whether it was a candidate or the link", async () => {
       let tokens = 0;
       const m = mount({ src: SRC, getToken: () => `t${++tokens}` });
       const seen: Json[] = [];
       m.bridge.on("givens.changed", (p) => seen.push(plain(p)));
-      const proofOn = (doc: string) =>
+      const proofOn = (n: number) =>
          envelope("hello", {
             id: "x",
-            payload: { nonce: m.nonce, doc, handles: [] },
+            payload: { nonce: m.nonce, handles: [], n },
          });
       m.load();
-      m.fromChild(envelope("offer")); // a second hello closes the first, unproved, port
+      for (let i = 0; i < 4; i++) m.fromChild(envelope("offer")); // the fifth hello closes the oldest, unproved, port
       // a browser would drop this; the host must not rely on that
-      m.ends[0].peer!.onmessage!({ data: proofOn("d1") });
+      m.ends[0].peer!.onmessage!({ data: proofOn(1) });
       await settle();
       expect(tokens).toBe(0);
       expect(m.transcript.filter((t) => t.via === "p1")).toEqual([]);
 
-      m.proof({ doc: "d1" });
+      m.proof({ port: "p2" });
       await settle();
       m.load();
-      m.proof({ doc: "d2" }); // a different document: the first one's ports close
+      m.proof(); // the sixth hello's page: the link moves, and the second port closes
       await settle();
       expect(tokens).toBe(2);
       m.ends[1].peer!.onmessage!({
@@ -513,7 +515,7 @@ describe("a port the host has closed", () => {
       });
       expect(seen).toEqual([]);
       m.fromPage(
-         "p3",
+         "p6",
          envelope("givens.changed", { payload: { givens: { a: 1 } } }),
       );
       await settle();

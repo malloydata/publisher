@@ -135,9 +135,12 @@ export const rowsResult = (n: number) => ({
    },
 });
 
-// One hello the page was handed: the host's end of its channel.
+// One hello the page was handed: the host's end of its channel. `n` numbers the port (1-based, across hosts);
+// `hostId` and `seq` are the window hello's payload, { host, n }.
 export interface Hello {
    n: number;
+   hostId: string;
+   seq: number;
    channel: FakeMessageChannel;
    host: FakePort;
 }
@@ -160,15 +163,18 @@ export interface Boot {
       source?: unknown,
       ports?: unknown[],
    ): void;
+   // By default a hello from host "h1", numbered in turn per host; `hostId` names another, `seq` overrides the number.
    hello(opts?: {
       origin?: string;
       source?: unknown;
       ports?: unknown[];
       data?: unknown;
+      hostId?: string;
+      seq?: number;
    }): Hello;
    // The host's reply to a proof: `payload` as given, whatever it is.
    proofReply(h: Hello, payload: unknown): Promise<void>;
-   // The bind, { kind: "bind", ...payload }; a payload of its own `kind` makes it another reply.
+   // The bind, { kind: "bind", givens: {}, ...payload }; a payload of its own `kind` makes it another reply.
    bind(h?: Hello, payload?: Json): Promise<void>;
    // The host posting on a port the page was handed.
    toPage(data: unknown, h?: Hello): Promise<void>;
@@ -305,15 +311,20 @@ export function boot(
       send,
       hello: (o = {}) => {
          const channel = new FakeMessageChannel();
+         const hostId = o.hostId ?? "h1";
          const h: Hello = {
             n: hellos.length + 1,
+            hostId,
+            seq: o.seq ?? hellos.filter((x) => x.hostId === hostId).length + 1,
             channel,
             host: channel.port1,
          };
          channel.port2.onSent = (msg) => posted.push({ msg, port: h.n });
          hellos.push(h);
          send(
-            "data" in o ? o.data : envelope("hello"),
+            "data" in o
+               ? o.data
+               : envelope("hello", { payload: { host: h.hostId, n: h.seq } }),
             o.origin ?? HOST,
             o.source ?? parent,
             o.ports ?? [channel.port2],
@@ -330,7 +341,7 @@ export function boot(
             envelope("hello", {
                id: proofOf(h).id,
                reply: true,
-               payload: { kind: "bind", ...payload },
+               payload: { kind: "bind", givens: {}, ...payload },
             }),
             h,
          ),
