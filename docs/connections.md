@@ -657,6 +657,10 @@ for a Postgres restart or a managed database's failover.
   `MANIFEST_BIND_FAILED` instead, with nothing applied, and is the caller's to send again. With
   nothing bound yet, the tables that were read bind, and the rest answer live until a read of
   them succeeds.
+- A configured package's **boot publish** (the first load outside watch mode), from a local
+  directory or a remote location (GitHub, `gs://`, `s3://`): until the window passes it is a load
+  not yet done. A remote one is published again from the copy boot fetched, so the location is
+  not fetched again, and that copy is removed once it publishes or fails for another reason.
 - A **refresh** (`?reload=true`, or a publish) that cannot read a table a stored source was
   built from, on a transient error: that stored table keeps serving, and the table is read
   again in the background (and at the next manifest bind or rebind). A read that finds its

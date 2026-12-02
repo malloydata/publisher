@@ -6194,37 +6194,83 @@ export class Environment {
     * serves the version, and one that still fails answers its own error.
     * `fingerprint` reads the location's model files cheaply, so a change to
     * them retries at once whatever the backoff (configured_publish_retry.ts).
+    *
+    * `releaseMount`, for a remote location whose boot publish failed on a
+    * transient database error: `publish` reads the copy boot fetched, kept
+    * for it, and this removes that copy once nothing will publish from it
+    * again (it published, it failed for a reason a retry of the same files
+    * cannot clear, the package was deleted, or the environment closed).
     */
    public setConfiguredPublishRetry(
       packageName: string,
       publish: () => Promise<unknown>,
       fingerprint?: () => Promise<string | undefined>,
+      releaseMount?: () => Promise<void>,
    ): void {
+      this.dropConfiguredPublishRetry(packageName);
       this.configuredPublishRetries.set(packageName, {
          publish,
          fingerprint,
          failures: 0,
          notBefore: 0,
+         ...(releaseMount ? { releaseMount } : {}),
       });
    }
 
    /**
     * Record a configured package whose boot publish was refused and that can
-    * NOT be published again: a remote location, whose mount is removed after
-    * boot. Its reads answer the boot publish's own error (as a local package's
-    * do after a failed retry) instead of "Package manifest … does not exist",
-    * and never publish; it waits for the next `--init`.
+    * NOT be published again: a remote location whose publish failed for a
+    * reason other than a transient database error, whose mount is removed
+    * after boot. Its reads answer the boot publish's own error (as a local
+    * package's do after a failed retry) instead of "Package manifest … does
+    * not exist", and never publish; it waits for the next `--init`.
     */
    public setConfiguredPublishRefused(
       packageName: string,
       error: unknown,
    ): void {
+      this.dropConfiguredPublishRetry(packageName);
       this.configuredPublishRetries.set(packageName, {
          publish: () => Promise.reject(error),
          failures: 1,
          notBefore: Number.POSITIVE_INFINITY,
          lastError: error,
       });
+   }
+
+   /**
+    * Forget `packageName`'s configured publish retry, removing the remote
+    * copy it kept once any publish running from it has settled.
+    */
+   private dropConfiguredPublishRetry(packageName: string): void {
+      const entry = this.configuredPublishRetries.get(packageName);
+      this.configuredPublishRetries.delete(packageName);
+      if (entry) this.releaseConfiguredPublishMount(packageName, entry);
+   }
+
+   /**
+    * Remove the remote copy `entry` kept for its publish (see
+    * {@link setConfiguredPublishRetry}), once any publish of the package
+    * running now has settled, so none reads a copy being removed.
+    */
+   private releaseConfiguredPublishMount(
+      packageName: string,
+      entry: ConfiguredPublishRetry,
+   ): void {
+      const release = entry.releaseMount;
+      if (!release) return;
+      entry.releaseMount = undefined;
+      const running = this.configuredPublishRetriesRunning.get(packageName);
+      void (running ?? Promise.resolve())
+         .catch(() => undefined)
+         .then(release)
+         .catch((error: unknown) =>
+            logger.warn("Could not remove a configured package's kept copy", {
+               environmentName: this.environmentName,
+               packageName,
+               error: errMessage(error),
+            }),
+         );
    }
 
    /**
@@ -6295,12 +6341,20 @@ export class Environment {
             this.configuredPublishRetries.delete(packageName);
             this.transition(packageName, { type: "clearProblems" });
          }
+         this.releaseConfiguredPublishMount(packageName, entry);
          this.transientRetries.succeeded(transientKey("load", packageName));
       } catch (error) {
          entry.failures += 1;
          entry.notBefore = Date.now() + backoffAfter(entry.failures);
          entry.lastError = error;
          entry.lastFingerprint = fingerprint;
+         if (entry.releaseMount && !isTransientDatabaseError(error)) {
+            // A remote copy cannot change, so a failure a retry of the same
+            // files cannot clear refuses it until the next --init, as a
+            // remote boot publish that failed that way is.
+            entry.notBefore = Number.POSITIVE_INFINITY;
+            this.releaseConfiguredPublishMount(packageName, entry);
+         }
          if (this.configuredPublishRetries.get(packageName) === entry) {
             // The location mounted; its package did not load. A load error,
             // so /status names the real cause, replacing the boot record,
@@ -6334,7 +6388,8 @@ export class Environment {
       error: unknown,
    ): boolean {
       const key = transientKey("load", packageName);
-      // A remote location's publish cannot be run again (its mount is gone).
+      // A remote location refused at boot, or since, is not run again: its
+      // copy is gone, or holds files that cannot change.
       const retry = this.configuredPublishRetries.get(packageName);
       if (
          !isTransientDatabaseError(error) ||
@@ -6375,7 +6430,7 @@ export class Environment {
 
    /** Forget any recorded failure for a package, whatever its cause. */
    private clearPackageLoadFailure(packageName: string): void {
-      this.configuredPublishRetries.delete(packageName);
+      this.dropConfiguredPublishRetry(packageName);
       // Only the package's own first load: a version's rebind or bind
       // retry is that version's, and goes when the version stops serving
       // (getExhaustedTransientFailures, and the retry's own check).
@@ -6546,7 +6601,7 @@ export class Environment {
       // from here on, then awaited, so one already publishing lands before
       // this delete removes it rather than after (which would bring the
       // package back). Outside the lock, which that publish takes itself.
-      this.configuredPublishRetries.delete(packageName);
+      this.dropConfiguredPublishRetry(packageName);
       await this.configuredPublishRetriesRunning
          .get(packageName)
          ?.catch(() => {});
@@ -6797,6 +6852,11 @@ export class Environment {
    public cancelPlanRefreshes(): void {
       this.planRefreshesClosed = true;
       this.transientRetries.close();
+      // Nothing publishes a refused configured package after this: remove
+      // the remote copies kept for it.
+      for (const [packageName, entry] of this.configuredPublishRetries) {
+         this.releaseConfiguredPublishMount(packageName, entry);
+      }
       for (const backoff of this.planRefreshBackoff.values()) {
          if (backoff.timer) clearTimeout(backoff.timer);
       }

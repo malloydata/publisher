@@ -61,6 +61,8 @@ import {
 } from "./connection_config";
 import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
+import { isTransientDatabaseError } from "../transient_database_errors";
+import { errMessage } from "../utils";
 import {
    Environment,
    STAGING_DIR_NAME,
@@ -855,14 +857,14 @@ export class EnvironmentStore
                const fetchFrom = local
                   ? sourceLocation
                   : safeJoinUnderRoot(mountRoot, configured.name);
-               const publish = () =>
+               const publishFrom = (from: string) => () =>
                   versions.publish(
                      configured.name,
                      (stagingPath) =>
                         this.downloadPackageInto(
                            environmentName,
                            configured.name,
-                           fetchFrom,
+                           from,
                            stagingPath,
                         ),
                      {
@@ -871,19 +873,42 @@ export class EnvironmentStore
                         validate: (loaded) => formatPublishRejections(loaded),
                      },
                   );
+               const publish = publishFrom(fetchFrom);
                try {
                   await publish();
                } catch (error) {
                   // A refused publish places nothing. A local location can be
                   // read again, so the package's next access publishes it
-                  // again (Environment.setConfiguredPublishRetry); a remote
+                  // again (Environment.setConfiguredPublishRetry). A remote
                   // one's mount is removed below, so its reads answer this
-                  // error until the next --init.
+                  // error until the next --init, unless the database was
+                  // only busy: then the copy boot fetched is kept, and the
+                  // package is published again from it, as a local one is,
+                  // without fetching the location again.
+                  const kept =
+                     !local && isTransientDatabaseError(error)
+                        ? await this.keepConfiguredMount(
+                             environment,
+                             configured.name,
+                             fetchFrom,
+                          )
+                        : undefined;
                   if (local) {
                      environment.setConfiguredPublishRetry(
                         configured.name,
                         publish,
                         () => localPackageFingerprint(sourceLocation),
+                     );
+                  } else if (kept) {
+                     environment.setConfiguredPublishRetry(
+                        configured.name,
+                        publishFrom(kept),
+                        undefined,
+                        () =>
+                           fs.promises.rm(kept, {
+                              recursive: true,
+                              force: true,
+                           }),
                      );
                   } else {
                      environment.setConfiguredPublishRefused(
@@ -927,6 +952,43 @@ export class EnvironmentStore
                   error,
                }),
             );
+      }
+   }
+
+   /**
+    * Move a remote package's boot mount (`mount`, inside the boot's staging
+    * folder, which is removed after the boot publish) to a folder of its own
+    * under the environment's `.staging`, so a publish retried after a
+    * transient database error reads what boot fetched without fetching the
+    * location again. Returns the new folder, or undefined when it could not
+    * be moved (the package is then refused, as before). A server stopped
+    * while it is kept leaves it behind, and the next boot's sweep of
+    * `.staging` removes it.
+    */
+   private async keepConfiguredMount(
+      environment: Environment,
+      packageName: string,
+      mount: string,
+   ): Promise<string | undefined> {
+      // Dot-prefixed, so no package's own staging (`<pkg>-<uuid>`) shares it.
+      const kept = safeJoinUnderRoot(
+         environment.getEnvironmentPath(),
+         STAGING_DIR_NAME,
+         `.configured-retry-${crypto.randomUUID()}`,
+      );
+      try {
+         await fs.promises.rename(mount, kept);
+         return kept;
+      } catch (error) {
+         logger.warn(
+            "Could not keep a remote package's boot copy to publish it again; it is refused until the next --init",
+            {
+               environmentName: environment.getEnvironmentName(),
+               packageName,
+               error: errMessage(error),
+            },
+         );
+         return undefined;
       }
    }
 
