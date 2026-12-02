@@ -4,7 +4,6 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { describe, expect, it, spyOn } from "bun:test";
-import { execFileSync } from "child_process";
 import { createHash } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
@@ -45,23 +44,11 @@ import {
    heldDownConnections,
    installDuckDBInstanceSharing,
 } from "./duckdb_instance_sharing";
+import { threadCount } from "../test_helpers/thread_count";
 import { unrecoverableEntries } from "./environment_store";
 
 installDuckDBInstanceSharing();
 installDuckDBHardClose();
-
-/** This process's OS thread count, or undefined where it cannot be read. */
-function threadCount(): number | undefined {
-   if (process.platform === "linux") {
-      const status = fs.readFileSync("/proc/self/status", "utf8");
-      return Number(/^Threads:\s+(\d+)/m.exec(status)?.[1]);
-   }
-   if (process.platform === "darwin") {
-      const out = execFileSync("ps", ["-M", "-p", String(process.pid)]);
-      return out.toString().trim().split("\n").length - 1;
-   }
-   return undefined;
-}
 
 /**
  * A connection on an instance of its own (a unique working directory is part

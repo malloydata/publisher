@@ -22,7 +22,10 @@
  *   inside BEGIN…COMMIT (on `duckdb`, after an uncommitted write).
  * - `memlake`: the same, five times, on in-memory instances that each attached
  *   a DuckLake: the fifth death passes the abandon cap, so a new wrapper on its
- *   config is refused at open, and another catalog opens fresh.
+ *   config is refused at open, and another catalog opens fresh. Each instance
+ *   holds a ~64 MB table under a 512MB memory_limit, and each round records
+ *   what the abandon keeps: the buffer before the death, the process's RSS and
+ *   threads after it, against a baseline and a plain instance closed instead.
  * - `sibling`: the same on a plain file while a sibling wrapper on its instance
  *   runs a statement that would take minutes, which the death interrupts
  *   before it disconnects the sibling's handle; a third wrapper leaves a stream
@@ -73,6 +76,7 @@ import {
    withDuckDBIsolationScope,
 } from "../service/duckdb_instance_sharing";
 import { isStoreUnrecoverable } from "../liveness";
+import { threadCount } from "./thread_count";
 import { runAsInternalStatement } from "../service/duckdb_lockdown";
 import {
    createIsolatedBuildSession,
@@ -534,12 +538,34 @@ async function catalogSibling() {
    return result;
 }
 
+/** Loads a ~64 MB table into `connection`'s instance under a 512MB limit and returns its buffer pool bytes. */
+async function ballast(connection: MalloyDuckDBConnection): Promise<number> {
+   const raw = (sql: string) =>
+      (
+         connection as unknown as {
+            runRawSQL(
+               sql: string,
+            ): Promise<{ rows: Record<string, unknown>[] }>;
+         }
+      ).runRawSQL(sql);
+   await raw("SET memory_limit = '512MB'");
+   await raw(
+      "CREATE TABLE ballast AS SELECT range, md5(range::VARCHAR) AS h FROM range(1000000)",
+   );
+   const { rows } = await raw(
+      "SELECT sum(memory_usage_bytes)::BIGINT AS bytes FROM duckdb_memory()",
+   );
+   return Number(rows[0].bytes);
+}
+
 /** Five real deaths of in-memory catalog instances, each abandoned; the fifth passes the cap and holds its config down. */
 async function memoryLakes() {
    const rounds: Record<string, unknown>[] = [];
    let last!: Awaited<ReturnType<typeof memoryLake>>["open"];
+   const baseline = { rss: process.memoryUsage().rss, threads: threadCount() };
    for (let death = 1; death <= 5; death++) {
       const { open, first } = await memoryLake();
+      const buffer = await ballast(first);
       const error = await fire(first, triggerSQL("lake", ""), false, "");
       rounds.push({
          error: error && message(error),
@@ -547,6 +573,9 @@ async function memoryLakes() {
          abandoned: abandonedDuckDBInstanceCount(),
          unrecoverable: faultNow(),
          heldDown: heldDownConnections(),
+         buffer,
+         rss: process.memoryUsage().rss,
+         threads: threadCount(),
       });
       last = open;
    }
@@ -560,8 +589,26 @@ async function memoryLakes() {
    const { first: fresh } = await memoryLake();
    const rows = await committedIds(fresh, "lake");
    await fresh.close();
+   // The same ballast on a plain instance that is closed, not abandoned.
+   const plain = new MalloyDuckDBConnection({
+      name: "plain",
+      databasePath: ":memory:",
+      workingDirectory: scratchDir("control-"),
+   });
+   const rssBefore = process.memoryUsage().rss;
+   const controlBuffer = await ballast(plain);
+   const rssLoaded = process.memoryUsage().rss;
+   await plain.close();
+   Bun.gc(true);
    return {
       rounds,
+      baseline,
+      control: {
+         buffer: controlBuffer,
+         rssBefore,
+         rssLoaded,
+         rssClosed: process.memoryUsage().rss,
+      },
       refusal,
       rows,
       abandoned: abandonedDuckDBInstanceCount(),
