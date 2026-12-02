@@ -16,7 +16,10 @@ import { FixedConnectionMap, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { BoundCatalogScope } from "../connection_type";
 import { authorSqlRefusals } from "../duckdb_lockdown";
-import { boundCatalogReadsInParse } from "../managed_catalog_scope";
+import {
+   boundCatalogReadsInParse,
+   managedCatalogRefusalInParse,
+} from "../managed_catalog_scope";
 import { serializeSQL } from "../single_select";
 
 const SCOPE: BoundCatalogScope = {
@@ -82,6 +85,14 @@ source: s is credible.sql("SELECT 1 AS n") extend {
       expect(await read("SELECT * FROM credible.main.customers")).toEqual({
          reads: { moved: [["main", "customers"]], extracts: [] },
       });
+      // A function of DuckDB's own catalog, on the bound or a managed connection.
+      expect("refused" in (await read("SELECT duckdb_api() AS v"))).toBe(true);
+      expect(
+         managedCatalogRefusalInParse(
+            (await serializeSQL("SELECT duckdb_api() AS v")).statements,
+            "credible",
+         ),
+      ).toBe("the function 'duckdb_api'");
       for (const sql of [
          "SELECT * FROM credible.extracts.orders__xbbbb",
          "SELECT * FROM credible.crm.secret",

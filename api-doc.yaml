@@ -14684,6 +14684,15 @@ components:
           type: integer
           format: int64
           description: Effective freshness window (SLO). Absent => un-gated (never stale).
+        freshnessMaxSeconds:
+          type: [integer, "null"]
+          format: int64
+          description: >-
+            An extract's `freshness.max=`, in seconds: past it (age = now -
+            `dataAsOf`, else `builtAt`), the extract's readers fail
+            `EXTRACT_EXPIRED`, never live. When present it takes the place of
+            the annotation's. Absent: the annotation's, and with none the last
+            good table serves however old. Read on an extract's entry only.
         freshnessFallback:
           type: string
           enum: [live, stale_ok, fail]

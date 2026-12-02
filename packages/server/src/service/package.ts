@@ -11,6 +11,7 @@ import { extractReaderStoredLines } from "./extracts/extract_reader_stored";
 import {
    ExtractBinder,
    extractBinderOf,
+   extractManifestFactsOf,
    type ExtractEnvironment,
 } from "./extracts/extract_binding";
 import type {
@@ -2000,6 +2001,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.pushServedCopyContextToModels();
+         // An extract's age and freshness.max, from the entry a host binds
+         // for its table, read per statement (extracts/extract_binding.ts).
+         extractBinderOf(malloyConfig)?.setManifestFacts((qualified) =>
+            extractManifestFactsOf(
+               pkg.mz.boundTables().boundDatabaseEntries(),
+               qualified,
+            ),
+         );
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
          await applyLoadGates(pkg);

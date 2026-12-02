@@ -80,6 +80,7 @@ import {
 } from "../connection_type";
 import { runInternalSQL } from "../duckdb_lockdown";
 import {
+   type BoundReads,
    boundCatalogReads,
    managedCatalogMessage,
    managedTablePathRefusal,
@@ -95,7 +96,7 @@ import {
    type ExtractColumn,
    type ExtractColumnPredictor,
 } from "./extract_columns";
-import { extractConnectionIdentity } from "./extract_connection_identity";
+import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
 import {
    formatExtractFindings,
@@ -134,6 +135,12 @@ export class ExtractDeclarationError extends BadRequestError {
 /** One target as a binding resolves it. */
 interface BoundTarget {
    declaration: ExtractDeclaration;
+   /**
+    * Why it has no address: a connection it reads did not resolve, or has
+    * no dataset identity (extract_connection_identity.ts). Its readers fail
+    * to compile with this, rather than bind to a name that could move.
+    */
+   unaddressable?: string;
    /** The physical table, lower case. */
    physical: string;
    /** `<destination>.<schema>.<physical>`. */
@@ -182,6 +189,85 @@ const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 interface ExtractTableFacts {
    exists: boolean;
    baseTable: boolean;
+   /** Its comment, which its build stamps with when it was built. */
+   comment?: string;
+}
+
+/**
+ * What a host's manifest entry for an extract's table says of it: the
+ * fields a control plane writes on the entry it binds (`ManifestEntry`), read
+ * when present. Absent, the table's own comment and the catalog answer.
+ */
+export interface ExtractManifestFacts {
+   /** When its data was read from the origin. */
+   dataAsOf?: string;
+   /** When its table was built. */
+   builtAt?: string;
+   /** Its `freshness.max=`, in seconds, over the annotation's. */
+   freshnessMaxSeconds?: number;
+}
+
+/**
+ * The facts a bound manifest entry carries for the extract table named
+ * `qualified` (`<destination>.<schema>.<physical>`), matched by its table
+ * name, case-insensitively, in full or as `<schema>.<physical>`.
+ */
+export function extractManifestFactsOf(
+   entries:
+      | Readonly<
+           Record<
+              string,
+              {
+                 tableName: string;
+                 dataAsOf?: string;
+                 builtAt?: string;
+                 freshnessMaxSeconds?: number;
+              }
+           >
+        >
+      | undefined,
+   qualified: string,
+): ExtractManifestFacts | undefined {
+   const full = qualified.toLowerCase();
+   const short = full.split(".").slice(1).join(".");
+   for (const entry of Object.values(entries ?? {})) {
+      const name = entry.tableName.replace(/"/g, "").toLowerCase();
+      if (name !== full && name !== short) continue;
+      return {
+         ...(entry.dataAsOf ? { dataAsOf: entry.dataAsOf } : {}),
+         ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+         ...(entry.freshnessMaxSeconds !== undefined
+            ? { freshnessMaxSeconds: entry.freshnessMaxSeconds }
+            : {}),
+      };
+   }
+   return undefined;
+}
+
+/** What a statement was admitted on: the snapshot it was checked at, and what it reads. */
+interface Admission {
+   snapshot: string;
+   reads: BoundReads;
+}
+
+/** `text` as a date, or undefined. */
+function dateOf(text: string | undefined): Date | undefined {
+   if (!text) return undefined;
+   const at = new Date(text);
+   return Number.isNaN(at.getTime()) ? undefined : at;
+}
+
+/** The `builtAt` an extract's build stamps on its table's comment. */
+function builtAtOfComment(comment: string | undefined): string | undefined {
+   if (!comment) return undefined;
+   try {
+      const builtAt = (
+         JSON.parse(comment) as { publisherExtract?: { builtAt?: unknown } }
+      ).publisherExtract?.builtAt;
+      return typeof builtAt === "string" ? builtAt : undefined;
+   } catch {
+      return undefined;
+   }
 }
 
 /**
@@ -192,6 +278,8 @@ interface ExtractTableFacts {
 export class ExtractBoundConnection implements Connection {
    /** Extract tables refused at load, by physical name: why. */
    private readonly refusals = new Map<string, string>();
+   /** When each extract table was built, once found (a generational table never changes). */
+   private readonly builtAtOf = new Map<string, Date>();
    /** Predictions in flight or made, by physical name. */
    private readonly predictions = new Map<
       string,
@@ -212,6 +300,8 @@ export class ExtractBoundConnection implements Connection {
          digest: string;
          predictor: ExtractColumnPredictor;
          compile: (d: ExtractDeclaration) => Promise<CompiledExtractQuery>;
+         /** The host's manifest entry for a table, by its qualified name. */
+         manifestFacts: (qualified: string) => ExtractManifestFacts | undefined;
       },
    ) {
       recordExtractBoundConnection(this, args.managed, () => this.scope());
@@ -408,6 +498,9 @@ export class ExtractBoundConnection implements Connection {
       options: FetchSchemaOptions,
    ): Promise<{ schema: TableSourceDef } | { error: string }> {
       const declared = `${this.args.name}.${target.declaration.target}`;
+      if (target.unaddressable) {
+         return { error: `${declared}: ${target.unaddressable}` };
+      }
       if (!this.args.destination) {
          return {
             error: `extract-destination-unreachable: ${declared} (${this.args.unreachable ?? "no destination"})`,
@@ -522,9 +615,10 @@ export class ExtractBoundConnection implements Connection {
 
    /**
     * Refuse `sql` unless it may run here (the module comment says what it
-    * may read), and unless every extract table it reads can answer.
+    * may read), and unless every extract table it reads can answer. Returns
+    * the check to run again once the statement has run.
     */
-   async admit(sql: string, destination: Connection): Promise<void> {
+   async admit(sql: string, destination: Connection): Promise<Admission> {
       const scope = this.scope()!;
       const read = await boundCatalogReads(sql, scope);
       if ("refused" in read) {
@@ -549,16 +643,56 @@ export class ExtractBoundConnection implements Connection {
             `${this.args.name}.main.${decoy[1]} is not the extract`,
          );
       }
-      if (read.reads.extracts.length > 0) {
-         await this.admitExtracts(read.reads.extracts, destination);
+      const snapshot = await this.snapshotOf(destination);
+      await this.checkTables(read.reads, destination, scope);
+      return { snapshot, reads: read.reads };
+   }
+
+   /**
+    * After a statement ran: when the catalog committed a snapshot since the
+    * check, check its tables again, and refuse the answer when a table is no
+    * longer what it was checked to be. The check and the statement are two
+    * statements on a session other statements share, so a writer could
+    * swap a table for a view between them; this closes that window to a swap
+    * made and undone within the one statement.
+    */
+   private async recheck(
+      admission: Admission,
+      destination: Connection,
+   ): Promise<void> {
+      const now = await this.snapshotOf(destination);
+      if (now === admission.snapshot) return;
+      await this.checkTables(admission.reads, destination, this.scope()!);
+   }
+
+   /** The destination catalog's current snapshot id. */
+   private async snapshotOf(destination: Connection): Promise<string> {
+      const d = this.args.destination!;
+      const rows = (
+         await runInternalSQL(
+            destination,
+            `SELECT id FROM "${d.name.replace(/"/g, '""')}".current_snapshot()`,
+         )
+      ).rows as { id?: unknown }[];
+      return String(rows[0]?.id);
+   }
+
+   /** Every table `reads` names: an extract that can answer, a moved table in scope. */
+   private async checkTables(
+      reads: BoundReads,
+      destination: Connection,
+      scope: BoundCatalogScope,
+   ): Promise<void> {
+      if (reads.extracts.length > 0) {
+         await this.admitExtracts(reads.extracts, destination);
       }
-      if (read.reads.moved.length > 0) {
+      if (reads.moved.length > 0) {
          const ok = await managedTablesReadableOn(
             destination,
             this.args.managed,
             {
                connection: this.args.name,
-               tables: read.reads.moved.map(
+               tables: reads.moved.map(
                   ([s, t]) => [scope.catalog, s, t] as const,
                ),
             },
@@ -615,44 +749,50 @@ export class ExtractBoundConnection implements Connection {
                "its table is not a base table",
             );
          }
+         const manifest = this.args.manifestFacts(target.qualified);
          const max = target.declaration.freshnessMax;
-         if (max !== undefined) {
-            const limit = freshnessWindowSeconds(max)!;
-            const builtAt = await this.builtAt(physical, destination);
-            if (builtAt === undefined) {
-               throw this.unavailable(
-                  "EXTRACT_EXPIRED",
-                  target,
-                  `its table's age cannot be read, and freshness.max="${max}" holds`,
-               );
-            }
-            const ageSeconds = (Date.now() - builtAt.getTime()) / 1000;
-            if (ageSeconds > limit) {
-               throw this.unavailable(
-                  "EXTRACT_EXPIRED",
-                  target,
-                  `built ${Math.round(ageSeconds)}s ago; freshness.max="${max}"`,
-               );
-            }
+         // The host's manifest entry, when it carries one, decides the limit.
+         const limit =
+            manifest?.freshnessMaxSeconds ??
+            (max !== undefined ? freshnessWindowSeconds(max) : undefined);
+         if (limit === undefined) continue;
+         const shown = max ?? `${limit}s`;
+         const builtAt = await this.builtAt(target, destination, fact.comment);
+         if (builtAt === undefined) {
+            throw this.unavailable(
+               "EXTRACT_EXPIRED",
+               target,
+               `its table's age cannot be read, and freshness.max="${shown}" holds`,
+            );
+         }
+         const ageSeconds = (Date.now() - builtAt.getTime()) / 1000;
+         if (ageSeconds > limit) {
+            throw this.unavailable(
+               "EXTRACT_EXPIRED",
+               target,
+               `built ${Math.round(ageSeconds)}s ago; freshness.max="${shown}"`,
+            );
          }
       }
    }
 
-   /** Whether each extract table exists and is a base table, now. */
+   /** Whether each extract table exists and is a base table, now, and its comment. */
    private async extractFacts(
       physicals: readonly string[],
       destination: Connection,
    ): Promise<Map<string, ExtractTableFacts>> {
       const d = this.args.destination!;
+      const names = [...new Set(physicals)].map(literal).join(", ");
+      const where =
+         `lower(database_name) = ${literal(d.name.toLowerCase())} ` +
+         `AND lower(schema_name) = ${literal(d.schema.toLowerCase())} `;
       const rows = (
          await runInternalSQL(
             destination,
-            "SELECT lower(table_name) AS t, table_type FROM information_schema.tables " +
-               `WHERE lower(table_catalog) = ${literal(d.name.toLowerCase())} ` +
-               `AND lower(table_schema) = ${literal(d.schema.toLowerCase())} ` +
-               `AND lower(table_name) IN (${[...new Set(physicals)].map(literal).join(", ")})`,
+            `SELECT lower(table_name) AS t, 'BASE TABLE' AS table_type, comment FROM duckdb_tables() WHERE ${where}AND lower(table_name) IN (${names}) ` +
+               `UNION ALL SELECT lower(view_name) AS t, 'VIEW' AS table_type, comment FROM duckdb_views() WHERE ${where}AND lower(view_name) IN (${names})`,
          )
-      ).rows as { t?: unknown; table_type?: unknown }[];
+      ).rows as { t?: unknown; table_type?: unknown; comment?: unknown }[];
       const facts = new Map<string, ExtractTableFacts>();
       for (const row of rows) {
          const t = String(row.t);
@@ -661,17 +801,46 @@ export class ExtractBoundConnection implements Connection {
             exists: true,
             // Two rows of one name is not one base table.
             baseTable: !known && row.table_type === "BASE TABLE",
+            ...(typeof row.comment === "string"
+               ? { comment: row.comment }
+               : {}),
          });
       }
       return facts;
    }
 
    /**
-    * When an extract table was built: the catalog snapshot that created it.
-    * A generational table is created once, by its build, and never
-    * refreshed in place, so its creation is its data's age.
+    * When an extract table was built, first found of:
+    *
+    * - the host's manifest entry for it (`dataAsOf`, else `builtAt`), which a
+    *   control plane writes when it binds the table;
+    * - the table's own comment, `{"publisherExtract":{"builtAt":"<ISO>"}}`,
+    *   which its build writes in the transaction that creates it: durable,
+    *   since a comment outlives the catalog's snapshot expiry;
+    * - the catalog snapshot that created it, which snapshot expiry drops.
+    *
+    * A generational table is created once and never refreshed in place, so
+    * the first answer found is kept for the table's life.
     */
    private async builtAt(
+      target: BoundTarget,
+      destination: Connection,
+      comment: string | undefined,
+   ): Promise<Date | undefined> {
+      const known = this.builtAtOf.get(target.physical);
+      if (known) return known;
+      const manifest = this.args.manifestFacts(target.qualified);
+      const found =
+         dateOf(manifest?.dataAsOf) ??
+         dateOf(manifest?.builtAt) ??
+         dateOf(builtAtOfComment(comment)) ??
+         (await this.createdAt(target.physical, destination));
+      if (found) this.builtAtOf.set(target.physical, found);
+      return found;
+   }
+
+   /** The catalog snapshot that created `physical`, while snapshots keep it. */
+   private async createdAt(
       physical: string,
       destination: Connection,
    ): Promise<Date | undefined> {
@@ -698,8 +867,10 @@ export class ExtractBoundConnection implements Connection {
    ): Promise<MalloyQueryData> {
       if (!this.args.destination) return this.args.managed.runSQL(sql, options);
       const destination = await this.destinationConnection();
-      await this.admit(sql, destination);
-      return destination.runSQL(sql, options);
+      const admission = await this.admit(sql, destination);
+      const result = await destination.runSQL(sql, options);
+      await this.recheck(admission, destination);
+      return result;
    }
 
    async *runSQLStream(
@@ -716,13 +887,16 @@ export class ExtractBoundConnection implements Connection {
          return;
       }
       const destination = await this.destinationConnection();
-      await this.admit(sql, destination);
+      const admission = await this.admit(sql, destination);
       if (!destination.canStream()) {
          const result = await destination.runSQL(sql, options);
+         await this.recheck(admission, destination);
          for (const row of result.rows) yield row;
          return;
       }
       yield* destination.runSQLStream(sql, options);
+      // The stream ends in an error, never complete, when the recheck fails.
+      await this.recheck(admission, destination);
    }
 
    async estimateQueryCost(sql: string): Promise<QueryRunStats> {
@@ -809,6 +983,21 @@ export class ExtractBinder {
       private readonly base: (name?: string) => Promise<Connection>,
       private readonly predictor: ExtractColumnPredictor = malloyTypePredictor,
    ) {}
+
+   /**
+    * The host's manifest entries for the package's extract tables, by
+    * qualified name: set by the package once it loads, read per statement.
+    */
+   private manifestFacts:
+      | ((qualified: string) => ExtractManifestFacts | undefined)
+      | undefined;
+
+   /** Read extract tables' manifest entries through `read`. */
+   setManifestFacts(
+      read: (qualified: string) => ExtractManifestFacts | undefined,
+   ): void {
+      this.manifestFacts = read;
+   }
 
    /** Bind `config`'s lookups through this binder. */
    register(config: MalloyConfig): this {
@@ -938,29 +1127,44 @@ export class ExtractBinder {
              : undefined;
       const targets = new Map<string, BoundTarget>();
       for (const d of declared) {
-         const identities: Record<string, string | undefined> = {};
+         const identities: Record<string, string> = {};
+         const missing: string[] = [];
          for (const c of d.readsConnections) {
             // Its data identity, never a credential: a rotated password or
             // key keeps the extract's table (extract_connection_identity.ts).
-            identities[c] = await this.base(c)
-               .then((conn) =>
-                  extractConnectionIdentity(
+            // One that does not resolve, or has none, is never hashed: the
+            // address would move when it did.
+            const found = await this.base(c).then(
+               (conn) =>
+                  connectionIdentityOf(
                      c,
                      connectionConfigOf(conn) as ApiConnection | undefined,
                   ),
-               )
-               .catch(() => undefined);
+               (error: unknown) => ({
+                  missing: `connection ${c} does not resolve (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`,
+               }),
+            );
+            if ("missing" in found) missing.push(found.missing);
+            else identities[c] = found.identity;
          }
-         const physical = extractPhysicalName({
-            environmentName: this.env.environmentName,
-            packageName: this.pkg.packageName,
-            declaration: d,
-            connectionIdentities: identities,
-         });
+         const physical =
+            missing.length > 0
+               ? `${d.target.toLowerCase()}__xunaddressable`
+               : extractPhysicalName({
+                    environmentName: this.env.environmentName,
+                    packageName: this.pkg.packageName,
+                    declaration: d,
+                    connectionIdentities: identities,
+                 });
          targets.set(d.target.toLowerCase(), {
             declaration: d,
             physical,
             qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${physical}`,
+            ...(missing.length > 0
+               ? {
+                    unaddressable: `extract-origin-identity: ${missing.join("; ")}`,
+                 }
+               : {}),
          });
       }
       const key = JSON.stringify([
@@ -998,6 +1202,7 @@ export class ExtractBinder {
          digest,
          predictor: this.predictor,
          compile: (d) => this.compile(d, s),
+         manifestFacts: (qualified) => this.manifestFacts?.(qualified),
       });
       byKey.set(key, bound);
       // Physical names are computable from the model, so naming them leaks

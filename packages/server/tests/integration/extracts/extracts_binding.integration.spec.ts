@@ -90,6 +90,25 @@ const PLAIN = `source: orders is credible.table('orders') extend {
 }
 `;
 
+/**
+ * A served copy with a reader in it: a stored table of the database's own,
+ * joined, in an extension, to an extract's reader. The copy re-roots the
+ * stored table onto the destination and would move the join's table there
+ * too, to `main.<target>`, which only the target denial stops.
+ */
+const SERVED = `##! experimental.persistence
+#(extract) into="credible.sorders" freshness.window="1h"
+query: so_extract is pg.table('public.orders') -> { select: id, account_id, name }
+
+#(materialize) storage="credible"
+source: kept is credible.table('customers') extend { primary_key: id }
+
+source: kept_x is kept extend {
+  join_many: o is credible.table('sorders') on id = o.account_id
+  measure: n is o.count()
+}
+`;
+
 /** Freshness and refusal: a max age, and an extract whose column maps to no DuckDB type. */
 const EDGES = `#(extract) into="credible.fresh" freshness.window="1s" freshness.max="1s"
 query: fresh_extract is pg.table('public.orders') -> { select: id }
@@ -97,7 +116,11 @@ query: fresh_extract is pg.table('public.orders') -> { select: id }
 #(extract) into="credible.tagged" freshness.window="1h"
 query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
 
+#(extract) into="credible.durable" freshness.window="1h" freshness.max="1h"
+query: durable_extract is pg.table('public.orders') -> { select: id }
+
 source: fresh is credible.table('fresh') extend { measure: n is count() }
+source: durable is credible.table('durable') extend { measure: n is count() }
 source: tagged is credible.table('tagged') extend { measure: n is count() }
 source: customers is credible.table('customers') extend { measure: n is count() }
 `;
@@ -328,6 +351,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          other: { "other.malloy": OTHER },
          plain: { "plain.malloy": PLAIN },
          edges: { "edges.malloy": EDGES },
+         served: { "served.malloy": SERVED },
       };
       for (const [name, contents] of Object.entries(files)) {
          const dir = tempDir(`extracts-${name}-`);
@@ -356,7 +380,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 
    describe("on a server watching its packages", () => {
       beforeAll(async () => {
-         await start(["sales", "other", "plain", "edges"], {
+         await start(["sales", "other", "plain", "edges", "served"], {
             PUBLISHER_WATCH: ENV,
          });
       });
@@ -477,6 +501,64 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             "run: customers -> { aggregate: n }",
          );
          expect([other.status, rows(other)]).toEqual([200, [{ n: 2 }]]);
+      });
+
+      it("serves within freshness.max after the catalog expires the snapshot that built the table, reading the age its build stamped", async () => {
+         const durable = boundTable("edges", "credible.durable");
+         await asHost([
+            `CREATE TABLE ${durable} AS SELECT 1::BIGINT AS id`,
+            `COMMENT ON TABLE ${durable} IS '{"publisherExtract":{"builtAt":"${new Date().toISOString()}"}}'`,
+            "CREATE OR REPLACE TABLE credible.main.after_build AS SELECT 1 AS x",
+            "CALL ducklake_expire_snapshots('credible', older_than => now())",
+         ]);
+         const answer = await run(
+            "edges",
+            "edges.malloy",
+            "run: durable -> { aggregate: n }",
+         );
+         expect([answer.status, rows(answer)]).toEqual([200, [{ n: 1 }]]);
+      });
+
+      it("never moves a served copy's join to an extract's reader onto main", async () => {
+         await asHost([
+            "CREATE OR REPLACE TABLE credible.main.sorders AS SELECT 1::BIGINT AS id, 1::BIGINT AS account_id, 'DECOY' AS name",
+         ]);
+         const started = await fetch(
+            `${server!.baseUrl}/api/v0/environments/${ENV}/packages/served/materializations`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: "{}",
+            },
+         );
+         const run0 = (await started.json()) as { id?: string };
+         expect(started.status).toBeLessThan(300);
+         let status = "";
+         await pollUntil(async () => {
+            const res = await fetch(
+               `${server!.baseUrl}/api/v0/environments/${ENV}/packages/served/materializations/${run0.id}`,
+            );
+            status = ((await res.json()) as { status?: string }).status ?? "";
+            return ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(
+               status,
+            );
+         }, 120_000);
+         expect(status).toBe("MANIFEST_FILE_READY");
+         // The stored table serves.
+         const kept = await run(
+            "served",
+            "served.malloy",
+            "run: kept -> { aggregate: c is count() }",
+         );
+         expect([kept.status, rows(kept)]).toEqual([200, [{ c: 2 }]]);
+         // The join through the reader fails closed, never the decoy.
+         expectNotBuilt(
+            await run(
+               "served",
+               "served.malloy",
+               "run: kept_x -> { group_by: o.name; aggregate: n }",
+            ),
+         );
       });
 
       it("reads its targets again on a reload after an edit: a new target never resolves to the database's own table", async () => {

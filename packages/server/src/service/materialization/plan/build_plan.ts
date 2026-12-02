@@ -3945,6 +3945,12 @@ function refuseIncrementalUnbuildable<
 }
 
 /**
+ * An extract's physical table (`<target>__x<16 hex>`), as an extract's
+ * binding names it: a stored source reading one reads an extract's reader.
+ */
+const EXTRACT_TABLE = /__x[0-9a-f]{16}"?$/i;
+
+/**
  * The compiled plan less every source a table of whose `reads` has no
  * reading (`unread: "read_failed"`: its catalog read failed, after the
  * reader's retries, and this process holds no earlier reading of it), each
@@ -3975,16 +3981,28 @@ function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
       const tables = unread
          .map((t) => `"${t.table}" on connection "${t.connectionName}"`)
          .join(", ");
+      const finding = notBuiltFinding(
+         compiled,
+         sourceID,
+         "upstream_unread",
+         `the columns of ${tables}, which its build reads, could not be ` +
+            "read from the warehouse's catalog, so its table's address is " +
+            "not known; it is planned once a reload, or a plan refresh, " +
+            "reads them",
+      );
+      // A source over an extract's reader is answered from its author's
+      // model, which reads the extract's own table and never its origin, so
+      // "live" would mislead: say what answers it instead.
       findings.push(
-         notBuiltFinding(
-            compiled,
-            sourceID,
-            "upstream_unread",
-            `the columns of ${tables}, which its build reads, could not be ` +
-               "read from the warehouse's catalog, so its table's address is " +
-               "not known; it is planned once a reload, or a plan refresh, " +
-               "reads them",
-         ),
+         unread.some((t) => EXTRACT_TABLE.test(t.table))
+            ? {
+                 ...finding,
+                 message: finding.message.replace(
+                    /, so (?:it is answered|the source is served|the view is served|its measures are answered) live:/,
+                    ", so it is answered from the extract it reads (never from the extract's origin), and fails until that extract is built:",
+                 ),
+              }
+            : finding,
       );
    }
    return withoutSources(compiled, findings, dropped);

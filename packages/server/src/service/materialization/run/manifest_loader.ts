@@ -303,6 +303,10 @@ export function splitManifestEntries(
          connectionName: entry.connectionName,
          dataAsOf: entry.dataAsOf,
          freshnessWindowSeconds: entry.freshnessWindowSeconds,
+         ...(entry.freshnessMaxSeconds !== undefined &&
+         entry.freshnessMaxSeconds !== null
+            ? { freshnessMaxSeconds: entry.freshnessMaxSeconds }
+            : {}),
          freshnessFallback: entry.freshnessFallback,
          ...boundSchemaOf(entry.schema),
          ...boundNativeSchemaOf(entry.nativeSchema),

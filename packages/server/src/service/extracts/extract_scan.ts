@@ -638,13 +638,22 @@ function scopeOf(
 }
 
 /** Identifier tokens' names in `node`, and the connections it names (`x.table(`, `x.sql(`, `x.virtual(`). */
+/** One `<connection>.table('<path>')`, `.sql(…)` or `.virtual(…)` a definition names. */
+interface SourceRead {
+   connection: string;
+   method: "table" | "sql" | "virtual";
+   /** A `.table()`'s path, when its argument is a plain string. */
+   path?: string;
+}
+
 function referencesOf(
    file: ParsedFile,
    node: ParseNode,
-): { names: Set<string>; connections: Set<string> } {
+): { names: Set<string>; connections: Set<string>; reads: SourceRead[] } {
    const tokens = codeTokens(file, node);
    const names = new Set<string>();
    const connections = new Set<string>();
+   const reads: SourceRead[] = [];
    for (let i = 0; i < tokens.length; i++) {
       const symbol = file.symbol(tokens[i]);
       if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") continue;
@@ -658,11 +667,40 @@ function referencesOf(
          (method === "TABLE" || method === "SQL" || method === "VIRTUAL")
       ) {
          connections.add(name);
+         const argument =
+            file.symbol(tokens[i + 3] ?? tokens[i]) === "OPAREN"
+               ? tokens[i + 4]?.text
+               : undefined;
+         reads.push({
+            connection: name,
+            method:
+               method === "TABLE"
+                  ? "table"
+                  : method === "SQL"
+                    ? "sql"
+                    : "virtual",
+            ...(method === "TABLE" &&
+            argument !== undefined &&
+            /^['"`]/.test(argument)
+               ? { path: stringValue(argument) }
+               : {}),
+         });
          continue;
       }
       names.add(name);
    }
-   return { names, connections };
+   return { names, connections, reads };
+}
+
+/**
+ * Whether a `.table()` path names its schema: two parts or more, or a file
+ * (a path or URL). An unqualified name resolves through the session (a
+ * Postgres `search_path` or `$user` schema, a DuckDB `USE`), which an
+ * extract's address does not cover, so two connections that reach different
+ * tables would share one table name.
+ */
+function namesItsSchema(path: string): boolean {
+   return path.split(".").length >= 2 || /[/\\]|:\/\//.test(path);
 }
 
 function declarationsOf(files: FileStatements[]): ExtractScan {
@@ -671,6 +709,8 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
    const declarations: ExtractDeclaration[] = [];
    /** Extract queries, by file URL and name. */
    const extractQueries = new Set<string>();
+   /** What each declaration's query and ancestors read. */
+   const readsOf = new Map<ExtractDeclaration, SourceRead[]>();
    const key = (url: string, name: string) => `${url}\u0000${name}`;
 
    for (const file of files) {
@@ -699,6 +739,7 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
          extractQueries.add(key(file.file.url, def.name));
          const own = referencesOf(file.file, def.node);
          const connections = new Set(own.connections);
+         const reads: SourceRead[] = [...own.reads];
          const ancestors = new Map<string, ExtractAncestor>();
          // Each ancestor's definition, after those it reads.
          const ordered: string[] = [];
@@ -719,6 +760,7 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
                   for (const flag of found.file.flags) flags.add(flag);
                   const refs = referencesOf(found.file.file, found.def.node);
                   for (const c of refs.connections) connections.add(c);
+                  reads.push(...refs.reads);
                   visit(refs.names, found.file);
                   ordered.push(`${found.def.kind}: ${text}`);
                }
@@ -756,6 +798,40 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
             readsConnections: [...connections].sort(),
             at: { url: file.file.url, line },
          });
+         readsOf.set(declarations[declarations.length - 1], reads);
+      }
+   }
+
+   // An extract reads only fully named tables: its address covers which
+   // database each connection reaches, never how the session would resolve
+   // a bare name. A connection the package extracts into is bound, and
+   // places a bare name in its catalog's main itself.
+   const bound = new Set(declarations.map((d) => d.connection));
+   for (const [d, reads] of readsOf) {
+      for (const r of reads) {
+         if (bound.has(r.connection)) continue;
+         if (
+            r.method === "table" &&
+            r.path !== undefined &&
+            namesItsSchema(r.path)
+         ) {
+            continue;
+         }
+         findings.push(
+            r.method === "table"
+               ? {
+                    code: "extract-table-unqualified",
+                    modelPath: d.modelPath,
+                    line: d.at.line,
+                    message: `${d.queryName} reads ${r.connection}.table('${r.path ?? "…"}'), which does not name its schema: an extract's table is named for the database its connection reaches, and a bare name resolves through the session (a search path, a user's own schema, a USE), so it could read another table under the same name. Fix: name the table with its schema, as ${r.connection}.table('<schema>.${r.path ?? "<table>"}')`,
+                 }
+               : {
+                    code: "extract-sql-source",
+                    modelPath: d.modelPath,
+                    line: d.at.line,
+                    message: `${d.queryName} reads ${r.connection}.${r.method}(…), whose tables an extract's table name cannot account for. Fix: read each table with ${r.connection}.table('<schema>.<table>')`,
+                 },
+         );
       }
    }
 
