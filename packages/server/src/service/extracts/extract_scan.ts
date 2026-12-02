@@ -37,7 +37,7 @@ import { Annotations, MalloyTranslator } from "@malloydata/malloy";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import { MODEL_FILE_SUFFIX } from "../../constants";
+import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
 import { listPackageTree, readPackageURL } from "../../utils";
 import { EXTRACT_KEYS } from "../annotation_reader";
 import {
@@ -553,7 +553,29 @@ export async function scanExtracts(
       const text = await read(abs);
       if (text !== undefined && MAY_DECLARE.test(text)) declares = true;
    }
-   if (!declares) return NO_EXTRACTS;
+   // A notebook's cells are compiled with the package but never bound: an
+   // extract declared in one would read its target's name live.
+   const notebooks: ExtractFinding[] = [];
+   for (const file of (await listPackageTree(root).catch(() => [])).filter(
+      (f) => f.endsWith(NOTEBOOK_FILE_SUFFIX),
+   )) {
+      const text = await readPackageURL(root, pathToFileURL(file)).catch(
+         () => undefined,
+      );
+      if (text !== undefined && MAY_DECLARE.test(text)) {
+         notebooks.push({
+            code: "extract-in-notebook",
+            modelPath: path.relative(root, file).replace(/\\/g, "/"),
+            message:
+               "#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file",
+         });
+      }
+   }
+   if (!declares) {
+      return notebooks.length > 0
+         ? { declarations: [], findings: notebooks }
+         : NO_EXTRACTS;
+   }
 
    const parsed = new Map<string, FileStatements | null>();
    const load = async (abs: string): Promise<FileStatements | undefined> => {
@@ -583,9 +605,10 @@ export async function scanExtracts(
    };
    for (const abs of all) await load(abs);
 
-   return declarationsOf(
+   const scan = declarationsOf(
       [...parsed.values()].filter((s): s is FileStatements => !!s),
    );
+   return { ...scan, findings: [...notebooks, ...scan.findings] };
 }
 
 /** The definitions visible by name in `file`: its own, then its imports'. */

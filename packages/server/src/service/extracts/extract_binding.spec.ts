@@ -399,6 +399,48 @@ describe("a package whose extract has no destination over its catalog", () => {
    });
 });
 
+describe("a binding it refuses to make", () => {
+   it("builds no extract where the managed connection itself reads: a destination into main", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "intomain",
+            packagePath: writePackage("intomain", { "m.malloy": SALES }),
+         },
+         {
+            ...env,
+            destinations: () =>
+               [
+                  {
+                     ...destinationConfig,
+                     ducklakeConnection: {
+                        ...destinationConfig.ducklakeConnection,
+                        destinationSchema: undefined,
+                     },
+                  },
+               ] as never,
+         },
+         async (n) => (n === "credible" ? managed : origin),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { errors } = await bound.fetchSchemaForTables({ t: "orders" }, {});
+      expect(errors.t).toContain("which credible itself reads");
+   });
+
+   it("fails, rather than waits, when an extract query reads its own target", async () => {
+      const binder = binderFor(
+         "selfread",
+         writePackage("selfread", {
+            "m.malloy": `#(extract) into="credible.loop" freshness.window="1h"
+query: loop_extract is credible.table('loop') -> { select: * }
+`,
+         }),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { errors } = await bound.fetchSchemaForTables({ t: "loop" }, {});
+      expect(errors.t).toContain("does not compile on its own");
+   });
+});
+
 describe("an extract's typed refusals", () => {
    it("fails EXTRACT_EXPIRED past freshness.max, and serves the last good table with no freshness.max", async () => {
       const dir = writePackage("fresh", {

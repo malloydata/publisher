@@ -302,6 +302,17 @@ query: again is pg.table('public.orders') -> { select: id }`,
       expect(scan.declarations.map((d) => d.target)).toEqual(["orders2", "c"]);
    });
 
+   it("refuses an extract declared in a notebook, where it would never be bound", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "n.malloynb": `>>>malloy\n#(extract) into="credible.orders" freshness.window="1h"\nquery: q is pg.table('t') -> { select: * }\n`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.modelPath])).toEqual([
+         ["extract-in-notebook", "n.malloynb"],
+      ]);
+   });
+
    it("declares nothing from a file that does not parse", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

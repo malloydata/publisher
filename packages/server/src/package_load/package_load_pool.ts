@@ -310,6 +310,12 @@ export interface LoadPackageJob {
    targetContainers?: TargetContainerReader;
    /** Optional buildManifest passed through to Malloy Runtime. */
    buildManifest?: unknown;
+   /**
+    * The package installs what this compile produces (a load, a reload), so
+    * the extract binding it compiled under serves the package's queries once
+    * it settles (extracts/extract_binding.ts).
+    */
+   adoptExtracts?: boolean;
    /** Optional in-memory model replacement for a package compile dry-run. */
    replacement?: { modelPath: string; source: string };
    /** More in-memory files for a package compile dry-run (a request's `files` overlay). */
@@ -506,23 +512,27 @@ export class PackageLoadPool {
       if (this.shuttingDown) {
          throw new Error("PackageLoadPool is shutting down");
       }
-      const connections = await compileConnections(request);
-      return new Promise<LoadPackageOutcome>((resolve, reject) => {
-         this.queue.push({
-            kind: "load",
-            request,
-            connections,
-            resolve,
-            reject,
-            enqueuedAt: Date.now(),
-            // When it is asked for, not when a worker takes it, so loads
-            // queued behind one worker share each other's refetches.
-            ...(request.refreshSchemas
-               ? { refreshRequestedAt: performance.now() }
-               : {}),
-         });
-         this.tryDispatch();
-      });
+      const { connections, adopt } = await compileConnections(request);
+      const outcome = await new Promise<LoadPackageOutcome>(
+         (resolve, reject) => {
+            this.queue.push({
+               kind: "load",
+               request,
+               connections,
+               resolve,
+               reject,
+               enqueuedAt: Date.now(),
+               // When it is asked for, not when a worker takes it, so loads
+               // queued behind one worker share each other's refetches.
+               ...(request.refreshSchemas
+                  ? { refreshRequestedAt: performance.now() }
+                  : {}),
+            });
+            this.tryDispatch();
+         },
+      );
+      await adopt?.();
+      return outcome;
    }
 
    /**
@@ -1717,15 +1727,17 @@ function buildFetchOptions(options: {
  * extracts it declares bound as its files say now. Every compile reads the
  * targets again (extracts/extract_binding.ts), so a reload or a what-if after
  * an edit binds the edit's targets, never the first load's. A compile of the
- * files on disk (no replacement, no overlay) is what the package then
- * serves, so its binding is adopted for the package's queries; a what-if's
- * is its own. A declaration that cannot be bound fails the load.
+ * files on disk that installs what it compiled (`adoptExtracts`) is what
+ * the package then serves, so its binding is adopted for the package's
+ * queries once it compiled; any other compile's (a what-if, a build-plan
+ * refresh) is its own. A declaration that cannot be bound fails the load.
  */
-async function compileConnections(
-   request: LoadPackageJob,
-): Promise<LookupConnection<InfoConnection>> {
+async function compileConnections(request: LoadPackageJob): Promise<{
+   connections: LookupConnection<InfoConnection>;
+   adopt?: () => Promise<void>;
+}> {
    const binder = extractBinderOf(request.malloyConfig);
-   if (!binder) return request.malloyConfig.connections;
+   if (!binder) return { connections: request.malloyConfig.connections };
    const overlay = new Map<string, string>();
    for (const file of request.overlay ?? []) {
       overlay.set(file.modelPath, file.source);
@@ -1734,8 +1746,12 @@ async function compileConnections(
       overlay.set(request.replacement.modelPath, request.replacement.source);
    }
    const scan = await binder.scan(overlay);
-   if (overlay.size === 0) await binder.adopt(scan);
-   return binder.connectionsFor(scan);
+   return {
+      connections: binder.connectionsFor(scan),
+      ...(request.adoptExtracts && overlay.size === 0
+         ? { adopt: () => binder.adopt(scan) }
+         : {}),
+   };
 }
 
 const connectionGenerations = new WeakMap<object, number>();

@@ -1837,6 +1837,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
+            adoptExtracts: true,
          }),
       );
       const [outcome, databases, databaseEntries] = await Promise.all([
@@ -4024,6 +4025,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                defaultConnectionName: "duckdb",
                buildManifest,
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
+               adoptExtracts: true,
             }),
          );
       } catch (error) {

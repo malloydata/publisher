@@ -171,6 +171,9 @@ function destinationFor(
       : undefined;
 }
 
+/** The extract tables whose predictions the current compile is inside. */
+const predictingNow = new AsyncLocalStorage<ReadonlySet<string>>();
+
 /** A SQL string literal. */
 const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
@@ -206,8 +209,6 @@ export class ExtractBoundConnection implements Connection {
          unreachable?: string;
          targets: ReadonlyMap<string, BoundTarget>;
          digest: string;
-         /** This package's extract tables on the connection, every binding's. */
-         ownTables: () => ReadonlySet<string>;
          predictor: ExtractColumnPredictor;
          compile: (d: ExtractDeclaration) => Promise<CompiledExtractQuery>;
       },
@@ -255,7 +256,7 @@ export class ExtractBoundConnection implements Connection {
          catalog: destination.name.toLowerCase(),
          schemas: this.readable(),
          extractSchema: destination.schema.toLowerCase(),
-         extracts: new Set([...this.args.ownTables(), ...this.boundTables]),
+         extracts: this.boundTables,
       };
    }
 
@@ -419,9 +420,20 @@ export class ExtractBoundConnection implements Connection {
       if (options.refreshTimestamp !== undefined) {
          this.predictions.delete(target.physical);
       }
+      // An extract query that reads its own target, directly or through
+      // another extract's, would wait on its own prediction.
+      const predicting = predictingNow.getStore() ?? new Set<string>();
+      if (predicting.has(target.physical)) {
+         return {
+            error: `${declared}: its extract query reads its own target, directly or through another extract; an extract reads its origin`,
+         };
+      }
       let predicted = this.predictions.get(target.physical);
       if (!predicted) {
-         predicted = this.predict(target);
+         predicted = predictingNow.run(
+            new Set([...predicting, target.physical]),
+            () => this.predict(target),
+         );
          this.predictions.set(target.physical, predicted);
       }
       const prediction = await predicted;
@@ -578,18 +590,9 @@ export class ExtractBoundConnection implements Connection {
    ): Promise<void> {
       const facts = await this.extractFacts(physicals, destination);
       for (const physical of new Set(physicals)) {
-         const target = this.targetByPhysical(physical);
-         // An older binding's table, read by a model compiled before it:
-         // this package's own, so it may be read, held to existence only.
+         // The statement check admits only this binding's tables.
+         const target = this.targetByPhysical(physical)!;
          const fact = facts.get(physical);
-         if (!target) {
-            if (!fact?.exists || !fact.baseTable) {
-               throw new BadRequestError(
-                  `A statement on ${this.args.name} reads an extract table this package no longer binds; reload the package`,
-               );
-            }
-            continue;
-         }
          const refused = this.refusals.get(physical);
          if (refused)
             throw this.unavailable("EXTRACT_REFUSED", target, refused);
@@ -775,8 +778,6 @@ export class ExtractBinder {
       object,
       Map<string, ExtractBoundConnection>
    >();
-   /** Each connection's extract tables any adopted binding bound. */
-   private readonly adoptedTables = new Map<string, Set<string>>();
    /**
     * Each scan's bound connection by name, with the managed connection and
     * destination it was bound over: a query's lookup reads it, and hashes
@@ -819,16 +820,13 @@ export class ExtractBinder {
       return scan;
    }
 
-   /** Serve `scan`'s bindings: the package's models now compile from it. */
+   /**
+    * Serve `scan`'s bindings: the package's models were just installed from
+    * a compile under it, so its queries now look their connections up
+    * through it.
+    */
    async adopt(scan: ExtractScan): Promise<void> {
       this.adopted = scan;
-      for (const name of new Set(scan.declarations.map((d) => d.connection))) {
-         const bound = await this.lookup(name, scan).catch(() => undefined);
-         if (!(bound instanceof ExtractBoundConnection)) continue;
-         const tables = this.adoptedTables.get(name) ?? new Set<string>();
-         for (const t of bound.boundTables) tables.add(t);
-         this.adoptedTables.set(name, tables);
-      }
    }
 
    /** The adopted scan, read from disk once when no compile has adopted one. */
@@ -837,6 +835,10 @@ export class ExtractBinder {
       this.first ??= this.scan().then(async (scan) => {
          if (!this.adopted) await this.adopt(scan);
          return this.adopted ?? scan;
+      });
+      // A failed read is not kept: the next lookup reads again.
+      this.first.catch(() => {
+         this.first = undefined;
       });
       return this.first;
    }
@@ -867,13 +869,22 @@ export class ExtractBinder {
       const declared = s.declarations.filter((d) => d.connection === name);
       if (declared.length === 0) return undefined;
       const managed = await this.base(name);
-      const destination = isManagedConnection(managed)
+      const candidate = isManagedConnection(managed)
          ? destinationFor(
               name,
               connectionConfigOf(managed) as ApiConnection | undefined,
               this.env.destinations(),
            )
          : undefined;
+      // Extracts built where the managed connection itself reads (its `main`,
+      // the default destination schema, or a readable schema) would be read by
+      // every package through it, with no binding's check.
+      const sharedSchema =
+         candidate !== undefined &&
+         [...(managedSchemasOf(managed) ?? MAIN_ONLY)].some(
+            (s) => s.toLowerCase() === candidate.schema.toLowerCase(),
+         );
+      const destination = sharedSchema ? undefined : candidate;
       const destinationKey = `${destination?.name ?? ""}\u0000${destination?.schema ?? ""}`;
       const memo = this.resolved.get(s)?.get(name);
       if (memo?.managed === managed && memo.destination === destinationKey) {
@@ -890,9 +901,11 @@ export class ExtractBinder {
       };
       const unreachable = !isManagedConnection(managed)
          ? `into="${name}.…": ${name} is not a managed database`
-         : !destination
-           ? `into="${name}.…": no storage destination is over ${name}'s catalog`
-           : undefined;
+         : sharedSchema
+           ? `into="${name}.…": the storage destination over ${name}'s catalog builds into schema ${candidate!.schema}, which ${name} itself reads; give the destination its own destinationSchema`
+           : !destination
+             ? `into="${name}.…": no storage destination is over ${name}'s catalog`
+             : undefined;
       const targets = new Map<string, BoundTarget>();
       for (const d of declared) {
          const identities: Record<string, string | undefined> = {};
@@ -946,7 +959,6 @@ export class ExtractBinder {
          ...(unreachable ? { unreachable } : {}),
          targets,
          digest,
-         ownTables: () => this.adoptedTables.get(name) ?? new Set(),
          predictor: this.predictor,
          compile: (d) => this.compile(d, s),
       });
