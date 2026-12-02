@@ -150,7 +150,10 @@ whose paths are theirs.
 
 Write a changeset when a change deserves more than its title: a behavior users will notice, a new
 feature worth explaining, a deprecation, a migration step. Write the file by hand, in the format
-[Changesets](https://github.com/changesets/changesets) uses; any unique name in `.changeset/` works:
+[Changesets](https://github.com/changesets/changesets) uses. Name it
+`.changeset/<date>-<short-title>.md`, dated the day you write it, so the directory sorts by date;
+this one is `.changeset/2026-12-02-sql-server-connections.md`. Nothing checks the name, so any
+unique one still works:
 
 ```md
 ---
@@ -181,7 +184,7 @@ A changeset belongs to the first release whose commit includes the PR that added
 release reads it as it stands on that commit, so a later PR can fix its wording until then. A
 follow-up PR can also give an earlier PR the note it lacked: end the changeset with `Covers #1234`,
 and it replaces #1234's entry in the notes. A released changeset is never read again, so deleting
-one changes nothing.
+one changes nothing: any PR can prune old ones when the directory grows long.
 
 ### The `Release` check
 
