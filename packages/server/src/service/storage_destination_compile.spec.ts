@@ -212,11 +212,12 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
 
       const why = await whyItFails(environment, "names_destination.malloy");
 
-      // A `table()` reference dies in the schema fetch, which reports the
-      // unresolvable connection as an import-reference failure rather than
-      // repeating Malloy's config message — so this one pins the refusal and the
-      // line it refused, and the `sql()` form below pins the reason.
-      expect(why).toContain("import reference failure");
+      // A `table()` reference reports the lookup's own refusal at the line it
+      // refused, and the connections it lists are the tenant's, not the
+      // destination.
+      expect(why).toContain(
+         `No connection named "${DESTINATION_NAME}" found in config; the connections configured here are "${SHARED_NAME}", and each package's own "duckdb"`,
+      );
       expect(why).toContain(
          `${DESTINATION_NAME}.table('org_abc.orders__g000')`,
       );

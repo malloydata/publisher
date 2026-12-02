@@ -137,6 +137,7 @@ import {
    aggregateWrittenThroughJoin,
    queryFieldUsagePaths,
    queryLevelFacts,
+   computesAggregate,
    readPreparedQuery,
    readsRawSql,
    resolveStructRefSource,
@@ -408,6 +409,22 @@ interface ExtensionDimension {
    notes: string[];
 }
 
+/**
+ * A measure the run target declares over the rollup's stored measures alone
+ * (`avg is total / nullif(n, 0)`), re-declared on the variant
+ * ({@link derivedMeasures}).
+ */
+interface DerivedMeasure {
+   name: string;
+   /** The compiler's record of the author's expression. */
+   code: string;
+   notes: string[];
+   /** The derived measures it reads by name. */
+   derived: string[];
+   /** The stored measures it reads, through any derived measure it reads. */
+   stored: string[];
+}
+
 /** What a variant declares for the queried source beyond the rollup's fields. */
 interface VariantTarget {
    localName: string;
@@ -416,6 +433,8 @@ interface VariantTarget {
    struct: object;
    views: readonly string[];
    dimensions: readonly ExtensionDimension[];
+   /** The derived measures the query reads, each after those it reads. */
+   measures: readonly DerivedMeasure[];
 }
 
 /** One model's rollup variants. */
@@ -560,18 +579,33 @@ export class RollupVariantServe {
       return this.plansByBase().size > 0;
    }
 
-   /** The rollups, with their bases' names in this model, for the path report. */
+   /**
+    * The rollups, with their bases' names in this model and the grain
+    * dimensions a query may name (none `private` or `internal`), for the
+    * path report. A rollup of a gated base has no grain: a gate's fields are
+    * grain dimensions, and the report never names what a gate reads.
+    */
    rollups(): {
       rollupSourceName: string;
       baseSourceName: string;
       baseSourceID: string;
+      grain?: string[];
    }[] {
       const map = SourceMap.of(this.host.modelDef());
-      return [...this.plansByBase().values()].flat().map((p) => ({
-         rollupSourceName: p.rollupSourceName,
-         baseSourceName: map.node(p.baseSourceID)?.name ?? p.baseSourceName,
-         baseSourceID: p.baseSourceID,
-      }));
+      return [...this.plansByBase().values()].flat().map((p) => {
+         const hidden = new Set([
+            ...(p.internalGrain ?? []),
+            ...(p.privateGrain ?? []),
+         ]);
+         return {
+            rollupSourceName: p.rollupSourceName,
+            baseSourceName: map.node(p.baseSourceID)?.name ?? p.baseSourceName,
+            baseSourceID: p.baseSourceID,
+            ...(p.baseGated
+               ? {}
+               : { grain: p.grainDimensions.filter((g) => !hidden.has(g)) }),
+         };
+      });
    }
 
    /**
@@ -1446,7 +1480,7 @@ export class RollupVariantServe {
       query: RollupQuery,
       args: Parameters<RollupVariantServe["attempt"]>[0],
    ): Promise<RollupAnswer> {
-      const { localName, shape } = query;
+      const { localName } = query;
       // Past an entry-point gate, only a rollup whose base gate is enforced
       // at read (built for it: rows 1 and 21) is offered.
       if (query.gates && !this.host.rollupGateEnforcedAtRead(plan)) {
@@ -1483,10 +1517,9 @@ export class RollupVariantServe {
       const grain = queryGrainOf(plan, dimensions);
       // Cheap first, from the caller's own compile: what it groups and filters
       // by must be in the grain, what it aggregates must be stored.
-      const shapeSkip = baseShapeDecline(plan, shape, grain, measures, (join) =>
+      const read = baseShapeRead(plan, query, measures, grain, (join) =>
          this.grainJoinKeyUniqueness(plan, join, args.pinned),
       );
-      if (shapeSkip) throw shapeSkip;
       if (query.zoned) {
          const zone = zoneDecline(
             plan,
@@ -1536,6 +1569,7 @@ export class RollupVariantServe {
             struct: query.struct,
             views: query.views,
             dimensions,
+            measures: read.declared,
          },
          table,
       );
@@ -1594,7 +1628,7 @@ export class RollupVariantServe {
          );
       }
       const routed = await readPreparedQuery(runnable);
-      checkCoverage(plan, queryLevelFacts(routed));
+      checkCoverage(plan, queryLevelFacts(routed), read.declared);
       annotatedPathDecline(plan, routed, variant.modelDef);
       // Route, then govern: past an entry-point gate, the gate must be
       // provable on this rollup before it is used, so `govern()`'s re-proof
@@ -1993,9 +2027,12 @@ export class RollupVariantServe {
          table.binding
             ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
             : `database${(table.leftOut ?? []).map((c) => `\u0001${c}`).join("")}`,
-         // The views vary by query; an extension's dimensions follow from
-         // its name and the plan.
-         ...(use.kind === "base" ? use.views : []),
+         // The views and derived measures vary by query; an extension's
+         // dimensions follow from its name and the plan.
+         // A view and a measure never share a name on one source.
+         ...(use.kind === "base"
+            ? [...use.views, ...use.measures.map((m) => m.name)]
+            : []),
       ].join("\u0000");
       return this.compiled.get(
          key,
@@ -2470,11 +2507,6 @@ ${gateText}${sourceOverRollup(read.plan, { ...use, localName: variant.sourceName
             // What the run target adds over the rollup's fields: an
             // extension's dimensions over the grain, and the views the
             // query reads, as the author wrote them.
-            const added = await variantAdditions(use, (url) =>
-               this.readAuthorText(ctx, url),
-            );
-            if ("error" in added) return added;
-            declaredViews = added.views;
             // A stored column the bind left out, or no read gives live's
             // values, is not declared, so a query reading it does not
             // compile against the rollup.
@@ -2482,6 +2514,13 @@ ${gateText}${sourceOverRollup(read.plan, { ...use, localName: variant.sourceName
                ...(table.leftOut ?? []),
                ...(ctx.reads?.leftOut ?? []),
             ]);
+            const added = await variantAdditions(
+               use,
+               (url) => this.readAuthorText(ctx, url),
+               new Set(read.plan.rollupMeasures.map((m) => m.name)),
+            );
+            if ("error" in added) return added;
+            declaredViews = added.views;
             const over = sourceOverRollup(
                read.plan,
                { ...use, localName: sourceName },
@@ -2854,6 +2893,148 @@ function extensionDimensions(
 }
 
 /**
+ * The measures of `struct` a rollup storing `stored` reproduces exactly
+ * without a `#(rollup)` line of their own, by name, each after those it reads:
+ * a public measure whose expression reads only stored measures and measures
+ * already taken (`avg is total / nullif(n, 0)`, `twice is avg * 2`), with no
+ * aggregate of its own (`total / count()` would count the rollup's rows), no
+ * raw SQL, and an aggregate expression type (an `all()` or `exclude()` makes
+ * it an ungrouped one). Each stored measure is its merge on
+ * the rollup, so the expression over them gives live's value, as the same
+ * expression written in the query does. Anything else is not declared, and a
+ * query that reads it declines (`MISSING_FIELD`).
+ */
+function derivedMeasures(
+   struct: object,
+   stored: ReadonlySet<string>,
+): Map<string, DerivedMeasure> {
+   interface MeasureField {
+      name?: unknown;
+      as?: unknown;
+      type?: unknown;
+      join?: unknown;
+      code?: unknown;
+      expressionType?: unknown;
+      accessModifier?: unknown;
+      annotations?: Parameters<typeof viewNoteTexts>[0];
+      e?: unknown;
+   }
+   const fields = ((struct as { fields?: unknown[] }).fields ??
+      []) as MeasureField[];
+   const candidates = fields.filter(
+      (f) =>
+         f.type !== "turtle" &&
+         f.join === undefined &&
+         typeof f.code === "string" &&
+         f.expressionType === "aggregate" &&
+         (f.accessModifier == null || f.accessModifier === "public") &&
+         !readsRawSql(f.e) &&
+         !computesAggregate(f.e),
+   );
+   const out = new Map<string, DerivedMeasure>();
+   for (let grew = true; grew; ) {
+      grew = false;
+      for (const f of candidates) {
+         const name =
+            typeof f.as === "string"
+               ? f.as
+               : typeof f.name === "string"
+                 ? f.name
+                 : undefined;
+         if (name === undefined || stored.has(name) || out.has(name)) continue;
+         const reads = fieldNameReads(f);
+         if (!reads || reads.length === 0) continue;
+         if (!reads.every((r) => stored.has(r) || out.has(r))) continue;
+         out.set(name, {
+            name,
+            code: f.code as string,
+            notes: viewNoteTexts(f.annotations),
+            derived: reads.filter((r) => out.has(r)),
+            stored: [
+               ...new Set(
+                  reads.flatMap((r) =>
+                     stored.has(r) ? [r] : (out.get(r)?.stored ?? []),
+                  ),
+               ),
+            ],
+         });
+         grew = true;
+      }
+   }
+   return out;
+}
+
+/**
+ * {@link baseShapeDecline} over the query's shape with each derived measure
+ * it names read as the stored measures it reads ({@link derivedRead}), as the
+ * same expression written in the query is; throws the decline, else returns
+ * the derived measures the variant declares.
+ */
+function baseShapeRead(
+   plan: RollupVariantPlan,
+   query: Pick<RollupQuery, "shape" | "struct">,
+   measures: ReadonlySet<string>,
+   grain: ReadonlySet<string>,
+   keyVerdict: (join: string) => KeyVerdict,
+): { declared: DerivedMeasure[] } {
+   const read = derivedRead(
+      query.shape,
+      derivedMeasures(query.struct, measures),
+   );
+   const skip = baseShapeDecline(plan, read.shape, grain, measures, keyVerdict);
+   if (skip) throw skip;
+   return { declared: read.declared };
+}
+
+/**
+ * The query's shape with each derived measure it names read as the stored
+ * measures it reads, so the grain and coverage checks hold it to them; and
+ * the derived measures the variant declares for it, each after those it
+ * reads (a query that names none declares none, and compiles the variant it
+ * compiled before derived measures were read).
+ */
+function derivedRead<
+   S extends {
+      groupedBy: string[];
+      filteredBy: string[];
+      measures: string[];
+   },
+>(
+   shape: S,
+   derived: ReadonlyMap<string, DerivedMeasure>,
+): { shape: S; declared: DerivedMeasure[] } {
+   if (derived.size === 0) return { shape, declared: [] };
+   const named = new Set<string>();
+   const expand = (list: readonly string[]) => [
+      ...new Set(
+         list.flatMap((n) => {
+            const d = derived.get(n);
+            if (!d) return [n];
+            named.add(n);
+            return d.stored;
+         }),
+      ),
+   ];
+   const expanded = {
+      ...shape,
+      groupedBy: expand(shape.groupedBy),
+      filteredBy: expand(shape.filteredBy),
+      measures: expand(shape.measures),
+   };
+   const needed = new Set<string>();
+   const need = (n: string) => {
+      if (needed.has(n)) return;
+      needed.add(n);
+      for (const r of derived.get(n)?.derived ?? []) need(r);
+   };
+   for (const n of named) need(n);
+   return {
+      shape: expanded,
+      declared: [...derived.values()].filter((d) => needed.has(d.name)),
+   };
+}
+
+/**
  * The ` extend { … }` that declares the target's extension dimensions and the
  * views the query reads on the variant (empty when there are none), with the
  * views it declares, or why it cannot. Each view is its definition as the
@@ -2870,6 +3051,8 @@ function extensionDimensions(
 async function variantAdditions(
    target: VariantTarget,
    readText: (url: string) => Promise<string | undefined>,
+   /** The stored measures the variant declares (none left out). */
+   stored: ReadonlySet<string>,
 ): Promise<{ text: string; views: string[] } | { error: string }> {
    const lines: string[] = [];
    for (const d of target.dimensions) {
@@ -2879,6 +3062,16 @@ async function variantAdditions(
       // malloy-text: the compiler's record of the author's own expression, over names the variant declares
       const expression = d.code;
       lines.push(`  dimension: ${identifier(d.name)} is ${expression}`);
+   }
+   // A derived measure over a stored measure the table left out is not
+   // declared, so only a query reading it fails to compile (`MISSING_FIELD`).
+   for (const m of target.measures) {
+      if (!m.stored.every((n) => stored.has(n))) continue;
+      // malloy-text: the author's own notes on the field, single lines, `#@` left out (viewNoteTexts)
+      lines.push(...m.notes.map((n) => `  ${n}`));
+      // malloy-text: the compiler's record of the author's own expression, over measures the variant declares
+      const expression = m.code;
+      lines.push(`  measure: ${identifier(m.name)} is ${expression}`);
    }
    const fields = ((target.struct as { fields?: unknown[] }).fields ?? []) as {
       type?: unknown;
@@ -3822,6 +4015,8 @@ function annotatedPathDecline(
 function checkCoverage(
    plan: RollupVariantPlan,
    levels: QueryLevelFacts | undefined,
+   /** The derived measures the variant declares ({@link derivedMeasures}). */
+   derived: readonly DerivedMeasure[] = [],
 ): void {
    if (!levels) {
       throw new LegDecline(
@@ -3836,6 +4031,14 @@ function checkCoverage(
    const anyMeasureFanOut = new Set(
       plan.rollupMeasures.flatMap((m) => m.fanOutDimensions),
    );
+   // A derived measure named as is aggregates the stored measures it reads,
+   // so it is held to their fan-out dimensions, as the same expression
+   // written in the query is held to every measure's.
+   for (const m of derived) {
+      measureFanOut.set(m.name, [
+         ...new Set(m.stored.flatMap((n) => measureFanOut.get(n) ?? [])),
+      ]);
+   }
    // A field named by a path a stored column holds (`account.region`) is
    // its grain entry. Only grouping by a path fixes it: a `where:` on one
    // does not (a single value would be exact, an `IN` or a range is not).

@@ -94,9 +94,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -175,9 +180,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -245,9 +255,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -318,9 +333,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -395,9 +415,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -478,9 +503,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -557,9 +587,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -632,9 +667,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -707,9 +747,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -792,9 +837,15 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region",
+              "status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2"
           }
         ],
@@ -874,9 +925,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -957,9 +1013,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           }
         ],
@@ -1033,9 +1094,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customers.segment",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           }
         ],
@@ -1108,9 +1174,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region",
+              "twin.status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           }
         ],
@@ -1188,9 +1259,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "lines.sku",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           }
         ],
@@ -1266,55 +1342,86 @@
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
+            "grain": [
+              "created_day",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
+            "grain": [
+              "customers.segment",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query does not group by or fix `lines.sku`, a fan-out dimension of the rollup's grain, so its measures would be counted once per value",
+            "grain": [
+              "lines.sku",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
+            "grain": [
+              "region",
+              "twin.status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
+            "grain": [
+              "customer_id",
+              "region",
+              "status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2"
           }
         ],
@@ -1381,9 +1488,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "created_day",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           }
         ],
@@ -1458,55 +1570,86 @@
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
+            "grain": [
+              "created_day",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
+            "grain": [
+              "customers.segment",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
+            "grain": [
+              "lines.sku",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
+            "grain": [
+              "region",
+              "twin.status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
+            "grain": [
+              "customer_id",
+              "region",
+              "status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2"
           }
         ],
@@ -1575,55 +1718,86 @@
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
+            "grain": [
+              "created_day",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
+            "grain": [
+              "customers.segment",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
+            "grain": [
+              "lines.sku",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
+            "grain": [
+              "region",
+              "twin.status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
+            "grain": [
+              "customer_id",
+              "region",
+              "status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2"
           }
         ],
@@ -1694,55 +1868,86 @@
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
+            "grain": [
+              "created_day",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `buyers`, which the rollup does not store",
+            "grain": [
+              "customers.segment",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
+            "grain": [
+              "lines.sku",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
+            "grain": [
+              "region",
+              "twin.status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
+            "grain": [
+              "customer_id",
+              "region",
+              "status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2"
           }
         ],
@@ -1813,55 +2018,86 @@
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "grain": [
+              "created_day",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "grain": [
+              "customers.segment",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "grain": [
+              "lines.sku",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "grain": [
+              "region",
+              "twin.status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
             "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `buyers`, which the rollup does not store",
+            "grain": [
+              "customer_id",
+              "region",
+              "status"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "orders",
             "tableId": "9b3d89f337c41b64ab32e0977b7265d9635d8b58155dd6213265ca6cbdd716f2"
           }
         ],
@@ -1922,9 +2158,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region",
+              "who"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "edges",
             "tableId": "b2dd79c0a03df002129d9666bcf3d2c3a43621278c33ec28bbf081619b2c1926"
           }
         ],
@@ -1989,9 +2230,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region",
+              "x"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "edges",
             "tableId": "52da1388b0ed640119b22fc0e216e294721f4e061f36d2accfc96e0afe24c95d"
           }
         ],
@@ -2062,10 +2308,15 @@
             },
             "declineCode": "rollup_result_order_comparison",
             "detail": "the result orders or groups by a string a stored table does not compare as its source does: its source compares the string under a collation the stored table does not keep",
+            "grain": [
+              "region",
+              "who"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "COMPARISON_SEMANTICS",
+            "sourceName": "edges_nocase",
             "tableId": "2a56a3a39bfd8a19978e16541191b162892492e108cdae77df77adafb320844a"
           }
         ],
@@ -2124,9 +2375,14 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "customer_id",
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "no_orders",
             "tableId": "ef96ad4963250ead3c0eaa923beb5c060daab87fa3ca858c23558a1ca5e37079"
           }
         ],

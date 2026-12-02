@@ -324,7 +324,7 @@ function holds(
 }
 
 /** An aggregate the expression itself computes over rows. */
-function computesAggregate(e: unknown): boolean {
+export function computesAggregate(e: unknown): boolean {
    return holds(
       e,
       (n) =>
