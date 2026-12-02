@@ -42,6 +42,12 @@ origin or from the managed database's own table of the target's name:
   connection, not the package's binding, so a source on a connection its package extracts into
   is never built there (refused alone, `storage_source_unsupported`); it answers from the
   package's model.
+- **Stored readers.** A stored source over a reader fails the publish and the load with
+  `extract-reader-stored`, naming each: `#(materialize)` (with or without `storage=`), a v1
+  `#@ persist` source, a `#(rollup)` or `#@ preaggregate` of a reader, and a persisted view or
+  named query that reads one, whether it reads the reader directly, through a join or as the
+  source it is built over. An extract's table is the only answer its readers get; a second stored
+  copy would answer past the extract's own freshness, and answer live when it is missing.
 
 ## The table's name
 

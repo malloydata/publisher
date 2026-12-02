@@ -234,6 +234,16 @@ export class ExtractBoundConnection implements Connection {
       return new Set([...this.args.targets.values()].map((t) => t.physical));
    }
 
+   /** Each physical table this binding binds, lower case, to the target it binds (`credible.orders`). */
+   get boundTargets(): ReadonlyMap<string, string> {
+      return new Map(
+         [...this.args.targets.values()].map((t) => [
+            t.physical,
+            `${this.args.name}.${t.declaration.target}`,
+         ]),
+      );
+   }
+
    /** The schemas the managed connection may read, lower case, the extract schema never among them. */
    private readable(): ReadonlySet<string> {
       const schemas = managedSchemasOf(this.args.managed) ?? MAIN_ONLY;
@@ -852,6 +862,25 @@ export class ExtractBinder {
             .filter((d) => d.connection === connection)
             .map((d) => d.target.toLowerCase()),
       );
+   }
+
+   /**
+    * Every physical table the served models' scan binds, lower case, to the
+    * target it binds (`credible.orders`). A connection that cannot be looked
+    * up binds nothing a model compiled against.
+    */
+   async boundPhysicals(): Promise<ReadonlyMap<string, string>> {
+      const scan = await this.current().catch(() => NO_EXTRACTS);
+      const out = new Map<string, string>();
+      for (const name of new Set(scan.declarations.map((d) => d.connection))) {
+         const bound = await this.lookup(name, scan).catch(() => undefined);
+         if (bound instanceof ExtractBoundConnection) {
+            for (const [physical, target] of bound.boundTargets) {
+               out.set(physical, target);
+            }
+         }
+      }
+      return out;
    }
 
    /**

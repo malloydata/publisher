@@ -7,6 +7,7 @@ import {
    planChainBuildText,
 } from "./materialization";
 import type { BoundTables } from "./materialization";
+import { extractReaderStoredLines } from "./extracts/extract_reader_stored";
 import {
    ExtractBinder,
    extractBinderOf,
@@ -3016,6 +3017,26 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
       }
       return lines.join("\n");
+   }
+
+   /**
+    * Every stored source over a reader of this package's extracts, one line
+    * each with its code (`extract-reader-stored`), or "": an extract's table
+    * is the only answer its readers get, so none is stored again
+    * (extracts/extract_reader_stored.ts). Fails the load.
+    */
+   public async formatExtractReaderStored(): Promise<string> {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder) return "";
+      const bound = await binder.boundPhysicals();
+      return extractReaderStoredLines(
+         this.mz.storedSubjects(),
+         (modelPath) =>
+            this.models.get(modelPath)?.getModelDef()?.contents as
+               | Record<string, unknown>
+               | undefined,
+         bound,
+      ).join("\n");
    }
 
    /** The async input of {@link formatCarriesCeilingLeaks}, prepared before a listing is judged. */

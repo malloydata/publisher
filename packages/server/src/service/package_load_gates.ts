@@ -36,6 +36,7 @@ export interface LoadGatedPackage {
    formatArrayQueryJoins(): string;
    formatCarriesCeilingLeaks(prepared: PreparedCeilingQueries): string;
    formatAuthorSqlRefusals(): Promise<string>;
+   formatExtractReaderStored(): Promise<string>;
 }
 
 /**
@@ -144,6 +145,17 @@ export async function applyLoadGates(
          },
       );
       throw new BadRequestError(authorSql);
+   }
+   // An extract's reader is never stored again: its table is the only
+   // answer its readers get (extracts/extract_reader_stored.ts).
+   const readerStored = await pkg.formatExtractReaderStored();
+   if (readerStored) {
+      const packageName = pkg.getPackageName();
+      logger.error(`Package ${packageName} stores a reader of an extract`, {
+         packageName,
+         detail: readerStored,
+      });
+      throw new BadRequestError(readerStored);
    }
    // The only await ahead of the listing, so no request is served under one the gates have not judged.
    const prepared = await pkg.prepareCeilingQueries();

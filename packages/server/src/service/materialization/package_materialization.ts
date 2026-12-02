@@ -73,6 +73,7 @@ import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
+import type { StoredSubject } from "../extracts/extract_reader_stored";
 import type {
    IndexedDimension,
    IndexUpstreamsEntry,
@@ -1330,6 +1331,45 @@ export class PackageMaterialization {
             versionScoped: this.plan.versionOwnsTables(),
          },
       );
+   }
+
+   /**
+    * Every table the plan holds or refused, with the model-level
+    * definitions it is built over, for a check that reads what each stores
+    * (extracts/extract_reader_stored.ts). Empty with no plan.
+    */
+   storedSubjects(): StoredSubject[] {
+      const plan = this.plan.buildPlan;
+      if (!plan) return [];
+      const views = this.plan.persistedViews;
+      const rollups = this.plan.refusedRollups;
+      const bases = this.plan.rollupBases;
+      const over = (sourceID: string, name: string, base?: string | null) =>
+         [
+            name,
+            base ?? undefined,
+            rollups[sourceID]?.baseSourceName,
+            bases[sourceID] ?? undefined,
+            views[sourceID]?.sourceName,
+         ].filter((n): n is string => !!n);
+      return [
+         ...Object.entries(plan.sources ?? {}).map(([sourceID, s]) => ({
+            name: s.name,
+            modelPath: s.modelPath ?? "",
+            origin: s.origin ?? undefined,
+            storage: !!s.annotationFields?.storage,
+            definitions: over(sourceID, s.name, s.preaggregate?.baseSourceName),
+            record: s,
+         })),
+         ...Object.entries(plan.refusedSources ?? {}).map(([sourceID, r]) => ({
+            name: r.name,
+            modelPath: r.modelPath ?? "",
+            origin: r.origin ?? undefined,
+            storage: r.tier === "storage",
+            definitions: over(sourceID, r.name),
+            record: r,
+         })),
+      ];
    }
 
    /** Each model's misspelled materialization routes, one line each. */

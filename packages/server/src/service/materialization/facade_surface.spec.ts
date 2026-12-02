@@ -130,6 +130,7 @@ const FACADE_SURFACE = [
    "snapshot",
    "storedColumnTypeWarnings",
    "storedStringsCompareUnknownWarnings",
+   "storedSubjects",
    "unprovenGenerationWarnings",
    "upstreamStringCapability",
    "verdictWarnings",
