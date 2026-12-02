@@ -2686,6 +2686,14 @@ paths:
         This is a cost guard on the run target's own declaration, not a guarantee for every
         spelling: an import rename is refused like the source, but a rename in a model file, an
         inline `extend` in the query, and a `compose(…)` resolving to a stored member run live.
+
+        A query that reads an extract (a `.table()` of a target the package declares with
+        `#(extract) into=`) is answered only from the extract's own table, never from its origin
+        or from a same-named table of the managed database. When that table cannot answer, the
+        query answers 409 with `reason` EXTRACT_NOT_BUILT (no table for the target here yet),
+        EXTRACT_REFUSED (the extract was refused when the package loaded; the message says why)
+        or EXTRACT_EXPIRED (the table is older than its `freshness.max=`). The message names the
+        target as the model writes it and the extract query, never a physical table.
       parameters:
         - name: environmentName
           in: path
@@ -4665,6 +4673,14 @@ components:
             that declares a stored table of its own, with no ready table of it
             bound. Retry once the table is built; `unbuiltReason` says why it
             is not ready.
+          * EXTRACT_NOT_BUILT: a query read an extract (`#(extract) into=`)
+            with no table for its target here: not built yet, or not yet bound
+            on this server. Retry once it is built.
+          * EXTRACT_REFUSED: a query read an extract that was refused when the
+            package loaded (the message says why, with its finding's code). It
+            answers once the package or its origin is fixed.
+          * EXTRACT_EXPIRED: a query read an extract whose table is older than
+            its `freshness.max=`. It answers once a refresh succeeds.
           * SIMULATION_ACTIVE: the server runs simulated materialization, and
             the request is a materialization write (see `SimulationActive`).
       content:
@@ -11575,6 +11591,19 @@ components:
             404 or 403 instead, never this. The message names the source as
             the caller queried it, never a table, a path or a connection.
 
+            EXTRACT_NOT_BUILT, EXTRACT_REFUSED and EXTRACT_EXPIRED, each on a
+            409 from a query, mean the query read an extract (a `.table()` of a
+            target the package declares with `#(extract) into=`) whose table
+            cannot answer it: there is none for the target here
+            (EXTRACT_NOT_BUILT), the extract was refused when the package
+            loaded (EXTRACT_REFUSED, the message saying why), or its table is
+            older than its `freshness.max=` (EXTRACT_EXPIRED). An extract is
+            never answered live: not from its origin, and not from a table of
+            the managed database that shares the target's name. Each is
+            deferred, not wrong: the same query succeeds once the extract's
+            state changes. The message names the target as the model writes it
+            (`credible.orders`) and the extract query, never a physical table.
+
             MATERIALIZATION_REFUSED means a valid materialization declaration
             this server will not build, and the body's `refusalReason` is the
             refusal's `RefusedSource.reason`. Reserved: no route answers with
@@ -11721,6 +11750,7 @@ components:
             CONNECTION_AUTH_FAILED, CONNECTION_NOT_FOUND, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
+            EXTRACT_NOT_BUILT, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,

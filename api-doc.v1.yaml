@@ -5929,13 +5929,21 @@ components:
 
     ErrorReason:
       type: string
-      description: The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
+      description: "The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
         an additive change within v1, so a client treats a reason it does not know as the status's generic case.
+        EXTRACT_NOT_BUILT, EXTRACT_REFUSED and EXTRACT_EXPIRED (each 409) mean a query read an extract (a `.table()`
+        of a target the package declares with `#(extract) into=`) whose own table cannot answer it: none for the target
+        here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
+        never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
+        once the extract's state changes. The message names the target as the model writes it, never a physical table."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
         - INHERITED_FILTER_UNVERIFIED
         - INDEX_SOURCE_UNBUILT
+        - EXTRACT_NOT_BUILT
+        - EXTRACT_REFUSED
+        - EXTRACT_EXPIRED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY
