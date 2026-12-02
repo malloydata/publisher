@@ -1563,12 +1563,6 @@ describe("a real DuckDB invalidation, in a child process", () => {
             threads: number | null;
          }[];
          baseline: { rss: number; threads: number | null };
-         control: {
-            buffer: number;
-            rssBefore: number;
-            rssLoaded: number;
-            rssClosed: number;
-         };
          refusal: string | null;
          rows: number[];
          abandoned: number;
@@ -1610,13 +1604,9 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(result.rows).toEqual([1, 2, 3]);
       expect(result.abandoned).toBe(5);
 
-      // What each abandon keeps: its buffer pool stays resident until restart, so the cap holds connections down but does not bound memory.
+      // Each instance carried a loaded buffer pool when it died; an abandoned instance is never closed, so DuckDB never frees it.
       const mib = (bytes: number) => Math.round(bytes / 2 ** 20);
-      const buffers = result.rounds.reduce(
-         (sum, round) => sum + round.buffer,
-         0,
-      );
-      // Recorded, never asserted: the threads and the plain-instance control.
+      // Recorded, never asserted: RSS and threads, which cannot tell an abandon from a close.
       console.info(
          JSON.stringify({
             baselineRssMiB: mib(result.baseline.rss),
@@ -1627,22 +1617,11 @@ describe("a real DuckDB invalidation, in a child process", () => {
                threads: round.threads,
                bufferMiB: mib(round.buffer),
             })),
-            control: {
-               bufferMiB: mib(result.control.buffer),
-               rssBeforeMiB: mib(result.control.rssBefore),
-               rssLoadedMiB: mib(result.control.rssLoaded),
-               rssClosedMiB: mib(result.control.rssClosed),
-            },
          }),
       );
       if (process.platform !== "linux") return;
       for (const round of result.rounds)
          expect(round.buffer).toBeGreaterThan(0);
-      // Loose: RSS includes allocator slack, so a floor of half the buffers, not their sum.
-      const last = result.rounds[result.rounds.length - 1];
-      expect(last.rss - result.baseline.rss).toBeGreaterThanOrEqual(
-         0.5 * buffers,
-      );
    });
 
    async function recovered(args: string[]) {

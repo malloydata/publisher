@@ -168,12 +168,13 @@ version that is no longer loaded until it loads again, a connection test, a buil
 connection built outside any scope): it is in neither the list nor the probe, the `duckdb_connection_unrecoverable` log names it,
 and the gauge counts its memory.
 
-The cap bounds how many connections are held down, not how much memory they cost. An abandoned instance keeps its
-buffer pool, up to its `memory_limit`, and its threads until the process restarts. In five measured deaths of
-in-memory catalog instances each holding about 64 MB, the buffers stayed resident and the process's RSS grew by
-about 330 MiB over its baseline. Left unset, `memory_limit` is about 80% of the container's memory for each
-instance, so set `PUBLISHER_DUCKDB_MEMORY_LIMIT` to a size every abandoned instance can afford, and alert on
-`publisher_duckdb_abandoned_instances`.
+The cap holds connections down; it does not bound memory. An abandoned instance is never closed, so DuckDB never
+frees its buffer pool: each keeps up to its `memory_limit` until a restart. The in-memory catalog instances measured
+held about 50 MiB of buffer pool each when they died; file-backed and pooled-destination instances were not
+measured. The worst case is the abandoned count times `memory_limit`, on top of the live instances, and the count
+keeps rising past the cap. Left unset, `memory_limit` is about 80% of the container's memory for each instance, so
+set `PUBLISHER_DUCKDB_MEMORY_LIMIT`, and alert on any non-zero `publisher_duckdb_abandoned_instances`: each one is
+kept until a restart.
 
 Only Publisher's own database takes the whole process down: when `publisher.db` fails to reopen twice, or fails
 to close its invalidated instance or a replacement that did not open, its requests answer `503` with

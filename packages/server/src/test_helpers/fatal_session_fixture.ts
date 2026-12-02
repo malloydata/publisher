@@ -23,9 +23,9 @@
  * - `memlake`: the same, five times, on in-memory instances that each attached
  *   a DuckLake: the fifth death passes the abandon cap, so a new wrapper on its
  *   config is refused at open, and another catalog opens fresh. Each instance
- *   holds a ~64 MB table under a 512MB memory_limit, and each round records
- *   what the abandon keeps: the buffer before the death, the process's RSS and
- *   threads after it, against a baseline and a plain instance closed instead.
+ *   holds a ~64 MB table (about 50 MiB of buffer pool, compressed) under a
+ *   512MB memory_limit, and each round records the buffer before the death and
+ *   the process's RSS and threads after it, against a baseline.
  * - `sibling`: the same on a plain file while a sibling wrapper on its instance
  *   runs a statement that would take minutes, which the death interrupts
  *   before it disconnects the sibling's handle; a third wrapper leaves a stream
@@ -589,26 +589,9 @@ async function memoryLakes() {
    const { first: fresh } = await memoryLake();
    const rows = await committedIds(fresh, "lake");
    await fresh.close();
-   // The same ballast on a plain instance that is closed, not abandoned.
-   const plain = new MalloyDuckDBConnection({
-      name: "plain",
-      databasePath: ":memory:",
-      workingDirectory: scratchDir("control-"),
-   });
-   const rssBefore = process.memoryUsage().rss;
-   const controlBuffer = await ballast(plain);
-   const rssLoaded = process.memoryUsage().rss;
-   await plain.close();
-   Bun.gc(true);
    return {
       rounds,
       baseline,
-      control: {
-         buffer: controlBuffer,
-         rssBefore,
-         rssLoaded,
-         rssClosed: process.memoryUsage().rss,
-      },
       refusal,
       rows,
       abandoned: abandonedDuckDBInstanceCount(),
