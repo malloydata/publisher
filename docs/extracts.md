@@ -10,8 +10,12 @@ An extract is a copy of a named query's rows in a managed DuckLake database, rea
 origin and never answered live:
 
 ```malloy
-#(extract) into="credible.orders" bytewise=["name"] freshness.max="1d"
-query: orders_extract is pg.table('public.orders') -> { select: id, account_id, name, amount }
+#(extract) into="credible.orders" freshness.max="1d"
+query: orders_extract is pg.table('public.orders') -> {
+  select: id, account_id, amount
+  #(column) compare="exact"
+  select: name
+}
 
 source: orders is credible.table('orders') extend { measure: revenue is amount.sum() }
 ```
@@ -42,6 +46,36 @@ naming it, an ad-hoc `run: orders_extract -> …`, or MCP `execute_query`, is re
 `EXTRACT_QUERY_NOT_RUNNABLE`, never run against the origin. Read the extract through its
 target's `.table()` instead. (A definition in the model that reads the extract query fails the
 load as `extract-query-referenced`; this is the same rule at query time.)
+
+`#(extract)` annotates only a named query (`extract-not-query` otherwise): an extract copies an
+explicit column list, so nothing is copied by accident.
+
+## Declaring how a column compares
+
+`#(column) compare=` on an output field of the extract query declares how the stored copy
+compares that column, for equality, grouping, joins and ordering. Where it differs from the
+origin's rule, the declaration is the author's acknowledgment of the difference; a column whose
+origin comparison already matches the copy's needs no tag.
+
+| Value | Meaning |
+|---|---|
+| `exact` | the only value read today: case-, accent- and padding-sensitive, in codepoint order |
+| `origin` | reserved: the implicit default, keep the origin's rule, and refuse the extract when the copy cannot |
+| `nocase`, `noaccent`, `pad`, composed with dots (`nocase.noaccent`) | reserved axis tokens |
+| `icu.<locale>` | reserved |
+
+Any other value, a reserved one included, fails the load (`extract-compare-invalid`). On a record or
+array column the declaration covers every text value in it. `#(column)` on a field anywhere else (a
+source, a query that is not an extract query) is not read yet and fails nothing: the tag is reserved
+for stored tables and shapes, where `type=` is its other decided key.
+
+## Caller-independent queries
+
+An extract query is built for no caller, as a stored table's build is. If it, or anything upstream
+of it, reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`,
+`#(authorize)`, a row-level gate), the extract is refused (`extract-caller-dependent`), with no
+fix edit, so a host rejects the publish. Readers' own gates still apply when they read the
+extract.
 
 ## The table's name
 
@@ -105,7 +139,7 @@ An extract query's `PersistSourcePlan` carries `extract` (`ExtractPlan`). Its me
 | `target` | required | `<connection>.<name>`, as `into=` names it (`credible.orders`) |
 | `address` | required | `<name>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
 | `queryName`, `modelPath` | required | the extract query and its file |
-| `bytewise` | | the paths `bytewise=` lists; empty when none |
+| `exactCompare` | | the output columns declared `#(column) compare="exact"`; empty when none |
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
 `freshness.windowSeconds`): a signal that a refresh is due, never a refusal. It is optional and
@@ -246,8 +280,9 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | Code | Class | Message |
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a named query, as query: <name>_extract is … -> { select: … }` |
-| `extract-invalid` | declaration | `#(extract) on <q>: <the annotation's parse problem>`; `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; `#(extract) on <q>: bytewise= is a list of column names, as bytewise=["name"]` |
-| `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, bytewise=, freshness.window= and freshness.max=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
+| `extract-invalid` | declaration | `#(extract) on <q>: <the annotation's parse problem>`; `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set |
+| `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window= and freshness.max=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
+| `extract-compare-invalid` | declaration | `#(column) on <q>.<column>: compare="<value>" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"` |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
 | `extract-refined` | declaration | `<name> refines <q>, an extract query, and would extract into its target again: write <name> as its own query, or read the extract through its target's .table()` |
@@ -261,8 +296,9 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 package serves. Each is an `ExtractFinding` (`ExtractFindingCode`): `code`, `severity`, `location`
 (file, a 0-based `line`, query, column; model names only, never a physical table), `message`, `why`
 and `fix`. `fix` lists alternatives, first preferred, each an ordered list of edits:
-`set_query_column` sets an output column of the extract query to an expression, and `add_bytewise`
-adds paths to its `bytewise=`. Every fix makes at least one edit (`edits` has `minItems: 1`): advice
+`set_query_column` sets an output column of the extract query to an expression, and
+`set_column_compare` sets `#(column) compare=` on an output column (`value` `"exact"`, always
+`requiresConfirmation`). Every fix makes at least one edit (`edits` has `minItems: 1`): advice
 that would be only a note is not a fix, so a refusal with no edit to offer carries `fix: []` and puts
 that advice in its `why` or `message`, and the host rule below still rejects a publish carrying it. An alternative that changes answers has
 `requiresConfirmation: true`; an agent applies only unflagged ones and asks about the rest.
@@ -278,14 +314,16 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` (`<missing fields>` lists the identity fields of [The table's name](#the-tables-name) the connection lacks, by kind: DuckLake without a Postgres catalog names `catalog.postgresConnection`; a connection that does not resolve gives `a configuration (it does not resolve)`) | `two different datasets would share one extract's table` | none |
 | `extract-type-unmapped` | refusal | `<path> is <origin type> on <conn>; no DuckDB type holds it exactly` | `an extract must hold every value exactly` (a member under an array, a `<path>` containing `[]`: `an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query`, then the cast's own note when it has one, as `; rounds to 9 decimal places at the origin`) | a cast of the column, `requiresConfirmation` when it changes values; none when no cast is known, and none (`fix: []`) for a member under an array |
 | `extract-numeric-unconstrained` | refusal | `<path> is <reason> on <conn>; no DECIMAL of a fixed scale is sure to hold it` | `an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column` | a cast to a fixed DECIMAL, `requiresConfirmation: true`, its note varying with the cast: by default `::"numeric(p,9)"`-style, note `rounds to 9 decimal places at the origin; pick the scale the values need`; for a wide sum, `::"numeric(38,s)"`, note `keeps the column's scale; a sum past 38 digits cannot be held` |
-| `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'`; when unknown, `could not determine how <path> compares on <conn> (<reason>); confirm it is safe to compare exactly` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a byte-comparing type when one is known, then `add_bytewise` (always `requiresConfirmation`) |
-| `extract-collation-order` | notice (a `warn` package warning, not an `ExtractFinding`) | `<path> orders by <collation> on <conn>, by bytes extracted` | `equality is unchanged; order_by, min, max and range filters over it can differ` | none |
+| `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on <column> to accept that`; when unknown, `could not determine how <path> compares on <conn> (<reason>); declare #(column) compare="exact" on <column> if it may compare exactly` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a type that compares the same way extracted, when one is known, then `set_column_compare` with `value` `"exact"` (always `requiresConfirmation`) |
+| `extract-collation-order` | notice (a `warn` package warning, not an `ExtractFinding`) | `<path> orders by <collation> on <conn>; its stored copy compares exactly, in codepoint order` (a consequence of `exact`; a `#(column) compare="exact"` on the column acknowledges it, and no notice is reported) | `equality is unchanged; order_by, min, max and range filters over it can differ`. A warning has no `why` field, so the emitter appends it to the message: `<message>: <why>` | none |
+| `extract-caller-dependent` | refusal | `<q> reads <what>, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query` (`<what>` is `the given $<NAME>`, or `<source>, which is protected by an <kind> gate (its own, a joined source's, or inherited from a source it derives from)`) | `an extract is built for no caller, and has no live answer to fall back to` | none |
 | `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
 | `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection; an extract reads from Postgres or BigQuery` | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`) | none |
 
 A notice refuses nothing and is never a refusal's `finding`, nor an `ExtractFinding` object on any
 response. It is reported only as a package load warning, in the same line form as a declaration
-finding, `<file>:<line>: [extract-collation-order] <message>` with a 1-based line, carrying `code`
+finding, `<file>:<line>: [extract-collation-order] <message>: <why>` with a 1-based line (the
+`why` appended, since a warning has no field for it), carrying `code`
 `extract-collation-order`, its file and the extract query as subject, with severity `warn`: a
 `Package.warnings` entry in v0 (`PackageWarning.severity` `warn`, its file in `model`), a
 `VersionStatus.warnings` problem in v1 (`Problem.severity` `warn`, its file in `modelPath`). Its code is not an
@@ -339,7 +377,14 @@ never on the message.
 
 This contract is chosen here, and the phase PRs match it:
 
-- phase 1 (#2197): `freshness.window=` optional on `#(extract)` and resolved through the model
+- phase 1 (#2197): reading `#(column) compare=` on the extract query's output fields in place of
+  `bytewise=` (`extract-compare-invalid` for any value but `exact`; `#(column)` elsewhere unread and
+  never failing a package); `extract-caller-dependent` for an extract query that reads a given or
+  passes through a gated source, at any depth upstream.
+- phase 1 (#2197), which owns the load-time describe hook (`ExtractColumnPredictor`, called from
+  `ExtractBinder.predict`): carrying the describe's notices through that hook and emitting each as
+  the `warn` package load warning line above, its message `<message>: <why>`;
+  `freshness.window=` optional on `#(extract)` and resolved through the model
   file and the package as a stored table's is, with no `extract-freshness-window-missing` (it
   requires the window today), and the max-at-least-window check against the resolved window;
   `extract-target-duplicate` comparing targets case-insensitively;
@@ -357,11 +402,11 @@ This contract is chosen here, and the phase PRs match it:
   as `extract-origin-unsupported` with the `why` above, in place of
   `extract-connection-identity-incomplete` and "set organization on <conn>", which names a field
   the connection does not have.
-- phase 2 (#2195): `requiresConfirmation` for `requires_confirmation`, the `add_bytewise` edit
-  (carrying `value`) for `set_key`, the `extract-numeric-unconstrained` note that varies with its
-  cast, `extract-collation-order` as a package load warning line of severity `warn` rather than an
-  `info` `ExtractFinding` (an `ExtractFinding` is `error` only), and a 0-based
-  `location.line`.
+- phase 2 (#2195): `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
+  edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan's
+  `exactCompare` for `bytewise`, the `extract-numeric-unconstrained` note that varies with its
+  cast, the order case as a notice, not an `info` finding (an `ExtractFinding` is `error` only;
+  #2195 reports it in `ExtractDescription.notices`), and a 0-based `location.line`.
 - phase 3: `BuildInstruction.extract`, the write-once rule, `auto` mode's generation above both
   the manifest store and the destination listing, the manifest entry's `extract` with its required
   `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind; and

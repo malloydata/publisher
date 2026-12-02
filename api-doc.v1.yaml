@@ -6035,6 +6035,11 @@ components:
         (`origin` in v0, `kind` in v1) is `query`, since an extract annotates a
         named query; what makes it an extract is this block, and what makes it
         never live is `neverLive`, which a host must not infer from either.
+        `#(extract)` annotates only a named query: an extract copies an
+        explicit column list, so nothing is copied by accident. The query
+        must be caller-independent, as a stored table's build is: one that
+        reads a given, or passes through a gated source at any depth, is
+        refused (`extract-caller-dependent`).
         The freshness window is the plan entry's own `freshness` window, a
         signal that a refresh is due and never a refusal: optional, resolved
         as a stored table's is (the tag's `freshness.window=`, then the model
@@ -6080,12 +6085,14 @@ components:
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` file that declares it.
-        bytewise:
+        exactCompare:
           type: array
           description: >-
-            The text columns `bytewise=` lists, each a column or a path into
-            one (`rec.field`, `tags[]`): the author accepts that, extracted,
-            they compare byte for byte. Empty when none.
+            The extract query's output columns declared `#(column)
+            compare="exact"`: the author accepts that the stored copy
+            compares them exactly (case-, accent- and padding-sensitive, in
+            codepoint order), where the origin may not. On a record or array
+            column it covers every text value in it. Empty when none.
           items:
             type: string
 
@@ -6309,6 +6316,7 @@ components:
         - extract-type-unmapped
         - extract-numeric-unconstrained
         - extract-collation-unacknowledged
+        - extract-caller-dependent
         - extract-origin-unreachable
         - extract-origin-unsupported
       description: |
@@ -6321,8 +6329,9 @@ components:
         notice, which refuses nothing and is never an `ExtractFinding`. It
         reaches the wire only as a package load warning of severity `warn`,
         in the same line form as a declaration finding:
-        `<file>:<line>: [extract-collation-order] <message>`, 1-based line,
-        with `code` `extract-collation-order`, its file and the extract query
+        `<file>:<line>: [extract-collation-order] <message>: <why>`, 1-based
+        line, its `why` appended to the message since a warning has no field
+        for it, with `code` `extract-collation-order`, its file and the extract query
         as subject (v0 a `Package.warnings` entry, `PackageWarning.severity`
         `warn`, its file in `model`; v1 a `VersionStatus.warnings` problem,
         `Problem.severity` `warn`, its file in `modelPath`).
@@ -6340,7 +6349,7 @@ components:
         In development; not yet emitted by any release. One finding about an
         extract, in model names, never a physical table. `fix` lists
         alternatives, first preferred, each an ordered list of edits; an
-        alternative that changes answers (a `bytewise` entry, a rounding
+        alternative that changes answers (a `compare="exact"` declaration, a rounding
         cast) has `requiresConfirmation`, and an agent applies only the
         unflagged ones and asks about the rest. A host rule, not Publisher's:
         a publish carrying a refusal whose `fix` is empty is rejected, and a
@@ -6416,27 +6425,28 @@ components:
 
         * `set_query_column`: sets output `column` of extract query `query` to
           `expression`, adding it if absent.
-        * `add_bytewise`: adds each path in `value` to the `bytewise=` list
-          of extract query `query`'s `#(extract)`, without duplicates.
+        * `set_column_compare`: sets `#(column) compare=` to `value` on
+          output `column` of extract query `query`, replacing one already
+          there. `value` is `exact`, the only value read today. Always
+          `requiresConfirmation`.
       required: [kind]
       properties:
         kind:
           type: string
-          enum: [set_query_column, add_bytewise]
+          enum: [set_query_column, set_column_compare]
         query:
           type: string
           description: The extract query the edit applies to.
         column:
           type: string
-          description: With `set_query_column`.
+          description: With `set_query_column` and `set_column_compare`, the output column.
         expression:
           type: string
           description: With `set_query_column`, Malloy text.
         value:
-          type: array
-          description: With `add_bytewise`, the paths to add.
-          items:
-            type: string
+          type: string
+          enum: [exact]
+          description: With `set_column_compare`, the compare value to declare.
 
     ExtractUnavailableDetails:
       type: object

@@ -121,7 +121,13 @@ describe("the extracts contract", () => {
          }
          const extract = schemas.ExtractPlan;
          expect(keys(extract)).toEqual(
-            sorted(["target", "address", "queryName", "modelPath", "bytewise"]),
+            sorted([
+               "target",
+               "address",
+               "queryName",
+               "modelPath",
+               "exactCompare",
+            ]),
          );
          expect(sorted(extract.required ?? [])).toEqual(
             sorted(["target", "address", "queryName", "modelPath"]),
@@ -222,7 +228,7 @@ describe("the extracts contract", () => {
 
       it(`${name}: the collation-order notice is a package load warning line`, () => {
          const text = schemas.ExtractFindingCode.description ?? "";
-         expect(text).toContain("[extract-collation-order] <message>");
+         expect(text).toContain("[extract-collation-order] <message>: <why>");
          expect(text).toContain("`Package.warnings`");
          expect(text).toContain("`VersionStatus.warnings`");
          // A warn-severity warning, never an ExtractFinding: the code is not an ExtractFindingCode.
@@ -323,8 +329,16 @@ describe("the extracts contract", () => {
          );
          expect(schemas.ExtractEdit.properties?.kind?.enum).toEqual([
             "set_query_column",
-            "add_bytewise",
+            "set_column_compare",
          ]);
+         // set_column_compare carries one value, exact, and always asks.
+         expect(schemas.ExtractEdit.properties?.value?.enum).toEqual(["exact"]);
+         expect(
+            (schemas.ExtractEdit.description ?? "").replace(/\s+/g, " "),
+         ).toContain("Always `requiresConfirmation`");
+         expect(schemas.ExtractFindingCode.enum).toContain(
+            "extract-caller-dependent",
+         );
          // Only refusals are ExtractFindings; declaration codes are load lines.
          expect(schemas.ExtractFindingCode.enum).not.toContain(
             "extract-not-query",
@@ -706,6 +720,25 @@ describe("the extracts contract", () => {
       );
    });
 
+   it("the notice's why travels in its message, and phase 1 emits it", () => {
+      const flat = docs.replace(/\s+/g, " ");
+      expect(flat).toContain(
+         "`<file>:<line>: [extract-collation-order] <message>: <why>`",
+      );
+      expect(flat).toContain(
+         "A warning has no `why` field, so the emitter appends it to the message: `<message>: <why>`",
+      );
+      expect(flat).toContain(
+         "carrying the describe's notices through that hook and emitting each as the `warn` package load warning line above",
+      );
+      expect(flat).toContain(
+         "the order case as a notice, not an `info` finding",
+      );
+      expect(flat).not.toContain(
+         "`extract-collation-order` as a package load warning line of severity `warn` rather than",
+      );
+   });
+
    it("an extract's freshness window is optional and inherited; its max is tag-only", () => {
       const flat = (text: string | undefined) =>
          (text ?? "").replace(/\s+/g, " ");
@@ -728,10 +761,58 @@ describe("the extracts contract", () => {
       }
    });
 
+   it("compare= replaces bytewise=, and an extract query is caller-independent", () => {
+      const flat = (text: string | undefined) =>
+         (text ?? "").replace(/\s+/g, " ");
+      // bytewise= survives only in what the phases still owe (the rename itself).
+      const owed = docs.indexOf("### What the implementations still owe");
+      const all = [
+         docs.slice(0, owed),
+         ...[v0, v1].map((x) => JSON.stringify(x)),
+      ];
+      for (const text of all) {
+         expect(text.toLowerCase()).not.toContain("bytewise");
+      }
+      const d = flat(docs);
+      expect(d).toContain('#(column) compare="exact" select: name');
+      expect(d).toContain(
+         "| `exact` | the only value read today: case-, accent- and padding-sensitive, in codepoint order |",
+      );
+      for (const reserved of [
+         "| `origin` | reserved",
+         "`nocase`, `noaccent`, `pad`, composed with dots (`nocase.noaccent`) | reserved",
+         "| `icu.<locale>` | reserved |",
+      ]) {
+         expect(d).toContain(reserved);
+      }
+      expect(d).toContain(
+         "`#(column)` on a field anywhere else (a source, a query that is not an extract query) is not read yet and fails nothing",
+      );
+      expect(d).toContain(
+         "`an extract is built for no caller, and has no live answer to fall back to`",
+      );
+      expect(d).toContain(
+         "an extract copies an explicit column list, so nothing is copied by accident",
+      );
+      expect(d).toContain(
+         "reading `#(column) compare=` on the extract query's output fields in place of `bytewise=`",
+      );
+      expect(d).toContain("`extract-caller-dependent` for an extract query");
+      expect(d).toContain(
+         'the `set_column_compare` edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan\'s `exactCompare` for `bytewise`',
+      );
+      for (const schemas of [v0, v1]) {
+         expect(flat(schemas.ExtractPlan.description)).toContain(
+            "an extract copies an explicit column list, so nothing is copied by accident",
+         );
+      }
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
          "extract-collation-order",
+         "extract-compare-invalid",
          "extract-not-query",
          "extract-invalid",
          "extract-unknown-key",
