@@ -164,6 +164,12 @@ const PLANNED_KEYS = ["inline"] as const;
  */
 const MATERIALIZE_PAIR_FULL_REFRESH_CODE = "materialize-pair-full-refresh";
 /**
+ * The code of the warning on an inlined join_one whose joined source holds a
+ * column live types as warehouse-native or JSON: the served copy leaves it
+ * out of the join's record, so a query reading it answers live.
+ */
+const MATERIALIZE_INLINE_COLUMN_LIVE_CODE = "materialize-inline-column-live";
+/**
  * The code on the warning for an incremental extension that rebuilds in full
  * whenever its parent's table changes ({@link extensionFullRefreshFinding}).
  */
@@ -3359,6 +3365,62 @@ export function pairFullRefreshFinding(
          `#(materialize) on source "${plan.sourceName}" declares ` +
          `refresh="incremental", but its pair table is rebuilt in full on ` +
          `every refresh: ${reason}.`,
+      subject: plan.sourceName,
+      model,
+   };
+}
+
+/**
+ * An inlined join_one whose stored columns include one live types as
+ * warehouse-native or JSON, as a package warning: it builds and serves, but
+ * no stored declaration reads that column back as live's, so the served
+ * copy leaves it out of the join's record and only a query reading it
+ * answers live (the `unservable` tier: well-formed, not honoured here).
+ * Undefined when there is none. `contents` is the author's compiled model's.
+ */
+export function inlineColumnLiveFinding(
+   plan: Pick<MaterializePlan, "sourceName" | "sourceID" | "columns">,
+   contents: Readonly<Record<string, unknown>>,
+   model: string,
+): PackageAnnotationFinding | undefined {
+   const joined = plan.columns.filter(
+      (c) => c.join !== undefined && c.path === undefined,
+   );
+   if (joined.length === 0) return undefined;
+   const joins = SourceMap.of({ contents }).joinsOf(plan.sourceID);
+   const named: string[] = [];
+   for (const c of joined) {
+      const join = joins.find(
+         (j) => j.name === c.join && j.relationship === "one",
+      );
+      if (!join) continue;
+      const type = joinedColumnType(join, c.dimension);
+      if (type !== "sql native" && type !== "json") continue;
+      const field = join.fields.find((raw) => {
+         const f = raw as FieldLike;
+         return (typeof f.as === "string" ? f.as : f.name) === c.dimension;
+      }) as { accessModifier?: unknown; rawType?: unknown } | undefined;
+      const raw = field?.rawType;
+      named.push(
+         c.access !== undefined || field?.accessModifier !== undefined
+            ? "a hidden column"
+            : `${quotedName(`${c.join}.${c.dimension}`)} (${
+                 typeof raw === "string" ? raw : type
+              })`,
+      );
+   }
+   if (named.length === 0) return undefined;
+   return {
+      route: MATERIALIZE_ROUTE,
+      tier: "unservable",
+      code: MATERIALIZE_INLINE_COLUMN_LIVE_CODE,
+      message:
+         `#(materialize) on source "${plan.sourceName}" stores ${named.join(", ")} ` +
+         "of an inlined join, whose type no stored column reads back as live " +
+         "answers it, so a query that reads " +
+         (named.length === 1 ? "it" : "one of them") +
+         " is answered live; every other query on the source is answered " +
+         "from its table.",
       subject: plan.sourceName,
       model,
    };
