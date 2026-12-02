@@ -28,23 +28,21 @@ export function isKillerMessage(message: string): boolean {
 /** Errors a statement raised that killed their instance, as the hard close returned them. */
 const killers = new WeakSet<Error>();
 
-/** The step being watched in this async context, the first killer a statement it ran raised, and who to tell the moment one is marked. */
-const watchedSteps = new AsyncLocalStorage<{
+/** A watched step: the first killer that claimed it, and who to tell at that moment. */
+export interface WatchedStep {
    killer?: Error;
    onKiller?: (killer: Error) => void;
-}>();
+}
+
+/** The step being watched in this async context. */
+const watchedSteps = new AsyncLocalStorage<WatchedStep>();
 
 /** Mark `error` as the statement that killed its instance. */
 export function markDuckDBKiller(error: Error): void {
    killers.add(error);
-   const step = watchedSteps.getStore();
-   if (step && !step.killer) {
-      step.killer = error;
-      step.onKiller?.(error);
-   }
 }
 
-/** Run `step`, and name the killer of any statement it ran, even one the step swallowed: a statement another request ran never reaches it, since the watch follows the step's own async context. `onKiller` runs once, when the killer is marked, before the step's own code sees the failure, so a caller can latch the crash while concurrent lookups are still waiting. */
+/** Run `step`, and name the killer that claimed it ({@link claimStepKiller}), even one the step swallowed: a statement another request ran never reaches it, since the watch follows the step's own async context. `onKiller` runs once, at the instance's death, so a caller can latch the crash while concurrent lookups are still waiting. */
 export function watchDuckDBKillers<T>(
    step: () => Promise<T>,
    onKiller?: (killer: Error) => void,
@@ -52,15 +50,20 @@ export function watchDuckDBKillers<T>(
    done: Promise<T>;
    killer: () => Error | undefined;
 } {
-   const seen: { killer?: Error; onKiller?: (killer: Error) => void } = {
-      onKiller,
-   };
+   const seen: WatchedStep = { onKiller };
    return { done: watchedSteps.run(seen, step), killer: () => seen.killer };
 }
 
-/** Record `error` as the killer of the watched step whose statement is failing in this async context, and tell its watch now: the death listener calls it, in the failing statement's context and before any other request can run, so a latch is set before a concurrent lookup could build another instance. False when no watched step ran the statement, or the text is a sibling's invalidation answer. */
-export function noteWatchedKiller(error: Error): boolean {
-   const step = watchedSteps.getStore();
+/** The step watched in this async context, if any: a statement captures it where it runs, so its death can be claimed from another context. */
+export function currentWatchedStep(): WatchedStep | undefined {
+   return watchedSteps.getStore();
+}
+
+/** Claim the death `error` caused for `step`, and tell its watch once: false when no step ran the statement or the text is a sibling's invalidation answer. Only the marking of a death claims, so a killer that reaches a step after another statement killed the instance claims nothing. */
+export function claimStepKiller(
+   step: WatchedStep | undefined,
+   error: Error,
+): boolean {
    if (!step || !isKillerMessage(error.message)) return false;
    if (!step.killer) {
       step.killer = error;

@@ -320,6 +320,8 @@ function killer(message: string): Error {
 
 const REPLACING = new DuckDBInstanceReplacingError().message;
 const UNRECOVERABLE = new DuckDBInstanceUnrecoverableError().message;
+const DRAIN_OVERDUE =
+   "This connection's DuckDB instance was invalidated by an internal error and a call on it has not ended, so it is refused until that call ends or the server restarts.";
 const CATALOG = new DuckLakeCatalogUnavailableError("lake").message;
 const STORE_LOST = new StoreUnrecoverableError().message;
 
@@ -363,6 +365,16 @@ const CLASS_ROWS: [string, unknown, DatabaseFailureClass | undefined][] = [
    [
       "its text, prefixed",
       `Error fetching schema for public.t: ${UNRECOVERABLE}`,
+      "unrecoverable",
+   ],
+   [
+      "its text while a call on a dead instance has not ended, bare",
+      DRAIN_OVERDUE,
+      "unrecoverable",
+   ],
+   [
+      "its text while a call on a dead instance has not ended, prefixed",
+      `Error fetching schema for public.t: ${DRAIN_OVERDUE}`,
       "unrecoverable",
    ],
    ["the store lost", new StoreUnrecoverableError(), "unrecoverable"],

@@ -2316,6 +2316,51 @@ describe("a death is DuckDB's verdict", () => {
       }
    });
 
+   it("an instance with a catalog and an earlier stranded probe is abandoned for its catalog, the cause decided once", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await inTempDir(async (dir) => {
+            const connection = await openIn(dir);
+            const activeDB = activeDBOf(connection);
+            await connection.runSQL("ATTACH ':memory:' AS x");
+            // The first probe finds a healthy instance and cannot be disconnected.
+            let probes = 0;
+            onNativeConnect(activeDB.instance, async (real) =>
+               probes++ === 0
+                  ? {
+                       run: async () => undefined,
+                       disconnectSync() {
+                          throw new Error("disconnect exploded");
+                       },
+                       interrupt() {},
+                    }
+                  : real(),
+            );
+            survivableFailure(connection);
+            await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+            expect(isDeadDuckDBInstance(activeDB)).toBe(false);
+
+            failLikeDuckDB(handleOf(connection), INTERNAL_ERROR, (sql) =>
+               sql.includes("SELECT 3"),
+            );
+            await expect(connection.runSQL("SELECT 3")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+
+            expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+            expect(
+               abandonLogs(error).map(
+                  (meta) => (meta as { cause: string }).cause,
+               ),
+            ).toEqual(["catalog"]);
+         });
+      } finally {
+         error.mockRestore();
+      }
+   });
+
    it("a catalog instance whose probe also failed to disconnect consumes one abandon slot, once", async () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {

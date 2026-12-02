@@ -121,11 +121,7 @@ import {
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
-import {
-   duckDBKillerOf,
-   fatalErrorType,
-   watchDuckDBKillers,
-} from "./duckdb_fatal";
+import { fatalErrorType, watchDuckDBKillers } from "./duckdb_fatal";
 import {
    logSetupCrash,
    mustEvictDuckDBConnection,
@@ -5477,9 +5473,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      await step.done;
                   } catch (error) {
                      // A killer is not retried: the step would rerun it on the fresh sandbox.
-                     const latched = crashed(
-                        step.killer() ?? duckDBKillerOf(error),
-                     );
+                     const latched = crashed(step.killer());
                      if (latched) throw latched;
                      if (!mustEvictDuckDBConnection(connection)) throw error;
                   }

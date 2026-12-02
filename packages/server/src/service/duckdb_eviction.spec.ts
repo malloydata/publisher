@@ -38,6 +38,7 @@ import {
    invalidateInstanceOf,
    kill,
    killBySibling,
+   onNativeConnect,
 } from "../test_helpers/duckdb_fatal_fake";
 import { holdDownConnection } from "../test_helpers/held_down_connection";
 import { rawSQL } from "../test_helpers/ducklake_fake";
@@ -633,6 +634,100 @@ describe("an environment's DuckDB connection whose instance died", () => {
       }
    });
 
+   it("latches a setup crash whose probe a sibling's invalidated answer outruns: 424, not listed, no hold-down line", async () => {
+      const env = environment();
+      let wrapper: DuckDBConnection | undefined;
+      let kick!: () => void;
+      const kicked = new Promise<void>((resolve) => (kick = resolve));
+      // The sibling's statement fails with the invalidated text while the killer's probe is still connecting.
+      const sibling = kicked.then(() =>
+         rawSQL(wrapper!, "SELECT 3").catch(() => {}),
+      );
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      const setup = interceptSessionSetup(envPath, async (current) => {
+         wrapper = current;
+         await rawSQL(current, "ATTACH ':memory:' AS x");
+         const handle = handleOf(current);
+         invalidateInstanceOf(handle);
+         onNativeConnect(activeDBOf(current).instance, async (connect) => {
+            kick();
+            await sibling;
+            return connect();
+         });
+         let calls = 0;
+         handle.run = () =>
+            Promise.reject(
+               new Error(calls++ === 0 ? INTERNAL_ERROR : INVALIDATED_ERROR),
+            );
+         await rawSQL(current, "SELECT 2").catch(() => {});
+      });
+      try {
+         const first = await lookup(env).catch((thrown: unknown) => thrown);
+
+         expect(first).toBeInstanceOf(ConnectionSetupCrashedError);
+         expect(heldDownConnections()).toEqual([]);
+         expect(
+            (error.mock.calls as unknown[][]).map(
+               ([, meta]) => (meta as { code?: string } | undefined)?.code,
+            ),
+         ).not.toContain("duckdb_connection_unrecoverable");
+      } finally {
+         setup.restore();
+         error.mockRestore();
+      }
+   });
+
+   it("latches nothing for a killer that reaches the setup step late on an instance a different statement already killed: the hold-down stands", async () => {
+      const env = environment();
+      let wrapper: DuckDBConnection | undefined;
+      let entered!: () => void;
+      const inFlight = new Promise<void>((resolve) => (entered = resolve));
+      let releaseStep!: () => void;
+      const held = new Promise<void>((resolve) => (releaseStep = resolve));
+      const setup = interceptSessionSetup(
+         envPath,
+         async (current) => {
+            wrapper = current;
+            await rawSQL(current, "ATTACH ':memory:' AS x");
+            // The step's own statement is in flight when another statement kills the instance, and fails with a killer's text afterwards.
+            handleOf(current).run = async () => {
+               entered();
+               await held;
+               throw new Error(INTERNAL_ERROR);
+            };
+            await rawSQL(current, "SELECT 2");
+         },
+         { once: true },
+      );
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         const first = lookup(env).catch((thrown: unknown) => thrown);
+         await inFlight;
+         const sibling = withDuckDBIsolationScope(
+            { owner: "environment", root: envPath, kind: "duckdb" },
+            () =>
+               new DuckDBConnection({
+                  ...(wrapper as unknown as { normalized: object }).normalized,
+               } as never),
+         );
+         await rawSQL(sibling, "SELECT 1");
+         handleOf(sibling).run = () =>
+            Promise.reject(new Error(INVALIDATED_ERROR));
+         await rawSQL(sibling, "SELECT 3").catch(() => {});
+         releaseStep();
+
+         expect(await first).not.toBeInstanceOf(ConnectionSetupCrashedError);
+         expect(heldDownConnections()).toHaveLength(1);
+         await expect(lookup(env)).rejects.toBeInstanceOf(
+            DuckDBInstanceUnrecoverableError,
+         );
+         await sibling.close();
+      } finally {
+         setup.restore();
+         error.mockRestore();
+      }
+   });
+
    it("abandons the instance of a setup crash once, past the abandon cap too, and never lists the connection", async () => {
       const held: Array<{ release(): void }> = [];
       for (let i = 0; i < 4; i++) {
@@ -1132,6 +1227,12 @@ describe("an environment's DuckDB connection whose instance died", () => {
          expect(answer.status).toBe(503);
          expect(answer.json.reason).toBe("CONNECTION_REPLACING");
          expect(answer.headers).toEqual({ "Retry-After": "5" });
+         // A typed refusal is no setup crash: nothing is latched or listed, and the next lookup runs the step again.
+         expect(heldDownConnections()).toEqual([]);
+         await expect(lookup(env, "attaching")).rejects.toBeInstanceOf(
+            DuckDBInstanceReplacingError,
+         );
+         expect(attach.seen.loads).toBe(2);
       } finally {
          attach.restore();
       }

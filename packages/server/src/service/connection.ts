@@ -2415,9 +2415,7 @@ export function buildEnvironmentMalloyConfig(
                   evictDuckDB(connection, name, "invalidated");
                }
                // The step's own statement killed it (or a concurrent lookup's did): a retry would rerun it on a fresh instance, and so would the next request.
-               const crashed = setupCrash(
-                  step.killer() ?? duckDBKillerOf(error),
-               );
+               const crashed = setupCrash(step.killer());
                if (crashed) throw crashed;
                if (
                   attempt === 0 &&

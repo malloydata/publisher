@@ -49,6 +49,7 @@ import * as path from "path";
 import { getDuckDBThreads } from "../config";
 import {
    ConnectionSetupCrashedError,
+   DUCKDB_DRAIN_OVERDUE_MESSAGE,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
@@ -660,7 +661,9 @@ export function installDuckDBInstanceSharing(): void {
                   holdDown(dead, draining.scope, "drain_overdue");
                   overdueRefusals.set(this, dead);
                }
-               this.setupError = new DuckDBInstanceUnrecoverableError();
+               this.setupError = new DuckDBInstanceUnrecoverableError(
+                  DUCKDB_DRAIN_OVERDUE_MESSAGE,
+               );
             } else {
                overdue.add(dead);
                this.setupError = new DuckDBInstanceReplacingError();
@@ -1012,7 +1015,7 @@ function holdDown(
    logger.error(
       source === "drain_overdue"
          ? "A DuckDB connection is refused until the instance draining on its file closes"
-         : "A DuckDB connection is down until the server restarts, or until an edit opens it on a fresh instance where that can",
+         : "A DuckDB connection is down until the server restarts; an edit that opens it under a new file or new settings frees it, the same file stays refused",
       {
          code: "duckdb_connection_unrecoverable",
          source,
@@ -1041,7 +1044,9 @@ export function logSetupCrash(
    fatalType: "INTERNAL" | "FATAL",
 ): void {
    logger.error(
-      "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited",
+      scope.owner === "package"
+         ? "A package's DuckDB sandbox setup crashed its database engine; its lookups fail until the package is loaded again"
+         : "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited",
       { code: "duckdb_connection_setup_crashed", fatalType, ...scope },
    );
 }

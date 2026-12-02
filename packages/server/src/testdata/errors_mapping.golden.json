@@ -1909,25 +1909,25 @@
       "status": 503,
       "json": {
         "code": 503,
-        "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart (it also clears if the connection recovers on its own).",
+        "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
         "reason": "CONNECTION_UNRECOVERABLE"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart (it also clears if the connection recovers on its own).",
+      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
       "suggestions": [
-        "Do not rewrite the query or retry it in a loop: this server cannot reopen this connection's database until it restarts or is redeployed, though it also clears if the connection recovers on its own.",
+        "Do not rewrite the query or retry it in a loop: this server is not reopening this connection's database now, and a restart or a redeploy clears that.",
         "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it."
       ],
       "reason": "CONNECTION_UNRECOVERABLE",
       "logs": []
     },
     "mcpSetup": {
-      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart (it also clears if the connection recovers on its own).",
+      "message": "This connection's DuckDB instance was invalidated by an internal error and cannot be recovered without a server restart.",
       "suggestions": [
-        "Do not rewrite the query or retry it in a loop: this server cannot reopen this connection's database until it restarts or is redeployed, though it also clears if the connection recovers on its own.",
+        "Do not rewrite the query or retry it in a loop: this server is not reopening this connection's database now, and a restart or a redeploy clears that.",
         "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it."
       ],
       "reason": "CONNECTION_UNRECOVERABLE",
@@ -2937,26 +2937,26 @@
       "status": 424,
       "json": {
         "code": 424,
-        "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails the same way. Fix the connection's configuration; neither a retry nor a server restart helps.",
+        "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails the same way. Fix the connection's configuration; a retry and a server restart rerun the same setup.",
         "reason": "CONNECTION_SETUP_CRASHED"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails the same way. Fix the connection's configuration; neither a retry nor a server restart helps.",
+      "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails the same way. Fix the connection's configuration; a retry and a server restart rerun the same setup.",
       "suggestions": [
         "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
-        "A server restart does not help. Report that the connection's attached databases or setup SQL crash DuckDB, so the operator can fix the connection."
+        "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again."
       ],
       "reason": "CONNECTION_SETUP_CRASHED",
       "logs": []
     },
     "mcpSetup": {
-      "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails the same way. Fix the connection's configuration; neither a retry nor a server restart helps.",
+      "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails the same way. Fix the connection's configuration; a retry and a server restart rerun the same setup.",
       "suggestions": [
         "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
-        "A server restart does not help. Report that the connection's attached databases or setup SQL crash DuckDB, so the operator can fix the connection."
+        "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again."
       ],
       "reason": "CONNECTION_SETUP_CRASHED",
       "logs": [

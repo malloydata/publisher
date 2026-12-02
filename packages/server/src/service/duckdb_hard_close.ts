@@ -81,10 +81,12 @@ import { errorCodeOf } from "../error_code";
 import {
    DUCKDB_FATAL_ERROR,
    DUCKDB_INVALIDATED_ERROR,
+   claimStepKiller,
+   currentWatchedStep,
    fatalErrorType,
    isKillerMessage,
    markDuckDBKiller,
-   noteWatchedKiller,
+   type WatchedStep,
 } from "./duckdb_fatal";
 import {
    duckDBInstanceId,
@@ -124,6 +126,8 @@ const afterDrained = new WeakMap<
 >();
 /** The first fatal error being confirmed on each instance: a sibling's invalidated answer that marks it meanwhile logs this type, the killer's. */
 const probing = new WeakMap<DuckDBActiveInstance, Error>();
+/** The watched step each probing killer's statement ran in, read where a sibling marks the death first. */
+const probingSteps = new WeakMap<DuckDBActiveInstance, WatchedStep>();
 /** The handle a wrapper held when it last detached (closed or idled). */
 const detachedHandle = new WeakMap<object, NativeConnection>();
 /** The handle a wrapper detached with while calls were in flight, kept past its hard close until they settle, so a failing stream still names it. */
@@ -594,6 +598,18 @@ function isInvalidationOff(wrapper: Internals): boolean {
    return off;
 }
 
+/** Claim a death for a watched step; its callback failing must not leave the instance dead but unpinned, so it is logged by code. */
+function claimSetupKill(step: WatchedStep | undefined, error: Error): boolean {
+   try {
+      return claimStepKiller(step, error);
+   } catch (watchError) {
+      logger.warn("A DuckDB setup-crash watch failed", {
+         errorCode: errorCodeOf(watchError),
+      });
+      return true;
+   }
+}
+
 /** Mark the instance `handle` is bound to dead, once: pin it, tell the listeners, log. */
 function markInstanceDead(
    wrapper: Internals,
@@ -605,8 +621,14 @@ function markInstanceDead(
       return;
    }
    deadInstances.add(instance);
-   // In the failing statement's async context, now: the killer itself is only marked after the listeners return.
-   if (noteWatchedKiller(error)) setupKilledInstances.add(instance);
+   // Claimed here, before the listeners, by the step this statement ran in or by the one whose killer is being probed: a sibling's invalidated answer can mark the death first.
+   const probingKiller = probing.get(instance);
+   const claimed = [
+      claimSetupKill(currentWatchedStep(), error),
+      probingKiller !== undefined &&
+         claimSetupKill(probingSteps.get(instance), probingKiller),
+   ];
+   if (claimed.some(Boolean)) setupKilledInstances.add(instance);
    // The record holds real handles only (a pending connect's placeholder never enters it), retired mid-call ones included.
    const holders = [...(boundHandles.get(instance) ?? [])];
    const dead = pinDeadInstance(instance, [
@@ -621,8 +643,8 @@ function markInstanceDead(
    });
    recordDuckDBInstanceDeath();
    // Decided now, before the listeners: a catalog instance is never freed, so its file is refused and, past the cap, its connection held down at once.
-   if (strandedProbes.has(instance)) abandon(dead, "failed_disconnect");
    if (carriesCatalog.has(instance)) abandon(dead, "catalog");
+   else if (strandedProbes.has(instance)) abandon(dead, "failed_disconnect");
    for (const listener of [...deathListeners]) {
       try {
          listener(instance);
@@ -755,7 +777,12 @@ async function probeInstance(instance: DuckDBActiveInstance): Promise<unknown> {
          strandedProbes.add(instance);
          // A sibling's death may have pinned the instance already, with nothing left to read the record.
          const dead = pinned.get(instance);
-         if (dead) abandon(dead, "failed_disconnect");
+         if (dead) {
+            abandon(
+               dead,
+               carriesCatalog.has(instance) ? "catalog" : "failed_disconnect",
+            );
+         }
       }
    }
 }
@@ -775,9 +802,16 @@ async function confirmDeath(
       code: "duckdb_fatal_probe",
       ...fields,
    });
-   if (!probing.has(instance)) probing.set(instance, error);
+   if (!probing.has(instance)) {
+      probing.set(instance, error);
+      const step = currentWatchedStep();
+      if (step) probingSteps.set(instance, step);
+   }
    const answer = await probeInstance(instance);
-   if (probing.get(instance) === error) probing.delete(instance);
+   if (probing.get(instance) === error) {
+      probing.delete(instance);
+      probingSteps.delete(instance);
+   }
    if (deadInstances.has(instance)) return;
    if (
       answer instanceof Error &&
@@ -898,14 +932,14 @@ function abandon(dead: DeadInstance, cause: DuckDBAbandonCause): void {
 /** Whether a handle or a death probe's connection on a dead instance failed to disconnect, or the instance carries a catalog; once true, it stays true. */
 function mustAbandon(dead: DeadInstance): boolean {
    if (!dead.abandoned) {
-      if (
+      if (carriesCatalog.has(dead.instance)) {
+         // DuckDB 1.5.5 never frees an instance whose dying statement read a DuckLake, BEGIN or not, and no text says which statement read which catalog.
+         abandon(dead, "catalog");
+      } else if (
          strandedProbes.has(dead.instance) ||
          [...dead.handles].some((handle) => failedDisconnects.has(handle))
       ) {
          abandon(dead, "failed_disconnect");
-      } else if (carriesCatalog.has(dead.instance)) {
-         // DuckDB 1.5.5 never frees an instance whose dying statement read a DuckLake, BEGIN or not, and no text says which statement read which catalog.
-         abandon(dead, "catalog");
       }
    }
    return dead.abandoned;

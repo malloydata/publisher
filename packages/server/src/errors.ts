@@ -121,7 +121,7 @@ export type ErrorReason =
    | "CONNECTION_CRASHED_BY_QUERY"
    // 424: the connection's own setup (an ATTACH, its setupSQL, a DuckLake
    // attach) crashes its database engine; the fault is its configuration, so
-   // neither a retry nor a restart helps.
+   // a retry and a restart rerun the same setup.
    | "CONNECTION_SETUP_CRASHED"
    // 503: the connection's DuckDB instance is being replaced, or its DuckLake
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
@@ -1006,7 +1006,12 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
 /** The fixed words of {@link DuckDBInstanceUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
 const DUCKDB_UNRECOVERABLE_MESSAGE =
    "This connection's DuckDB instance was invalidated by an internal " +
-   "error and cannot be recovered without a server restart (it also clears if the connection recovers on its own).";
+   "error and cannot be recovered without a server restart.";
+
+/** The fixed words of the refusal held only while a call still on a dead instance has not ended, which that call's end clears; read back like {@link DUCKDB_UNRECOVERABLE_MESSAGE}. */
+export const DUCKDB_DRAIN_OVERDUE_MESSAGE =
+   "This connection's DuckDB instance was invalidated by an internal " +
+   "error and a call on it has not ended, so it is refused until that call ends or the server restarts.";
 
 /** The fixed words of {@link StoreUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
 const STORE_UNRECOVERABLE_MESSAGE =
@@ -1042,7 +1047,7 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
  * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
  * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
  * the fault is the connection's configuration, so a retry crashes it again and
- * a restart reruns the crash. It names the error class only, as
+ * a restart reruns the same setup. It names the error class only, as
  * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
  */
 export class ConnectionSetupCrashedError extends ConnectionError {
@@ -1052,7 +1057,7 @@ export class ConnectionSetupCrashedError extends ConnectionError {
 
    constructor(readonly fatalType: "INTERNAL" | "FATAL") {
       super(
-         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails the same way. Fix the connection's configuration; neither a retry nor a server restart helps.`,
+         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails the same way. Fix the connection's configuration; a retry and a server restart rerun the same setup.`,
          { callerSafe: true },
       );
       this.name = "ConnectionSetupCrashedError";
@@ -2134,6 +2139,9 @@ export function duckDBRefusalOfMessage(
    if (driverMessage.startsWith(DUCKDB_UNRECOVERABLE_MESSAGE)) {
       return new DuckDBInstanceUnrecoverableError();
    }
+   if (driverMessage.startsWith(DUCKDB_DRAIN_OVERDUE_MESSAGE)) {
+      return new DuckDBInstanceUnrecoverableError(DUCKDB_DRAIN_OVERDUE_MESSAGE);
+   }
    if (driverMessage.startsWith(STORE_UNRECOVERABLE_MESSAGE)) {
       return new StoreUnrecoverableError();
    }
@@ -3011,7 +3019,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
-   // The message is fixed and names the error class only; a retry and a restart both rerun the crash.
+   // The message is fixed and names the error class only; a retry and a restart both rerun the same setup.
    connection_setup_crashed: {
       status: 424,
       reason: "CONNECTION_SETUP_CRASHED",
@@ -3019,7 +3027,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
-            "A server restart does not help. Report that the connection's attached databases or setup SQL crash DuckDB, so the operator can fix the connection.",
+            "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again.",
          ],
       },
       mcpSetup: "resource",
@@ -3120,7 +3128,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: {
          advice: "fixed",
          suggestions: [
-            "Do not rewrite the query or retry it in a loop: this server cannot reopen this connection's database until it restarts or is redeployed, though it also clears if the connection recovers on its own.",
+            "Do not rewrite the query or retry it in a loop: this server is not reopening this connection's database now, and a restart or a redeploy clears that.",
             "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it.",
          ],
       },
