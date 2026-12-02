@@ -129,8 +129,11 @@ environment is a published version, which is immutable: a reload answers it
 
 ## Step 3: One smallest edit
 
-Prefer edits that add no entities. New sources compete for retrieval and
-displace answers that already worked.
+Prefer edits that add no new sources. New sources compete for retrieval and
+displace answers that already worked. One exception: when many questions need
+the same concept and the model makes every answerer derive it (a `season`
+that each question must compute from a code), a dimension that names it is
+better than a doc telling every answerer how to derive it.
 
 | Rank | Edit |
 |---|---|

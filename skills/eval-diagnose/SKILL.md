@@ -92,8 +92,14 @@ shared skill by editing one package's copy hides it from every other package.
   `model`.
 - **The agent did the right thing and the key called it wrong** -> `dataset`.
 
-Do not treat `model` as the default because the thing under evaluation is a
-model. On one measured 35-case run, **nine of the first ten fixes were
+**A missing or silent doc counts against the model.** If a doc line or a named
+field would have prevented the wrong query, the owner is `model`, even when the
+agent also built the query badly. A field the model lacks (a `season` the
+questions need, a label nothing defines) is `MISLED` by omission: name the
+missing field or the missing line; there is nothing to quote.
+
+Do not treat `model` as the default for anything else just because the thing
+under evaluation is a model. On one measured 35-case run, **nine of the first ten fixes were
 `agent-skill` and one was `model`**, and more answer keys were wrong than the
 model had defects. Assign `model` only for a fact about the data -- grain,
 units, what a metric means, which of two metrics an ambiguous phrase could
@@ -290,7 +296,7 @@ it.
 
 | Code | When | Owner |
 |---|---|---|
-| `MISLED` | a right answer reached only after the agent followed a doc, a skill instruction or a name that pointed the wrong way, and you can quote it | wherever the misleading text lives: model (a doc or name), package-skill, or agent-skill |
+| `MISLED` | a right answer reached only after the agent followed a doc, a skill instruction or a name that pointed the wrong way, and you can quote it; or, by omission, a field or doc line the model lacks that would have sent it the right way, which you name | wherever the misleading text lives: model (a doc or name, or the missing one), package-skill, or agent-skill |
 | `STUMBLED` | a right answer reached after many calls with nothing that misled it: the agent retried syntax, or searched in circles | agent-skill |
 
 ### model-definition

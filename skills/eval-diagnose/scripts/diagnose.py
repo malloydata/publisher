@@ -59,7 +59,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 from agent_harness import (NO_EDITS, NO_SHELL, default_manifest,  # noqa: E402
                            manifest_skills, skills_roots, spawn_agent)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
+                       / "eval-improve" / "scripts"))
 import config  # noqa: E402
+import golden_leak  # noqa: E402
 import ledger  # noqa: E402
 import slices  # noqa: E402
 import cluster_failures  # noqa: E402
@@ -205,6 +208,24 @@ def evidence_for(qid: str, case: dict[str, Any],
     }
 
 
+def golden_case(case: dict[str, Any], set_dir: pathlib.Path | None) -> tuple[Any, str]:
+    """A case's golden as `golden_leak.redact` takes it: (its key, the text
+    its rubric accepts)."""
+    g = case.get("golden") or {}
+    try:
+        key = golden_rows.key_value(g, set_dir, case.get("qid") or "")
+    except golden_rows.GoldenRowsError:
+        key = g.get("value")
+    return key, golden_leak.accepted_text(g)
+
+
+def redacted(obj: Any, cases: list[dict[str, Any]], set_dir: pathlib.Path | None) -> Any:
+    """What this script writes for a reader who must not see goldens (the
+    conductor of an improve loop): every golden value of `cases` replaced. The
+    transcripts under artifacts/ keep everything, and are not for that reader."""
+    return golden_leak.redact_obj(obj, [golden_case(c, set_dir) for c in cases])
+
+
 # Thin on purpose. The skill says how to diagnose; this says what to look at and
 # what shape to answer in. Anything here that explains the ladder is a second
 # copy of the skill, so there is nothing here that explains the ladder.
@@ -273,7 +294,7 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
     d = art / qid
     out = d / "diagnosis.json"
     if out.exists() and not a.force:
-        return {**json.loads(out.read_text()), "qid": qid, "_cached": True}
+        return {**redacted(json.loads(out.read_text()), [case], a.set_dir), "qid": qid, "_cached": True}
 
     # Said up front, because the evidence would otherwise read as a wrong
     # answer and the diagnosis would go looking for one. The finding here is
@@ -332,7 +353,7 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
         mcp_server=a.hosted_mcp_server if platform else "publisher")
 
     d.mkdir(parents=True, exist_ok=True)
-    (d / "diagnosis.md").write_text(r.text)
+    (d / "diagnosis.md").write_text(redacted(r.text or "", [case], a.set_dir))
     if r.json is None:
         return {"qid": qid, "error": r.error or "unparseable",
                 "cost_usd": r.cost_usd}
@@ -340,7 +361,7 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
     lifted = salvage_cluster_shape(body)
     if lifted is not None:
         body = {**body, **lifted}
-    obj = {**body, "qid": qid, "cost_usd": r.cost_usd,
+    obj = {**redacted(body, [case], a.set_dir), "qid": qid, "cost_usd": r.cost_usd,
            "wall_seconds": r.wall_seconds, "attempts": r.attempts}
     out.write_text(json.dumps(obj, indent=2))
     return obj
@@ -573,7 +594,8 @@ the improve step's job, not yours.
 
 def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
             out: pathlib.Path,
-            controls: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            controls: list[dict[str, Any]] | None = None,
+            cases: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     keep = ("qid", "component", "primary_code", "contributing_codes", "owner",
             "sufficiency", "severity", "diagnosis", "sharedWith")
     compact = [{k: v for k, v in i.items() if k in keep} for i in issues]
@@ -590,8 +612,8 @@ def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
         # too tight the moment the prompt stops carrying everything.
         mcp_url=None, blocked=READ_ONLY, turns=14, timeout=a.timeout,
         retries=a.retries, save_transcript=out / "clustering.jsonl")
-    (out / "clustering.md").write_text(r.text)
-    res = r.json or {"clusters": [], "reasoning": r.error or "unparseable"}
+    (out / "clustering.md").write_text(redacted(r.text or "", cases or [], a.set_dir))
+    res = redacted(r.json or {"clusters": [], "reasoning": r.error or "unparseable"}, cases or [], a.set_dir)
     res["_cost_usd"] = r.cost_usd
     return res
 
@@ -771,6 +793,35 @@ def select_cases(events: list[dict[str, Any]],
     return failed, passed, retrieval_only, excluded, excluded_passes
 
 
+def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
+              excluded: dict[str, list[str]], cases: dict[str, dict[str, Any]],
+              theirs: dict[str, dict[str, Any]], want_verdicts: set[str] | tuple[str, ...],
+              only: str | None = None) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Widen `select_cases` to the other run of the same model (--both-arms).
+
+    A dev case that was near_match in both runs joins the failures: a stable
+    near_match is a finding, a one-armed one is the judge hedging. A dev case
+    that passed here and failed there is diagnosed from that run's evidence
+    (`other_only`). Updates `excluded` in place.
+    Returns (failed, passed, retrieval_only, other_only).
+    """
+    dev = {q for q, c in cases.items() if c.get("split") == "dev"}
+    key = "near_match, not in --verdicts"
+    near = excluded.get(key, [])
+    both_near = [q for q in near if q in dev and (theirs.get(q) or {}).get("verdict") == "near_match"]
+    if both_near:
+        failed = failed + [q for q in both_near if q not in failed]
+        excluded[key] = [q for q in near if q not in both_near]
+        if not excluded[key]:
+            del excluded[key]
+    other_only = [q for q in passed if q in dev and (theirs.get(q) or {}).get("verdict") in want_verdicts]
+    if only:
+        want = {x.strip() for x in only.split(",")}
+        other_only = [q for q in other_only if q in want]
+    return (failed, [q for q in passed if q not in other_only],
+            [q for q in retrieval_only if q not in other_only], other_only)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True, type=pathlib.Path)
@@ -834,6 +885,12 @@ def main(argv: list[str] | None = None) -> int:
                          "names the cause outright. Without it a flipped case "
                          "is diagnosed from one side only, which is the "
                          "richest evidence in the run going unread")
+    ap.add_argument("--both-arms", action="store_true",
+                    help="with --compare-run: also diagnose the dev cases that "
+                         "failed only in that arm (from its own evidence, with "
+                         "this run's pass as the matched pair), and the dev "
+                         "cases that were near_match in both. The improve loop "
+                         "reads both runs of its baseline check this way")
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--no-cluster", action="store_true")
@@ -959,10 +1016,19 @@ def main(argv: list[str] | None = None) -> int:
     # the way out, so a reader never mistakes one for a wrong number.
     before = (read_jsonl(a.compare_run / "events.jsonl")
               if a.compare_run and (a.compare_run / "events.jsonl").is_file() else None)
+    other_only: list[str] = []
+    if a.both_arms:
+        if before is None:
+            raise SystemExit("--both-arms needs --compare-run naming the other run of the same model")
+        import flip_table
+        failed, passed, retrieval_only, other_only = both_arms(
+            failed, passed, retrieval_only, excluded, cases, flip_table.verdicts(a.compare_run),
+            want_verdicts, a.only)
     effort = {} if a.no_effort or a.limit is not None or a.only else effortful(events, passed, before)
     effort = {q: v for q, v in effort.items() if q not in retrieval_only
               and (cases.get(q) or {}).get("split") not in ("test", "holdout")}
-    to_diagnose = failed + retrieval_only + sorted(effort)
+    effort = {q: v for q, v in effort.items() if q not in other_only}
+    to_diagnose = failed + other_only + retrieval_only + sorted(effort)
     if not to_diagnose:
         print("no diagnosable failures in this run")
         # An empty clusters.jsonl records "diagnosed, nothing to cluster", so
@@ -978,6 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
     art.mkdir(parents=True, exist_ok=True)
     extra = (f" + {len(retrieval_only)} that answered correctly without a "
              f"required entity" if retrieval_only else "")
+    if other_only:
+        extra += f" + {len(other_only)} that failed only in the other run"
     if effort:
         extra += f" + {len(effort)} right but far more effort than the rest"
     print(f"tier 1: {len(failed)} failed dev cases{extra}, {a.model}, "
@@ -997,9 +1065,14 @@ def main(argv: list[str] | None = None) -> int:
         label = (json.loads((a.compare_run / "run.json").read_text())
                  .get("label") if (a.compare_run / "run.json").exists()
                  else a.compare_run.name)
+        mine = flip_table.verdicts(a.run)
+        for q in other_only:
+            v = mine.get(q) or {}
+            other_arm[q] = {"arm": a.run.name, "verdict": v.get("verdict"),
+                            "finalQuery": v.get("final_query"), "finalGivens": v.get("final_givens")}
         for q in to_diagnose:
             v = theirs.get(q)
-            if v and v.get("passed"):
+            if v and v.get("passed") and q not in other_only:
                 other_arm[q] = {"arm": label, "verdict": v["verdict"],
                                 "finalQuery": v.get("final_query"),
                                 "finalGivens": v.get("final_givens")}
@@ -1009,7 +1082,7 @@ def main(argv: list[str] | None = None) -> int:
 
     issues: list[dict[str, Any]] = []
     with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
-        fut = {ex.submit(diagnose_one, q, cases[q], events, a, art,
+        fut = {ex.submit(diagnose_one, q, cases[q], before if q in other_only else events, a, art,
                          answered_correctly=q in retrieval_only,
                          effort=effort.get(q),
                          passed_elsewhere=other_arm.get(q)): q
@@ -1056,7 +1129,8 @@ def main(argv: list[str] | None = None) -> int:
                "falsified here")
         print(f"\ntier 2: clustering {len(good)} diagnoses with "
               f"{a.cluster_model} ({how})")
-        clusters = cluster(good, a, a.run, controls=controls)
+        clusters = cluster(good, a, a.run, controls=controls,
+                           cases=[cases[i["qid"]] for i in good if i.get("qid") in cases])
         for c in clusters.get("clusters", []):
             print(f"  {len(c.get('qids', [])):>2} cases  {c.get('cluster_id')} "
                   f"({c.get('owner')})  {(c.get('rootCause') or '')[:66]}")

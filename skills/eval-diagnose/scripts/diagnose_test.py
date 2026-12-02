@@ -725,5 +725,58 @@ class Effort(unittest.TestCase):
         self.assertEqual(got["q0"]["median"], 4)
 
 
+
+class GoldenValuesAreRedacted(unittest.TestCase):
+    """The conductor of an improve loop reads diagnose's output and must never see a
+    golden: every value of the named cases' goldens becomes [golden]."""
+
+    CASES = [
+        {"qid": "q1", "split": "dev", "golden": {"kind": "scalar", "value": {"value": 233750},
+                                                  "mustState": "233,750",
+                                                  "rubric": "Correct if it gives 233,750 exactly."}},
+        {"qid": "q2", "split": "dev", "golden": {"kind": "rows", "value": [
+            {"species": "Northern Cardinal", "checklists": 98213}, {"species": "Blue Jay", "checklists": 7}]}},
+    ]
+
+    def test_a_diagnosis_loses_every_golden_value(self):
+        diag = {"diagnosis": "The answer gave 231,112, not 233,750 (about 234K): it filtered PFW_2023. "
+                             "Top species should be Northern Cardinal with 98,213; Blue Jay second.",
+                "probes": [{"query": "run: x", "result": "233750"}], "owner": "model"}
+        got = diagnose.redacted(diag, self.CASES, None)
+        text = str(got)
+        for leak in ("233,750", "233750", "234K", "Northern Cardinal", "98,213", "Blue Jay"):
+            self.assertNotIn(leak, text)
+        self.assertIn("231,112", text)       # not a golden
+        self.assertIn("PFW_2023", text)      # part of a name
+        self.assertEqual(got["owner"], "model")
+        self.assertEqual(set(got), set(diag))  # keys are kept
+
+    def test_only_the_named_cases_are_used(self):
+        self.assertIn("98,213", diagnose.redacted("98,213", self.CASES[:1], None))
+
+
+class BothArms(unittest.TestCase):
+    """--both-arms reads the other run of the same model too."""
+
+    def test_widen(self):
+        cases = {q: {"qid": q, "split": "holdout" if q == "h" else "dev"} for q in ("a", "b", "n", "m", "h", "p")}
+        theirs = {"a": {"verdict": "no_match"}, "b": {"verdict": "match"}, "n": {"verdict": "near_match"},
+                  "m": {"verdict": "match"}, "h": {"verdict": "no_match"}, "p": {"verdict": "match"}}
+        excluded = {"near_match, not in --verdicts": ["n", "m"]}
+        failed, passed, retr, other = diagnose.both_arms(
+            ["x"], ["a", "b", "h", "p"], ["p"], excluded, cases, theirs, {"no_match"})
+        self.assertEqual(failed, ["x", "n"])       # near_match in both runs
+        self.assertEqual(other, ["a"])             # failed only there; holdout never
+        self.assertEqual(passed, ["b", "h", "p"])
+        self.assertEqual(retr, ["p"])
+        self.assertEqual(excluded, {"near_match, not in --verdicts": ["m"]})
+
+    def test_only_narrows_the_other_arm(self):
+        cases = {q: {"qid": q, "split": "dev"} for q in ("a", "b")}
+        theirs = {"a": {"verdict": "no_match"}, "b": {"verdict": "no_match"}}
+        *_, other = diagnose.both_arms([], ["a", "b"], [], {}, cases, theirs, {"no_match"}, only="b")
+        self.assertEqual(other, ["b"])
+
+
 if __name__ == "__main__":
     unittest.main()

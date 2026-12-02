@@ -29,6 +29,12 @@ category name from an answer needs a reader.
 A report is a reason for a person to look, not proof. The number may be a
 real constant of the business. That is the person's call: `improve.py` stops
 the acceptance check until it is made.
+
+`redact` is the same question asked of prose an agent wrote for a reader who
+must not see goldens (the conductor of an improve loop reading a diagnosis): every
+figure that states a case's answer, by the rules above, and every exact value
+of its key, numbers of two or more digits and texts of three or more
+characters, becomes `[golden]`.
 """
 from __future__ import annotations
 
@@ -113,3 +119,67 @@ def check(diff: str, keys: dict[str, Any], queries: dict[str, list[str]] | None 
             if len(q) >= MIN_QUERY and q in text:
                 found.append({"qid": qid, "kind": "query", "found": q[:120], "line": None})
     return found
+
+
+MARK = "[golden]"
+
+
+def _leaves(v: Any):
+    """Every value in a key, never a column name."""
+    if isinstance(v, dict):
+        for x in v.values():
+            yield from _leaves(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _leaves(x)
+    elif v is not None and not isinstance(v, bool):
+        yield v
+
+
+def _exact_forms(v: Any) -> list[str]:
+    """How an exact key value can be written: a text as itself, a number as
+    written plainly and with thousands separators."""
+    if isinstance(v, str):
+        t = v.strip()
+        try:
+            float(t.replace(",", ""))
+        except ValueError:
+            return [t] if len(t) >= 3 else []
+        return [t] if len(re.sub(r"\D", "", t)) >= 2 else []
+    if isinstance(v, (int, float)):
+        forms = {repr(v) if isinstance(v, float) else str(v)}
+        if isinstance(v, float) and v.is_integer():
+            forms.add(str(int(v)))
+        if abs(v) >= 1000:
+            forms.add(f"{v:,}" if isinstance(v, int) or not v.is_integer() else f"{int(v):,}")
+        return [f for f in forms if len(re.sub(r"\D", "", f)) >= 2]
+    return []
+
+
+def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK) -> str:
+    """`text` with every golden value of `cases` replaced by `mark`. Each case
+    is (its key, `accepted_text(golden)`)."""
+    if not text or not cases:
+        return text
+    wanted = [targets(key, acc) for key, acc in cases]
+    spans = [(f.start, f.end) for f in quoted_figures(text)
+             if any(leaks(f, v, r) for v, r in wanted)]
+    for a, b in sorted(spans, reverse=True):
+        text = text[:a] + mark + text[b:]
+    forms = sorted({f for key, _ in cases for v in _leaves(key) for f in _exact_forms(v)},
+                   key=len, reverse=True)
+    for f in forms:
+        # Not inside a longer word or number: 2023 in PFW_2023 or 12023 stays.
+        text = re.sub(rf"(?<![\w.,]){re.escape(f)}(?![\w]|[.,]\d)", mark, text, flags=re.I)
+    return text
+
+
+def redact_obj(obj: Any, cases: list[tuple[Any, str]], mark: str = MARK) -> Any:
+    """`redact` over every string in a JSON value, keys left alone."""
+    if isinstance(obj, str):
+        return redact(obj, cases, mark)
+    if isinstance(obj, dict):
+        return {k: redact_obj(v, cases, mark) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [redact_obj(v, cases, mark) for v in obj]
+    return obj
