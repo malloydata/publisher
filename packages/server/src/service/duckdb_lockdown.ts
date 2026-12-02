@@ -460,6 +460,43 @@ export function duckDBInstanceHasOtherHolders(connection: unknown): boolean {
    return (holders ?? []).some((holder) => holder !== own);
 }
 
+/**
+ * Whether anything besides `connection` and `ours` (a destination's session
+ * pool, whose members all hold one instance) holds `connection`'s instance:
+ * a draining generation's connection, or an open still joining it.
+ */
+export function duckDBInstanceHasHoldersOutside(
+   connection: unknown,
+   ours: readonly unknown[],
+): boolean {
+   const shareKey = (connection as { shareKey?: string }).shareKey;
+   if (!shareKey) return false;
+   const mine = new Set<unknown>([connection, ...ours]);
+   const own = new Set(
+      [...mine].map(
+         (holder) => (holder as { connection?: unknown }).connection,
+      ),
+   );
+   const holders = DuckDBConnectionClass.activeDBs[shareKey]?.connections as
+      | object[]
+      | undefined;
+   return (holders ?? []).some(
+      (holder) => !own.has(holder) && !mine.has(instancePinOwners.get(holder)),
+   );
+}
+
+/**
+ * The connection each placeholder in an instance's connection list holds
+ * it open for, while that connection's open joins it
+ * (duckdb_instance_sharing.ts).
+ */
+const instancePinOwners = new WeakMap<object, object>();
+
+/** Record that `pin` holds an instance open for `owner`'s joining open. */
+export function recordInstancePin(pin: object, owner: object): void {
+   instancePinOwners.set(pin, owner);
+}
+
 /** Record that `connection`'s instance is locked. */
 export function markInstanceLocked(connection: unknown): void {
    const instance = duckDBInstanceOf(connection);

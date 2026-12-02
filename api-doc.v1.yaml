@@ -6266,7 +6266,28 @@ components:
                     $ref: "#/components/schemas/Problem"
         stale:
           type: boolean
-          description: The version still serves its last successful compile; `error` says why the newer content did not compile.
+          description: "The version still serves, but not from its current state: its newer content did not compile
+            (`error` says why), or, with `transient`, the database refused what would bring it current."
+        transient:
+          type: boolean
+          description: "The database refused: a transient database error (out of sessions, shutting down, a session
+            lost, a connect refused or timed out), not a fault in the version. Without `stale`, its load failed on every
+            attempt for about 5 minutes, and the next read tries again. With `stale`, it still serves: its rebind from
+            the store or its manifest bind failed for that window, or its stored tables (`sources`) serve over an
+            upstream a transient error left unread, until a read succeeds. A wrong host or port reads as transient too,
+            so a lasting entry is most often a connection's configuration. Absent on every other failure."
+        attempts:
+          type: integer
+          description: How many attempts the transient error stopped, for a load, a rebind or a bind.
+        sources:
+          type: array
+          items:
+            type: string
+          description: The sources serving their stored tables over an upstream a transient error left unread. Only
+            with `transient`.
+        lastError:
+          type: string
+          description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
       readOnly: true
 
     ManifestBinding:
@@ -6305,6 +6326,14 @@ components:
           type: string
           description: "The manifest actually bound, which after a failed rebind differs from the configured one.
             Present exactly when `boundFrom` is `external`."
+        digest:
+          type: string
+          description: "The sha256 (lowercase hex) of the bound manifest's bytes as the object stores them (a leading
+            byte-order mark included; a GCS object stored with Content-Encoding gzip, decompressed). Present exactly
+            when `location` is. A host that rewrites one location in place for every build confirms a bind it sent by
+            `status` `bound` AND this equal to the sha256 of the bytes it wrote: the location alone cannot tell two
+            builds apart. Reported only once queries serve from the binding; a refused bind keeps reporting, and
+            serving, the binding from before it. A manifest that is not UTF-8 is refused."
         entryCount:
           type: integer
           description: The entries of the bound manifest the version serves.
@@ -7282,12 +7311,52 @@ components:
         detail:
           type: string
           description: "For a skip, the specifics, for a person: the missing field's name, the grain the query needed, the time
-            zones. Absent when `outcome` is `used`."
+            zones, the field path whose comparison a stored table does not reproduce. Never a table, dataset, project or
+            connection name. Absent when `outcome` is `used`."
         code:
           type: string
           description: "On a `NOT_SERVED` skip, the serve verdict's reason (the codes `QueryPathWarning.code` lists), or
             `served_copy` when the served copy declined this query on a `storage=` table only it reads. An open set,
             not an enum. Absent on any other outcome, and on a `NOT_SERVED` skip whose verdict is not known."
+        declineCode:
+          type: string
+          description: "For a skip a serving leg declined, the leg's own decline code, finer than `code`: which check of
+            which leg declined the table (`served_copy_filter_comparison`, `served_copy_result_order_comparison`,
+            `served_copy_row_scope_comparison`, `rollup_filter_comparison`, ...). Snake_case; an open set. Absent when
+            `outcome` is `used`, and on a skip no leg declined by code."
+        comparison:
+          $ref: "#/components/schemas/QueryPathComparison"
+      readOnly: true
+
+    QueryPathComparison:
+      type: object
+      description: "For a skip a string comparison declined: the field of the queried source it compares, how that field
+        compares at its source, and why the stored table does not compare it the same way. Absent otherwise."
+      required:
+        - compare
+        - why
+      properties:
+        field:
+          type: string
+          description: "The field's dotted path from the queried source, as the query names it. Never a table, dataset,
+            project, connection or stored column name. Absent when the decline is not about one field."
+        compare:
+          type: string
+          enum:
+            - unread
+            - none
+            - equality
+          description: "How the field compares at its source: `unread`, not known; `none`, not byte for byte;
+            `equality`, byte for byte for equality only."
+        why:
+          type: string
+          enum:
+            - strings_unread
+            - collation_mismatch
+            - caller_collate
+          description: "`strings_unread`, how its source compares it could not be read; `collation_mismatch`, its source
+            compares it under a collation the stored table does not keep; `caller_collate`, the query's own text sets a
+            collation. A closed list."
       readOnly: true
 
     QueryPathJoin:

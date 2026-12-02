@@ -261,11 +261,39 @@ follow the same rule ([the served copy](#the-served-copy-materialization-v2), un
     sources read is known and they span at most 20 datasets, from each dataset's own
     `` `project.dataset`.INFORMATION_SCHEMA `` instead, which the dataset's READER may read, as
     a `storage=` build does; each table the query reads must itself be seen by a read filtered
-    to it; a view or an `.sql()` source, whose tables are not known, is served only when a
-    project-wide read lists no collated column in its projects), and
-    the query's SQL names no `COLLATE`; a read that is denied or incomplete answers live, and the
-    bind logs one warning naming the connection, project, location, dataset and a bounded
-    reason (`dataset_unread`, `project_unread`, `table_types_unread`, …); on a
+    to it; a view is served only when a project-wide read lists no collated column in its
+    projects), and the query's SQL names no `COLLATE`; a read that is denied or incomplete
+    answers live, and the bind logs one warning naming the connection, project, location,
+    dataset and a bounded reason (`dataset_unread`, `project_unread`, `table_types_unread`, …).
+    An `.sql()` source, or one with a raw SQL expression, whose tables are not known, is judged
+    field by field from a BigQuery dry run (`jobs.insert` with `dryRun`: no rows read, no bytes
+    billed, the `bigquery.jobs.create` a query already needs) of one query selecting each of its
+    string fields, once per bind: a field compares byte-exact only when the dry run's result
+    schema names no collation for it (a `STRUCT` member by its own path, never by the record)
+    and no table the dry run lists as referenced holds a collated column, read in that table's
+    own `` `project.dataset`.INFORMATION_SCHEMA ``. Each connection's dry runs are held to a
+    canary first (`COLLATE('a', 'und:ci')` must come back collated, a plain `'a'` must not).
+    Anything the dry run cannot say leaves the field unknown, which answers live: setup SQL on the
+    connection, a script, 50 or more referenced tables, a persistent function, a failed dry run,
+    a column missing from its result, a referenced table whose dataset cannot be read, or a
+    referenced wildcard or non-base table (an external table, a materialized view), whose catalog
+    proves nothing. A `COLLATE` in the source's own SQL is read from the dry run; one in the
+    caller's query still answers live, and so does a caller's raw SQL expression over a `.table()`
+    source. A persisted source the query reaches (the queried source itself, or one reached through a
+    `%{}` embed or a join at any depth, extended or not) that a run over bound database tables may
+    read from its bound table is judged by that table's contract, which must record every string
+    byte-wise. Its table is found as a run finds it, by the build ID Malloy computes from its SQL,
+    whichever source in whichever file the table was built for, and every table filed under that
+    build ID is judged; one whose build ID cannot be computed (its SQL reads a given, or its
+    connection's digest is unread) answers live while a database table is bound. A `storage=`
+    build over such a source records each string column's `compare` the same way, from a dry
+    run of its build SQL. When a `storage=` table's contract records all its strings, or a
+    string of its source's primary key, compared `none` for a reason that is not a collation,
+    the package carries a `stored-strings-compare-unknown` warning naming the source, its
+    destination, the columns, why (`reason`: `dry_run_failed`, `dry_run_unverified`,
+    `dry_run_incomplete`, `referenced_table_unread`, `referenced_table_unsupported`,
+    `referenced_table_collated`, or `contract_unread`) and what to do; a compile-scope `package` dry run lists it too, with a
+    `stringsCompare` fact on the table's summary row; on a
     DuckDB-dialect source when the instance sets no `default_collation`
     and no `COLLATE` appears in the query's SQL or in any table or view the instance holds; on
     Postgres, for `=`, `!=` and `in`, when the column's collation is deterministic (the database
@@ -886,7 +914,18 @@ run, a reload, a restart, or a rebind from the store) reads every bound table's 
 query: for a database table, one catalog query per schema or dataset
 (`information_schema.columns`), one for every Postgres table, and DuckDB's in-process `DESCRIBE`
 per table, at most four at once, each bounded by 15 seconds; for a `storage=` table, its
-destination's `DESCRIBE` on a read-only session of its own. A table whose column has changed since
+destination's `DESCRIBE` on a read-only session of its own, every table of one destination inside
+one read-only transaction (one catalog snapshot). Each statement is bounded by 15 seconds and the
+whole read by 30. Past either bound the bind stops waiting and asks DuckDB to interrupt the
+statement, and the tables it did not read are unread. A catalog read blocked in Postgres may keep
+running until the catalog answers, and its session closes behind it then; until it has, a later bind
+opens no new session on that destination (one blocked connection per destination per worker), and its
+tables answer live until a retry reads them. The worker warns, naming the destination, when this starts
+and again if it lasts five minutes. A rebind of the manifest already bound, holding the same entries, with nothing
+changed since (no other bind, reload or re-derived plan, no change to the configuration of a storage
+destination its entries name, no table unread or found incompatible, and no source kept serving over
+an upstream a refresh could not read),
+reads nothing and commits nothing. A table whose column has changed since
 the build (an `ALTER TABLE` outside Publisher: a column retyped, even by a widening that loses
 nothing, recollated, or gone) no longer matches its column contract, so it is left out whole as
 `incompatible` and every query on it answers live until it is rebuilt; it is never cast or narrowed
@@ -930,20 +969,33 @@ A reload or publish that refetches the schemas and then fails to compile (a colu
 reads was dropped, say) keeps the previous model serving, reported `stale`. It still reads the
 upstream tables again, and each source whose build names a column that changed or is gone stops
 serving its stored tables: its queries answer as live does, which for a dropped column is
-live's error. Sources whose columns did not change keep serving. An upstream table that read
-fails on is not taken as unchanged: each source that reads it stops serving its stored tables too,
-with the serve verdict `upstream_unread`, so a table built from an upstream nobody could read never
-answers from its last build. It serves again once a read of that upstream succeeds and finds it
-unchanged. There is no server timer or backoff: the read happens only when the host's calls drive
-one, at the package's next manifest bind (a `storage=`-only package's included) or rebind (a run's
-commit, or a poll of an unchanged manifest, which does not skip while one is withdrawn), or when a
-reload or publish plans the package afresh. The withdrawal is held across plan refreshes (a
-connection edit's), the one a failed reload or publish leaves included, until every file compiles
-again and the read succeeds; a file that compiles again while the read still fails stays withdrawn.
-A failure that cannot tell which tables
-withdraws every stored table of the file that did not recompile. The stale message, and the
-`model-recompile-failed` warning when a rebind keeps a file, name the changed tables, the tables
-that could not be read, and the sources that answer live.
+live's error. Sources whose columns did not change keep serving.
+
+An upstream table whose read fails on a transient database error (most often the database had no
+free session for it) keeps its sources serving their stored tables: the stale message says it could
+not be read (`upstream_unread`) and that they keep serving, and `/status` reports the package with
+`stale: true`, `transient: true`, those `sources` and the read's `lastError` until a read
+succeeds. Withdrawing them would send their queries to the database that just failed a read, and
+keep them there after it recovered. The read is retried in the background, with backoff, up to 10
+times, and also at the package's next manifest bind or rebind: a read that finds the table
+unchanged ends it, and one that finds a column changed stops serving the stored tables as above.
+Freshness windows still apply at serve time. The cost is that a column change made while the
+upstream could not be read is served across until a read sees it. A busy reload that keeps its
+models does the same.
+
+A stored table is still withdrawn on an unread upstream when the read fails for a permanent reason
+(a refused login, a revoked grant), and when a rebind kept a file whose recompile failed (most often
+a table it reads was dropped) and cannot read that file's upstream.
+Each source that reads it then stops serving, with the serve verdict `upstream_unread`, and a
+query that would have read it reports the table `NOT_SERVED` with code `upstream_unread`, not
+`STALE`. It serves again once a read of that upstream succeeds and finds it unchanged, at the
+package's next manifest bind (a `storage=`-only package's included) or rebind (a run's commit,
+or a poll of an unchanged manifest, which does not skip while one is withdrawn), or when a reload
+or publish plans the package afresh. The withdrawal is held across plan refreshes (a connection
+edit's) until every file compiles again and the read succeeds. A failure that cannot tell which
+tables withdraws every stored table of the file that did not recompile. The stale message, and
+the `model-recompile-failed` warning when a rebind keeps a file, name the changed tables, the
+tables that could not be read, and the sources that answer live.
 
 The same holds when the table did not move but its source did, and the address did not move with
 it (the type was read before the retype, with no reload since, or the source has no `reads`): a
@@ -959,7 +1011,8 @@ live, with a `database-table-unread` package warning that names the table, a fix
 driver's own text, secrets redacted, is in the log alone) and whether a retry is pending, and read
 again with backoff (after 1 second, doubling to at most a
 minute, ten times), and by any later poll of an unchanged manifest, until a read succeeds, when the
-warning clears. A change made after a bind is read at the next one. A `storage=` table is read the same way, on a
+warning clears. A change made after a bind is read at the next bind that reads (a changed
+manifest, a reload, a restart), or found when a query's read of the table fails. A `storage=` table is read the same way, on a
 read-only session of its destination, and one whose read fails is answered live with a
 `storage-table-unread` warning naming the table and its destination, and read again with the same
 backoff.
@@ -1355,7 +1408,7 @@ A `live` verdict's `reason`:
 | `connection_cannot_hold_table` | Materialized in its own warehouse, on a connection whose type creates no tables.                                                                                                                                                                                                                                                                                                                                                                                              | Add `storage=` naming a configured destination, or drop the annotation.                                                                       |
 | `contract_missing`             | Its table is bound, but its manifest entry carries no column contract: it was built by an earlier release, its contract capture failed, or a host sent none. The bind cannot tell whether the table still holds what it was built to hold, so it is never served from. Non-terminal: a rebuild fixes it. The warning is `materialization-contract-missing`.                                                                                                                   | Rebuild the table. A host stores each entry's `contract` and sends it back.                                                                   |
 | `incompatible`                 | Its table is bound, but no longer holds what its contract records: a column gone, retyped or recollated, the destination's `default_collation` changed under a string column that declares none, the source now declaring another type (`declared_moved`), or an upstream it was built from changed under it (`upstream_altered`). `incompatibility` says which and names the columns. Non-terminal: a rebuild fixes it. The warning is `materialization-table-incompatible`. | Rebuild the table; a standalone run rebuilds it in full on its own.                                                                           |
-| `upstream_unread`              | Its table is bound, but it was withdrawn after a recompile, reload or publish failed, and the read of an upstream table it was built from failed (then, or at any read since), so whether that table changed is not known. Judges nothing about the table, and never counts it stale.                                                                                                                                                                                         | Restore the warehouse read: the next manifest bind or rebind reads it again and, unchanged, serves the table; or reload.                      |
+| `upstream_unread`              | Its table is bound, but it was withdrawn after a refresh read of an upstream table it was built from failed for a permanent reason, or after a rebind kept a file whose recompile failed and that read failed (then, or at any read since), so whether that table changed is not known. Judges nothing about the table, and never counts it stale. A refresh read that fails on a transient error keeps serving instead.                                                                                                       | Restore the warehouse read: the next manifest bind or rebind reads it again and, unchanged, serves the table; or reload.                      |
 | `types_unrecorded`             | Retained, no longer produced: a table with no recorded types is `contract_missing`.                                                                                                                                                                                                                                                                                                                                                                                           | —                                                                                                                                             |
 | `stale`                        | Its table is past its freshness window, and its fallback does not serve stale.                                                                                                                                                                                                                                                                                                                                                                                                | Run a build, widen the freshness window, or set its fallback to `stale_ok`.                                                                   |
 | `materialization_off`          | A `#(materialize)` source, which only the served copy reads, in a package none of whose model files has a served copy (every one is a notebook or a report).                                                                                                                                                                                                                                                                                                                  | —                                                                                                                                             |
@@ -1385,9 +1438,9 @@ imports it) but does not read its table, with `reasons`:
   database a `%{ x -> { … } }` reads its table. Elsewhere, persist the `.sql()` source itself with
   the same `storage=` as what it reads, or drop `storage=` from what it reads; on a DuckLake or
   managed connection, build what it reads into a warehouse table read with `.table()`;
-- `inherited_gate` alone when no warning names one because the copy re-roots the source, or reads it
-  through a re-rooted base, but cannot graft a row-level gate (`#(access_filter)`) declared on a
-  source the re-root replaces: its queries are declined and answered live, under that gate, and no
+- `inherited_gate`, last, beside any reason a warning names (alone when none does), because the copy
+  re-roots the source, or reads it through a re-rooted base, but cannot graft a row-level gate
+  (`#(access_filter)`) declared on a source the re-root replaces: its queries are declined and answered live, under that gate, and no
   stored table answers them. Declare the gate on the stored source itself to serve it from its table;
 - `through_base` alone when no warning names one because the source is left as written by design:
   declared by refinement alone, it reads the re-rooted source it refines by name, so that source's
@@ -1946,6 +1999,7 @@ Every query result carries `path`, the path report. It says which materialized t
 - `considered` lists the tables on the queried source's chain (the source, what it extends or renames, and the source its query reads from) and the rollups of a source on it: `storage=` tables, then database rollups, then database tables nearest first. That is not the order they are tried: the router tries a persisted view or query first, then rollups (coarsest first), then the served copy. A table that was not tried because an earlier one answered is left out.
 - `reason` is one of `NOT_BUILT` (not bound to this package yet), `STALE` (past its freshness window), `ROW_LEVEL_GATE` (the entry point has a row-level gate, which stored data cannot keep yet; or, from a rollup, persisted view or persisted query, the source's ungated `where:` reads a column the table does not hold exactly or does not compare as its source does, or an access decision, a gate or a given, would read a table stored as of its build), `COMPARISON_SEMANTICS` (from a rollup, persisted view or persisted query, the query's own filters, or a string its result orders or groups by, compare a string the table does not compare as its source does, a collation or a zoned timestamp, or could not be read to tell; releases through 0.18.7 said `ROW_LEVEL_GATE` for these on a rollup or past a gate, and `MISSING_FIELD` on a persisted view or query), `MISSING_FIELD` (the query does not compile against the stored form, or reaches a field a rollup does not carry), `SHAPE_MISMATCH` (the query is not the shape a persisted view's or query's stored result answers: not a call of it, a refined call, or text naming beside the call a name the stored result takes over), `COUNT_SEMANTICS` (a rollup cannot reproduce an aggregate the query computes), `GRAIN_TOO_COARSE` (a rollup's grain does not hold the query's groups), `TIME_ZONE` (built in another time zone), `CROSS_CONNECTION` (the query needs a join the table's connection cannot reach), `READ_FAILED` (the stored read failed and the query answered live: the freshness fallback allowed it, or the failure answers live whatever the fallback says, as a stored table changed since the bind (a column or the table gone), DECIMAL arithmetic past what the destination holds, a destination catalog missing on the worker, and a rollup's failed read do), `OPTED_OUT` (the queried source opts out with `#@ -persist`) or `NOT_SERVED` (the table answers no query at all, because its serve verdict is `live`; or it serves, but the served copy declined this query on it; see below). The list is closed, and codes may be added.
 - A `NOT_SERVED` skip carries `code`, the serve verdict's reason the table will not serve: `destination_missing` (a persisted view's or query's `storage=` table while no storage destination is configured to read it; the query reads the source's own warehouse, where its database table may answer), `unreachable` (nothing the package publishes reaches it), `row_level_gate` (every published entry point over it carries a row-level gate the table does not keep: a rollup's, a `storage=` table the plan did not admit past its gate, or a `storage=` table that stores its own gate column as a zoned timestamp, which the destination compares in its own session zone), `refused` (the package refuses to serve it), `shadowed` (its storage table is bound to another source of the same name), `materialization_off` (retained, no longer produced), `served_copy` (a `#(materialize)` table the served copy does not re-root), or `incompatible` or `contract_missing` (the bind left the table out against its [column contract](#the-column-contract-and-what-a-bind-checks); a `storage=` table left out this way is reported under its database copy's `tableId`, which is the same, rather than as `NOT_BUILT`). A `#@ persist` table whose verdict is `served_copy` keeps the served copy's own decline on its path report (such as `CROSS_CONNECTION`), which says more about the one query; its verdict's `notServedIn` says the same for every query. Codes are always snake_case. Where the verdict says a table will never serve, it replaces what one query alone showed, but only where the router never tried the table: a source the bind refuses reads `NOT_SERVED` `refused`, not `NOT_BUILT`, and a table every published entry point gates reads `NOT_SERVED` `row_level_gate`, not `ROW_LEVEL_GATE`. A skip the router reached by trying the table (`MISSING_FIELD`, `SHAPE_MISMATCH`, `GRAIN_TOO_COARSE`, `COUNT_SEMANTICS`) keeps its own reason, and `STALE`, `READ_FAILED` and `OPTED_OUT` stay as they are, since only the query knows them. A `storage=` table and its database copy share a `tableId` but each reads its own verdict. The set of codes is open. A table whose verdict serves is also `NOT_SERVED` when the served copy declines one query on it. A `storage=` table only the served copy reads carries `code` `served_copy` for each such decline: the served copy re-roots nothing the query reads, a gate on the queried source cannot be grafted on it, a gate or the query's result (through a wildcard such as `select: *`) needs a column the served copy leaves out of a stored table's type, the source exposes a field the compile of record does not classify or carry, a composite resolves to another member than live, or the source's ungated `where:` reads a column the table does not hold exactly or does not compare as its source does, the query's own filters or its result's string ordering or grouping compare a string the table does not compare as its source does, or an access decision would read a table stored as of its build. A database table is named this way only for those last cases, with a `detail` and no `code` ([the comparison rules](#access_filter-gated-sources-and-materialization), a Postgres collation included). A query that itself names a column the table leaves out is `MISSING_FIELD`, and a gate the table cannot keep is `ROW_LEVEL_GATE`.
+- A skip a serving leg declined also carries `declineCode`, the leg's own code, finer than `code`: `served_copy_filter_comparison` (the query's own filters), `served_copy_result_order_comparison` (what its result groups or orders by), `served_copy_row_scope_comparison` (the source's row scope), and each other leg's counterpart (`rollup_filter_comparison`, `view_result_order_comparison`, ...). A string comparison a stored table does not reproduce also carries `comparison`: `field`, the dotted path of the queried source it compares, as the query names it (absent when the decline is not about one field); `compare`, how that field compares at its source (`unread`, not known; `none`, not byte for byte; `equality`, byte for byte for equality only, so it cannot order); and `why`, from a closed list: `strings_unread` (how its source compares the string could not be read), `collation_mismatch` (its source compares it under a collation the stored table does not keep, such as BigQuery's `und:ci`) or `caller_collate` (the query's own text sets a collation). Such a skip's `detail` names the same field path and why; it never names a table, dataset, project or connection.
 - `warnings` has one entry per such table, with its `code`, `tableId`, `sourceName` and a sentence for a person. A table whose source the caller cannot list gets no warning, though its skip keeps its code. The package's own warnings and `GET …/packages/{pkg}/status` carry the full message and the fixes.
 - `detail` is in the caller's own terms: the field path or aggregate in the query that a rollup cannot reproduce. A compile error against the stored form or a run-time storage error carries no `detail`, since its message can name storage paths and generated sources; it is in the server log.
 - `notConsidered` names up to ten tables near the queried source that the query cannot use: on a source that extends it (`below`) or that shares an ancestor with it (`sibling`). Querying that source instead, or moving an annotation, would let one answer. A source the caller cannot list (hidden by the package's `index.malloy` or the file's exports) is never named, unless the caller may see hidden sources.

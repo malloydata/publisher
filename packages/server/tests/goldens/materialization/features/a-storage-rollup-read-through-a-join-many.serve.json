@@ -65,6 +65,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_cross_connection",
             "detail": "The query uses the join `lines` of `orders` (connection 'duckdb' into storage destination 'lake'), whose joined source is on another connection than the storage destination its table is read from, so it is answered live.",
             "kind": "materialized",
             "origin": "materialize",
@@ -73,6 +74,7 @@
             "tableId": "eae11fcde4b5b91f7571923a182628d686e43b4d324795e8e63d896255f534eb"
           },
           {
+            "declineCode": "rollup_count_semantics",
             "detail": "the query source's primary key `id` was not checked unique and never NULL when the rollup of `lines` was built, so a row of it could be read once per row that shares it",
             "kind": "rollup",
             "origin": "rollup",

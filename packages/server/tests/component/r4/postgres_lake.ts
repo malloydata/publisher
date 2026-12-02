@@ -48,6 +48,16 @@ export interface PostgresLake {
    ): Promise<Answer>;
    /** Build every planned source, then bind the built tables. */
    build(): Promise<void>;
+   /**
+    * Reload the package from its files, reading the warehouse's schemas
+    * again, as `?reload=true` does. A reload that throws keeps the copy it
+    * would have replaced, which later asks keep querying.
+    */
+   reload(): Promise<void>;
+   /** The environment the package is in. */
+   env: Environment;
+   /** A superuser URL of the warehouse database. */
+   warehouseUrl: string;
    close(): Promise<void>;
 }
 
@@ -96,9 +106,10 @@ export async function openPostgresLake(
    await admin.runSQL(
       `CREATE DATABASE ${warehouseDb} LOCALE 'en_US.utf8' ENCODING 'UTF8' TEMPLATE template0`,
    );
+   const warehouseUrl = `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}/${warehouseDb}`;
    const seeder = new PostgresConnection({
       name: "seed",
-      connectionString: `${parsed.protocol}//${parsed.username}:${parsed.password}@${parsed.host}/${warehouseDb}`,
+      connectionString: warehouseUrl,
    });
    for (const sql of seedSql) await seeder.runSQL(sql);
    await seeder.close();
@@ -135,6 +146,17 @@ export async function openPostgresLake(
    );
 
    return {
+      env,
+      warehouseUrl,
+      async reload() {
+         try {
+            pkg = await env.getPackage(parsePackageName(PKG), true, {
+               refreshSchemas: true,
+            });
+         } finally {
+            pkg = await env.getPackage(parsePackageName(PKG), false);
+         }
+      },
       async ask(model, query, givens) {
          const result = await pkg
             .getModel(model)!

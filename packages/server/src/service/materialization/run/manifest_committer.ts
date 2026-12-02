@@ -559,7 +559,9 @@ export class ManifestCommitter {
             packageName,
             versionId,
             (reader) => this.boundEntries(environmentId, packageName, reader),
-            { onlyIfMoved: true },
+            // Its own run just committed: nothing rewrites its tables now,
+            // so a transient failure keeps it serving and retries.
+            { onlyIfMoved: true, keepServingOnTransient: true },
          );
          recordRebind("store", "success");
       } catch (err) {
@@ -619,6 +621,8 @@ export class ManifestCommitter {
       }
       // Whether every slot now reads the store: a version that cannot be
       // rebound is taken out of service, which reads nothing old either.
+      // Never kept serving on a transient error here: a run may rewrite the
+      // shared tables it reads next.
       let rebound = true;
       for (const versionId of slots) {
          if (versionId !== undefined && versionId === exceptVersion) continue;

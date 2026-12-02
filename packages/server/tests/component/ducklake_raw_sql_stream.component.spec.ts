@@ -125,8 +125,13 @@ describe("raw SQL on a DuckLake destination", () => {
 
    it("renews an expired credential once for two requests that meet it together, and answers both", async () => {
       stubDuckLake({});
+      // One session: both requests meet the expired credential on the
+      // connection this spec stubs. On a destination's session pool the
+      // second could run on another member, never refused (the pooled case
+      // is the next spec, and destination_session_pool_ducklake.spec.ts).
       env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
          origin: "storage-destination",
+         sessionsPerDestination: 1,
       });
       const controller = controllerOver(env);
       const connection = (await env.malloyConfig.connections.lookupConnection(
@@ -167,10 +172,76 @@ describe("raw SQL on a DuckLake destination", () => {
       expect(refused).toBe(2);
    });
 
-   it("answers both requests the storage refusal when the renewal they share fails", async () => {
+   it("on a session pool, renews once for two requests and answers both, whichever sessions they run on", async () => {
       stubDuckLake({});
       env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
          origin: "storage-destination",
+         sessionsPerDestination: 2,
+      });
+      const controller = controllerOver(env);
+      type Member = DuckDBConnection & {
+         setStorageSecretRenewer(renew: () => Promise<void>): void;
+      };
+      // Both members, once the second has joined in the background.
+      const members = new Set<Member>();
+      const deadline = Date.now() + 10_000;
+      while (members.size < 2 && Date.now() < deadline) {
+         members.add(
+            (await env.malloyConfig.connections.lookupConnection(
+               "credible",
+            )) as Member,
+         );
+         await new Promise((r) => setTimeout(r, 5));
+      }
+      expect(members.size).toBe(2);
+      // The credential is the instance's: every session is refused until one
+      // renewal, which the sessions share, replaces it.
+      let renewed = false;
+      const renew = sinon.fake(async () => {
+         await new Promise((r) => setTimeout(r, 20));
+         renewed = true;
+      });
+      let refused = 0;
+      for (const member of members) {
+         member.setStorageSecretRenewer(renew);
+         const native = (
+            member as unknown as {
+               connection: { stream(sql: string): Promise<unknown> };
+            }
+         ).connection;
+         const stream = native.stream.bind(native);
+         sinon.stub(native, "stream").callsFake(async (sql: string) => {
+            if (!renewed) {
+               refused++;
+               throw new Error("HTTP Error: ExpiredToken: token expired");
+            }
+            return stream(sql);
+         });
+      }
+
+      const answers = await Promise.all([
+         sqlQuery(controller, "SELECT 1 AS x"),
+         sqlQuery(controller, "SELECT 1 AS x"),
+      ]);
+      // What must hold: one renewal, and both answered, neither failed.
+      expect(answers).toEqual([{ rows: [{ x: 1 }] }, { rows: [{ x: 1 }] }]);
+      expect(renew.callCount).toBe(1);
+      // How many met the expired credential depends on timing: on two
+      // sessions a request does not queue behind the other, so it is refused
+      // only if its statement starts before the shared renewal completes.
+      expect(refused).toBeGreaterThanOrEqual(1);
+      expect(refused).toBeLessThanOrEqual(2);
+   });
+
+   it("answers both requests the storage refusal when the renewal they share fails", async () => {
+      stubDuckLake({});
+      // One session: both requests meet the expired credential on the
+      // connection this spec stubs. On a destination's session pool the
+      // second could run on another member, never refused (the pooled case
+      // is the next spec, and destination_session_pool_ducklake.spec.ts).
+      env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
+         origin: "storage-destination",
+         sessionsPerDestination: 1,
       });
       const controller = controllerOver(env);
       const connection = (await env.malloyConfig.connections.lookupConnection(

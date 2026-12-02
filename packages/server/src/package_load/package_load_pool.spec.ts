@@ -1389,21 +1389,39 @@ source: orders is duckdb.table('shared_t') extend {
       }, 30_000);
    });
 
-   it("fails a dropped session as before once its retries are spent, not as busy", async () => {
+   it("stops a load on a dropped session once its retries are spent, as a transient 503 its caller retries", async () => {
       const { outcome, reads } = await loadRefused(
          "Error fetching schema for refused: Connection terminated unexpectedly",
          Infinity,
       );
-      expect("ok" in outcome).toBe(true);
-      const ok = (
-         outcome as {
-            ok: { models: { compilationError?: { message: string } }[] };
-         }
-      ).ok;
-      expect(ok.models[0].compilationError?.message).toContain(
+      // Not a compile error: the package may be fine. Its caller retries
+      // the load up to a cap, then reports it with its last error, so a
+      // misconfigured host still surfaces.
+      const err = (outcome as { err?: unknown }).err;
+      expect(err).toBeInstanceOf(DatabaseBusyError);
+      expect((err as DatabaseBusyError).detail).toContain(
          "Connection terminated unexpectedly",
       );
       expect(Math.max(...reads.values())).toBe(4);
+   }, 30_000);
+
+   it("stops a load on a refused connect at once, as a transient 503", async () => {
+      const { outcome, reads } = await loadRefused(
+         "Error fetching schema for refused: connect ECONNREFUSED 127.0.0.1:1",
+         Infinity,
+      );
+      expect((outcome as { err?: unknown }).err).toBeInstanceOf(
+         DatabaseBusyError,
+      );
+      expect(Math.max(...reads.values())).toBe(1);
+   }, 30_000);
+
+   it("still fails a refused login as a compile error, not as transient", async () => {
+      const { outcome } = await loadRefused(
+         'Error fetching schema for refused: password authentication failed for user "u"',
+         Infinity,
+      );
+      expect("ok" in outcome).toBe(true);
    }, 30_000);
 
    it("still fails a load whose table is missing as a compile error, not as a busy database", async () => {

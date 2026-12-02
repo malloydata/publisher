@@ -720,9 +720,10 @@ class GateReadWalk {
 
    /**
     * Whether the answer reads `source`'s own table: its `sourceID` is
-    * stored, or it extends a stored query-shaped source and carries that
-    * source's query unchanged (`p_plain extend { where: … }`), whose stage
-    * outputs are then that table's columns as well.
+    * stored, or it extends a stored query-shaped source, directly or through
+    * other extensions, and so carries that source's query unchanged
+    * (`p_plain extend { where: … }`), whose stage outputs are then that
+    * table's columns as well.
     */
    private isStored(source: unknown): boolean {
       const s = source as { sourceID?: unknown; query?: unknown } | undefined;
@@ -731,9 +732,17 @@ class GateReadWalk {
       }
       if (s?.query === undefined) return false;
       const query = JSON.stringify(s.query);
-      return (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
-         this.stored.has(id),
-      );
+      if (
+         (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
+            this.stored.has(id),
+         )
+      ) {
+         return true;
+      }
+      // An extension of a stored query-shaped source, however many extends
+      // deep, carries its query: the only way to know it when this compile
+      // holds no definition of that source by name (an import of an import).
+      return this.upstreamOf(s) !== undefined;
    }
 
    private tooDeep(): boolean {

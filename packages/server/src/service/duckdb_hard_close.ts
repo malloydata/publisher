@@ -254,8 +254,43 @@ export function dbDuckDBBindingFieldsMatch(connection: object): boolean {
    );
 }
 
+/** Who hears of each native call a wrapper starts (a session pool's picks). */
+const enterListeners = new WeakMap<object, Set<() => void>>();
+
 function enter(connection: object): void {
    inFlight.set(connection, (inFlight.get(connection) ?? 0) + 1);
+   const listeners = enterListeners.get(connection);
+   if (listeners) for (const listener of [...listeners]) listener();
+}
+
+/**
+ * Native calls running or queued (waiting on the statement gate) on
+ * `connection`; 0 when the count is off (db-duckdb's internals changed shape).
+ */
+export function duckDBCallsInFlight(connection: object): number {
+   return inFlight.get(connection) ?? 0;
+}
+
+/**
+ * Call `listener` synchronously each time a native call starts on
+ * `connection`, before it waits on the statement gate. Returns the
+ * unsubscribe. Never called when the count is off.
+ */
+export function onDuckDBCallStart(
+   connection: object,
+   listener: () => void,
+): () => void {
+   let listeners = enterListeners.get(connection);
+   if (!listeners) {
+      listeners = new Set();
+      enterListeners.set(connection, listeners);
+   }
+   const own = listeners;
+   const subscription = () => listener();
+   own.add(subscription);
+   return () => {
+      own.delete(subscription);
+   };
 }
 
 function exit(connection: object): void {
@@ -875,7 +910,7 @@ export function retireEvictedDuckDBConnection(
    },
    close: () => Promise<void> = () => connection.close(),
 ): Promise<void> {
-   if (logged.reason !== "catalog_missing") {
+   if (logged.reason === "invalidated" || logged.reason === "draining") {
       logger.info(
          "Replacing a DuckDB connection whose instance died, or whose open was refused while the dead instance drained",
          logged,

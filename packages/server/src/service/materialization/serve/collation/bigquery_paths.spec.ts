@@ -3,21 +3,59 @@
 
 /**
  * A BigQuery table path, placed: its projects, its dataset and its name, as
- * Malloy writes it, a domain-scoped project ID (`example.com:proj`) included;
- * the projects SQL text names; and what a dry run says a query reads.
+ * Malloy writes it, a domain-scoped project ID (`example.com:proj`)
+ * included; what a dry run says of a query's result; the canary each
+ * connection's dry runs are held to; and a result column's collation, by
+ * path, from the recorded dry runs
+ * (`test_helpers/bigquery_dry_run_fixtures.json`).
  */
 
 import { describe, expect, it } from "bun:test";
 import {
    bqPathSegments,
-   type DryRunFallback,
-   dryRunReads,
+   canaryPassed,
+   dryRunResult,
    MAX_REFERENCED_TABLES,
    placeTable,
-   sqlProjects,
-   sqlWithoutLiterals,
 } from "./bigquery";
 import type { DryRunStatistics } from "./catalog_io";
+import { bigqueryResultIdentity, type DryRunGap } from "../../domain/collation";
+import recordedDryRuns from "../../../../test_helpers/bigquery_dry_run_fixtures.json";
+
+/** A recorded job's statistics, as `CatalogIO.dryRun` hands them on. */
+function recorded(name: string): DryRunStatistics {
+   const job = (
+      recordedDryRuns.jobs as unknown as Record<
+         string,
+         {
+            metadata: {
+               statistics: {
+                  query: {
+                     referencedTables?: {
+                        projectId: string;
+                        datasetId: string;
+                        tableId: string;
+                     }[];
+                  } & Record<string, unknown>;
+               };
+            };
+         }
+      >
+   )[name];
+   const q = job.metadata.statistics.query;
+   return {
+      ...q,
+      ...(q.referencedTables
+         ? {
+              referencedTables: q.referencedTables.map((t) => ({
+                 project: t.projectId,
+                 dataset: t.datasetId,
+                 table: t.tableId,
+              })),
+           }
+         : {}),
+   } as DryRunStatistics;
+}
 
 describe("a BigQuery table path, placed", () => {
    it("places a domain-scoped project ID as one project", () => {
@@ -52,89 +90,6 @@ describe("a BigQuery table path, placed", () => {
       expect(placeTable("example.com:proj.t", ["x"])).toBeUndefined();
       expect(placeTable("p.ds.t:x", ["x"])).toBeUndefined();
    });
-
-   it("names a domain-scoped project SQL reads", () => {
-      expect(sqlProjects("SELECT * FROM `example.com:my-proj`.ds.t")).toEqual([
-         "example.com:my-proj",
-      ]);
-   });
-});
-
-/**
- * The projects SQL text names, outside its literals and comments: a dotted
- * literal (a domain in a filter) or a commented-out table names none, a
- * table path does, and text that cannot be lexed whole is read whole.
- */
-describe("the projects SQL text names", () => {
-   it("blanks each kind of literal and comment, and keeps a backquoted identifier", () => {
-      const cases: [string, string][] = [
-         ["a 'x.y.z' b", "a   b"],
-         ['a "x.y.z" b', "a   b"],
-         ["a '''x\n'y'.z''' b", "a   b"],
-         ['a """x\n"y".z""" b', "a   b"],
-         ["a r'x\\'y' b", "a   b"],
-         ['a R"x" b', "a   b"],
-         ["a b'x' c", "a   c"],
-         ["a rb'x' c", "a   c"],
-         ["a BR'''x''' c", "a   c"],
-         ["a 'it\\'s' b", "a   b"],
-         ["a 'x\\\\' b", "a   b"],
-         ["a -- x.y.z\nb", "a  \nb"],
-         ["a # x.y.z\nb", "a  \nb"],
-         ["a /* x.y.z\n*/ b", "a   b"],
-         ["a -- trailing", "a  "],
-         ["`p-1`.ds.t", "`p-1`.ds.t"],
-         ["`it's`.ds.t", "`it's`.ds.t"],
-         ["`a--b`.ds.t", "`a--b`.ds.t"],
-         ["`a\\`b`.ds.t", "`a\\`b`.ds.t"],
-         ["'a' 'b'", "   "],
-         ["chr'x'", "chr "],
-      ];
-      for (const [sql, out] of cases) {
-         expect(sqlWithoutLiterals(sql)).toBe(out);
-      }
-   });
-
-   it("answers undefined for a literal, a block comment or an identifier left open, or a one-line literal past its line", () => {
-      for (const sql of [
-         "a 'x",
-         'a "x',
-         "a '''x''",
-         'a """x',
-         "a 'x\\'",
-         "a /* x",
-         "a `p.ds",
-         "a 'x\ny'",
-         "a 'x\ry'",
-      ]) {
-         expect(sqlWithoutLiterals(sql)).toBeUndefined();
-      }
-   });
-
-   it("names no project a literal or a comment names, and every one a table path does", () => {
-      expect(
-         sqlProjects(
-            [
-               "SELECT * FROM `real-proj.ds.t` -- other-proj.ds.t",
-               "WHERE host != 'privaterelay.appleid.com' /* third-proj.ds.t */",
-               'AND x != r"fourth-proj.ds.t" # fifth-proj.ds.t',
-               "UNION ALL SELECT * FROM second-proj.ds.u",
-            ].join("\n"),
-         ).sort(),
-      ).toEqual(["real-proj", "second-proj"]);
-   });
-
-   it("reads text it cannot lex whole as it is, over-reading", () => {
-      expect(
-         sqlProjects("SELECT 'unclosed FROM privaterelay.appleid.com").sort(),
-      ).toEqual(["privaterelay"]);
-   });
-
-   it("still reads a struct path whose alias looks like a project: only a dry run tells them apart", () => {
-      expect(sqlProjects("SELECT device.web_info.browser FROM t")).toEqual([
-         "device",
-      ]);
-   });
 });
 
 /** A dry run's query statistics, as `CatalogIO.dryRun` hands them on. */
@@ -143,92 +98,147 @@ function stats(
 ): DryRunStatistics | undefined {
    return {
       statementType: "SELECT",
-      referencedTables: [{ project: "p-one" }, { project: "p-two" }],
+      referencedTables: [
+         { project: "p-one", dataset: "d", table: "t" },
+         { project: "p-two", dataset: "d", table: "u" },
+      ],
       schema: { fields: [{ name: "s", type: "STRING" }] },
       ...over,
    };
 }
 
-describe("what a dry run says a query reads", () => {
-   it("names the projects of the tables it references", () => {
-      expect(dryRunReads(stats())).toEqual({ projects: ["p-one", "p-two"] });
-      expect(dryRunReads(stats({ referencedRoutines: [] }))).toEqual({
-         projects: ["p-one", "p-two"],
+describe("what a dry run says of a query's result", () => {
+   it("names each table it references, and keeps the result schema", () => {
+      expect(dryRunResult(stats())).toEqual({
+         schema: { fields: [{ name: "s", type: "STRING" }] },
+         tables: [
+            { project: "p-one", dataset: "d", table: "t" },
+            { project: "p-two", dataset: "d", table: "u" },
+         ],
       });
-      expect(
-         dryRunReads(
-            stats({
-               referencedTables: Array.from(
-                  { length: MAX_REFERENCED_TABLES - 1 },
-                  () => ({ project: "p-one" }),
-               ),
-            }),
-         ),
-      ).toEqual({ projects: ["p-one"] });
+      expect(dryRunResult(stats({ referencedRoutines: [] }))).not.toBeTypeOf(
+         "string",
+      );
+      expect(dryRunResult(recorded("customerProbe"))).toEqual({
+         schema: recorded("customerProbe").schema,
+         tables: [
+            {
+               project: "bigquery-public-data",
+               dataset: "samples",
+               table: "shakespeare",
+            },
+         ],
+      });
    });
 
    it("says why when it cannot name every table the query reads", () => {
-      const cases: [DryRunStatistics | undefined, DryRunFallback][] = [
+      const cases: [DryRunStatistics | undefined, DryRunGap][] = [
          [undefined, "no_statistics"],
          [stats({ statementType: "SCRIPT" }), "not_select"],
+         [recorded("script"), "not_select"],
          [stats({ referencedTables: undefined }), "no_referenced_tables"],
          [stats({ referencedTables: [] }), "no_referenced_tables"],
          [
             stats({
                referencedTables: Array.from(
                   { length: MAX_REFERENCED_TABLES },
-                  () => ({ project: "p-one" }),
+                  () => ({ project: "p", dataset: "d", table: "t" }),
                ),
             }),
             "too_many_tables",
          ],
+         [recorded("fiftyOneTables"), "too_many_tables"],
          [stats({ referencedRoutines: [{ routineId: "f" }] }), "routines"],
          [stats({ referencedRoutines: "f" }), "routines"],
+         [recorded("routine"), "routines"],
+         [
+            stats({ referencedTables: [{ project: "p", dataset: "d" }] }),
+            "table_without_name",
+         ],
          [
             stats({
-               referencedTables: [{ project: "p-one" }, { project: "" }],
+               referencedTables: [{ project: "", dataset: "d", table: "t" }],
             }),
-            "table_without_project",
-         ],
-         [
-            stats({ referencedTables: [{ project: undefined }] }),
-            "table_without_project",
+            "table_without_name",
          ],
       ];
-      for (const [s, why] of cases) expect(dryRunReads(s)).toBe(why);
+      for (const [s, why] of cases) expect(dryRunResult(s)).toBe(why);
+   });
+});
+
+describe("the canary a connection's dry runs are held to", () => {
+   it("passes on the recorded canary: the collated literal under und:ci, the plain one under none", () => {
+      expect(canaryPassed(recorded("canary"))).toBe(true);
    });
 
-   it("says collated for a result field under a collation, a nested one too, whatever else it lists", () => {
-      for (const fields of [
-         [{ name: "s", type: "STRING", collation: "und:ci" }],
-         [
-            {
-               name: "r",
-               type: "RECORD",
-               fields: [{ name: "s", type: "STRING", collation: "und:ci" }],
-            },
+   it("fails when a dry run reports no collation, or the plain literal under one", () => {
+      const fields = (c?: string, b?: string) => ({
+         statementType: "SELECT",
+         schema: {
+            fields: [
+               { name: "c", type: "STRING", ...(c ? { collation: c } : {}) },
+               { name: "b", type: "STRING", ...(b ? { collation: b } : {}) },
+            ],
+         },
+      });
+      expect(canaryPassed(fields())).toBe(false);
+      expect(canaryPassed(fields("und:ci", "und:ci"))).toBe(false);
+      expect(canaryPassed(fields("", undefined))).toBe(false);
+      expect(canaryPassed(undefined)).toBe(false);
+      expect(canaryPassed({ statementType: "SELECT" })).toBe(false);
+   });
+});
+
+describe("a dry run's result column, by path", () => {
+   it("reads a COLLATE'd output column as its collation and its sibling as binary (recorded)", () => {
+      const schema = recorded("collateProbe").schema;
+      expect(bigqueryResultIdentity(schema, ["probe_value_0"])).toBe(
+         "bigquery:und:ci",
+      );
+      expect(bigqueryResultIdentity(schema, ["probe_value_1"])).toBe("binary");
+   });
+
+   it("judges a record by its members, never by itself (recorded)", () => {
+      const schema = recorded("structSource").schema;
+      // BigQuery reports the record itself under no collation.
+      expect(
+         (schema as { fields: { name: string; collation?: string }[] })
+            .fields[0].collation,
+      ).toBeUndefined();
+      expect(bigqueryResultIdentity(schema, ["rec", "s"])).toBe(
+         "bigquery:und:ci",
+      );
+      expect(bigqueryResultIdentity(schema, ["rec", "p"])).toBe("binary");
+      expect(bigqueryResultIdentity(schema, ["rec"])).toBe("bigquery:und:ci");
+      expect(bigqueryResultIdentity(schema, ["corpus"])).toBe("binary");
+   });
+
+   it("matches a name case-blind only when one name does, and reads a missing one as undefined", () => {
+      const schema = {
+         fields: [
+            { name: "Word", collation: "" },
+            { name: "a", collation: "NULL" },
+            { name: "A", collation: "und:ci" },
          ],
-      ]) {
-         expect(dryRunReads(stats({ schema: { fields } }))).toEqual({
-            collated: true,
-         });
-         expect(
-            dryRunReads(
-               stats({ schema: { fields }, referencedRoutines: [{}] }),
-            ),
-         ).toEqual({ collated: true });
-      }
-      // No collation, an empty one, and BigQuery's 'NULL' each name none.
-      for (const collation of [undefined, "", "NULL"]) {
-         expect(
-            dryRunReads(
-               stats({
-                  schema: {
-                     fields: [{ name: "s", type: "STRING", collation }],
-                  },
-               }),
-            ),
-         ).toEqual({ projects: ["p-one", "p-two"] });
-      }
+      };
+      expect(bigqueryResultIdentity(schema, ["word"])).toBe("binary");
+      expect(bigqueryResultIdentity(schema, ["a"])).toBe("binary");
+      expect(bigqueryResultIdentity(schema, ["A"])).toBe("bigquery:und:ci");
+      // An exact name wins; two that fold to the asked name, neither.
+      expect(
+         bigqueryResultIdentity({ fields: [{ name: "x" }, { name: "X" }] }, [
+            "x",
+         ]),
+      ).toBe("binary");
+      expect(
+         bigqueryResultIdentity({ fields: [{ name: "Xy" }, { name: "XY" }] }, [
+            "xy",
+         ]),
+      ).toBeUndefined();
+      expect(bigqueryResultIdentity(schema, ["missing"])).toBeUndefined();
+      expect(
+         bigqueryResultIdentity(schema, ["Word", "deeper"]),
+      ).toBeUndefined();
+      expect(bigqueryResultIdentity(undefined, ["word"])).toBeUndefined();
    });
 });

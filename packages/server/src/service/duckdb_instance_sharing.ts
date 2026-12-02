@@ -73,6 +73,7 @@ import {
    markInstanceLocked,
    openTimeLockdownOptions,
    preloadExcel,
+   recordInstancePin,
    relativeReadEntries,
    runAsOperatorSetup,
 } from "./duckdb_lockdown";
@@ -573,7 +574,7 @@ export function installDuckDBInstanceSharing(): void {
          }
          return (
             cached
-               ? pinnedWhile(cached, () => init.call(this))
+               ? pinnedWhile(cached, () => init.call(this), this)
                : init.call(this)
          ).then(() => {
             const activeDB = cached ?? registeredOn.get(this);
@@ -674,7 +675,7 @@ export function installDuckDBInstanceSharing(): void {
       }
       const opened = (
          open
-            ? pinnedWhile(open.activeDB, () => init.call(this))
+            ? pinnedWhile(open.activeDB, () => init.call(this), this)
             : init.call(this).then(() => true)
       ).then((live) => {
          if (!live) return;
@@ -789,8 +790,12 @@ function bindHandle(
 function pinnedWhile(
    shared: DuckDBActiveInstance,
    connect: () => Promise<void>,
+   owner: object,
 ): Promise<boolean> {
    const pin = {} as DuckDBActiveInstance["connections"][number];
+   // A session pool's lost-catalog check counts its own joining member's pin
+   // as its own (duckDBInstanceHasHoldersOutside).
+   recordInstancePin(pin, owner);
    shared.connections.push(pin);
    const unpin = (): boolean => {
       shared.connections = shared.connections.filter((c) => c !== pin);

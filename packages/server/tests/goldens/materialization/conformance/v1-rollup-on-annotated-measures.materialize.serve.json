@@ -214,6 +214,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",

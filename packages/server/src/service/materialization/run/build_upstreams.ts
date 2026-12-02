@@ -671,16 +671,19 @@ export interface BuildEnvironment {
    /**
     * Whether a `storage=` build's BigQuery SQL reads only strings compared
     * byte-exact, read from the catalog as an answer's check reads it (the
-    * host port's; serve/admission_lookup.ts), for its column contract. Absent,
-    * its strings are recorded compared `none`. `onUnread` is told why when
-    * the read failed or saw too little, and the answer is false.
+    * host port's; serve/admission_lookup.ts), for its column contract; for
+    * author SQL, each of `columns` judged from a dry run (a column left out
+    * is unproved). Absent, its strings are recorded compared `none`.
+    * `onUnread` is told why when the read failed or saw too little.
     */
    bigqueryBuildCompareBinary?(args: {
       connection: Connection;
       source: PersistSource;
       sql: string;
+      /** The build's string output columns, which author SQL is judged by. */
+      columns?: readonly string[];
       onUnread?: (unread: BigQueryBuildUnread) => void;
-   }): Promise<boolean>;
+   }): Promise<boolean | ReadonlyMap<string, boolean>>;
    /**
     * The root of the package being built, which the build's reads of author
     * files stay inside. Absent in test doubles: those reads are then confined

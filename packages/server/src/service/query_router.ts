@@ -141,6 +141,8 @@ export interface ConsideredVariant {
    members?: VariantSkipExplanation["members"];
    /** The tables a `does_not_answer` skip is about ({@link VariantSkipExplanation.tableIds}). */
    tableIds?: VariantSkipExplanation["tableIds"];
+   /** A comparison decline's account ({@link VariantSkipExplanation.comparison}). */
+   comparison?: VariantSkipExplanation["comparison"];
 }
 
 /**
@@ -325,7 +327,10 @@ function explanationOf(
    variant: Variant<unknown>,
    error: unknown,
 ): Partial<
-   Pick<ConsideredVariant, "code" | "callerDetail" | "members" | "tableIds">
+   Pick<
+      ConsideredVariant,
+      "code" | "callerDetail" | "members" | "tableIds" | "comparison"
+   >
 > {
    try {
       const explained = variant.explain?.(error);
@@ -337,6 +342,7 @@ function explanationOf(
             : {}),
          ...(explained.members ? { members: explained.members } : {}),
          ...(explained.tableIds ? { tableIds: explained.tableIds } : {}),
+         ...(explained.comparison ? { comparison: explained.comparison } : {}),
       };
    } catch {
       return {};

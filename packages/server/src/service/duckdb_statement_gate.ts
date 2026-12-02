@@ -23,6 +23,11 @@
  * `idle()` deadlocks only if another caller starts setup outside the gate after
  * `isSetup` was reset; Publisher only calls `shutdown("close")`.
  *
+ * Metering: each acquire reports its request, grant and release to
+ * statement_timing.ts, so a metered statement's record separates waiting here
+ * from running (`gate_wait_ms`, `exec_ms`); a native call run past the gate
+ * counts toward `native_in_flight`. Neither changes when a statement runs.
+ *
  * Upstream fix: `@malloydata/db-duckdb` (malloydata/malloy) should serialize
  * statements per native connection, or hold the connection for a stream's life,
  * and `runSQLStream` should throw on abort instead of returning quietly.
@@ -34,6 +39,7 @@ import { Mutex } from "async-mutex";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { logger } from "../logger";
 import { dbDuckDBConnectionMembersMatch } from "./duckdb_hard_close";
+import { gateRequested, nativeCall } from "./statement_timing";
 
 interface Internals {
    setup(): Promise<void>;
@@ -47,7 +53,12 @@ const gates = new WeakMap<object, Mutex>();
  * stream is done: a stream's own split-off statements run inside it and must not
  * queue behind it, but work it started without waiting inherits the context.
  */
-const holding = new AsyncLocalStorage<{ connection: object; held: boolean }>();
+const holding = new AsyncLocalStorage<{
+   connection: object;
+   held: boolean;
+   /** A stream's hold, whose pulls already count as native calls in flight. */
+   stream?: boolean;
+}>();
 let installed = false;
 /** Whether the gate patched db-duckdb; false when its internals changed shape. */
 let active = false;
@@ -61,11 +72,20 @@ let active = false;
  * and hands its turn straight on when it arrives.
  */
 async function acquireUnlessAborted(
-   gate: Mutex,
+   connection: object,
    signal: AbortSignal | undefined,
 ): Promise<(() => void) | undefined> {
    if (signal?.aborted) return undefined;
-   const acquired = gate.acquire();
+   const ticket = gateRequested(connection);
+   const acquired = gateOf(connection)
+      .acquire()
+      .then((release) => {
+         ticket.granted();
+         return () => {
+            ticket.released();
+            release();
+         };
+      });
    if (!signal) return acquired;
    let onAbort!: () => void;
    const aborted = new Promise<undefined>((resolve) => {
@@ -74,14 +94,41 @@ async function acquireUnlessAborted(
    });
    try {
       const release = await Promise.race([acquired, aborted]);
-      if (!release)
+      if (!release) {
+         ticket.abandoned();
          void acquired.then(
             (handOn) => handOn(),
             () => {},
          );
+      }
       return release;
    } finally {
       signal.removeEventListener("abort", onAbort);
+   }
+}
+
+/**
+ * `fn` holding `connection`'s gate (`async-mutex`'s `runExclusive`), with the
+ * wait and the hold reported to statement_timing.ts.
+ */
+async function exclusive<T>(
+   connection: object,
+   fn: () => Promise<T>,
+): Promise<T> {
+   const ticket = gateRequested(connection);
+   let release: () => void;
+   try {
+      release = await gateOf(connection).acquire();
+   } catch (error) {
+      ticket.abandoned();
+      throw error;
+   }
+   ticket.granted();
+   try {
+      return await fn();
+   } finally {
+      ticket.released();
+      release();
    }
 }
 
@@ -106,7 +153,7 @@ export async function withStatementGate<T>(
 ): Promise<T> {
    const hold = holding.getStore();
    if (!active || (hold?.held && hold.connection === connection)) return fn();
-   return gateOf(connection).runExclusive(async () => {
+   return exclusive(connection, async () => {
       const mine = { connection, held: true };
       try {
          return await holding.run(mine, fn);
@@ -132,9 +179,15 @@ export function installDuckDBStatementGate(): void {
 
    proto.runDuckDBQuery = function (this: Internals, sql: string) {
       const hold = holding.getStore();
-      if (hold?.held && hold.connection === this)
-         return runDuckDBQuery.call(this, sql);
-      return gateOf(this).runExclusive(() => runDuckDBQuery.call(this, sql));
+      if (hold?.held && hold.connection === this) {
+         // A stream's split-off statement runs inside a pull already counted.
+         return hold.stream
+            ? runDuckDBQuery.call(this, sql)
+            : nativeCall(() => runDuckDBQuery.call(this, sql));
+      }
+      return exclusive(this, () =>
+         nativeCall(() => runDuckDBQuery.call(this, sql)),
+      );
    };
 
    proto.runSQLStream = async function* (
@@ -147,17 +200,19 @@ export function installDuckDBStatementGate(): void {
       await this.setup();
       const signal = (options as { abortSignal?: AbortSignal } | undefined)
          ?.abortSignal;
-      const release = await acquireUnlessAborted(gateOf(this), signal);
+      const release = await acquireUnlessAborted(this, signal);
       // A signal that fired while waiting: end without running the statement.
       if (!release) return;
-      const hold = { connection: this, held: true };
+      const hold = { connection: this, held: true, stream: true };
       try {
          // The abort can win the same tick as the gate.
          if (signal?.aborted) return;
          const inner = runSQLStream.call(this, sql, options);
          try {
             for (;;) {
-               const step = await holding.run(hold, () => inner.next());
+               const step = await holding.run(hold, () =>
+                  nativeCall(() => inner.next()),
+               );
                if (step.done) return;
                yield step.value;
             }

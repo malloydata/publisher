@@ -65,7 +65,7 @@ export function stubDuckLake(hooks: {
    onAttach?: (n: number) => void;
    onLock?: () => void;
    beforeCatalogCheck?: (n: number, state: FakeInstance) => Promise<void>;
-   beforeRead?: (sql: string) => Promise<void>;
+   beforeRead?: (sql: string, connection: DuckDBConnection) => Promise<void>;
 }): { stateOf: (c: DuckDBConnection) => FakeInstance } {
    const states = new WeakMap<object, FakeInstance>();
    // The connection's native instance, opened for real (only its statements
@@ -170,7 +170,7 @@ export function stubDuckLake(hooks: {
          }
          return rows([{ v: "" }]);
       }
-      await hooks.beforeRead?.(q);
+      await hooks.beforeRead?.(q, this);
       // A read of a catalog's table binds only when the catalog is attached.
       const read = /FROM "?([A-Za-z_]+)"?\.main\./.exec(q);
       if (read && !state.attached.has(read[1])) {

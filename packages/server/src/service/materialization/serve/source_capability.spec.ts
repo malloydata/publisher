@@ -17,7 +17,6 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import {
    CapabilityReadRound,
    fieldKey,
-   irProjects,
    irSql,
    MAX_JOIN_DEPTH,
    readStringCapabilities,
@@ -38,9 +37,8 @@ async function modelOver(connection: Connection, text: string) {
 }
 
 describe("the SQL a compiled query holds", () => {
-   // A field's own source text (`code`) and its name are Malloy, not SQL:
-   // read as SQL, `params.tags.each` named a project `params`, which no
-   // catalog read, and a BigQuery author-SQL source answered live.
+   // A field's own source text (`code`) and its name are Malloy, not SQL,
+   // so a query's own COLLATE check never reads them.
    const node = {
       type: "sql_select",
       selectStr: "SELECT * FROM my-proj.ds.t",
@@ -73,50 +71,6 @@ describe("the SQL a compiled query holds", () => {
          ]),
       );
       expect(sql).not.toContain("params.tags.each");
-   });
-
-   it("names the projects its SQL may read, and none a literal names", () => {
-      expect(irProjects(node)).toEqual(new Set(["my-proj", "other-project"]));
-   });
-
-   it("names the projects a dry run answered for its author SQL in place of those its text names", () => {
-      const answered = new Map([
-         ["SELECT * FROM my-proj.ds.t", { projects: ["base-proj"] }],
-      ]);
-      expect(irProjects(node, answered)).toEqual(
-         new Set(["base-proj", "other-project"]),
-      );
-      // Its segments are its SQL in parts: covered by the same answer.
-      expect(
-         irProjects(
-            {
-               ...node,
-               selectSegments: [{ sql: "SELECT * FROM my-proj.ds.t" }],
-            },
-            answered,
-         ),
-      ).toEqual(new Set(["base-proj", "other-project"]));
-      expect(
-         irProjects(
-            node,
-            new Map([["SELECT * FROM my-proj.ds.t", { collated: true }]]),
-         ),
-      ).toBe("collated");
-   });
-
-   it("reads raw SQL piece by piece, outside its literals", () => {
-      expect(
-         irProjects({
-            node: "genericSQLExpr",
-            src: ["CONCAT(", ", 'x-domain.example.com', y.proj.z)"],
-         }),
-      ).toEqual(new Set()); // `y` is too short to be a project
-      expect(
-         irProjects({
-            node: "genericSQLExpr",
-            src: ["(SELECT MAX(a) FROM `sub-proj.ds.t` WHERE b = '", "')"],
-         }),
-      ).toEqual(new Set(["sub-proj"]));
    });
 });
 

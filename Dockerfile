@@ -390,6 +390,14 @@ ENV NODE_ENV=production
 # when the host does not have the variable, which re-enables the write. The
 # image uses the current names, so a plain boot logs no deprecation warning.
 ENV PUBLISHER_MCP_CONFIG_FILE_ENABLED=false
+# Every blocking DuckDB call runs on the runtime's native worker pool, which Bun
+# sizes to the container's CPUs (4 on a 4-CPU pod), so it caps how many
+# statements run at once across every DuckDB instance in the process. Mostly
+# waiting statements (a catalog round trip, an object-storage read) want more:
+# 16 leaves room for a storage destination's sessions beside package sandboxes
+# and builds, at a thread count negligible against pids.max. Read once at
+# process start, so it is set here, not by the server. See docs/deployment.md.
+ENV UV_THREADPOOL_SIZE=16
 ENV PATH="/home/bun/.duckdb/cli/${DUCKDB_VERSION}:$PATH"
 # Set rather than left to USER, which derives HOME from /etc/passwd: run as
 # `--user 0`, the server would otherwise resolve ~/.duckdb under /root and find

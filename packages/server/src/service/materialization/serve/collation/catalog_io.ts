@@ -82,12 +82,17 @@ export interface CatalogIO {
 /**
  * A BigQuery dry run's query statistics, as the job reports them (each value
  * unchecked): its statement type, the tables it references (each by its
- * project), the routines it references, and its result schema.
+ * project, dataset and table), the routines it references, and its result
+ * schema.
  */
 export interface DryRunStatistics {
    readonly statementType?: unknown;
-   /** Each table's project; undefined: the job lists none. */
-   readonly referencedTables?: readonly { readonly project: unknown }[];
+   /** Each table's project, dataset and name; undefined: the job lists none. */
+   readonly referencedTables?: readonly {
+      readonly project: unknown;
+      readonly dataset?: unknown;
+      readonly table?: unknown;
+   }[];
    readonly referencedRoutines?: unknown;
    readonly schema?: unknown;
 }
@@ -472,8 +477,16 @@ export function catalogIO(connection: Connection): CatalogIO {
             ...(Array.isArray(tables)
                ? {
                     referencedTables: tables.map(
-                       (t: { projectId?: unknown } | null) => ({
+                       (
+                          t: {
+                             projectId?: unknown;
+                             datasetId?: unknown;
+                             tableId?: unknown;
+                          } | null,
+                       ) => ({
                           project: t?.projectId,
+                          dataset: t?.datasetId,
+                          table: t?.tableId,
                        }),
                     ),
                  }

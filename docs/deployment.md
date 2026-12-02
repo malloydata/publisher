@@ -326,3 +326,37 @@ first-boot package clones survive restarts. To use it:
 
 For env-var configuration, persistent `publisher_data/` volumes, and advanced options, see
 [`packages/server/README.docker.md`](../packages/server/README.docker.md).
+
+### The native worker pool
+
+Every blocking DuckDB call (a statement, a fetch) runs on the runtime's native worker pool, and the
+pool is process-wide: storage destinations, package sandboxes, materialization builds and the
+metadata store all share it. So it caps how many DuckDB statements the process runs at once. A
+statement over a storage destination spends most of its time waiting (catalog round trips,
+object-storage reads), so the pool, not the CPU, is usually what limits concurrent dashboard reads.
+
+How the runtime sizes it, and so how Publisher reads it (measured on Bun 1.4.4 under `docker --cpus`
+and on macOS):
+
+- **Under Bun** (the Docker image, a clone): `UV_THREADPOOL_SIZE` when it is an integer of at least 2,
+  else `GOMAXPROCS` on the same terms, else the CPUs the process may use (the cgroup CPU limit,
+  rounded down), with a floor of 2: 4 on a 4-CPU pod. A value below 2 is ignored, not applied.
+- **Under Node** (`npx`): `UV_THREADPOOL_SIZE` clamped to 1–1024, else libuv's default of 4,
+  whatever the CPUs. Node does not read `GOMAXPROCS`.
+- **The Docker image sets `UV_THREADPOOL_SIZE=16`.**
+
+It must be in the process environment **when the server starts**. Bun and libuv read it once, when
+the pool is first used, so changing `process.env` afterwards is unreliable. In Kubernetes or
+Compose, set it in the container's environment; with `npx`, export it in the shell that runs it.
+
+Both variables are read with the same rule the runtime applies, so the size Publisher logs, reports
+as `statement_usage`'s `native_pool` and plans the destination sessions with is the size the runtime
+uses. `UV_THREADPOOL_SIZE` is the knob to set: a `GOMAXPROCS` meant for something else also resizes
+Bun's pool. The server logs what it detected at boot (`Native worker pool: 16
+(UV_THREADPOOL_SIZE=16, GOMAXPROCS=unset, Bun)`).
+
+`PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION`, the sessions each storage destination serves reads on at
+once, defaults to half this pool, and the server warns, once its boot load is done, when the sessions
+of every destination added up could exceed it ([configuration.md](configuration.md#environment-variables--cli-flags)). A statement
+cannot be interrupted on its own session: one its caller abandoned (a timeout) holds that session
+until it finishes ([malloydata/malloy#3298](https://github.com/malloydata/malloy/issues/3298)).

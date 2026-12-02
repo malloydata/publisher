@@ -57,6 +57,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_count_semantics",
             "detail": "`lines` joins `lines_in` with arguments (`s`), and the rollup of `lines_in` was built over it as declared, at its default arguments, so its rows are not the rows the join reads; the join answers live. Remove the arguments to read the join from its rollup",
             "kind": "rollup",
             "origin": "rollup",
@@ -128,6 +129,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_count_semantics",
             "detail": "the query source's primary key `id` was not checked unique and never NULL when the rollup of `lines` was built, so a row of it could be read once per row that shares it",
             "kind": "rollup",
             "origin": "rollup",
@@ -193,6 +195,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query's source invokes `lines_in` with arguments (`s`), and its rollup was built over `lines_in` as declared, at its default arguments, so its rows are not the rows the query reads; the query answers live. Query the source without the arguments to read its rollup",
             "kind": "rollup",
             "origin": "rollup",
@@ -271,6 +274,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_count_semantics",
             "detail": "`lines` compares `lines.order_id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and a row of its rollup, grouped in its key's own type, can meet source rows the join does not; the join answers live. Join on fields of exactly one type, such as a dimension that casts one side to the other's type, to read the join from its rollup",
             "kind": "rollup",
             "origin": "rollup",
