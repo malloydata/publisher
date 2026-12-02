@@ -102,6 +102,12 @@ export interface ChainedPlanFacts {
     */
    withheldKeys?: ReadonlySet<string>;
    /**
+    * The configured connections that may share a digest with another
+    * (connection_digest_peers.ts): an entry that names no connection is never
+    * read as an upstream on one ({@link upstreamEntryIsCurrent}).
+    */
+   digestSharedConnections?: ReadonlySet<string>;
+   /**
     * Whether the host instructed this run (orchestrated), supplying its
     * manifest and references. A host-supplied upstream entry at the wrong tier
     * is then refused by name ({@link HostSuppliedWrongTierError}): a host
@@ -548,7 +554,10 @@ export function upstreamEntryIsCurrent(
    entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
    planFacts: Pick<
       ChainedPlanFacts,
-      "declaredTiersByAddress" | "connectionsByAddress" | "withheldKeys"
+      | "declaredTiersByAddress"
+      | "connectionsByAddress"
+      | "withheldKeys"
+      | "digestSharedConnections"
    >,
 ): boolean {
    // An address sources on two connections share names neither's table.
@@ -560,6 +569,14 @@ export function upstreamEntryIsCurrent(
       connections &&
       entry.connectionName !== undefined &&
       !connections.includes(entry.connectionName)
+   ) {
+      return false;
+   }
+   // Naming no connection, on a connection whose digest another may share:
+   // its address does not say which connection built it.
+   if (
+      entry.connectionName === undefined &&
+      connections?.some((c) => planFacts.digestSharedConnections?.has(c))
    ) {
       return false;
    }
@@ -668,7 +685,10 @@ export function wrongTierDetail(
    entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
    planFacts: Pick<
       ChainedPlanFacts,
-      "declaredTiersByAddress" | "connectionsByAddress" | "withheldKeys"
+      | "declaredTiersByAddress"
+      | "connectionsByAddress"
+      | "withheldKeys"
+      | "digestSharedConnections"
    >,
 ): string {
    // Not current for its connection, not its tier: say so.
@@ -689,6 +709,16 @@ export function wrongTierDetail(
          `'${name}' is read on ${connections.map((c) => `'${c}'`).join(" or ")}, ` +
          `but its manifest entry was built on '${entry.connectionName}', so ` +
          `this build does not use it`
+      );
+   }
+   if (
+      entry.connectionName === undefined &&
+      connections?.some((c) => planFacts.digestSharedConnections?.has(c))
+   ) {
+      return (
+         `'${name}''s manifest entry names no connection, and another ` +
+         `configured connection may share its connection's digest, so this ` +
+         `build does not use it`
       );
    }
    const declared = planFacts.declaredTiersByAddress?.[address] ?? [];
@@ -719,6 +749,11 @@ export interface BuildEnvironment {
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
    getEnvironmentPath(): string;
+   /**
+    * The configured connections that may share a digest with another
+    * (connection_digest_peers.ts). Absent in test doubles: none.
+    */
+   digestSharedConnections?(): ReadonlySet<string>;
    /**
     * The scope managed connection `connectionName`'s storage secret was built
     * with when it attached (`managedScopeOf`), attaching it first; undefined

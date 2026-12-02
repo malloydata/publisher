@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   digestSharedConnectionsOf,
+   inheritDigestSharedConnections,
+} from "./connection_digest_peers";
+import {
    bigqueryBuildCompareBinary,
    chainBuildStringReads,
    planChainBuildText,
@@ -1863,6 +1867,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      ? outcome.buildPlan.packagePlan.addresses
                      : undefined,
                ),
+               digestSharedConnectionsOf(malloyConfig),
             ),
          };
       }
@@ -3779,6 +3784,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          entries,
          Package.planConnectionsOf(this.buildPlan),
          this.mz.plan.withheldKeys,
+         digestSharedConnectionsOf(this.malloyConfig),
       );
    }
 
@@ -3797,6 +3803,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       planConnections: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
       /** Keys sources on two connections share (`withheldKeysOf`). */
       withheld: ReadonlySet<string> = new Set(),
+      /** Connections that may share a digest (connection_digest_peers.ts). */
+      digestShared: ReadonlySet<string> = new Set(),
    ): Promise<FreshnessManifest> {
       const out: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(entries)) {
@@ -3827,11 +3835,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // source here may read it, and Malloy would substitute it by its key
          // alone. Every manifest a package compiles or serves over is quoted
          // here first, so none holds it.
+         // With no planned source at its address (no plan, or none there),
+         // nothing says which connection built it: one whose digest another
+         // configured connection may share is never trusted.
          const mismatch = withheld.has(sourceEntityId)
             ? "sources on more than one connection share its content address"
             : planned
-              ? connectionMismatch(entry.connectionName, planned)
-              : undefined;
+              ? connectionMismatch(entry.connectionName, planned, {
+                   digestShared,
+                })
+              : entry.connectionName !== undefined &&
+                  digestShared.has(entry.connectionName)
+                ? "no planned source is at its address, and another " +
+                  "configured connection may share its connection's digest"
+                : undefined;
          if (mismatch !== undefined) {
             recordSourceDeclined("connection_mismatch");
             leaveOut(`is not this package's table: ${mismatch}`);
@@ -5469,6 +5486,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          },
       );
 
+      // Its environment's connections: those that may share a digest.
+      inheritDigestSharedConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections((base) => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {

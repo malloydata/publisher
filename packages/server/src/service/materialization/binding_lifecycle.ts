@@ -20,6 +20,7 @@
  * {@link BindingLifecycle.dispose}.
  */
 
+import { digestSharedConnectionsOf } from "../connection_digest_peers";
 import {
    type ColumnContract,
    compatible,
@@ -92,6 +93,7 @@ import {
    type DriftDeclaration,
    bindDatabaseEntries,
    connectionsByAddress,
+   type ConnectionGuard,
    bindStorageEntries,
    deriveDatabaseServeBindings,
    holdStorageToContracts,
@@ -2038,6 +2040,7 @@ export class BindingLifecycle implements BoundTables {
          eligibility,
          dialects,
          connections: connectionsByAddress(planned),
+         guard: this.connectionGuard(),
       });
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();
       for (const decline of admitted.declined) {
@@ -2097,6 +2100,7 @@ export class BindingLifecycle implements BoundTables {
          destinationSchema: this.destinationSchema(),
          eligibility: this.plan.sourceEligibility,
          kindOf: this.bindingKinds(),
+         guard: this.connectionGuard(),
       });
       // Once per stored table: a source's alias names share its binding's
       // virtual handle.
@@ -2217,7 +2221,20 @@ export class BindingLifecycle implements BoundTables {
          persistSchema: (sourceID) =>
             persistStoredColumnsOf(this.declarationLookup(sourceID)),
          notPersist: (sourceID) => viewBuilds.has(sourceID),
+         guard: this.connectionGuard(),
       });
+   }
+
+   /**
+    * What every bind holds an entry's connection to: the plan's withheld
+    * keys, and the configured connections that may share a digest.
+    */
+   connectionGuard(): ConnectionGuard {
+      return {
+         withheld: this.plan.withheldKeys,
+         // A spec's owner may hold no config: then none is known to share.
+         digestShared: digestSharedConnectionsOf(this.owner.malloyConfig?.()),
+      };
    }
 
    /** Every model's persisted views' generated build sources, by sourceID. */

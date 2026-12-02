@@ -1322,3 +1322,107 @@ describe("holdStorageToContracts", () => {
       expect(out.incompatible).toEqual([]);
    });
 });
+
+describe("the bind's connection guard", () => {
+   const withheld = new Set(["held"]);
+   const digestShared = new Set(["pg"]);
+
+   it("declines an entry at a withheld address whatever connection it names", () => {
+      const bound = bindDatabaseEntries({
+         entries: {
+            held: { tableName: "t", connectionName: "pg" },
+            unheld: { tableName: "u", connectionName: "pg" },
+         },
+         // Even were the plan to call it eligible.
+         eligibility: {
+            eligibleEntityIds: new Set(["held", "unheld"]),
+            refused: {},
+         },
+         dialects: new Map([
+            ["held", "postgres"],
+            ["unheld", "postgres"],
+         ]),
+         connections: oneConnection("held", "unheld"),
+         guard: { withheld },
+      });
+      expect(Object.keys(bound.entries)).toEqual(["unheld"]);
+      expect(bound.declined).toEqual([
+         {
+            reason: "connection_mismatch",
+            sourceEntityId: "held",
+            detail:
+               "sources on more than one connection share its content address",
+         },
+      ]);
+   });
+
+   it("declines an entry that names no connection on a connection whose digest another may share", () => {
+      const bind = (guard: { digestShared?: ReadonlySet<string> }) =>
+         bindDatabaseEntries({
+            entries: {
+               named: { tableName: "t", connectionName: "pg" },
+               unnamed: { tableName: "u" },
+            },
+            eligibility: {
+               eligibleEntityIds: new Set(["named", "unnamed"]),
+               refused: {},
+            },
+            dialects: new Map([
+               ["named", "postgres"],
+               ["unnamed", "postgres"],
+            ]),
+            connections: oneConnection("named", "unnamed"),
+            guard,
+         });
+      expect(Object.keys(bind({}).entries).sort()).toEqual([
+         "named",
+         "unnamed",
+      ]);
+      const shared = bind({ digestShared });
+      expect(Object.keys(shared.entries)).toEqual(["named"]);
+      expect(shared.declined.map((d) => [d.sourceEntityId, d.reason])).toEqual([
+         ["unnamed", "connection_mismatch"],
+      ]);
+   });
+
+   it("holds storage and served-copy bindings to the same guard", () => {
+      const storagePlan = {
+         sources: {
+            "orders@m": {
+               name: "orders",
+               sourceEntityId: "held",
+               connectionName: "pg",
+            },
+         },
+      } as unknown as BuildPlan;
+      const storage = bindStorageEntries({
+         entries: {
+            held: {
+               sourceName: "orders",
+               sourceEntityId: "held",
+               storageDestinationName: "lake",
+               physicalTableName: "orders_t",
+               connectionName: "pg",
+               schema: [{ name: "x", type: "INTEGER" }],
+            } as ManifestEntry,
+         },
+         plan: storagePlan,
+         eligibility: { eligible: ["orders@m"], refused: {} },
+         kindOf: (b) => b.kind,
+         guard: { withheld },
+      });
+      expect(storage.bindings).toEqual([]);
+      expect(storage.declined.map((d) => d.reason)).toEqual([
+         "connection_mismatch",
+      ]);
+      expect(
+         deriveDatabaseServeBindings({
+            entries: { addr1: { tableName: "analytics.orders_all" } },
+            planSources: { [ID]: SOURCE },
+            materializePlans: { [ID]: plan() },
+            eligible: () => true,
+            guard: { digestShared },
+         }),
+      ).toEqual([]);
+   });
+});

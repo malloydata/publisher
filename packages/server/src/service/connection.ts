@@ -1,6 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   digestSharedConnectionNames,
+   recordDigestSharedConnections,
+} from "./connection_digest_peers";
 import { externalEnv } from "../settings";
 import "@malloydata/db-bigquery";
 import type { BigQueryConnection } from "@malloydata/db-bigquery";
@@ -1773,6 +1777,14 @@ export function buildEnvironmentMalloyConfig(
       // gcp_impersonation.ts); consulted only when a connection carries one.
       gcpImpersonation: gcpImpersonationOverlay(),
    });
+   // Which connections may share a digest, and so an address (see
+   // connection_digest_peers.ts).
+   recordDigestSharedConnections(
+      malloyConfig,
+      digestSharedConnectionNames(
+         [...assembled.metadata.values()].map((m) => m.apiConnection),
+      ),
+   );
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
    if (origin === "storage-destination") {

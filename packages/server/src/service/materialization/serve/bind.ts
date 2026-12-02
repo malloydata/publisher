@@ -113,6 +113,8 @@ export function bindStorageEntries(args: {
       | undefined;
    /** Each binding's kind, from the plan (see {@link kindFromPlan}). */
    kindOf: (binding: Binding) => BindingKind;
+   /** See {@link ConnectionGuard}. */
+   guard?: ConnectionGuard;
 }): {
    bindings: Binding[];
    /** Entries built from another definition of their source, by source name. */
@@ -162,6 +164,7 @@ export function bindStorageEntries(args: {
          const mismatch = connectionMismatch(
             builtOn.get(binding.virtualHandle),
             connectionsAt.get(binding.virtualHandle),
+            { ...args.guard, address: binding.virtualHandle },
          );
          if (mismatch !== undefined) {
             declined.push({
@@ -299,13 +302,19 @@ interface DatabaseBindDecline {
  * Malloy substitutes a table by its key alone, so an address names one
  * connection's table only when exactly one connection's sources are planned
  * at it, and an entry that names its connection names that one. An entry
- * that names none is that connection's: the address was computed with that
- * connection's digest, and no other connection's source has it.
+ * that names none is that connection's only when no other configured
+ * connection may share its digest: else the address alone cannot say which
+ * connection built it (a twin removed since, a rollback, another version's
+ * manifest).
  */
 export function connectionMismatch(
    connectionName: string | undefined,
    planned: ReadonlySet<string> | undefined,
+   guard: ConnectionGuard & { address?: string } = {},
 ): string | undefined {
+   if (guard.address !== undefined && guard.withheld?.has(guard.address)) {
+      return "sources on more than one connection share its content address";
+   }
    if (!planned || planned.size === 0) {
       return "no planned source names the connection its table was built on";
    }
@@ -315,7 +324,30 @@ export function connectionMismatch(
    if (connectionName !== undefined && !planned.has(connectionName)) {
       return "it was built on another connection than its source reads";
    }
+   if (
+      connectionName === undefined &&
+      [...planned].some((c) => guard.digestShared?.has(c))
+   ) {
+      return (
+         "it names no connection, and another configured connection may " +
+         "share its source's connection digest, so its address does not say " +
+         "which connection built it"
+      );
+   }
    return undefined;
+}
+
+/**
+ * What a bind holds an entry's connection to besides its address's planned
+ * sources: the keys the plan withheld because sources on two connections
+ * share them (`withheldKeysOf`), declined whatever connection an entry
+ * names; and the connections that may share a digest with another
+ * configured connection (connection_digest_peers.ts), to which an entry that
+ * names no connection is never bound.
+ */
+export interface ConnectionGuard {
+   withheld?: ReadonlySet<string>;
+   digestShared?: ReadonlySet<string>;
 }
 
 /**
@@ -340,15 +372,21 @@ export function bindDatabaseEntries(args: {
    dialects: ReadonlyMap<string, string>;
    /** The connections of the planned sources at each content address. */
    connections: ReadonlyMap<string, ReadonlySet<string>>;
+   /** See {@link ConnectionGuard}. */
+   guard?: ConnectionGuard;
 }): { entries: FreshnessManifest; declined: DatabaseBindDecline[] } {
    const { eligibility } = args;
    const entries: FreshnessManifest = {};
    const declined: DatabaseBindDecline[] = [];
    for (const [sourceEntityId, entry] of Object.entries(args.entries)) {
-      if (eligibility?.eligibleEntityIds.has(sourceEntityId)) {
+      // An address the plan withheld is declined first, whatever the entry
+      // names: no planned source is at it to read it.
+      const withheld = args.guard?.withheld?.has(sourceEntityId);
+      if (withheld || eligibility?.eligibleEntityIds.has(sourceEntityId)) {
          const mismatch = connectionMismatch(
             entry.connectionName,
             args.connections.get(sourceEntityId),
+            { ...args.guard, address: sourceEntityId },
          );
          if (mismatch !== undefined) {
             declined.push({
@@ -480,6 +518,8 @@ export function deriveDatabaseServeBindings(args: {
     * (a persisted view's generated build source), never bound as one.
     */
    notPersist?: (sourceID: string) => boolean;
+   /** See {@link ConnectionGuard}. */
+   guard?: ConnectionGuard;
 }): Binding[] {
    const { entries, planSources, materializePlans } = args;
    if (!entries) return [];
@@ -519,6 +559,7 @@ export function deriveDatabaseServeBindings(args: {
          connectionMismatch(
             entry.connectionName,
             connectionsAt.get(source.sourceEntityId),
+            { ...args.guard, address: source.sourceEntityId },
          ) !== undefined
       ) {
          continue;

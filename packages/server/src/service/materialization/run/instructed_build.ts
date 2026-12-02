@@ -527,6 +527,8 @@ export class InstructedBuild {
             ),
             hostInstructed,
             materializePlans: materializePlansOf(tables),
+            digestSharedConnections:
+               environment.digestSharedConnections?.() ?? new Set(),
          },
          ...this.seedInstructedRun(seedEntries, connections),
          builtThisRun: [],
