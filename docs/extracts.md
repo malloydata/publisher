@@ -10,7 +10,7 @@ An extract is a copy of a named query's rows in a managed DuckLake database, rea
 origin and never answered live:
 
 ```malloy
-#(extract) into="credible.orders" bytewise=["name"] freshness.window="1h"
+#(extract) into="credible.orders" bytewise=["name"] freshness.max="1d"
 query: orders_extract is pg.table('public.orders') -> { select: id, account_id, name, amount }
 
 source: orders is credible.table('orders') extend { measure: revenue is amount.sum() }
@@ -108,12 +108,17 @@ An extract query's `PersistSourcePlan` carries `extract` (`ExtractPlan`). Its me
 | `bytewise` | | the paths `bytewise=` lists; empty when none |
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
-`freshness.windowSeconds`): a signal that a refresh is due, never a refusal.
+`freshness.windowSeconds`): a signal that a refresh is due, never a refusal. It is optional and
+resolved as a stored table's is, the most specific layer winning: the tag's `freshness.window=`,
+then the model file's `## freshness.window`, then `publisher.json`'s
+`materialization.freshness.window`. The plan entry carries the resolved window, and none when no
+layer sets one; an extract with no window anywhere is never late.
 
 The max is the plan entry's own too, beside the window rather than in `extract`: v0
 `PersistSourcePlan.freshnessMaxSeconds`, v1 `PersistSourcePlan.freshness.maxSeconds` (v1 nests it
 in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
-seconds, optional. Publisher enforces this and nothing else; there is never a default, from
+seconds, optional, and read from the tag only: never inherited from the model file or the
+package. Publisher enforces this and nothing else; there is never a default, from
 Publisher or a platform, and it comes from the declaration, never from a manifest. Absent, the last
 good table serves while refreshes fail. Only an extract's plan entry sets it today; stored tables
 may later declare their own `freshness.max` there.
@@ -241,10 +246,9 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | Code | Class | Message |
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a named query, as query: <name>_extract is … -> { select: … }` |
-| `extract-invalid` | declaration | `#(extract) on <q>: <the annotation's parse problem>`; `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than freshness.window=: an extract would fail before it is ever stale`; `#(extract) on <q>: bytewise= is a list of column names, as bytewise=["name"]` |
+| `extract-invalid` | declaration | `#(extract) on <q>: <the annotation's parse problem>`; `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; `#(extract) on <q>: bytewise= is a list of column names, as bytewise=["name"]` |
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, bytewise=, freshness.window= and freshness.max=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"` |
-| `extract-freshness-window-missing` | declaration | `#(extract) on <q>: freshness.window= is required: the age past which the extract is stale, as freshness.window="1h"` |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
 | `extract-refined` | declaration | `<name> refines <q>, an extract query, and would extract into its target again: write <name> as its own query, or read the extract through its target's .table()` |
 | `extract-query-referenced` | declaration | `<name> reads <q>, an extract query, whose rows exist only in its build: read the extract through its target's .table() instead` |
@@ -283,7 +287,8 @@ A notice refuses nothing and is never a refusal's `finding`, nor an `ExtractFind
 response. It is reported only as a package load warning, in the same line form as a declaration
 finding, `<file>:<line>: [extract-collation-order] <message>` with a 1-based line, carrying `code`
 `extract-collation-order`, its file and the extract query as subject, with severity `warn`: a
-`Package.warnings` entry in v0, a `VersionStatus.warnings` problem in v1. Its code is not an
+`Package.warnings` entry in v0 (`PackageWarning.severity` `warn`, its file in `model`), a
+`VersionStatus.warnings` problem in v1 (`Problem.severity` `warn`, its file in `modelPath`). Its code is not an
 `ExtractFindingCode`, and an `ExtractFinding`'s `severity` is always `error`.
 
 **Line numbers.** Structured line fields are 0-based (LSP, as in Malloy, `/compile`,
@@ -334,7 +339,10 @@ never on the message.
 
 This contract is chosen here, and the phase PRs match it:
 
-- phase 1 (#2197): `extract-target-duplicate` comparing targets case-insensitively;
+- phase 1 (#2197): `freshness.window=` optional on `#(extract)` and resolved through the model
+  file and the package as a stored table's is, with no `extract-freshness-window-missing` (it
+  requires the window today), and the max-at-least-window check against the resolved window;
+  `extract-target-duplicate` comparing targets case-insensitively;
   `extract-table-unqualified`, `extract-connection-identity-incomplete` and
   `extract-destination-unconfigured` (renamed from `extract-destination-unreachable`) as worded
   above; `extract-into-invalid` limiting names to letters, digits and underscores;

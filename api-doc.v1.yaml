@@ -6036,8 +6036,12 @@ components:
         named query; what makes it an extract is this block, and what makes it
         never live is `neverLive`, which a host must not infer from either.
         The freshness window is the plan entry's own `freshness` window, a
-        signal that a refresh is due and never a refusal, and its
-        `freshness.max=` is the plan entry's own max (v0
+        signal that a refresh is due and never a refusal: optional, resolved
+        as a stored table's is (the tag's `freshness.window=`, then the model
+        file's, then the package's), and absent when no layer sets one, so
+        the extract is never late. Its
+        `freshness.max=`, read from the tag only and never inherited, is the
+        plan entry's own max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
         `PersistSourcePlan.freshness.maxSeconds`). An extract never answers
         live, so a `freshness.fallback=` written on `#(extract)` is refused
@@ -6319,8 +6323,9 @@ components:
         in the same line form as a declaration finding:
         `<file>:<line>: [extract-collation-order] <message>`, 1-based line,
         with `code` `extract-collation-order`, its file and the extract query
-        as subject (v0 a `Package.warnings` entry, v1 a
-        `VersionStatus.warnings` problem).
+        as subject (v0 a `Package.warnings` entry, `PackageWarning.severity`
+        `warn`, its file in `model`; v1 a `VersionStatus.warnings` problem,
+        `Problem.severity` `warn`, its file in `modelPath`).
 
         A declaration finding (`extract-not-query` and the rest
         docs/extracts.md lists) is not an `ExtractFinding`: it fails the

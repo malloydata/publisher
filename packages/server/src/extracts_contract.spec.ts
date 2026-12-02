@@ -233,6 +233,15 @@ describe("the extracts contract", () => {
             "extract-collation-order",
          );
          expect(text).not.toContain("`info`");
+         // The surfaces the notice rides carry a warn severity.
+         if (name === "v0") {
+            expect(schemas.PackageWarning.properties?.severity?.enum).toEqual([
+               "error",
+               "warn",
+            ]);
+         } else {
+            expect(schemas.Severity.enum).toContain("warn");
+         }
       });
 
       it(`${name}: /status lists this replica's extracts per version`, () => {
@@ -689,12 +698,34 @@ describe("the extracts contract", () => {
       );
       expect(docs).toContain("[extract-collation-order] <message>");
       expect(docs.replace(/\s+/g, " ")).toContain(
-         "with severity `warn`: a `Package.warnings` entry in v0, a `VersionStatus.warnings` problem in v1",
+         "with severity `warn`: a `Package.warnings` entry in v0 (`PackageWarning.severity` `warn`, its file in `model`), a `VersionStatus.warnings` problem in v1 (`Problem.severity` `warn`, its file in `modelPath`)",
       );
       expect(docs).not.toContain("severity `info`");
       expect(docs.replace(/\s+/g, " ")).toContain(
          "**Line numbers.** Structured line fields are 0-based (LSP, as in Malloy, `/compile`, `compile_model` and v1 `Range`)",
       );
+   });
+
+   it("an extract's freshness window is optional and inherited; its max is tag-only", () => {
+      const flat = (text: string | undefined) =>
+         (text ?? "").replace(/\s+/g, " ");
+      expect(docs).not.toContain("extract-freshness-window-missing` |");
+      expect(flat(docs)).toContain(
+         "an extract with no window anywhere is never late",
+      );
+      expect(flat(docs)).toContain(
+         "read from the tag only: never inherited from the model file or the package",
+      );
+      expect(flat(docs)).toContain(
+         "checked against the resolved window, wherever it is set",
+      );
+      for (const schemas of [v0, v1]) {
+         const text = flat(schemas.ExtractPlan.description);
+         expect(text).toContain(
+            "resolved as a stored table's is (the tag's `freshness.window=`, then the model file's, then the package's), and absent when no layer sets one",
+         );
+         expect(text).toContain("read from the tag only and never inherited");
+      }
    });
 
    it("docs/extracts.md words every finding code with its class", () => {
@@ -705,7 +736,6 @@ describe("the extracts contract", () => {
          "extract-invalid",
          "extract-unknown-key",
          "extract-into-invalid",
-         "extract-freshness-window-missing",
          "extract-target-duplicate",
          "extract-refined",
          "extract-query-referenced",
