@@ -8,7 +8,7 @@
 //
 //   node scripts/release/cutover.mjs
 //
-//  - Each `## [Unreleased] — <title>` section becomes `.changeset/unreleased-*.md`
+//  - Each `## [Unreleased] — <title>` section becomes `.changeset/<today>-<title>.md`
 //    for the Publisher packages, so the first release under the new process
 //    carries the notes written for it under the old one: a patch, or a minor
 //    for a section marked breaking. Each covers the PR that added the section,
@@ -65,7 +65,7 @@ export function splitUnreleased(text) {
   };
 }
 
-function slug(title, used) {
+function slug(title, used, date) {
   let base = title
     .toLowerCase()
     .replace(/`/g, "")
@@ -73,8 +73,8 @@ function slug(title, used) {
     .replace(/^-|-$/g, "")
     .slice(0, 48)
     .replace(/-$/, "");
-  let name = `unreleased-${base}`;
-  for (let i = 2; used.has(name); i++) name = `unreleased-${base}-${i}`;
+  let name = `${date}-${base}`;
+  for (let i = 2; used.has(name); i++) name = `${date}-${base}-${i}`;
   used.add(name);
   return name;
 }
@@ -100,8 +100,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const notes = readFileSync("RELEASE_NOTES.md", "utf8");
   const { sections, rest } = splitUnreleased(notes);
   const used = new Set();
+  const today = new Date().toISOString().slice(0, 10);
   for (const section of sections) {
-    const name = slug(section.title, used);
+    const name = slug(section.title, used, today);
     writeFileSync(
       `.changeset/${name}.md`,
       formatChangeset({

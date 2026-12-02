@@ -19,9 +19,9 @@ acting. This skill is the short list of what an agent is asked to do and how.
   release. Nothing has to be remembered for a change to ship.
 - A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check)
   run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
-  each commit they test with commit statuses; on its schedule (`release.yml`) the release tags the newest commit
-  since the last release whose marks pass and publishes `latest`, the Docker image and the GitHub
-  Release from it.
+  each commit they test with commit statuses; on its schedule (`release.yml`) the release tags the
+  newest commit since the last release whose marks pass and publishes `latest`, the Docker image and
+  the GitHub Release from it.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
 - Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
   A breaking change is a `!` PR into `main` with its migration note, and the next release is a minor.
@@ -42,7 +42,8 @@ The squash commit is the PR title, and the release reads it. Conventional, alway
 ## Write a changeset, when the title is not enough
 
 A behavior users will notice, a new feature worth explaining, a deprecation, a migration step: add
-`.changeset/<any-name>.md`.
+`.changeset/<date>-<short-title>.md`, dated today (`.changeset/2026-12-02-sql-server-connections.md`),
+so the directory sorts by date.
 
 ```md
 ---
