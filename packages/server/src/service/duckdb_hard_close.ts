@@ -150,10 +150,13 @@ const neverDrained = new FinalizationRegistry<{
    name: string;
    release?: () => void;
 }>(({ name, release }) => {
-   logger.debug(
-      "A retired DuckDB connection was collected with a call still in flight; its native database was freed by the GC, not the hard close",
-      { connection: name },
-   );
+   // A release waiter's entry is registered beside the hard close's own for the same wrapper: one line for the two.
+   if (!release) {
+      logger.debug(
+         "A retired DuckDB connection was collected with a call still in flight; its native database was freed by the GC, not the hard close",
+         { connection: name },
+      );
+   }
    try {
       release?.();
    } catch (error) {
@@ -265,7 +268,8 @@ export function dbDuckDBConnectionMembersMatch(): boolean {
    );
 }
 
-function hasActiveDBs(): boolean {
+/** Whether db-duckdb still has its static `activeDBs` instance cache. */
+export function hasActiveDBs(): boolean {
    const activeDBs = (DuckDBConnection as unknown as { activeDBs?: unknown })
       .activeDBs;
    return typeof activeDBs === "object" && activeDBs !== null;
@@ -414,6 +418,8 @@ const invalidationOff = new WeakMap<object, boolean>();
 const attachingWrappers = new WeakSet<object>();
 /** Instances that ran any ATTACH, or open as a catalog (MotherDuck); never cleared, since a dead instance cannot say what it held. */
 const carriesCatalog = new WeakSet<DuckDBActiveInstance>();
+/** Instances a death probe's connection failed to disconnect from: it is in no handle set, so only this record keeps their close from running with it open. */
+const strandedProbes = new WeakSet<DuckDBActiveInstance>();
 
 /** How a dead instance ended: closed, or kept for good because it carries a catalog or its native state is unknown. */
 export type DeadInstanceOutcome = "closed" | "abandoned";
@@ -423,7 +429,7 @@ interface DeadInstance {
    instance: DuckDBActiveInstance;
    handles: Set<object>;
    abandoned: boolean;
-   /** Abandoned past the cap: its connection is not replaced again. */
+   /** Abandoned past the cap: its connection is held down when that is at its death (a catalog instance); one abandoned later, as its handles drain, is not. */
    keptDown: boolean;
    closed: Promise<DeadInstanceOutcome>;
    resolveClosed(outcome: DeadInstanceOutcome): void;
@@ -606,6 +612,7 @@ function markInstanceDead(
    });
    recordDuckDBInstanceDeath();
    // Decided now, before the listeners: a catalog instance is never freed, so its file is refused and, past the cap, its connection held down at once.
+   if (strandedProbes.has(instance)) abandon(dead, "failed_disconnect");
    if (carriesCatalog.has(instance)) abandon(dead, "catalog");
    for (const listener of [...deathListeners]) {
       try {
@@ -735,7 +742,8 @@ async function probeInstance(instance: DuckDBActiveInstance): Promise<unknown> {
       try {
          fresh.disconnectSync();
       } catch {
-         // Nothing runs on it again; a failed disconnect leaves it to the GC.
+         // Nothing runs on it again, but its native state is unknown: the instance is abandoned if it dies, like any failed disconnect.
+         strandedProbes.add(instance);
       }
    }
 }
@@ -807,7 +815,9 @@ async function statementFailed(
             markDuckDBKiller(error);
             return error;
          }
-         return new DuckDBInstanceReplacingError({ cause: error });
+         return error instanceof ServiceUnavailableError
+            ? error
+            : new DuckDBInstanceReplacingError({ cause: error });
       }
    } catch (trackingError) {
       logger.warn("Failed to record a DuckDB statement's error", {
@@ -953,7 +963,7 @@ async function* countedStream(
    }
 }
 
-/** What `runSQLStream` hands its reader: a pull once the stream was returned by a death is refused, since the generator's own end would read as a complete result. A pull already in flight keeps its own outcome. */
+/** What `runSQLStream` hands its reader: a pull once the stream was returned by a death is refused, since the generator's own end would read as a complete result. A pull already in flight keeps its own row or error, but its end of rows is refused too. */
 function guardStream(
    rows: AsyncGenerator<unknown>,
    stream: LiveStream,
@@ -1087,7 +1097,7 @@ export function disownDuckDBConnection(
    ownedBy.get(owner)?.delete(connection);
 }
 
-/** Why a wrapper is retired: its locked instance lost the catalog, died, or refused its open while the dead instance drained; or it is a session-pool member closed with its pool. */
+/** Why a lookup evicts a wrapper: its locked instance lost the catalog, died, or refused its open while the dead instance drained. */
 export type DuckDBEviction = "catalog_missing" | "invalidated" | "draining";
 
 /**

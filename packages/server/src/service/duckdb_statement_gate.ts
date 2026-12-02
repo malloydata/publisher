@@ -102,7 +102,7 @@ async function drainResult(
          if (!chunk || chunk.rowCount === 0) return;
       }
    } catch {
-      // DuckDB closes the result on a failed native fetch.
+      // A failed interrupt skips the drain; a failed native fetch needs none, since DuckDB closes the result.
       return;
    }
    logger.warn("A cut DuckDB stream's result was not read to its end", {

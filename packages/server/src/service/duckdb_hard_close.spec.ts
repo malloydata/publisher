@@ -2198,6 +2198,51 @@ describe("a death is DuckDB's verdict", () => {
       });
    });
 
+   it("a death probe's connection that fails to disconnect abandons the instance, which is never closed with it open", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await inTempDir(async (dir) => {
+            const connection = await openIn(dir);
+            const activeDB = activeDBOf(connection);
+            const closes = countCloses(activeDB);
+            const handle = handleOf(connection);
+            const disconnect = handle.disconnectSync.bind(handle);
+            failLikeDuckDB(handle, INTERNAL_ERROR, () => true, {
+               invalidates: false,
+            });
+            // The probe's own connection: it answers the invalidated text, and cannot be disconnected.
+            onNativeConnect(activeDB.instance, async () => ({
+               run: () => Promise.reject(new Error(INVALIDATED_ERROR)),
+               disconnectSync() {
+                  throw new Error("disconnect exploded");
+               },
+               interrupt() {},
+            }));
+
+            await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
+               /^INTERNAL Error:/,
+            );
+
+            expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+            expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+            expect(closes.calls).toBe(0);
+            expect(abandonLogs(error)).toEqual([
+               {
+                  code: "duckdb_instance_abandoned",
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     activeDB.instance,
+                  ),
+                  cause: "failed_disconnect",
+               },
+            ]);
+            disconnect();
+         });
+      } finally {
+         error.mockRestore();
+      }
+   });
+
    it("the invalidated answer marks without a probe", async () => {
       const warn = spyOn(logger, "warn").mockImplementation(() => logger);
       try {
@@ -2277,9 +2322,7 @@ describe("a death is DuckDB's verdict", () => {
                   release();
                   const failure = (await failing) as Error;
                   expect(failure.message).toMatch(/^INTERNAL Error:/);
-                  expect(duckDBKillerOf(failure as Error)).toBe(
-                     failure as Error,
-                  );
+                  expect(duckDBKillerOf(failure)).toBe(failure);
                   expect(dead).toEqual([activeDB]);
                   expect(await deaths()).toBe(1);
                   // The killer's type, not the sibling's FATAL answer that marked it.
@@ -2423,7 +2466,7 @@ describe("a death is DuckDB's verdict", () => {
 
          release();
          const failure = (await failing) as Error;
-         expect(duckDBKillerOf(failure as Error)).toBe(failure as Error);
+         expect(duckDBKillerOf(failure)).toBe(failure);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
          expect(closes.calls).toBeGreaterThan(0);
@@ -2514,7 +2557,7 @@ describe("a death is DuckDB's verdict", () => {
 
          call.release();
          const failure = await call.failing;
-         expect(duckDBKillerOf(failure as Error)).toBe(failure as Error);
+         expect(duckDBKillerOf(failure)).toBe(failure);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
          expect(closes.calls).toBeGreaterThan(0);
@@ -2551,7 +2594,7 @@ describe("a death is DuckDB's verdict", () => {
 
          call.release();
          const failure = await call.failing;
-         expect(duckDBKillerOf(failure as Error)).toBe(failure as Error);
+         expect(duckDBKillerOf(failure)).toBe(failure);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
       });
