@@ -2667,7 +2667,7 @@ describe("a death returns the streams its holders left paused", () => {
          const plain = await openIn(dir);
          const plainDB = activeDBOf(plain);
          const disconnects = failOn(plain, "", () => false);
-         // The handle's disconnects around each fetch: the drain must finish before the instance's close disconnects it.
+         // The handle's disconnects around each fetch: a drain that outlived the close shows here only when the close wins the race, so the mid-drain abandonment test also pins it.
          const disconnectsAtFetch: number[] = [];
          const plainFetches = spyOnHandle(plain, () =>
             disconnectsAtFetch.push(disconnects.disconnects),

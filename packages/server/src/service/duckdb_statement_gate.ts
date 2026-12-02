@@ -150,7 +150,7 @@ async function* runSQLStreamDraining(
       }
       ended = true;
    } catch (error) {
-      // A pull that failed (a fatal error among them) already closed its result; the hard close decides the instance's fate after this.
+      // A failed native fetch (a fatal error among them) already closed its result; a JS-side throw leaves it to GC, and no drain runs on an instance whose death the hard close has not yet judged.
       ended = true;
       throw error;
    } finally {
