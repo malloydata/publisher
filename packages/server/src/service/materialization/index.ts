@@ -18,6 +18,7 @@ export { PackageMaterialization } from "./package_materialization";
 export { BUILD_PLAN_REFRESH_WAIT_MS } from "./plan_lifecycle";
 export { withNameProblems } from "./plan/load_gate_text";
 export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
+export { connectionMismatch, connectionsByAddress } from "./serve/bind";
 export { loadVerdictOfPlan } from "./package_warnings";
 export {
    materializationSummary,

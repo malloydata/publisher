@@ -177,12 +177,11 @@ function gateSources(
       foldDistinctTableNames(compiled, storedColumnNames);
    // Two definitions writing one table (sharedTables): neither is built,
    // whether or not the other is rebuilt this run or carried.
-   const shared = sharedTables({
-      ...compiled,
-      tableFolds,
-      addresses:
-         compiled.addresses ?? planAddresses({ ...compiled, tableFolds }),
-   });
+   // One set of addresses for every check below, so a key a plan with no
+   // recorded addresses shares across connections is withheld here too.
+   const addresses =
+      compiled.addresses ?? planAddresses({ ...compiled, tableFolds });
+   const shared = sharedTables({ ...compiled, tableFolds, addresses });
    for (const build of compiled.builds) {
       for (const { sourceID, source: persistSource } of sourcesInBuildOrder(
          build,
@@ -227,7 +226,7 @@ function gateSources(
             }
             sourceEntityId = keyedAddressOf(persistSource, () =>
                plannedAddressOf(
-                  { ...compiled, tableFolds },
+                  { ...compiled, tableFolds, addresses },
                   sourceID,
                   persistSource,
                ),

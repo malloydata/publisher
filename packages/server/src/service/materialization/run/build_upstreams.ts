@@ -666,8 +666,31 @@ export function wrongTierDetail(
    name: string,
    address: string,
    entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
-   planFacts: Pick<ChainedPlanFacts, "declaredTiersByAddress">,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      "declaredTiersByAddress" | "connectionsByAddress" | "withheldKeys"
+   >,
 ): string {
+   // Not current for its connection, not its tier: say so.
+   if (planFacts.withheldKeys?.has(address)) {
+      return (
+         `'${name}' shares its content address with a source on another ` +
+         `connection, so no stored table is told apart by connection and ` +
+         `this build does not use its manifest entry`
+      );
+   }
+   const connections = planFacts.connectionsByAddress?.[address];
+   if (
+      connections &&
+      entry.connectionName !== undefined &&
+      !connections.includes(entry.connectionName)
+   ) {
+      return (
+         `'${name}' is read on ${connections.map((c) => `'${c}'`).join(" or ")}, ` +
+         `but its manifest entry was built on '${entry.connectionName}', so ` +
+         `this build does not use it`
+      );
+   }
    const declared = planFacts.declaredTiersByAddress?.[address] ?? [];
    const where = declared.length
       ? declared.map(tierLabel).join(" or ")

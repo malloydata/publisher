@@ -59,6 +59,12 @@ source: joined_a is ${TENANTS[0]}.sql("SELECT 1 AS k") extend {
 source: joined_b is ${TENANTS[1]}.sql("SELECT 1 AS k") extend {
   join_cross: s is summary_b
 }
+
+#@ persist
+source: only_b is ${TENANTS[1]}.sql("SELECT tenant, 'only' AS tag FROM orders") -> {
+  group_by: tenant, tag
+  aggregate: n is count()
+}
 `;
 
 describe.skipIf(!POSTGRES_URL)(
@@ -105,6 +111,9 @@ describe.skipIf(!POSTGRES_URL)(
             // What a build of this tenant's summary wrote, in its own schema.
             await admin.query(
                `CREATE TABLE ${schema}.summary_built AS SELECT '${schema}'::text AS tenant, ${i + 2}::bigint AS n`,
+            );
+            await admin.query(
+               `CREATE TABLE ${schema}.only_built AS SELECT '${schema}'::text AS tenant, 'only'::text AS tag, ${i + 2}::bigint AS n`,
             );
          }
          rootDir = await fs.mkdtemp(
@@ -161,12 +170,13 @@ describe.skipIf(!POSTGRES_URL)(
       it("withholds the address the two tenants' sources share: neither is planned, built or served", () => {
          sharedKey();
          const plan = pkg.getBuildPlan();
-         expect(Object.values(plan?.sources ?? {}).map((s) => s.name)).toEqual(
-            [],
-         );
          expect(
             (plan?.omittedSources ?? []).map((o) => o.sourceID.split("@")[0]),
          ).toEqual(["summary_a", "summary_b"]);
+         // A source no other connection shares an address with is planned.
+         expect(Object.values(plan?.sources ?? {}).map((s) => s.name)).toEqual([
+            "only_b",
+         ]);
       });
 
       for (const [i, builtOn] of TENANTS.entries())
@@ -209,5 +219,61 @@ describe.skipIf(!POSTGRES_URL)(
                   expect([a.servedBy, b.servedBy]).toEqual(["live", "live"]);
                }
             });
+
+      for (const builtOn of TENANTS)
+         it(`binds ${TENANTS[1]}'s own table only from an entry built on ${TENANTS[1]} (built on ${builtOn})`, async () => {
+            const only = Object.values(pkg.getBuildPlan()!.sources).find(
+               (s) => s.name === "only_b",
+            )!;
+            await fs.writeFile(
+               manifest,
+               JSON.stringify({
+                  builtAt: new Date().toISOString(),
+                  strict: false,
+                  entries: {
+                     [only.sourceEntityId]: withNativeSchema(
+                        {
+                           sourceEntityId: only.sourceEntityId,
+                           sourceName: "only_b",
+                           physicalTableName: `${builtOn}.only_built`,
+                           connectionName: builtOn,
+                        },
+                        [
+                           { name: "tenant", type: "text" },
+                           { name: "tag", type: "text" },
+                           { name: "n", type: "bigint" },
+                        ],
+                     ),
+                  },
+               }),
+            );
+            await (
+               env as unknown as {
+                  bindManifest(pkg: Package, uri: string): Promise<void>;
+               }
+            ).bindManifest(pkg, manifest);
+            // What every compile and leg of the package is handed.
+            const handed = Object.keys(
+               pkg.materialization().getBuildManifestEntries() ?? {},
+            );
+            const res = await pkg
+               .getModel("m.malloy")!
+               .runQuery(
+                  unrecordedAudit(),
+                  { query: "run: only_b -> { group_by: tenant, n }" },
+                  QueryPrivileges.of({ bypassFilters: true }),
+               );
+            // Never the other connection's rows.
+            expect(res.compactResult as unknown).toEqual([
+               { tenant: TENANTS[1], n: 3 },
+            ]);
+            if (builtOn === TENANTS[1]) {
+               expect(handed).toContain(only.sourceEntityId);
+               expect(res.path?.servedBy.kind).toBe("materialized");
+            } else {
+               expect(handed).toEqual([]);
+               expect(res.path?.servedBy.kind ?? "live").toBe("live");
+            }
+         });
    },
 );

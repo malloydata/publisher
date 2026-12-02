@@ -28,6 +28,8 @@ import {
    type UpstreamReadFailure,
    withNameProblems,
    withheldKeysOf,
+   connectionMismatch,
+   connectionsByAddress,
    withoutWithheldKeys,
 } from "./materialization";
 import {
@@ -121,7 +123,10 @@ import {
    type ReportDiscoveryDuring,
    type ReportFileStatus,
 } from "../report_metrics";
-import { recordManifestBindDegraded } from "../materialization_metrics";
+import {
+   recordManifestBindDegraded,
+   recordSourceDeclined,
+} from "../materialization_metrics";
 import {
    LOAD_DURATION_BUCKETS_MS,
    recordEntitiesFindings,
@@ -1852,6 +1857,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   outcome.buildPlan?.ok
                      ? outcome.buildPlan.packagePlan.plan
                      : null,
+               ),
+               withheldKeysOf(
+                  outcome.buildPlan?.ok
+                     ? outcome.buildPlan.packagePlan.addresses
+                     : undefined,
                ),
             ),
          };
@@ -3768,20 +3778,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          (connectionName) => this.getMalloyConnection(connectionName),
          entries,
          Package.planConnectionsOf(this.buildPlan),
+         this.mz.plan.withheldKeys,
       );
    }
 
-   /** Each planned source's connection, by its content address. */
+   /** The planned sources' connections, by content address. */
    private static planConnectionsOf(
       plan: BuildPlan | null | undefined,
-   ): Map<string, string> {
-      const out = new Map<string, string>();
-      for (const source of Object.values(plan?.sources ?? {})) {
-         if (source.sourceEntityId && source.connectionName) {
-            out.set(source.sourceEntityId, source.connectionName);
-         }
-      }
-      return out;
+   ): Map<string, Set<string>> {
+      return connectionsByAddress(Object.values(plan?.sources ?? {}));
    }
 
    /** {@link quoteBoundTableNames} for a package not constructed yet. */
@@ -3789,14 +3794,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packageName: string,
       lookupConnection: (connectionName: string) => Promise<Connection>,
       entries: FreshnessManifest,
-      planConnections: ReadonlyMap<string, string> = new Map(),
+      planConnections: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+      /** Keys sources on two connections share (`withheldKeysOf`). */
+      withheld: ReadonlySet<string> = new Set(),
    ): Promise<FreshnessManifest> {
       const out: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(entries)) {
+         const planned = planConnections.get(sourceEntityId);
          // The entry's own connection, else its plan source's, as the
          // column read finds it (readDatabaseColumns).
          const connectionName =
-            entry.connectionName ?? planConnections.get(sourceEntityId);
+            entry.connectionName ??
+            (planned?.size === 1 ? [...planned][0] : undefined);
          // Never inlined as given: a name with no dialect to quote it in, or
          // one its dialect cannot read or quote, is not bound, and its
          // source answers live.
@@ -3813,6 +3822,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                },
             );
          };
+         // Built on another connection than its address's planned sources
+         // are on, or at an address sources on two connections share: no
+         // source here may read it, and Malloy would substitute it by its key
+         // alone. Every manifest a package compiles or serves over is quoted
+         // here first, so none holds it.
+         const mismatch = withheld.has(sourceEntityId)
+            ? "sources on more than one connection share its content address"
+            : planned
+              ? connectionMismatch(entry.connectionName, planned)
+              : undefined;
+         if (mismatch !== undefined) {
+            recordSourceDeclined("connection_mismatch");
+            leaveOut(`is not this package's table: ${mismatch}`);
+            continue;
+         }
          if (!connectionName) {
             leaveOut(
                "names no connection, and the build plan has no source at its " +
