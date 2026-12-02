@@ -15,11 +15,12 @@ import { installSettings } from "../test_helpers/settings_env";
 import { startedStore } from "../test_helpers/started_store";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { storageDestinationRoot } from "./connection_config";
+import { buildEnvironmentMalloyConfig } from "./connection";
 import {
    heldDownConnections,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
-import { EnvironmentStore } from "./environment_store";
+import { EnvironmentStore, unrecoverableEntries } from "./environment_store";
 import { parseEnvironmentName } from "./identity";
 
 /**
@@ -62,7 +63,10 @@ beforeEach(async () => {
          })),
       }),
    );
-   restoreSettings = installSettings({ cwd: serverRoot }).restore;
+   restoreSettings = installSettings({
+      cwd: serverRoot,
+      env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
+   }).restore;
    store = startedStore(new EnvironmentStore(serverRoot));
    await store.finishedInitialization;
 });
@@ -128,11 +132,33 @@ async function expectProbeFollowsList(): Promise<unknown> {
    return list;
 }
 
-/** A fresh connection `name` in the environment's scope on a file of its own: a config edit that brings it back. */
-async function reopenedOnAnotherFile(environmentPath: string, name: string) {
+/** Make `connections` the environment's current config, as an edit does: its generation is swapped for a new one. */
+async function configure(
+   name: string,
+   connections: Array<{
+      name: string;
+      type: "duckdb";
+      duckdbConnection: { setupSQL: string };
+   }>,
+) {
+   const environment = await environmentOf(name);
+   environment.updateConnections(
+      buildEnvironmentMalloyConfig(
+         connections,
+         environment.getEnvironmentPath(),
+      ),
+   );
+}
+
+/** A fresh connection `name` in the environment's scope on a file of its own: a config edit that brings it back, through a generation that `current` says still serves. */
+async function reopenedOnAnotherFile(
+   environmentPath: string,
+   name: string,
+   current?: () => boolean,
+) {
    const dir = fs.mkdtempSync(path.join(root, "edited-"));
    const connection = withDuckDBIsolationScope(
-      { owner: "environment", root: environmentPath, kind: "duckdb" },
+      { owner: "environment", root: environmentPath, kind: "duckdb", current },
       () =>
          new DuckDBConnection({
             name,
@@ -155,6 +181,13 @@ describe("/status unrecoverable", () => {
 
    it("lists a held-down connection by environment, kind and name, never by path", async () => {
       const salesPath = await environmentPathOf("sales");
+      await configure("sales", [
+         {
+            name: "lake",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1" },
+         },
+      ]);
       await holdDown("lake", {
          owner: "environment",
          root: salesPath,
@@ -176,6 +209,24 @@ describe("/status unrecoverable", () => {
 
    it("lists a held-down storage destination as a destination, in its own environment", async () => {
       const opsPath = await environmentPathOf("ops");
+      (await environmentOf("ops")).setStorageDestinations([
+         {
+            name: "warehouse",
+            type: "ducklake",
+            ducklakeConnection: {
+               catalog: {
+                  postgresConnection: {
+                     host: "127.0.0.1",
+                     port: 1,
+                     databaseName: "none",
+                     userName: "publisher",
+                     password: "secret",
+                  },
+               },
+               storage: { bucketUrl: "/tmp/no-such-bucket" },
+            },
+         },
+      ]);
       await holdDown("warehouse", {
          owner: "destination",
          root: storageDestinationRoot(opsPath),
@@ -186,7 +237,7 @@ describe("/status unrecoverable", () => {
       ]);
    });
 
-   it("lists a held-down package sandbox by its package name, once, whatever the sandbox's kind", async () => {
+   it("lists a held-down package sandbox by its package name and loaded version, once, whatever the sandbox's kind", async () => {
       // A published package is held as a version, which the list reaches too.
       const packagePath = (await environmentOf("sales"))
          .peekVersion("orders", "1.0.0")!
@@ -203,7 +254,12 @@ describe("/status unrecoverable", () => {
       });
 
       expect(await expectProbeFollowsList()).toEqual([
-         { environment: "sales", kind: "package", name: "orders" },
+         {
+            environment: "sales",
+            kind: "package",
+            name: "orders",
+            version: "1.0.0",
+         },
       ]);
    });
 
@@ -224,8 +280,50 @@ describe("/status unrecoverable", () => {
       expect(await expectProbeFollowsList()).toBeUndefined();
    });
 
+   it("drops a connection the config no longer names from the list and the probe, and lists it again when the config names it", async () => {
+      const salesPath = await environmentPathOf("sales");
+      await configure("sales", [
+         {
+            name: "lake",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1" },
+         },
+      ]);
+      await holdDown("lake", { owner: "environment", root: salesPath });
+      expect(await expectProbeFollowsList()).toHaveLength(1);
+
+      // The edit removes it (and a rename is the same): the log keeps the down scope, nothing else does.
+      await configure("sales", [
+         {
+            name: "other",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1" },
+         },
+      ]);
+      expect(await expectProbeFollowsList()).toBeUndefined();
+      expect(heldDownConnections()).toHaveLength(1);
+
+      await configure("sales", [
+         {
+            name: "lake",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1" },
+         },
+      ]);
+      expect(await expectProbeFollowsList()).toEqual([
+         { environment: "sales", kind: "connection", name: "lake" },
+      ]);
+   });
+
    it("lists two connection types under one name and root once", async () => {
       const salesPath = await environmentPathOf("sales");
+      await configure("sales", [
+         {
+            name: "lake",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1" },
+         },
+      ]);
       await holdDown("lake", {
          owner: "environment",
          root: salesPath,
@@ -243,13 +341,24 @@ describe("/status unrecoverable", () => {
 
    it("clears the list and the probe with a config edit that opens the connection on another file, and re-lists it when the edit is reverted; a retired generation draining never re-lists it", async () => {
       const salesPath = await environmentPathOf("sales");
+      await configure("sales", [
+         {
+            name: "lake",
+            type: "duckdb",
+            duckdbConnection: { setupSQL: "SELECT 1" },
+         },
+      ]);
       const held = await holdDown("lake", {
          owner: "environment",
          root: salesPath,
       });
       expect(await expectProbeFollowsList()).toHaveLength(1);
 
-      await reopenedOnAnotherFile(salesPath, "lake");
+      // A retired generation's fresh open on another file clears nothing.
+      await reopenedOnAnotherFile(salesPath, "lake", () => false);
+      expect(await expectProbeFollowsList()).toHaveLength(1);
+
+      await reopenedOnAnotherFile(salesPath, "lake", () => true);
       expect(await expectProbeFollowsList()).toBeUndefined();
 
       // The retired generation's lookup of the old file is refused, and says nothing.
@@ -267,5 +376,49 @@ describe("/status unrecoverable", () => {
          DuckDBInstanceUnrecoverableError,
       );
       expect(await expectProbeFollowsList()).toHaveLength(1);
+   });
+
+   it("names no version for a package held in the single unversioned slot, and one entry per loaded version", () => {
+      const environment = (
+         at: Record<string, { name: string; version?: string }>,
+      ) =>
+         ({
+            getEnvironmentPath: () => "/env",
+            hasStorageDestination: () => false,
+            listApiConnections: () => [],
+            loadedPackageAt: (dir: string) => at[dir],
+         }) as never;
+      const held = ["/p", "/p@1", "/p@2"].map((root) => ({
+         owner: "package" as const,
+         root,
+         connection: "duckdb",
+         kind: "sandbox",
+      }));
+      expect(
+         unrecoverableEntries(held, [
+            [
+               "sales",
+               environment({
+                  "/p": { name: "orders" },
+                  "/p@1": { name: "orders", version: "1.0.0" },
+                  "/p@2": { name: "orders", version: "2.0.0" },
+               }),
+            ],
+         ]),
+      ).toEqual([
+         { environment: "sales", kind: "package", name: "orders" },
+         {
+            environment: "sales",
+            kind: "package",
+            name: "orders",
+            version: "1.0.0",
+         },
+         {
+            environment: "sales",
+            kind: "package",
+            name: "orders",
+            version: "2.0.0",
+         },
+      ]);
    });
 });

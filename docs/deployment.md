@@ -162,8 +162,9 @@ Two consequences follow. A file `duckdb` connection with any `ATTACH` is one fat
 And the cap is process-wide and counts every abandon, a file's included: past it, any in-memory catalog
 connection whose instance dies stays down. Past the cap with no connection held down (a late failed close, say),
 nothing is listed and no probe fails; `publisher_duckdb_abandoned_instances` shows the leak. The same holds for a
-scope nothing live owns (a deleted environment, a connection test, a build session's work directory, a connection
-built outside any scope): it is in neither the list nor the probe, the `duckdb_connection_unrecoverable` log names it,
+scope nothing live owns (a deleted environment, a connection or destination the config no longer names, a package
+version that is no longer loaded until it loads again, a connection test, a build session's work directory, a
+connection built outside any scope): it is in neither the list nor the probe, the `duckdb_connection_unrecoverable` log names it,
 and the gauge counts its memory.
 
 Only Publisher's own database takes the whole process down: when `publisher.db` fails to reopen twice, or fails

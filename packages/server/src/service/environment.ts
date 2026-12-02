@@ -1584,15 +1584,20 @@ export class Environment {
       return [...this.packages.values()];
    }
 
-   /** The name of the loaded package, or loaded version of one, whose directory is `path`; never loads anything. */
-   public loadedPackageNameAt(path: string): string | undefined {
-      const loaded = [
-         ...this.packages.values(),
-         ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
-      ];
-      return loaded
-         .find((pkg) => pkg.getPackagePath() === path)
-         ?.getPackageName();
+   /** The loaded package whose directory is `path`, with its version id when it is a loaded version rather than the single slot; never loads anything. */
+   public loadedPackageAt(
+      path: string,
+   ): { name: string; version?: string } | undefined {
+      for (const pkg of this.packages.values()) {
+         if (pkg.getPackagePath() === path) {
+            return { name: pkg.getPackageName() };
+         }
+      }
+      for (const [name, version, pkg] of this.versionService?.cache.entries() ??
+         []) {
+         if (pkg.getPackagePath() === path) return { name, version };
+      }
+      return undefined;
    }
 
    /**

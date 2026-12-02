@@ -28,6 +28,7 @@ import {
    serializeAttachRun,
    setDuckDBCloseWaitMsForTesting,
    setDuckDBLockedReopenWaitMsForTesting,
+   withDuckDBIsolationScope,
    withThreadCap,
    heldDownConnections,
 } from "./duckdb_instance_sharing";
@@ -1163,6 +1164,46 @@ describe("a DuckDB instance that died of a fatal error", () => {
          error.mockRestore();
       }
       expect(later).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+      expect(heldDownConnections()).toHaveLength(1);
+
+      held.release();
+      await pending;
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+   });
+
+   it("a retired generation's drain escalation refuses but lists nothing, and a current generation's lists the file", async () => {
+      const file = path.join(dir, "overdue-retired.duckdb");
+      const scoped = (current: () => boolean) =>
+         withDuckDBIsolationScope(
+            { owner: "environment", root: dir, kind: "duckdb", current },
+            () => open({ databasePath: file }),
+         );
+      const a = scoped(() => true);
+      await a.runSQL("CREATE TABLE t AS SELECT 7 AS v");
+      const sibling = scoped(() => true);
+      await sibling.runSQL("SELECT 1");
+      const dead = activeDBOf(a);
+      const held = holdStatement(sibling);
+      const pending = sibling
+         .runSQL("SELECT 5")
+         .catch((error: unknown) => error);
+      await held.started;
+      await kill(a);
+      setDuckDBLockedReopenWaitMsForTesting(50);
+      const lookup = (current: () => boolean) =>
+         scoped(current)
+            .runSQL("SELECT 1")
+            .catch((error: unknown) => error);
+
+      await lookup(() => false);
+      expect(await lookup(() => false)).toBeInstanceOf(
+         DuckDBInstanceUnrecoverableError,
+      );
+      expect(heldDownConnections()).toEqual([]);
+
+      expect(await lookup(() => true)).toBeInstanceOf(
+         DuckDBInstanceUnrecoverableError,
+      );
       expect(heldDownConnections()).toHaveLength(1);
 
       held.release();

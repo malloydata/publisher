@@ -5272,13 +5272,15 @@ components:
             safely, so nothing reopens it in this process. The server's other
             connections are unaffected. An edit that opens the connection
             under a new file or new settings clears its entry; the same file
-            stays refused. Names only, never paths. Present only when
+            stays refused. A connection or destination the environment's
+            current config no longer names drops out. Names only, never paths. Present only when
             something is down, so a healthy server omits the field.
             `GET /health/liveness?strict=true` reads this same list: it answers
             503 exactly while the list is non-empty (or the server's own
             database is lost), so an orchestrator that restarts on it recovers
-            the pod. A scope nothing live owns (a deleted environment, a
-            connection test, a build session) is in neither; the server log
+            the pod. A scope nothing live owns (a deleted environment, a package
+            version not loaded, a connection test, a build session) is in
+            neither; the server log
             names it (`duckdb_connection_unrecoverable`).
           items:
             type: object
@@ -5301,6 +5303,13 @@ components:
                 description: >-
                   The connection's or destination's configured name, or the
                   package's name.
+              version:
+                type: string
+                description: >-
+                  With `kind: package`, the id of the loaded version whose
+                  sandbox is down; a package is listed once per version. Absent
+                  for a package held in the single unversioned slot, and for
+                  the other kinds.
         frozenConfig:
           type: boolean
           description:

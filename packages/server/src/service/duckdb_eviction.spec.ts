@@ -55,6 +55,7 @@ import {
    setDuckDBLockedReopenWaitMsForTesting,
    withDuckDBIsolationScope,
    heldDownConnections,
+   resetHeldDownConnectionsForTests,
 } from "./duckdb_instance_sharing";
 import * as sessionSetup from "./duckdb_session_setup";
 import { classifyBuildError } from "./materialization/run/build_failure_class";
@@ -712,6 +713,39 @@ describe("an environment's DuckDB connection whose instance died", () => {
          expect(heldDownConnections()).toHaveLength(1);
       } finally {
          // No real invalidation happened, so the handle can go.
+         handle.run = run;
+         handle.disconnectSync();
+         dead.instance.closeSync();
+      }
+   });
+
+   it("lists nothing for a refusal through a generation an edit retired, and lists it again through the current one", async () => {
+      const retiring = environment();
+      const current = environment();
+      const first = await opened(retiring);
+      const dead = activeDBOf(first);
+      const handle = handleOf(first);
+      const run = handle.run.bind(handle);
+      await rawSQL(first, "ATTACH ':memory:' AS x");
+      await kill(first);
+      try {
+         expect(await deadInstanceClosed(dead)).toBe("abandoned");
+         expect(heldDownConnections()).toHaveLength(1);
+
+         // An edit that drops the connection clears the entry, then swaps the generation.
+         resetHeldDownConnectionsForTests();
+         retiring.retire();
+
+         await expect(opened(retiring)).rejects.toBeInstanceOf(
+            DuckDBInstanceUnrecoverableError,
+         );
+         expect(heldDownConnections()).toEqual([]);
+
+         await expect(opened(current)).rejects.toBeInstanceOf(
+            DuckDBInstanceUnrecoverableError,
+         );
+         expect(heldDownConnections()).toHaveLength(1);
+      } finally {
          handle.run = run;
          handle.disconnectSync();
          dead.instance.closeSync();

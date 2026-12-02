@@ -126,7 +126,12 @@ export interface DuckDBIsolationScope {
    root: string;
    /** The connection's kind: its configured type, or `sandbox`, `session`. */
    kind: string;
-   /** Whether the generation building the connection still serves: a retired one draining never puts a cleared connection back on the held-down list. */
+   /**
+    * Whether the generation building the connection still serves. A retired
+    * generation that is draining never changes the held-down list: its
+    * refused lookups and its drain escalation list nothing, and its fresh
+    * opens clear nothing. Only a death still lists, whoever's it is.
+    */
    current?: () => boolean;
 }
 
@@ -623,7 +628,9 @@ export function installDuckDBInstanceSharing(): void {
                listIfCurrent(this, draining.scope);
             } else if (wasOverdue) {
                // A call that ignores the interrupt holds it: no restart signal otherwise, only a refusal that never ends.
-               holdDown(dead, draining.scope, "drain_overdue");
+               if (isCurrentConnection(this)) {
+                  holdDown(dead, draining.scope, "drain_overdue");
+               }
                this.setupError = new DuckDBInstanceUnrecoverableError();
             } else {
                overdue.add(dead);
@@ -858,8 +865,8 @@ function recordScope(
 ): void {
    const activeDB = DuckDBConnection.activeDBs[connection.shareKey];
    if (!activeDB || connection.setupError) return;
-   // A fresh open under another key or file brings the connection back, whatever an old key still refuses.
-   heldDownScopes.delete(scope);
+   // A fresh open under another key or file brings the connection back, whatever an old key still refuses; a retired generation's does not.
+   if (isCurrentConnection(connection)) heldDownScopes.delete(scope);
    if (!instanceScopes.has(activeDB)) instanceScopes.set(activeDB, scope);
 }
 
@@ -888,8 +895,12 @@ function attachmentOwner(connection: unknown, connectionName: string): string {
 
 /** Put `scope` back on the held-down list for a lookup refused at its down key, unless the lookup is a retired generation's. */
 function listIfCurrent(connection: object, scope: string): void {
-   if (connectionCurrent.get(connection)?.() === false) return;
-   heldDownScopes.add(scope);
+   if (isCurrentConnection(connection)) heldDownScopes.add(scope);
+}
+
+/** Whether `connection` belongs to a generation that still serves ({@link DuckDBIsolationScope.current}); one built outside a generation always does. */
+function isCurrentConnection(connection: object): boolean {
+   return connectionCurrent.get(connection)?.() !== false;
 }
 
 /** Why a connection is held down for good. */

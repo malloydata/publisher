@@ -121,17 +121,28 @@ export type UnrecoverableEntry = NonNullable<
 /**
  * The held-down scopes a live environment owns, by environment, kind and
  * name, each once: its connection (the scope's root is the environment's
- * path), its storage destination (the destination root) or its package's
- * sandbox (the package's directory, any loaded version's). The roots the
- * sharing module records are mapped here and never leave it. A scope nothing
- * live owns (a deleted environment, a connection test's temp root, a build
- * session's work directory, a connection built outside any scope) is in
- * neither this list nor the probe; the log names it.
+ * path) or storage destination (the destination root) that its current
+ * config still names, or its package's sandbox (the package's directory,
+ * with the version id of a loaded version). The roots the sharing module
+ * records are mapped here and never leave it. A scope nothing live owns (a
+ * deleted environment, a connection or destination the config no longer
+ * names, a package version not loaded, a connection test's temp root, a
+ * build session's work directory, a connection built outside any scope) is
+ * in neither this list nor the probe; the log names it.
  */
 export function unrecoverableEntries(
    held: readonly HeldDownConnection[],
    environments: Iterable<
-      [string, Pick<Environment, "getEnvironmentPath" | "loadedPackageNameAt">]
+      [
+         string,
+         Pick<
+            Environment,
+            | "getEnvironmentPath"
+            | "hasStorageDestination"
+            | "listApiConnections"
+            | "loadedPackageAt"
+         >,
+      ]
    >,
 ): UnrecoverableEntry[] {
    const listed = new Map<string, UnrecoverableEntry>();
@@ -146,17 +157,23 @@ export function unrecoverableEntries(
       for (const [environment, loaded] of environments) {
          const environmentPath = loaded.getEnvironmentPath();
          let entry: UnrecoverableEntry | undefined;
-         if (owner === "environment" && root === environmentPath) {
+         if (
+            owner === "environment" &&
+            root === environmentPath &&
+            loaded.listApiConnections().some((c) => c.name === connection)
+         ) {
             entry = { environment, kind: "connection", name: connection };
          } else if (
             owner === "destination" &&
-            root === storageDestinationRoot(environmentPath)
+            root === storageDestinationRoot(environmentPath) &&
+            loaded.hasStorageDestination(connection)
          ) {
             entry = { environment, kind: "destination", name: connection };
          } else if (owner === "package") {
-            const name = loaded.loadedPackageNameAt(root);
-            if (name !== undefined)
-               entry = { environment, kind: "package", name };
+            const found = loaded.loadedPackageAt(root);
+            if (found) {
+               entry = { environment, kind: "package", ...found };
+            }
          }
          if (!entry) continue;
          listed.set(JSON.stringify(entry), entry);
