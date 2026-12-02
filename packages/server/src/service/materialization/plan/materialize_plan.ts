@@ -3375,7 +3375,9 @@ export function pairFullRefreshFinding(
  * warehouse-native or JSON, as a package warning: it builds and serves, but
  * no stored declaration reads that column back as live's, so the served
  * copy leaves it out of the join's record and only a query reading it
- * answers live (the `unservable` tier: well-formed, not honoured here).
+ * answers live; a source whose own field (a measure, say) reads it cannot
+ * compile its copy without it, so that source answers live as a whole
+ * (the `unservable` tier: well-formed, not honoured here).
  * Undefined when there is none. `contents` is the author's compiled model's.
  */
 export function inlineColumnLiveFinding(
@@ -3419,8 +3421,10 @@ export function inlineColumnLiveFinding(
          "of an inlined join, whose type no stored column reads back as live " +
          "answers it, so a query that reads " +
          (named.length === 1 ? "it" : "one of them") +
-         " is answered live; every other query on the source is answered " +
-         "from its table.",
+         " is answered live, or every query on the source when one of its " +
+         "own fields reads " +
+         (named.length === 1 ? "it" : "one") +
+         "; other queries are answered from its table.",
       subject: plan.sourceName,
       model,
    };

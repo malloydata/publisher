@@ -8,6 +8,8 @@
  * so only a query reading it answers live, naming it. Every other query
  * serves from the table, equal to the same source over a joined source
  * without the column. The load warns, naming the column, before any build.
+ * A source whose own field reads that column cannot compile its served copy
+ * without it, so that source alone answers live as a whole, named.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -55,6 +57,13 @@ source: strcol_plain is tr extend {
   primary_key: trip_id
   join_one: s is st_plain on start_name = s.name
   measure: n is count()
+}
+#(materialize) inline=["s"]
+source: strcol_reads is tr extend {
+  primary_key: trip_id
+  join_one: s is st on start_name = s.name
+  measure: n is count()
+  measure: geo_n is count(s.geo::string)
 }
 `;
 
@@ -189,20 +198,36 @@ describe("an inlined join_one's warehouse-native column", () => {
       const named = warnings().filter(
          (w) => w.code === "materialize-inline-column-live",
       );
-      expect(named.map((w) => w.subject)).toEqual(["strcol"]);
+      expect(named.map((w) => w.subject).sort()).toEqual([
+         "strcol",
+         "strcol_reads",
+      ]);
       expect(named[0].message).toContain("`s.geo`");
+      // It does not promise more than holds: a source whose own fields read
+      // the column answers live as a whole.
+      expect(named[0].message).toContain(
+         "or every query on the source when one of its own fields reads it",
+      );
    });
 
    it("serves the source from its table, leaving only the native column live", async () => {
-      const b = await build({ sourceNames: ["strcol", "strcol_plain"] });
+      const b = await build({
+         sourceNames: ["strcol", "strcol_plain", "strcol_reads"],
+      });
       expect(b.status).toBe("MANIFEST_FILE_READY");
       expect(await verdicts()).toEqual({
          strcol: ["serves", null],
          strcol_plain: ["serves", null],
+         // Its own measure reads `s.geo`: the whole source answers live.
+         strcol_reads: ["live", "served_copy"],
       });
-      expect(
-         warnings().filter((w) => w.code === "served-copy-not-served"),
-      ).toEqual([]);
+      const notServed = warnings().filter(
+         (w) => w.code === "served-copy-not-served",
+      ) as { subject?: string; reason?: string; message: string }[];
+      expect(notServed.map((w) => [w.subject, w.reason])).toEqual([
+         ["strcol_reads", "column_types"],
+      ]);
+      expect(notServed[0].message).toContain("`s.geo`");
 
       // A query that reads no native column: served, and equal to the
       // same source over a joined source without it.
