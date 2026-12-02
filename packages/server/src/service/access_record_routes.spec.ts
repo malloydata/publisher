@@ -520,6 +520,8 @@ describe("raw SQL writes exactly one record, as ungated", () => {
       const environment = {
          assertCanAdmitQuery: () => {},
          getApiConnection: () => ({ name: "warehouse", type: "postgres" }),
+         // A package with no extract binder (extract_route_policy.ts).
+         getPackage: async () => ({ getMalloyConfig: () => undefined }),
       };
       const controller = new ConnectionController(
          fakeOf<ConnectionAdmin>({

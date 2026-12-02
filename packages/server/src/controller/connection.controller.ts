@@ -49,6 +49,7 @@ import {
    toPublicConnections,
 } from "../service/connection_public_view";
 import {
+   PACKAGE_SANDBOX_CONNECTION,
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
    validateReservedAttachNames,
@@ -61,6 +62,13 @@ import {
    withoutCatalogSuggestions,
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
+import {
+   assertNoRawSqlOnBoundConnection,
+   assertNotDeclaredTarget,
+   MANAGED_DIALECT,
+   routeExtractTargets,
+   withoutDeclaredTargets,
+} from "../service/extracts/extract_route_policy";
 import {
    meterStatement,
    responseBytes,
@@ -685,6 +693,51 @@ export class ConnectionController {
    }
 
    /**
+    * The extract targets package `packageName` binds into `connectionName`,
+    * for a package-scoped route (extracts/extract_route_policy.ts); empty at
+    * environment scope and for the package's sandbox. Reading them
+    * resolves the package, so a package-scoped route on a package that does
+    * not load fails with its load error rather than answering in its name.
+    */
+   private async packageExtractTargets(
+      environment: Environment,
+      connectionName: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<ReadonlySet<string>> {
+      // The package's sandbox is its own, and binds no extract.
+      if (!packageName || connectionName === PACKAGE_SANDBOX_CONNECTION) {
+         return new Set();
+      }
+      const pkg = await environment.getPackage(
+         parsePackageName(packageName),
+         false,
+         { versionId },
+      );
+      return routeExtractTargets(pkg.getMalloyConfig(), connectionName);
+   }
+
+   /** Refuse raw SQL at package scope on a connection the package binds extracts into. */
+   private async assertNoPackageExtractRawSql(
+      environment: Environment,
+      connectionName: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<void> {
+      if (!packageName) return;
+      assertNoRawSqlOnBoundConnection(
+         await this.packageExtractTargets(
+            environment,
+            connectionName,
+            packageName,
+            versionId,
+         ),
+         connectionName,
+         packageName,
+      );
+   }
+
+   /**
     * A connection's default per-query metadata, or null when it declares none.
     * Fails open: metadata is observability, so a connection whose config can't be
     * read contributes no default rather than failing the query the caller asked
@@ -984,13 +1037,27 @@ export class ConnectionController {
          versionId,
       );
 
-      return withDatabaseAccessClassified(() =>
+      const targets = await this.packageExtractTargets(
+         environment,
+         connectionName,
+         packageName,
+         versionId,
+      );
+      const tables = await withDatabaseAccessClassified(() =>
          listTablesForSchema(
             connection,
             schemaName,
             malloyConnection,
             tableNames,
          ),
+      );
+      // A declared extract target is not one of this package's tables here.
+      return withoutDeclaredTargets(
+         tables,
+         schemaName,
+         connectionName,
+         malloyConnection.dialectName,
+         targets,
       );
    }
 
@@ -1005,6 +1072,12 @@ export class ConnectionController {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
+      );
+      await this.assertNoPackageExtractRawSql(
+         environment,
+         connectionName,
+         packageName,
+         versionId,
       );
       const singleSelect = this.singleSelectKind(environment, connectionName);
       if (singleSelect) {
@@ -1129,6 +1202,26 @@ export class ConnectionController {
          environment,
          connectionName,
       );
+      if (packageName) {
+         assertNotDeclaredTarget(
+            metadataTablePath(
+               connection,
+               connectionName,
+               schemaName,
+               tablePath,
+               malloyConnection.dialectName,
+            ),
+            connectionName,
+            malloyConnection.dialectName,
+            await this.packageExtractTargets(
+               environment,
+               connectionName,
+               packageName,
+               versionId,
+            ),
+            packageName,
+         );
+      }
 
       tablePath = catalogTablePath(
          connection,
@@ -1224,6 +1317,28 @@ export class ConnectionController {
       // Held from here, once the connection is known, for every connection:
       // a DuckLake catalog read runs no query on the lake, but it loads the
       // metadata database every reader and writer of the lake shares.
+      if (packageName) {
+         // Before anything is read or forwarded, parsed with the managed
+         // connection's own quoting.
+         assertNotDeclaredTarget(
+            metadataTablePath(
+               connection,
+               connectionName,
+               schemaName,
+               tablePath,
+               MANAGED_DIALECT,
+            ),
+            connectionName,
+            MANAGED_DIALECT,
+            await this.packageExtractTargets(
+               environment,
+               connectionName,
+               packageName,
+               versionId,
+            ),
+            packageName,
+         );
+      }
       const slot = options.admit?.();
       try {
          const forwarded = await withDatabaseAccessClassified(() =>
@@ -1450,6 +1565,12 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
+      await this.assertNoPackageExtractRawSql(
+         environmentForAdmission,
+         connectionName,
+         packageName,
+         versionId,
+      );
 
       // A managed database or a locked-down DuckDB connection runs one SELECT
       // and nothing else (single_select.ts).
@@ -1730,6 +1851,12 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
+      await this.assertNoPackageExtractRawSql(
+         environmentForAdmission,
+         connectionName,
+         packageName,
+         versionId,
+      );
 
       // A CREATE is not a SELECT: refused on a managed database outright.
       if (this.isManagedConnection(environmentForAdmission, connectionName)) {
