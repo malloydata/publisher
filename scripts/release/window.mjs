@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 // The scheduled steps of a breaking-release window, driven by each open `v0.N`
-// milestone's due date. Run daily.
+// milestone's due date. Run daily, and only while the RELEASE_WINDOWS
+// repository variable is "true".
 //
 //   node scripts/release/window.mjs
 //
@@ -63,6 +64,12 @@ async function openPr(head, base, title, body, mergeMethod) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.env.RELEASE_WINDOWS !== "true") {
+    console.log(
+      "window: RELEASE_WINDOWS is not on; breaking changes go to main",
+    );
+    process.exit(0);
+  }
   if (!hasToken()) {
     console.log("window: no token; nothing to do");
     process.exit(0);

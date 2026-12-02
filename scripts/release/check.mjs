@@ -8,9 +8,12 @@
 //                                  --head-branch <name> [--title <PR title>]
 //
 // Without --title it reads the title from the head commit's subject, which on a
-// merge-queue entry is the PR's squash commit. It never asks whether a
-// changeset exists: a missing one changes nothing about what ships. The rules
-// are RELEASING.md's "The Release check"; keep the two in step.
+// merge-queue entry is the PR's squash commit. Apart from a breaking change, it
+// never asks whether a changeset exists: a missing one changes nothing about
+// what ships. The repository variable RELEASE_WINDOWS, passed in the
+// environment, decides where a breaking change may go: "true" holds it to a
+// window/0.N branch; anything else lets it into main. The rules are
+// RELEASING.md's "The Release check"; keep the two in step.
 
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -29,6 +32,7 @@ import { parseTitle } from "./titles.mjs";
  * @param files        [{ status: "A"|"M"|"D"|..., path }] changed by the PR
  * @param changesets   [{ path, text }] added or modified changeset files
  * @param registry     pending-breaks.json's entries as the PR leaves them
+ * @param windows      whether breaking changes go through windows (RELEASE_WINDOWS)
  */
 export function checkPullRequest({
   title,
@@ -37,6 +41,7 @@ export function checkPullRequest({
   files = [],
   changesets = [],
   registry = [],
+  windows = false,
 }) {
   const problems = [];
   const intoWindow = /^window\/0\.\d+$/.test(baseBranch);
@@ -87,11 +92,12 @@ export function checkPullRequest({
   }
 
   const breaking = Boolean(parsed?.breaking) || breakingChangeset;
-  if (breaking && !intoWindow && !windowLanding) {
+  const intoRelease = baseBranch.startsWith("release/");
+  if (breaking && (intoRelease || (windows && !intoWindow && !windowLanding))) {
     problems.push(
-      baseBranch.startsWith("release/")
+      intoRelease
         ? "A breaking change cannot be backported to a release branch."
-        : `A breaking change merges only into a window/0.N branch, not ${baseBranch}. Until the window, land it behind an opt-in or as a deprecation and register it in pending-breaks.json.`,
+        : `Breaking changes go through windows here (RELEASE_WINDOWS is on), so this merges only into a window/0.N branch, not ${baseBranch}. Until the window, land it behind an opt-in or as a deprecation and register it in pending-breaks.json.`,
     );
   }
   if (parsed?.breaking && changesets.length === 0) {
@@ -163,6 +169,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     files,
     changesets,
     registry,
+    windows: process.env.RELEASE_WINDOWS === "true",
   });
   for (const problem of problems)
     console.log(`::error title=Release check::${problem}`);

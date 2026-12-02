@@ -9,9 +9,10 @@ Releases here are automatic. Every merge that changes shipped code publishes a p
 and every day the release tags the newest commit that passed the release gates and publishes it.
 A release is tags on a commit already on `main`: nothing is committed to make one, and no PR waits
 to merge. Nothing you can forget decides whether a change ships, and an optional changeset adds the
-story. Breaking changes wait for the next breaking release, which comes on a fixed six-week
-schedule. No step waits on a particular person: where a review or an approval is required, a
-maintainer or an agent acting for one can give it.
+story. A breaking change is declared in its PR and released as a minor, with its migration note;
+the repository can also hold breaking changes to a fixed six-week schedule. No step waits on a
+particular person: where a review or an approval is required, a maintainer or an agent acting for
+one can give it.
 
 The short version:
 
@@ -32,11 +33,12 @@ The short version:
   path waits for a gate.
 - **The "Next release" issue** shows what the next release would publish, rewritten on every push.
   A `hold-release` label on it holds the release.
-- **Breaking changes ship only in a breaking release**, every six weeks. Until then they wait behind
-  an opt-in or a deprecation, and are listed in `pending-breaks.json` with the release they belong
-  to.
-- **The previous line gets security and critical fixes until the next breaking release ships**,
-  released from a `release/0.N.x` branch by the same workflow.
+- **A breaking change is a `!` PR with a migration note**, and the next release is a minor. With
+  **windows** switched on, breaking changes instead wait for a breaking release every six weeks,
+  behind an opt-in or a deprecation listed in `pending-breaks.json` until then.
+- **With windows on, the previous line gets security and critical fixes until the next breaking
+  release ships**, released from a `release/0.N.x` branch by the same workflow. With windows off,
+  only the current line is supported.
 - **The repository holds no version numbers and no changelog.** Package versions read `0.0.0-dev`;
   a release's versions come from its tags, and its notes live on its GitHub Release. Nobody creates
   a release tag by hand.
@@ -131,7 +133,7 @@ breaking, and where its entry goes in the notes.
 | `feat: …` | patch | Features | A new connection type, endpoint, MCP tool, response field, config key, or opt-in behavior; a deprecation |
 | `fix: …`, `perf: …` | patch | Fixes | A wrong status code corrected to match the docs; a faster query path |
 | `refactor: …`, `chore: …`, or any other type | patch | Other changes | A dependency bump; an internal restructuring |
-| Any type with `!`, such as `feat!: …` | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking). Allowed only into a `window/0.N` branch |
+| Any type with `!`, such as `feat!: …` | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking). With windows on, allowed only into a `window/0.N` branch |
 
 The level only applies when the PR changes shipped code; a PR that touches only tests releases
 nothing. Choose the type by what users experience, not by how much code moved: a large refactor
@@ -147,7 +149,7 @@ the highest level among the PRs that changed shipped code since the last release
 | Merged since `0.19.4` | Next release |
 |---|---|
 | `fix:`, `feat:`, `chore(deps):` | `0.19.5`: one patch, however many PRs |
-| A `!` PR, which arrives only with a `window/0.20` merge, plus anything else | `0.20.0` |
+| A `!` PR (with windows on, only through a `window/0.20` merge), plus anything else | `0.20.0` |
 | Only tests, CI or repository docs | No release |
 
 A release held for three days becomes one release.
@@ -187,8 +189,8 @@ lists the schemas that own a table or a view. See
 - **The packages it names are added to the ones its paths imply.** A change whose code is in the
   server but whose effect is in the Console can name `@malloy-publisher/sdk` too. A changeset that
   names several packages still appears once in the notes.
-- **The level is `patch`**, or `minor` for a breaking change, which only a `window/0.N` branch
-  accepts. `major` would make 1.0.0, so the `Release` check refuses it.
+- **The level is `patch`**, or `minor` for a breaking change (with windows on, only a `window/0.N`
+  branch accepts one). `major` would make 1.0.0, so the `Release` check refuses it.
 - **A breaking change must carry one.** The note is the migration step, and the `Release` check
   refuses a `!` title without a changeset.
 
@@ -204,13 +206,14 @@ Every PR runs the `Release` check, on `pull_request` and `merge_group` and with 
 when:
 
 - the title is not a conventional commit title;
-- the title is breaking, or a changeset is `minor`, and the PR is not into a `window/0.N` branch
-  (or that branch's own landing on `main`);
+- the title has `!` and the PR carries no changeset;
+- with windows on, the title is breaking, or a changeset is `minor`, and the PR is not into a
+  `window/0.N` branch (or that branch's own landing on `main`);
 - a changeset is `major`;
 - a PR into a `release/0.N.x` branch is breaking;
 - a changeset does not parse, or names a package that does not exist;
 - the PR is a window's landing on `main` while `pending-breaks.json` still promises a break for that
-  window's line ([below](#breaking-releases-come-every-six-weeks)).
+  window's line ([below](#with-windows-on-breaking-releases-come-every-six-weeks)).
 
 Apart from a breaking change, nothing in it asks whether a changeset exists, because a missing one
 changes nothing about what ships.
@@ -304,7 +307,23 @@ Not breaking: additions, new warnings, new optional fields, a fix that makes beh
 the docs already said (say so in a changeset), and anything documented as **experimental**.
 Experimental surfaces can change in any release; that is what the label is for.
 
-### Breaking releases come every six weeks
+### Windows: off or on
+
+The `RELEASE_WINDOWS` repository variable decides how a breaking change reaches users. It is off
+(unset) by default.
+
+- **Off:** a breaking change is a PR into `main` with a `!` title and a changeset whose note is the
+  migration step. The next daily release is a minor, with the break first in its notes. Breaking
+  releases come whenever a break merges, so only the current line is supported.
+- **On (`RELEASE_WINDOWS` set to `true`):** breaking changes wait for a breaking release every six
+  weeks, as below. The `Release` check holds them to a `window/0.N` branch, and the previous line
+  gets security and critical fixes.
+
+Either way the version, the notes and every other part of a release work the same. Switching is a
+repository setting, not a code change. Turning windows on also needs a `v0.N` milestone with a due
+date; with windows off, the window job does nothing whatever milestones exist.
+
+### With windows on, breaking releases come every six weeks
 
 Each breaking release has a GitHub milestone, `v0.N`, whose due date is the release day. The milestone
 collects the pending breaks for that release. A window with nothing pending is skipped; there are no
@@ -368,9 +387,11 @@ The window runs from the milestone's due date; the release App does the schedule
 moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases every day, so a fix always
 ships from `main`.
 
-**The previous line gets security and critical fixes until the next breaking release ships.** When
-0.20.0 releases, 0.19.x is supported until 0.21.0, which gives users one full cycle, six to twelve
-weeks, to migrate. Older lines get nothing. A backport works like this:
+**With windows on, the previous line gets security and critical fixes until the next breaking
+release ships.** When 0.20.0 releases, 0.19.x is supported until 0.21.0, which gives users one full
+cycle, six to twelve weeks, to migrate. Older lines get nothing. With windows off, a breaking release
+can follow any day, so only the current line is supported and the fix is to upgrade. A backport
+works like this:
 
 1. The fix lands on `main` first.
 2. If `release/0.19.x` does not exist yet, run the `Release` workflow with the task
@@ -515,16 +536,18 @@ Nothing is lost: the change ships in the next release, listed by its PR title. I
 narrative, add a changeset in a follow-up PR that ends with `Covers #<your PR>`.
 
 **My PR's title had the wrong type.**
-The type only decides where the entry is grouped in the notes, unless it is breaking, which the
-`Release` check holds to a window. A follow-up changeset can give the entry a better title and note
-before the release.
+The type only decides where the entry is grouped in the notes, unless it is breaking: that needs a
+changeset, and with windows on the `Release` check holds it to a window. A follow-up changeset can
+give the entry a better title and note before the release.
 
 **A note that already shipped is wrong.**
 Edit the GitHub Release. If users need to know about the correction, add a changeset that says so.
 
-**Why every six weeks?**
-It is long enough for an opt-in to be tried and a deprecation to be noticed, and for one migration
-to be absorbed before the next. It is also short enough that no break waits more than a cycle.
+**Why windows, and why every six weeks?**
+Windows batch breaking changes, so users migrate once a cycle instead of whenever a break merges.
+Six weeks is long enough for an opt-in to be tried and a deprecation to be noticed, and for one
+migration to be absorbed before the next, and short enough that no break waits more than a cycle.
+They are off by default; `RELEASE_WINDOWS` turns them on.
 
 **How do I stay on one line?**
 Use `@malloy-publisher/server@^0.19.0` on npm, or the `ms2data/malloy-publisher:0.19` Docker tag.
