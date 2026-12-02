@@ -109,11 +109,11 @@ export async function startTestServer(): Promise<TestServer> {
     env: {
       ...process.env,
       NODE_ENV: "development",
-      SERVER_ROOT: serverRoot,
+      PUBLISHER_ROOT: serverRoot,
       PUBLISHER_HOST: "127.0.0.1",
       PUBLISHER_PORT: String(port),
-      MCP_PORT: String(mcpPort),
-      PUBLISHER_WATCH: TEST_WATCH_ENV,
+      PUBLISHER_MCP_PORT: String(mcpPort),
+      PUBLISHER_WATCH_ENVIRONMENTS: TEST_WATCH_ENV,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

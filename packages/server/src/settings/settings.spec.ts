@@ -80,6 +80,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "query.maxConcurrent": "PUBLISHER_QUERY_MAX_CONCURRENT",
    "query.metadataEnabled": "PUBLISHER_QUERY_METADATA_ENABLED",
    "postgres.poolMax": "PUBLISHER_POSTGRES_POOL_MAX",
+   "snowflake.applicationName": "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
    "memory.maxBytes": "PUBLISHER_MEMORY_MAX_BYTES",
    "memory.highWaterFraction": "PUBLISHER_MEMORY_HIGH_WATER_FRACTION",
    "memory.lowWaterFraction": "PUBLISHER_MEMORY_LOW_WATER_FRACTION",
@@ -90,6 +91,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "packageLoad.schemaCacheBytes": "PUBLISHER_PACKAGE_LOAD_SCHEMA_CACHE_BYTES",
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",
    "duckdb.memoryLimit": "PUBLISHER_DUCKDB_MEMORY_LIMIT",
+   "duckdb.sessionsPerDestination": "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
@@ -918,8 +920,13 @@ describe("every setting, under each of its names", () => {
          return { good: v, value: v, bad: "no-such-value" };
       }
       if (type instanceof ListType) return { good: "a,b", value: ["a", "b"] };
-      // Any text is a string; a string has no sad case as a variable.
-      return { good: "x", value: "x" };
+      // Any text is a string, so a string with no pattern has no sad case as
+      // a variable; one with a pattern takes a value the pattern allows, and
+      // refuses one it does not.
+      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      return type.allows("x")
+         ? { good: text, value: text }
+         : { good: text, value: text, bad: "x" };
    }
 
    for (const entry of named) {
@@ -1023,7 +1030,8 @@ describe("step 2: the derived names", () => {
       }
       if (type instanceof ListType)
          return { raw: "a,b", json: ["a", "b"], value: ["a", "b"] };
-      return { raw: "x", json: "x", value: "x" };
+      const text = ["x", "Acme_Publisher"].find((v) => type.allows(v))!;
+      return { raw: text, json: text, value: text };
    }
    const named = REGISTRY.filter((entry) => entry.kind !== "structured");
 

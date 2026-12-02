@@ -59,6 +59,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    stringCollation: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
+   unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
 });
@@ -197,6 +198,7 @@ export const EVIDENCE: Readonly<
       relationProbe: NO_BIGQUERY,
       tableOwnership: NO_BIGQUERY,
       needsQualifiedTable: NO_BIGQUERY,
+      nestedColumns: NO_BIGQUERY,
       castsToIntegerType: NO_BIGQUERY,
       onlyBigIntegerType: NO_BIGQUERY,
       leafBudget: NO_BIGQUERY,
@@ -217,6 +219,10 @@ export const EVIDENCE: Readonly<
       leafBudget: NO_SNOWFLAKE,
       binary64Types: NO_SNOWFLAKE,
       containerCatalog: NO_SNOWFLAKE,
+      unprovenKeyGrouping: {
+         unverified:
+            "a refusal until the real-warehouse nightly proves TIMESTAMP_TZ groups as it compares",
+      },
    },
    databricks: {
       relationProbe: NO_DATABRICKS,

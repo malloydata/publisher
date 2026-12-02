@@ -43,14 +43,22 @@ import {
 import { getOperationalState, markNotReady, markReady } from "../health";
 import { formatDuration, logger } from "../logger";
 import { lazyCounter } from "../telemetry";
-import { assertSafePackageName, safeJoinUnderRoot } from "../path_safety";
+import {
+   assertBodyNamesPath,
+   assertNoCaseVariantEnvironment,
+   assertSafePackageName,
+   safeJoinUnderRoot,
+} from "../path_safety";
 import {
    type ConnectionRecord,
    type EnvironmentRecord as DbEnvironment,
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
-import { validateConnectionSqlFields } from "./connection_config";
+import {
+   validateConnectionSqlFields,
+   validateReservedAttachNames,
+} from "./connection_config";
 import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
 import {
@@ -59,6 +67,7 @@ import {
    type PackageListingOptions,
 } from "./environment";
 import { formatPublishRejections } from "./publish_checks";
+import type { TransientFailure } from "./transient_retry";
 import type { Package } from "./package";
 import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
@@ -68,6 +77,7 @@ import { storageBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
+import { destinationSessionsReady } from "./destination_sessions";
 import type {
    ConnectionAdmin,
    EnvironmentAdmin,
@@ -98,6 +108,119 @@ function codesField(message: string): { codes?: string[] } {
 type LoadError = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
 >[number];
+
+/**
+ * One environment's packages under `/status` `loadErrors`.
+ *
+ * - A package that did not load: an entry without `stale`. A first load a
+ *   transient database error stopped for the whole retry window also
+ *   carries `transient`, `attempts` and `lastError`.
+ * - A package that serves, but not from the current state (`stale: true`):
+ *   its latest reload failed to compile, or a recompile kept a file's last
+ *   good model; a version's rebind or a manifest bind a transient error
+ *   stopped for the whole window (`transient`, `attempts`, `lastError`); or
+ *   its stored tables serve over an upstream a transient error left unread
+ *   (`transient`, `sources`, `lastError`), until a read succeeds. One entry
+ *   per package: its messages joined, `transient` when any part is.
+ */
+export function packageLoadProblems(
+   environmentName: string,
+   environment: Pick<
+      Environment,
+      | "getFailedPackages"
+      | "getStaleCompileErrors"
+      | "getExhaustedTransientFailures"
+      | "getKeptUnreadUpstreams"
+   >,
+): LoadError[] {
+   const loadErrors: LoadError[] = [];
+   const transient = environment.getExhaustedTransientFailures();
+   const transientFields = (failure: TransientFailure) => ({
+      transient: true,
+      attempts: failure.attempts,
+      lastError: failure.lastError,
+   });
+   for (const [packageName, message] of environment.getFailedPackages()) {
+      const load = transient.find(
+         (t) => t.work === "load" && t.packageName === packageName,
+      );
+      loadErrors.push({
+         environment: environmentName,
+         package: packageName,
+         message,
+         ...codesField(message),
+         ...(load ? transientFields(load.failure) : {}),
+      });
+   }
+   // Serving, but not from the current state: one entry per package.
+   const serving = new Map<string, LoadError>();
+   const add = (packageName: string, part: LoadError) => {
+      const entry = serving.get(packageName);
+      if (!entry) {
+         serving.set(packageName, {
+            environment: environmentName,
+            package: packageName,
+            stale: true,
+            ...part,
+         });
+         return;
+      }
+      entry.message = [entry.message, part.message]
+         .filter((m) => m !== undefined && m !== "")
+         .join(" ");
+      if (part.transient) {
+         entry.transient = true;
+         entry.lastError = part.lastError ?? entry.lastError;
+         if (part.attempts !== undefined) {
+            entry.attempts = Math.max(entry.attempts ?? 0, part.attempts);
+         }
+         if (part.sources !== undefined) {
+            entry.sources = [
+               ...new Set([...(entry.sources ?? []), ...part.sources]),
+            ].sort();
+         }
+      }
+      entry.failedAt ??= part.failedAt;
+   };
+   // Stale packages are SERVING, but from a model older than the files on
+   // disk because the latest reload failed to compile. Without this a
+   // broken save is invisible off-box.
+   for (const [packageName, stale] of environment.getStaleCompileErrors()) {
+      add(packageName, {
+         message: stale.message,
+         ...codesField(stale.message),
+         failedAt: stale.failedAt,
+      });
+   }
+   for (const t of transient) {
+      if (!t.serving) continue;
+      const tried = `${t.failure.attempts} attempt${t.failure.attempts === 1 ? "" : "s"}`;
+      const message =
+         t.work === "rebind"
+            ? `Version ${t.versionId} could not be rebound from the store: a transient database error stopped every attempt for the whole retry window (${tried}), so it keeps serving the binding it had. Last error: ${t.failure.lastError}`
+            : `The build manifest could not be bound${t.versionId !== undefined ? ` to version ${t.versionId}` : ""}: a transient database error stopped every attempt for the whole retry window (${tried}), so it serves as it did before the bind (bind_failed). Last error: ${t.failure.lastError}`;
+      add(t.packageName, {
+         message,
+         failedAt: t.failure.failedAt,
+         ...transientFields(t.failure),
+      });
+   }
+   for (const kept of environment.getKeptUnreadUpstreams()) {
+      add(kept.packageName, {
+         message:
+            `${kept.versionId !== undefined ? `Version ${kept.versionId}: ` : ""}` +
+            `an upstream table of ${kept.sources.join(", ")} could not be read for a transient reason (upstream_unread), so ` +
+            `${kept.sources.length === 1 ? "it keeps" : "they keep"} serving the stored tables built before, ` +
+            `unchecked against the warehouse, until a read succeeds.`,
+         failedAt: kept.since,
+         transient: true,
+         sources: kept.sources,
+         ...(kept.lastError !== undefined ? { lastError: kept.lastError } : {}),
+      });
+   }
+   loadErrors.push(...serving.values());
+   return loadErrors;
+}
 
 /**
  * The connection rows one sync could not bring in line with memory. Each was
@@ -169,13 +292,20 @@ const connectionSaveFailureCounter = lazyCounter(
    "Environment syncs to the database whose connection rows did not all save, so the connections in memory will differ after a restart. Label: path ('request'|'boot'|'load'|'reload').",
 );
 
-/** Each connection's attached database names and S3 regions, as a 400 (connection_config.ts). */
+/**
+ * Each connection's attached database names and S3 regions, as a 400
+ * (connection_config.ts). On a request, also each name that would be attached
+ * under a catalog name DuckDB reserves; never at boot, where a config written
+ * before that check must still load (the attach refuses the name instead).
+ */
 function validateEnvironmentConnectionSqlFields(
    environment: ApiEnvironment,
+   { request }: { request: boolean },
 ): void {
    for (const conn of environment.connections || []) {
       try {
          validateConnectionSqlFields(conn);
+         if (request) validateReservedAttachNames(conn);
       } catch (error) {
          throw new BadRequestError((error as Error).message);
       }
@@ -775,7 +905,16 @@ export class EnvironmentStore
                      error: message,
                   },
                );
-               environment.setPackageMountError(configured.name, message);
+               // A transient database error is retried in the background,
+               // and reported only once the retries run out.
+               if (
+                  !environment.noteConfiguredPublishFailure(
+                     configured.name,
+                     error,
+                  )
+               ) {
+                  environment.setPackageMountError(configured.name, message);
+               }
             }
          }
       } finally {
@@ -1012,6 +1151,9 @@ export class EnvironmentStore
             `Environment store successfully initialized in ${formatDuration(initializationDuration)}`,
          );
          this.logUnconfiguredNotice(declaredEnvironments);
+         // Every environment's destinations are registered now: one check
+         // of their sessions against the native pool, not one per load.
+         destinationSessionsReady();
          this.emitReadinessLine();
       } catch (error) {
          markNotReady();
@@ -1138,38 +1280,6 @@ export class EnvironmentStore
                location,
                stagingPath,
             ),
-         ensurePackageRecord: async (packageName, description) => {
-            const existing = await repository.getPackageByName(
-               environmentId,
-               packageName,
-            );
-            if (!existing) {
-               await repository.createPackage({
-                  environmentId,
-                  name: packageName,
-                  description: description ?? undefined,
-                  manifestPath: "",
-                  metadata: {},
-               });
-               return true;
-            }
-            if (
-               description !== undefined &&
-               description !== (existing.description ?? null)
-            ) {
-               await repository.updatePackage(existing.id, { description });
-            }
-            return false;
-         },
-         removePackageRecord: async (packageName) => {
-            const existing = await repository.getPackageByName(
-               environmentId,
-               packageName,
-            );
-            // The row only: what is keyed by the package's name (an
-            // unversioned package's runs and ledger) predates this publish.
-            if (existing) await repository.deletePackageRecord(existing.id);
-         },
          packageRemoved: (packageName) =>
             this.cleanupPackageEmbeddings(environmentName, packageName),
       });
@@ -1191,8 +1301,20 @@ export class EnvironmentStore
             dirs.add(version.dirName);
             owned.set(version.packageName, dirs);
          }
+         // Every package with a row, unversioned ones included, so a folder
+         // only a crashed first publish left (no row at all) can go. Not for
+         // an environment whose row is new: its folders may predate a store
+         // that was reset, and no row says what they were.
+         const packagesWithRows = newRow
+            ? undefined
+            : new Set(
+                 (await repository.listPackages(environmentId)).map(
+                    (row) => row.name,
+                 ),
+              );
          await new VersionStore(environment.getEnvironmentPath()).cleanup(
             owned,
+            packagesWithRows,
          );
       } catch (error) {
          logger.warn("Could not clean up package version folders", {
@@ -1738,7 +1860,7 @@ export class EnvironmentStore
    public async deletePackageFromDatabase(
       environmentName: string,
       packageName: string,
-   ): Promise<void> {
+   ): Promise<string[]> {
       // Before the metadata lookups: embeddings are written off the
       // in-memory environment, which can outlive a lost metadata row,
       // so the cleanup must not sit behind the missing-row early return.
@@ -1751,7 +1873,7 @@ export class EnvironmentStore
 
       if (!dbEnvironment) {
          logger.error(`Environment "${environmentName}" not found in database`);
-         return;
+         return [];
       }
 
       const existingPackage = await repository.getPackageByName(
@@ -1759,10 +1881,10 @@ export class EnvironmentStore
          packageName,
       );
 
-      if (existingPackage) {
-         await repository.deletePackage(existingPackage.id);
-         logger.info(`Deleted package "${packageName}" from database`);
-      }
+      if (!existingPackage) return [];
+      const deleted = await repository.deletePackage(existingPackage.id);
+      logger.info(`Deleted package "${packageName}" from database`);
+      return deleted;
    }
 
    /**
@@ -1829,8 +1951,8 @@ export class EnvironmentStore
             this.serverRootPath,
             PUBLISHER_DATA_DIR,
          );
-         logger.info(
-            `Reinitialization mode: Cleaning up upload documents path ${uploadDocsPath}`,
+         logger.debug(
+            `--init: deleting the package copies in ${uploadDocsPath}`,
          );
          try {
             await fs.promises.rm(uploadDocsPath, {
@@ -2027,30 +2149,7 @@ export class EnvironmentStore
          loadErrors.push({ environment: environmentName, message });
       }
       for (const [environmentName, environment] of this.environments) {
-         for (const [packageName, message] of environment.getFailedPackages()) {
-            loadErrors.push({
-               environment: environmentName,
-               package: packageName,
-               message,
-               ...codesField(message),
-            });
-         }
-         // Stale packages are SERVING, but from a model older than the files on
-         // disk because the latest reload failed to compile. Without this a
-         // broken save is invisible off-box.
-         for (const [
-            packageName,
-            stale,
-         ] of environment.getStaleCompileErrors()) {
-            loadErrors.push({
-               environment: environmentName,
-               package: packageName,
-               message: stale.message,
-               ...codesField(stale.message),
-               stale: true,
-               failedAt: stale.failedAt,
-            });
-         }
+         loadErrors.push(...packageLoadProblems(environmentName, environment));
       }
       // A load error can quote a driver's text: never a storage URL in it
       // (the server's own file paths, which name no bucket, stay).
@@ -2213,13 +2312,23 @@ export class EnvironmentStore
       if (!skipInitialization && this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
-      validateEnvironmentConnectionSqlFields(environment);
+      validateEnvironmentConnectionSqlFields(environment, {
+         request: syncPath === "request",
+      });
       assertSafePackageName(environment.name);
       const environmentName = environment.name;
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }
       const existingEnvironment = this.environments.get(environmentName);
+      if (!existingEnvironment && syncPath === "request") {
+         // Refused on a create only: a configured pair that loads today keeps
+         // loading, with a warning (getProcessedPublisherConfig).
+         assertNoCaseVariantEnvironment(environmentName, [
+            ...this.environments.keys(),
+            ...this.failedEnvironments.keys(),
+         ]);
+      }
       if (existingEnvironment) {
          const updatedEnvironment =
             await existingEnvironment.update(environment);
@@ -2318,15 +2427,25 @@ export class EnvironmentStore
       return newEnvironment;
    }
 
-   public async updateEnvironment(environment: ApiEnvironment) {
+   /**
+    * Update the environment `environmentName` (the one the request's URL
+    * names) from `payload`. A payload naming another environment is refused
+    * before anything else, so an update never reaches an environment its URL
+    * does not name.
+    */
+   public async updateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ) {
+      assertSafePackageName(environmentName);
+      assertBodyNamesPath("environment", environmentName, payload);
+      const environment: ApiEnvironment = { ...payload, name: environmentName };
       await this.finishedInitialization;
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
       validateEnvironmentAzureUrls(environment);
-      validateEnvironmentConnectionSqlFields(environment);
-      assertSafePackageName(environment.name);
-      const environmentName = environment.name;
+      validateEnvironmentConnectionSqlFields(environment, { request: true });
       for (const _package of environment.packages || []) {
          assertSafePackageName(_package.name);
       }

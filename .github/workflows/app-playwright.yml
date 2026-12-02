@@ -7,6 +7,9 @@ name: App Playwright E2E
 # another PR's branch changes the Console as much as one into main.
 on:
   pull_request:
+  # The merge queue: `Playwright (packages/app)` is a required check, so it
+  # runs on the queue's commit too.
+  merge_group:
 
 env:
   BUN_VERSION: 1.4.4
@@ -119,8 +122,8 @@ jobs:
       # connection metadata to be present; they don't query BigQuery. To
       # enable real bigquery-hackernews query tests later, follow the
       # decode-and-expose pattern already used in
-      # `connection-integration-tests.yml` and `k6-tests.yml` (decode the
-      # BQ secret to `/tmp/bq-credentials.json`, then export
+      # `connection-integration-tests.yml` (decode the BQ secret to
+      # `/tmp/bq-credentials.json`, then export
       # `GOOGLE_APPLICATION_CREDENTIALS`).
       - name: Inject BigQuery connection (CI fixture for connection-row tests)
         run: |

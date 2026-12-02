@@ -27,6 +27,17 @@
  * real build writes them (package_runner.ts, `LakeFormat`). The second is
  * the one that sees what Parquet does not keep (F-13: a `HUGEINT` stored as
  * a `DOUBLE`). A gap only one format has is keyed `<key>@parquet`.
+ *
+ * Each package is loaded, built and bound once, and every check of the
+ * corpus reads that one load. Beside served-equals-live, the DuckDB run
+ * also checks, per package:
+ *
+ *  - every answer equals live with no gap skipped, and a refusal stays a
+ *    refusal (`storage`, `database` and `materialize_database`);
+ *  - the dry run (`previewServeVerdicts`) never says live for a source the
+ *    served copy answered (`storage` and `database`);
+ *  - the served copy compiled on the load worker equals the one compiled on
+ *    the main thread, byte for byte (served_copy_parity.ts).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -50,6 +61,7 @@ import {
    type Gap,
    type GapMap,
    isDatabase,
+   LIVE_WRONG_NEST,
    MATERIALIZE_VARIANTS,
    renderFiles,
    type Shape,
@@ -60,12 +72,27 @@ import {
 import { withoutDrillExpression } from "./conformance/drill_expression";
 import { rowDifference } from "./harness";
 import { strictRowDifference } from "../../../src/test_helpers/conformance/answer_difference";
+import { compareModels, emptyTally } from "./served_copy_parity";
 
 const RUN_GAPS = process.env.CONFORMANCE_GAPS === "run";
 const REPORT = process.env.CONFORMANCE_REPORT === "1";
 // Only the cutover column: `off` and `on` pinned the retired serve shape and
-// composite; the shipped default is conformance_default_settings's.
+// composite.
 const SWITCHES: Switch[] = ["cutover"];
+/**
+ * The variants every answer is held to live with no gap skipped: these, or
+ * every variant of a shape that names its own.
+ */
+const NO_SKIP_VARIANTS: Variant[] = [
+   "storage",
+   "database",
+   "materialize_database",
+];
+/** The variants the dry run's serve path is checked against what serves. */
+const DRY_RUN_VARIANTS: Variant[] = ["storage", "database"];
+/** Queries a stored table answered in the no-skip check. */
+let servedWithoutSkips = 0;
+const parity = emptyTally();
 /** The table formats every variant runs in. */
 const LAKES: LakeFormat[] = ["duckdb", "parquet"];
 /**
@@ -460,10 +487,95 @@ for (const lake of LAKES) {
                   }
                }
             }
+
+            if (lake !== "duckdb") return;
+
+            if (shape.variants || NO_SKIP_VARIANTS.includes(variant)) {
+               it("every answer equals live, gaps included", () => {
+                  expect(loadError).toBeUndefined();
+                  const problems: string[] = [];
+                  for (const q of shape.queries) {
+                     const l = live.get(key(q, "live-cutover"))!;
+                     const s = served.get(key(q, "cutover"))!;
+                     if ("error" in l || "error" in s) {
+                        // A refusal stays a refusal.
+                        if (!("error" in l && "error" in s)) {
+                           problems.push(
+                              `${q.name}: live ${"error" in l ? l.error : "answered"}, served ${"error" in s ? s.error : "answered"}`,
+                           );
+                        }
+                        continue;
+                     }
+                     if (s.answer.servedBy !== "live") servedWithoutSkips++;
+                     // Live itself is wrong on this query (known limitation
+                     // 41); the stored answer is checked against the truth in
+                     // served_copy_conformance_gaps.
+                     const gaps = { ...shape.gaps, ...q.gaps };
+                     if (
+                        [`${variant}/cutover`, variant, "*"].some(
+                           (k) => gaps[k] === LIVE_WRONG_NEST,
+                        )
+                     ) {
+                        continue;
+                     }
+                     const all = Object.keys(TOLERANCES) as Tolerance[];
+                     const why =
+                        rowDifference(l.answer.rows, s.answer.rows) ??
+                        fieldDifference(l.answer, s.answer, all);
+                     if (why) problems.push(`${q.name}: ${why}`);
+                  }
+                  expect(problems).toEqual([]);
+               });
+            }
+
+            if (DRY_RUN_VARIANTS.includes(variant)) {
+               it("the dry run says live for no source the served copy answers", async () => {
+                  expect(loadError).toBeUndefined();
+                  const said = new Map<string, string[]>();
+                  for (const v of await cutover!.pkg.previewServeVerdicts()) {
+                     said.set(v.sourceName, [
+                        ...(said.get(v.sourceName) ?? []),
+                        `${v.servePath}:${v.servePathReason ?? ""}`,
+                     ]);
+                  }
+                  const wrong = shape.queries.flatMap((q) => {
+                     const root = /run:\s*([A-Za-z_][\w]*)/.exec(q.malloy)?.[1];
+                     const s = served.get(key(q, "cutover"))!;
+                     const paths = root ? said.get(root) : undefined;
+                     return paths &&
+                        !("error" in s) &&
+                        s.answer.via === "served_copy" &&
+                        paths.every((p) => p.startsWith("live"))
+                        ? [`${q.name}: ${root} said ${paths.join(",")}`]
+                        : [];
+                  });
+                  expect(wrong).toEqual([]);
+               });
+            }
+
+            // Last: it recompiles each model's served copy, twice.
+            it("compiles the served copy on the load worker as the main thread does", async () => {
+               expect(loadError).toBeUndefined();
+               const entry = entryOf(shape);
+               await compareModels(cutover!, parity, (modelPath) =>
+                  shape.queries.filter((q) => (q.model ?? entry) === modelPath),
+               );
+            });
          });
       }
    }
 }
+
+describe("conformance: the corpus as a whole", () => {
+   it("answers from tables, not only live, with no gap skipped", () => {
+      expect(servedWithoutSkips).toBeGreaterThan(80);
+   });
+
+   it("compiled served copies on the load worker and compared them", () => {
+      expect(parity.comparedOnWorker).toBeGreaterThan(0);
+      expect(parity.workerPasses).toBeGreaterThan(0);
+   });
+});
 
 describe("conformance: the parquet run reads Parquet", () => {
    // The Parquet run proves nothing if the rows stay inline in the catalog

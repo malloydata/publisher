@@ -41,8 +41,8 @@ import {
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
-   recordEligibilityRefusals,
 } from "./plan/build_plan_compile";
+import { recordEligibilityRefusals } from "./run/run_telemetry";
 import { derivePackagePlan } from "./plan/build_plan";
 import {
    createIsolatedBuildSession,
@@ -344,7 +344,7 @@ describe("the build loop's instruments", () => {
       realization: "COPY",
    });
 
-   it("publisher_materialization_duplicate_target_skipped_total: once per extra route to a table built this run", async () => {
+   it("builds a table once for two routes to it in one run", async () => {
       const connection = {
          runSQL: sinon.stub().resolves(),
       } as unknown as MalloyConnection;
@@ -367,9 +367,9 @@ describe("the build loop's instruments", () => {
          [instruction("bshared1", "shared_v1")],
       );
       expect(
-         await harness.collectCounter(
-            "publisher_materialization_duplicate_target_skipped_total",
-         ),
+         await harness.collectCounter("publisher_materialization_build_total", {
+            outcome: "built",
+         }),
       ).toBe(1);
    });
 
@@ -485,7 +485,7 @@ describe("a package load's build-plan instruments", () => {
          ok: true,
          packagePlan: outcome,
          durationMs: 42,
-         digestSkipped: [],
+         diagnostics: [],
       });
       expect(
          (
@@ -510,7 +510,7 @@ describe("a package load's build-plan instruments", () => {
             ok: false,
             error: "compile failed",
             durationMs: 5,
-            digestSkipped: [],
+            diagnostics: [],
             eligibilityRefused: { current_time: 2 },
          }),
       ).toBeUndefined();

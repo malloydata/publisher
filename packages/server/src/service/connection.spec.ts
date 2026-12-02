@@ -3212,6 +3212,45 @@ describe("connection integration tests", () => {
             expect(attach).not.toContain(leakedPassword);
          });
 
+         // A config that predates the API's refusal still loads; the attach
+         // loop skips a database type's entry under a reserved catalog name
+         // rather than ATTACH it, and keeps attaching the others.
+         it("never ATTACHes an attached database under a catalog name DuckDB reserves", async () => {
+            const sql: string[] = [];
+            sinon
+               .stub(DuckDBConnection.prototype, "runSQL")
+               .callsFake(async (query: string) => {
+                  sql.push(query);
+                  return { rows: [], totalRows: 0, runStats: {} } as never;
+               });
+            const postgres = (name: string) => ({
+               name,
+               type: "postgres" as const,
+               postgresConnection: {
+                  connectionString: "postgres://u@127.0.0.1:1/db",
+               },
+            });
+
+            await testConnectionConfig({
+               name: "probe_duckdb",
+               type: "duckdb",
+               duckdbConnection: {
+                  attachedDatabases: [
+                     postgres("System"),
+                     postgres("temp"),
+                     postgres("warehouse"),
+                  ],
+               },
+            });
+            const attaches = sql.filter((q) => q.startsWith("ATTACH"));
+            expect(attaches.some((q) => /AS "(System|temp)"/.test(q))).toBe(
+               false,
+            );
+            expect(attaches.some((q) => q.includes('AS "warehouse"'))).toBe(
+               true,
+            );
+         });
+
          it("hands libpq require, not no-verify, in an attached database's raw connectionString", async () => {
             const sql: string[] = [];
             sinon
@@ -4036,6 +4075,28 @@ describe("redactTestFailure", () => {
          config,
       );
       expect(out).not.toContain("token-sentinel-1va1w7");
+   });
+
+   it("removes a SQL Server service principal's client secret", () => {
+      // A clientSecret has no recognizable shape, so only the value pass,
+      // keyed on `secret` in the field name, can remove it.
+      const CLIENT_SECRET = "Xq8~entra-client-secret-sentinel-4hb4";
+      const out = redactTestFailure(
+         `AADSTS7000215: Invalid client secret provided: ${CLIENT_SECRET} for app client-1`,
+         {
+            name: "fabric",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "ws.datawarehouse.fabric.microsoft.com",
+               authentication: "azure-service-principal",
+               tenantId: "tenant-1",
+               clientId: "client-1",
+               clientSecret: CLIENT_SECRET,
+            },
+         },
+      );
+      expect(out).not.toContain(CLIENT_SECRET);
+      expect(out).toContain("client-1");
    });
 
    it("leaves a failure carrying no credential untouched", () => {

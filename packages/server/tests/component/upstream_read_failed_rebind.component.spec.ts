@@ -226,7 +226,7 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
       (warehouse as unknown as { schemaCache: object }).schemaCache = {};
       fault.on = true;
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       pkg = await env.getPackage(parsePackageName(PKG), false);
       after.gone = await ask(Q("gone"));
@@ -268,6 +268,24 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
       );
    });
 
+   it("says why side answers live: its upstream is unread, not stale", async () => {
+      const result = await pkg
+         .getModel("m.malloy")!
+         .runQuery(
+            unrecordedAudit(),
+            { query: Q("side") } as never,
+            QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+         );
+      const considered = result.path?.considered ?? [];
+      expect(considered).toContainEqual(
+         expect.objectContaining({
+            reason: "NOT_SERVED",
+            code: "upstream_unread",
+         }),
+      );
+      expect(considered.map((c) => c.reason)).not.toContain("STALE");
+   });
+
    it("reads side as upstream_unread, not as changed", () => {
       const side = verdictOf("side");
       expect(side).toMatchObject({
@@ -306,7 +324,7 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
    it("serves side again at the next rebind once a read finds up_side unchanged", async () => {
       fault.on = false;
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          { ifChanged: true },
       );
       expect(verdictOf("side")).toMatchObject({ verdict: "serves" });
@@ -343,7 +361,7 @@ describe("N-07: a kept file whose upstream read fails answers live, until a read
          .readChangedUpstreams;
       fault.on = true;
       await pkg.reloadAllModels(
-         pkg.materialization().boundDatabaseEntries() ?? {},
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
       );
       expect(verdictOf("kept")).toMatchObject({ verdict: "serves" });
       expect(verdictOf("side")).toMatchObject({ reason: "upstream_unread" });

@@ -32,7 +32,7 @@ import { errorCodeOf } from "../error_code";
 import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
-import { assertSafePackageName } from "../path_safety";
+import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
 import { redactConnectionSecretShapes } from "../pg_helpers";
 import { runWithQueryTimeout } from "../query_timeout";
 import {
@@ -51,6 +51,7 @@ import {
 import {
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
+   validateReservedAttachNames,
 } from "../service/connection_config";
 import { managedSchemas } from "../service/connection_type";
 import {
@@ -69,6 +70,8 @@ import {
 import { ConnectionService } from "../service/connection_service";
 import {
    type ColumnCollations,
+   driverStatements,
+   wrappedRows,
    readColumnCollations,
    readTableStats,
    statsCountRows,
@@ -99,7 +102,11 @@ import {
 import type { Environment } from "../service/environment";
 import type { QuerySlotHandle } from "../query_concurrency";
 import type { ConnectionAdmin } from "../service/environment_ports";
-import { isStreamingConnection, streamSqlWithBudget } from "../stream_helpers";
+import {
+   isStreamingConnection,
+   streamSqlWithBudget,
+   UnreadableRowError,
+} from "../stream_helpers";
 import {
    parseEnvironmentName,
    parsePackageName,
@@ -142,6 +149,13 @@ function validateAdminAuthoredConnection(
 
    try {
       validateDuckdbApiSurface(connectionConfig);
+      // The path's name is the one stored (a create refuses a body naming
+      // another, and an update stores under the path's), so it is the one
+      // checked: a body may omit its own.
+      validateReservedAttachNames({
+         ...connectionConfig,
+         name: connectionName,
+      });
    } catch (error) {
       throw new BadRequestError((error as Error).message);
    }
@@ -272,6 +286,58 @@ function sqlRunFailure(
       statementRejection(error) ??
       new ConnectionError((error as Error).message)
    );
+}
+
+/**
+ * Runs the first of `statements` ({@link driverStatements}) that Postgres
+ * accepts. It moves to the next only when Postgres rejects the text it was
+ * given: a syntax error (SQLSTATE 42601), or a feature it does not support
+ * there (0A000). That is how a statement reaches a wrapper that can hold it,
+ * or runs as sent: a WITH whose main statement writes fails the subquery
+ * wrapper (42601), a WITH whose CTE writes fails both wrappers (0A000, "must
+ * be at the top level"), and a write without RETURNING fails the CTE wrapper
+ * (0A000). The last statement, the caller's as sent, is run with no fallback,
+ * so a caller's own syntax error is answered with the error about their text.
+ *
+ * The statement still runs once: only a rejection of the text itself falls
+ * back, and Postgres raises that before anything runs. Such an error either
+ * carries `position`, its offset in the text (the parser and the analyzer), or
+ * comes from the rewriter (`file` is `rewriteHandler.c`), which runs after
+ * those and before planning. The rewriter is how a table's rule refuses the
+ * CTE wrapper: a DO ALSO rule fails `INSERT ... RETURNING` under WITH (0A000,
+ * no `position`), where the statement as sent is valid. A syntax error that
+ * dynamic SQL (a function's EXECUTE) raises while the statement runs has no
+ * `position`, only `internalPosition`, and by then the statement has run, so
+ * it is thrown.
+ *
+ * A wrapper's rows go through {@link wrappedRows}; the statement as sent
+ * answers with the driver's rows.
+ */
+async function runFirstAccepted<T extends { rows: unknown[] }>(
+   statements: string[],
+   run: (sql: string) => Promise<T>,
+): Promise<T> {
+   const last = statements.length - 1;
+   for (let i = 0; i < last; i++) {
+      try {
+         return wrappedRows(await run(statements[i]));
+      } catch (error) {
+         const rejected = error as {
+            code?: unknown;
+            position?: unknown;
+            file?: unknown;
+         } | null;
+         const beforeRunning =
+            rejected?.position !== undefined ||
+            rejected?.file === "rewriteHandler.c";
+         if (
+            (rejected?.code !== "42601" && rejected?.code !== "0A000") ||
+            !beforeRunning
+         )
+            throw error;
+      }
+   }
+   return run(statements[last]);
 }
 
 /**
@@ -501,8 +567,9 @@ function mergedCollations(
 /** How a caller asks for a metadata operation, beyond the table it names. */
 export interface TableMetadataOptions {
    /**
-    * False: a connection whose stats are counted (DuckDB) answers
-    * `unsupported` rather than count. The REST route counts; the MCP table
+    * False: a connection whose stats are counted (DuckDB) answers DuckDB's
+    * row-group estimate, banded, rather than count, or `unsupported` for a
+    * table DuckDB does not store itself. The REST route counts; the MCP table
     * tier does not.
     */
    countRows?: boolean;
@@ -1527,6 +1594,10 @@ export class ConnectionController {
       //
       // runWithQueryTimeout turns a hung query into a 504, and its signal is
       // passed as abortSignal so the driver call is actually cancelled.
+      const statements = driverStatements(
+         malloyConnection.dialectName,
+         sqlStatement,
+      );
       try {
          if (isStreamingConnection(malloyConnection)) {
             const streamed = await runWithQueryTimeout(async (signal) => {
@@ -1536,11 +1607,13 @@ export class ConnectionController {
                };
                try {
                   return await metered(() =>
-                     streamSqlWithBudget(
-                        malloyConnection,
-                        sqlStatement,
-                        optionsWithSignal,
-                        { maxRows, maxBytes },
+                     runFirstAccepted(statements, (sql) =>
+                        streamSqlWithBudget(
+                           malloyConnection,
+                           sql,
+                           optionsWithSignal,
+                           { maxRows, maxBytes },
+                        ),
                      ),
                   );
                } catch (error) {
@@ -1550,6 +1623,11 @@ export class ConnectionController {
                      error instanceof ConnectionError
                   )
                      throw error;
+                  if (error instanceof UnreadableRowError) {
+                     throw new BadRequestError(
+                        `Raw SQL on connection '${connectionName}' ran, but Publisher cannot read the rows it returned. Anything it wrote has taken effect, so do not resend it unchanged. On Postgres these return rows here: a SELECT, VALUES or TABLE; a WITH whose main statement is a SELECT; and an INSERT, UPDATE or DELETE with RETURNING, also under a WITH. A WITH whose CTE writes and whose main statement reads does not: put the write at the top level with RETURNING. A RETURNING write to a table with rules may not either. For SHOW <name>, run SELECT current_setting('<name>'); EXPLAIN is not supported on this route.`,
+                     );
+                  }
                   // If the timer fired, runWithQueryTimeout replaces this with
                   // a QueryTimeoutError, so this matters only for real driver
                   // failures.
@@ -1572,7 +1650,9 @@ export class ConnectionController {
             };
             try {
                return await metered(() =>
-                  malloyConnection.runSQL(sqlStatement, optionsWithSignal),
+                  runFirstAccepted(statements, (sql) =>
+                     malloyConnection.runSQL(sql, optionsWithSignal),
+                  ),
                );
             } catch (error) {
                throw sqlRunFailure(
@@ -1588,7 +1668,7 @@ export class ConnectionController {
             // connector, not just streaming ones.
             recordQueryCapExceeded("rows", "connection_sql");
             throw new PayloadTooLargeError(
-               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_MAX_QUERY_ROWS.`,
+               `Query returned more than ${maxRows} rows. Refine the query (add a LIMIT or more selective WHERE) or raise PUBLISHER_QUERY_MAX_ROWS.`,
             );
          }
 
@@ -1764,6 +1844,7 @@ export class ConnectionController {
       // any ATTACH is tried.
       try {
          validateConnectionSqlFields(connectionConfig);
+         validateReservedAttachNames(connectionConfig);
       } catch (error) {
          throw new BadRequestError((error as Error).message);
       }
@@ -1813,6 +1894,10 @@ export class ConnectionController {
       if (!connectionConfig || typeof connectionConfig !== "object") {
          throw new BadRequestError("Connection configuration is required");
       }
+      // Before anything else: the connection created is the one the URL
+      // names, so every check below reads the name that is stored.
+      assertBodyNamesPath("connection", connectionName, connectionConfig);
+      connectionConfig = { ...connectionConfig, name: connectionName };
 
       if (!connectionConfig.type) {
          throw new BadRequestError("Connection type is required");

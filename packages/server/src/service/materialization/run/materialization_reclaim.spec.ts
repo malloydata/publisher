@@ -207,20 +207,6 @@ describe("reclaiming an archived version's tables", () => {
          downloaderFor: (_packageName, location) => async (stagingPath) => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
          },
-         ensurePackageRecord: async (packageName, description) => {
-            if (await repo.getPackageByName(ENV_ID, packageName)) return false;
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description,
-               manifestPath: "",
-            });
-            return true;
-         },
-         removePackageRecord: async (packageName) => {
-            const row = await repo.getPackageByName(ENV_ID, packageName);
-            if (row) await repo.deletePackage(row.id);
-         },
       });
       // As EnvironmentStore.bindVersionRegistry sets it.
       created.setStorageBindingResolver(
@@ -1588,7 +1574,6 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          PKG,
          (stagingPath) =>
             fs.promises.cp(location, stagingPath, { recursive: true }),
-         undefined,
          { update: { location } },
       );
       await server.store.addPackageToDatabase(ENV, PKG);

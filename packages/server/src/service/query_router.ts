@@ -141,6 +141,8 @@ export interface ConsideredVariant {
    members?: VariantSkipExplanation["members"];
    /** The tables a `does_not_answer` skip is about ({@link VariantSkipExplanation.tableIds}). */
    tableIds?: VariantSkipExplanation["tableIds"];
+   /** A comparison decline's account ({@link VariantSkipExplanation.comparison}). */
+   comparison?: VariantSkipExplanation["comparison"];
 }
 
 /**
@@ -182,12 +184,22 @@ export async function routeQuery<Extra>(
     * when the caller counts after the run instead ({@link recordVariantRouting}),
     * so a variant whose run fails and falls back live is not counted `used`.
     */
-   { recordMetrics = true }: { recordMetrics?: boolean } = {},
+   {
+      recordMetrics = true,
+      timed = true,
+   }: {
+      recordMetrics?: boolean;
+      /**
+       * Record `publisher_query_route_duration_ms`. Off for a simulated
+       * query, whose stored legs route to tables that do not exist.
+       */
+      timed?: boolean;
+   } = {},
 ): Promise<RouteDecision<Extra>> {
    const startedAt = performance.now();
    const decision = await decideRoute(variants, blockedByGate);
    // Timed only when a leg applied: otherwise there was nothing to choose.
-   if (variants.some((v) => v.applicable)) {
+   if (timed && variants.some((v) => v.applicable)) {
       recordQueryRouteDuration(
          performance.now() - startedAt,
          decision.served === "variant" ? decision.kind : "live",
@@ -225,6 +237,15 @@ export function recordVariantRouting(
    ) {
       recordQueryRoute("live", "used", "NONE");
    }
+}
+
+/**
+ * A chosen leg whose answer governance refused (`govern()` threw an access
+ * denial), so the query was refused rather than answered: counted `denied`.
+ * Only a serving leg: a live answer governance refuses is no router decision.
+ */
+export function recordRouteDenied(leg: Leg): void {
+   recordQueryRoute(leg, "denied", "NONE");
 }
 
 /**
@@ -306,7 +327,10 @@ function explanationOf(
    variant: Variant<unknown>,
    error: unknown,
 ): Partial<
-   Pick<ConsideredVariant, "code" | "callerDetail" | "members" | "tableIds">
+   Pick<
+      ConsideredVariant,
+      "code" | "callerDetail" | "members" | "tableIds" | "comparison"
+   >
 > {
    try {
       const explained = variant.explain?.(error);
@@ -318,6 +342,7 @@ function explanationOf(
             : {}),
          ...(explained.members ? { members: explained.members } : {}),
          ...(explained.tableIds ? { tableIds: explained.tableIds } : {}),
+         ...(explained.comparison ? { comparison: explained.comparison } : {}),
       };
    } catch {
       return {};

@@ -15,7 +15,7 @@ For full setup details per connection type, see [docs.malloydata.dev/documentati
 
 ## SQL Server (`type: "sqlserver"`)
 
-A SQL Server login over TCP, through `@malloydata/db-sqlserver`. The fields are the connector's own:
+A SQL Server login or Microsoft Entra service principal over TCP, through `@malloydata/db-sqlserver`. The fields are the connector's own:
 
 ```json
 {
@@ -45,6 +45,32 @@ A SQL Server login over TCP, through `@malloydata/db-sqlserver`. The fields are 
   `port` is then not used. Either one left empty is read as not set.
 - `port`, when given, must be an integer from 1 to 65535; anything else fails the config at load,
   naming the value.
+
+`authentication` picks how the connection signs in: `sql` (the default) is the SQL Server login
+above, and `azure-service-principal` signs in as a Microsoft Entra application, which Azure SQL and a
+Microsoft Fabric warehouse or lakehouse SQL analytics endpoint require. No other kind is accepted: the
+connector's `azure-default` and `azure-msi` would sign in as the Publisher host's own identity.
+
+```json
+{
+  "name": "fabric_lakehouse",
+  "type": "sqlserver",
+  "sqlserverConnection": {
+    "server": "<id>.datawarehouse.fabric.microsoft.com",
+    "port": 1433,
+    "database": "sales_lakehouse",
+    "authentication": "azure-service-principal",
+    "tenantId": "<directory (tenant) ID>",
+    "clientId": "<application (client) ID>",
+    "clientSecret": "…"
+  }
+}
+```
+
+The application needs at least Viewer on the Fabric workspace. `clientSecret` is secret like
+`password`: never returned on a read, kept when an update leaves it out, and dropped when an update
+switches the connection to a SQL login (as `password` is when it switches to a service principal). A
+secret Entra refuses answers 424 like a wrong password.
 
 A database holds schemas, `dbo` by default, and a table is addressed `schema.table`:
 `warehouse_mssql.table('dbo.orders')`. The schema browser lists the schemas that own a table or a
@@ -160,7 +186,7 @@ An env-level DuckDB connection must declare at least one of the two. If you need
 
 ### `setupSQL`
 
-`setupSQL` runs arbitrary DuckDB statements on the server, which can write files on the host and install and load extensions, so a deployment has to turn it on. Set `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true` ([configuration.md](configuration.md)) to accept it. Unset, a connection carrying `setupSQL` is refused at config load, on create and update, and by the connection test. Under `EXTENSION_FETCH_POLICY=local-only` it is refused either way.
+`setupSQL` runs arbitrary DuckDB statements on the server, which can write files on the host and install and load extensions, so a deployment has to turn it on. Set `PUBLISHER_ALLOW_DUCKDB_SETUP_SQL=true` ([configuration.md](configuration.md)) to accept it. Unset, a connection carrying `setupSQL` is refused at config load, on create and update, and by the connection test. Under `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY=local-only` it is refused either way.
 
 ```json
 {
@@ -355,8 +381,9 @@ Both also answer under `…/packages/{pkg}/connections/{conn}/…` (the
 per-package `duckdb` sandbox) and on the legacy
 `/api/v0/projects/{p}/connections/{c}/…` path. The `search_database_schema` MCP
 tool returns both when given a `tableName`, but never counts rows: on DuckDB and
-MotherDuck its stats answer `unsupported`, and the stats route counts on
-request. DuckLake's stats never count, so the tool answers them too.
+MotherDuck its stats answer DuckDB's own row estimate as a band from 0 to the
+estimate (`unsupported` for a view or a foreign catalog), and the stats route
+counts on request. DuckLake's stats never count, so the tool answers them too.
 
 ### Collations on the table read
 
@@ -423,7 +450,9 @@ one of DuckDB's own relations.
   the spread of `reltuples`, that value scaled to the table's current pages, and
   the statistics collector's live-row count; on DuckLake, where the catalog
   leaves deletes unaccounted, `rowCount` (those deletes counted as nothing) down
-  to the most they could remove. It is not a confidence interval.
+  to the most they could remove; on DuckDB and MotherDuck where the count is
+  declined (`search_database_schema`), DuckDB's `estimated_size`, which no
+  delete lowers, down to 0. It is not a confidence interval.
 - **`status: "unsupported"`** with a `reason` answers what the connection
   cannot give: another dialect, or a relation with no size of its own (a view,
   an index, an external table). There is no separate capabilities call.
@@ -457,7 +486,7 @@ never replaced by a later snapshot that may be another table's.
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
 | BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
-| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists                                                                            |
+| DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists; declined, `estimated_size` (`method: "catalog"`, banded from 0)           |
 | DuckLake                     | as DuckDB                                                                                           | the catalog's metadata tables (`method: "catalog"`): live rows net of deletes, file bytes, last row change; never a count                |
 | Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |
 | `publisher` proxy            | the remote's table read with `include=collations`, `method: "host"`                                 | the remote's stats route, `method: "host"`                                                                                               |
@@ -600,11 +629,54 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
 
 When a package load reads a schema while its database has no room (this server's sessions for
 the connection are all taken, or the database answers too many connections, out of shared
-memory, starting up, shutting down or in recovery, or a statement timeout), the whole package fails to load with a
+memory, starting up, shutting down or in recovery, or a statement timeout), or the session is
+lost or the connect refused or timed out, the whole package fails to load with a
 `database_busy` 503, its models on other connections included. A package that is already
 serving keeps serving the models it compiled before, reported stale, until a reload compiles.
-Publisher does not retry the load itself, so whatever loads it (an operator, a script) retries
-later. A statement timeout shorter than the schema read never passes, so size it above that read.
+A statement timeout shorter than the schema read never passes, so size it above that read.
+
+Most of these are transient: the database out of sessions (`53300`), shutting down or not yet
+accepting them (`57P01`, `57P02`, `57P03`), a session lost (`08003`, `08006`, `ECONNRESET`),
+a connect refused or timed out (`08001`, `ECONNREFUSED`, a host such as `localhost` with
+several addresses included, `ETIMEDOUT`, `EAI_AGAIN`), or no free session in this server's own
+pool. Work a transient error stops is tried again in the background, with backoff (2 s,
+doubling to at most 60 s apart), for about five minutes from the first failure: long enough
+for a Postgres restart or a managed database's failover.
+
+- A package's **first load**: until the window passes it is a load not yet done, listed as
+  not serving, with nothing in `loadErrors`.
+- A version's **rebind from the store** after its own run commits: the version keeps serving
+  its previous binding (its files never change). A rebind before a run rewrites the tables
+  several versions share takes the version out of service on any failure instead, so it never
+  reads rows another definition built; it loads again, from the store, when next read.
+- A **manifest bind**: the package serves as it did (`bind_failed`).
+- A **refresh** (`?reload=true`, or a publish) that cannot read a table a stored source was
+  built from, on a transient error: that stored table keeps serving, and the table is read
+  again in the background (and at the next manifest bind or rebind). A read that finds its
+  columns changed then stops serving it. A refresh whose read fails for a permanent reason
+  stops serving it at once.
+
+Once the window passes, `/status` reports the work under `loadErrors` with `transient: true`,
+`attempts` and `lastError`: on its own for a first load (the package is not serving), with
+`stale: true` for a rebind or a bind (it still serves). Stored tables kept over an unread
+upstream are reported the whole time they are kept, with `stale: true`, `transient: true`,
+their `sources` and `lastError`. A wrong host or port reads as transient too, which is why the
+retries stop: a lasting entry whose `lastError` is a refused or timed-out connect is most often
+the connection's configuration. A refused login (`28xxx`), a database that does not exist
+(`3D000`), a full disk (`53100`) and a statement timeout (`57014`) are never transient, and
+fail at once.
+
+### Sizing the session pool for a small database
+
+Each Postgres connection holds at most `PUBLISHER_POSTGRES_POOL_MAX` sessions (default 5) per
+Publisher process, and a query that finds them all taken waits up to 30 s for one. Every pod
+serving the environment holds its own pool, so the most sessions Publisher can open against one
+database is about that value times the number of pods. **Keep pool size × pods under the
+database's connection limit** (its `max_connections`, less what its other clients use, or the
+role's `CONNECTION LIMIT`), with room to spare: a small managed database with 20 or 25
+connections is run out by five pods at the default. Lower `PUBLISHER_POSTGRES_POOL_MAX` for such
+a database; queries beyond the pool then wait in Publisher instead of being refused by the
+database.
 
 A DuckLake catalog connection given as fields applies `sslmode` (when unset, the deployment
 `PGSSLMODE` applies) but not `statementTimeoutMilliseconds`.

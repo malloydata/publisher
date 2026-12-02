@@ -29,7 +29,7 @@ export interface LoadGatedPackage {
    getPackageName(): string;
    prepareCeilingQueries(): Promise<PreparedCeilingQueries>;
    underListing<T>(listing: Listing | undefined, judge: () => T): T;
-   formatInvalidExplores(exploresOverride?: string[]): string;
+   formatInvalidExplores(): string;
    formatInvalidPersistencePolicy(): string;
    formatLoadGateText(): string;
    formatClassificationLeaks(): string;
@@ -87,6 +87,20 @@ export function assertOutcomeStagesAvailable(
       outcome.packageMetadata.retrieval ?? DEFAULT_PACKAGE_RETRIEVAL,
       operatorLlmConfigured(),
    );
+}
+
+/** Checked before anything is installed, so a worker that left out the walk or the source content sha fails the load instead of half of a reload. */
+export function assertServingIdentityShipped(
+   outcome: LoadPackageOutcome,
+): void {
+   if (
+      !outcome.packageMetadata.workflowsRead ||
+      outcome.sourceContentSha === undefined
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result for an installing load has no workflows walk or source content sha`,
+      );
+   }
 }
 
 /**

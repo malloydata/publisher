@@ -31,13 +31,15 @@ import type { Collation, TableCollations } from "../domain/collation";
 import {
    type ColumnContract,
    deriveContract,
+   dialectReadsCollations,
+   gateExactThrough,
    parseContract,
    weakestStringVerdict,
 } from "../domain/column_contract";
 import type { ManifestEntry } from "../domain/types";
 import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
 import type { Tier } from "../domain/vocabulary";
-import { recordContractCapture } from "../../../materialization_metrics";
+import { recordContractCapture } from "./run_telemetry";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
@@ -45,7 +47,6 @@ import {
    builtCollationIdentityReads,
    describedNativeTypeReads,
    liveCollationReads,
-   readsCollations,
 } from "./warehouse_sql";
 import { ContractCaptureFailedError } from "../../../errors";
 
@@ -95,7 +96,7 @@ async function storedFacts(
       return { failed: `its columns did not read: ${read.unread}` };
    }
    const dialect = connection.dialectName;
-   if (!tableCollations && readsCollations(dialect)) {
+   if (!tableCollations && dialectReadsCollations(dialect) === true) {
       return { failed: "its column collations did not read" };
    }
    return {
@@ -278,32 +279,6 @@ export async function storageContract(args: {
 type UpstreamType = { dialect: string; nativeType: string };
 
 /**
- * `types` kept only for the columns the stored tables a build read in place
- * of its source copied exactly: each column some table's contract lists
- * under its name, and every contract that lists it records gate-exact. A
- * table with no contract, or one that does not list a column, leaves that
- * column with no type, so its own gate reads as not exact.
- */
-function gateExactThrough(
-   types: ReadonlyMap<string, UpstreamType> | undefined,
-   contracts: readonly (ColumnContract | undefined)[],
-): ReadonlyMap<string, UpstreamType> | undefined {
-   if (!types || contracts.some((c) => c === undefined)) return undefined;
-   const kept = new Map<string, UpstreamType>();
-   for (const [name, type] of types) {
-      const listed = contracts.flatMap((c) =>
-         (c?.columns ?? []).filter(
-            (col) => col.name.toLowerCase() === name.toLowerCase(),
-         ),
-      );
-      if (listed.length > 0 && listed.every((col) => col.gateExact)) {
-         kept.set(name, type);
-      }
-   }
-   return kept.size > 0 ? kept : undefined;
-}
-
-/**
  * How each of `columns` compares where live reads `sql` on `connection`
  * (a `storage=` build's warehouse SQL), for {@link storageContract}. A
  * column left out of the answer was not read: its read failed, and its
@@ -313,12 +288,16 @@ export function liveCollationsOf(
    connection: ReadConnection,
    sql: string,
    /**
-    * BigQuery's read (the host port's `bigqueryBuildCompareBinary`): whether
-    * every string the SQL reads compares byte-exact, read from the catalog;
-    * `unread` when the read failed, was refused or saw too little. Absent,
-    * BigQuery's strings compare unknown.
+    * BigQuery's read (the host port's `bigqueryBuildCompareBinary`), of the
+    * string columns asked for: whether every string the SQL reads compares
+    * byte-exact, read from the catalog, as one answer for all of them
+    * (`unread` when the read failed, was refused or saw too little); or,
+    * for author SQL, each column's own collation from a dry run, a column
+    * left out of the map unread. Absent, BigQuery's strings compare unknown.
     */
-   bigqueryBinary?: () => Promise<boolean | "unread">,
+   bigqueryBinary?: (
+      columns: string[],
+   ) => Promise<boolean | "unread" | ReadonlyMap<string, Collation>>,
    /**
     * Whether a failed read of another dialect fails the same way on every
     * retry (the run's `classifyBuildError` answering false), so its `none`
@@ -331,10 +310,14 @@ export function liveCollationsOf(
          bigqueryBinary &&
          capabilitiesOf(connection.dialectName).stringCollation === "dataset"
       ) {
+         const binary = await bigqueryBinary(columns).catch(
+            () => "unread" as const,
+         );
+         if (binary === "unread") return new Map();
+         // Column by column (author SQL, from a dry run): what it judged.
+         if (typeof binary !== "boolean") return new Map(binary);
          // Query-wide, as an answer's check reads BigQuery: every table the
          // build reads holds no collated column, or nothing is known.
-         const binary = await bigqueryBinary().catch(() => "unread" as const);
-         if (binary === "unread") return new Map();
          const judged: Collation = binary ? "binary" : "unknown";
          return new Map(columns.map((c) => [c, judged]));
       }

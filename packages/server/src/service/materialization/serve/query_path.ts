@@ -203,6 +203,13 @@ export interface QueryPathInput {
     * build manifest's keys). Undefined treats every bound table as fresh.
     */
    freshDatabase?: ReadonlySet<string>;
+   /**
+    * The content addresses withdrawn because an upstream they were built
+    * from could not be read (`Snapshot.withdrawnUnread`): left out of the
+    * fresh sets, but not stale, so named `NOT_SERVED` with code
+    * `upstream_unread`.
+    */
+   withdrawnUnread?: ReadonlySet<string>;
    /** This model's `storage=` bindings, and the fresh subset of them. */
    storage: { all: readonly StorageTable[]; fresh: readonly StorageTable[] };
    rollups: readonly ModelRollup[];
@@ -300,7 +307,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
    // Computed once per report.
    const freshStorage = new Set(input.storage.fresh.map((b) => b.tablePath));
    const tables = tablesFor(input, onChain, freshStorage, !!storageDecision);
-   const tally = pathTally();
+   const tally = pathTally(input.withdrawnUnread);
 
    const viewAnswer = viewTableDecision(input, tally, decided, onChain);
    if (viewAnswer) return viewAnswer;
@@ -390,7 +397,27 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
                t,
                skipReasonOf(storageDecision),
                storageDecision.callerDetail,
+               undefined,
+               declinedOf(storageDecision),
             );
+         } else if (
+            !gateNamed &&
+            storageDecision?.code === "served_copy_not_served" &&
+            storageDecision.outcome !== "used" &&
+            storageDecision.tableIds === undefined
+         ) {
+            // The served copy declined the query whole (a row-level gate it
+            // cannot graft, or no table it re-roots on the query's chain):
+            // the nearest table on the chain is the one it did not read,
+            // named as the storage tier names its own.
+            skip(
+               t,
+               skipReasonOf(storageDecision),
+               storageDecision.callerDetail,
+               declineOfCode(storageDecision.code)?.code,
+               declinedOf(storageDecision),
+            );
+            gateNamed = true;
          }
       }
    }
@@ -427,7 +454,26 @@ interface PathTally {
       reason: SkipReason,
       detail?: string,
       code?: string,
+      declined?: Declined,
    ): void;
+}
+
+/** A candidate's `declineCode` and `comparison`, from the leg that declined it. */
+type Declined = Pick<ApiCandidate, "declineCode" | "comparison">;
+
+/**
+ * The leg's own decline code, when `decision` carries one the decline table
+ * lists, and the comparison it declined on, for the wire.
+ */
+function declinedOf(
+   decision: Pick<ConsideredVariant, "code" | "comparison">,
+): Declined {
+   return {
+      ...(decision.code !== undefined && declineOfCode(decision.code)
+         ? { declineCode: decision.code }
+         : {}),
+      ...(decision.comparison ? { comparison: decision.comparison } : {}),
+   };
 }
 
 /** A table's `origin` on the wire, when its mechanism is known. */
@@ -437,8 +483,12 @@ function originField(t: Pick<TableState, "origin">): {
    return t.origin ? { origin: t.origin } : {};
 }
 
-/** An empty tally: nothing considered, the query answered live. */
-function pathTally(): PathTally {
+/**
+ * An empty tally: nothing considered, the query answered live. A table of
+ * `withdrawnUnread` is out of the fresh sets, so read as `STALE`; it is
+ * named for why it was withdrawn instead.
+ */
+function pathTally(withdrawnUnread?: ReadonlySet<string>): PathTally {
    const considered: ApiCandidate[] = [];
    // Each skipped candidate's tier, which the wire does not carry, so a serve
    // verdict is read for the table that was skipped, not its twin.
@@ -467,8 +517,13 @@ function pathTally(): PathTally {
       reason: SkipReason,
       detail?: string,
       code?: string,
+      declined?: Declined,
    ) => {
       if (!t.tableId) return;
+      if (reason === "STALE" && withdrawnUnread?.has(t.tableId)) {
+         reason = "NOT_SERVED";
+         code = "upstream_unread";
+      }
       const candidate: ApiCandidate = {
          tableId: t.tableId,
          kind: t.kind,
@@ -477,6 +532,7 @@ function pathTally(): PathTally {
          reason,
          ...(code ? { code } : {}),
          ...(detail ? { detail } : {}),
+         ...declined,
       };
       tierOf.set(candidate, t.tier);
       considered.push(candidate);
@@ -554,7 +610,13 @@ function viewTableDecision(
       } else if (viewDecision?.reason === "row_level_gate") {
          skip(t, "ROW_LEVEL_GATE");
       } else if (viewDecision && viewDecision.reason !== "not_applicable") {
-         skip(t, skipReasonOf(viewDecision), viewDecision.callerDetail);
+         skip(
+            t,
+            skipReasonOf(viewDecision),
+            viewDecision.callerDetail,
+            undefined,
+            declinedOf(viewDecision),
+         );
       }
    }
    return undefined;
@@ -610,6 +672,7 @@ function storageTableDecisions(
                      ? input.servedCopyDetails?.get(t.binding?.tablePath ?? "")
                      : undefined),
                declineOfCode(decision.code)?.code,
+               declinedOf(decision),
             );
          }
       }
@@ -669,14 +732,20 @@ function storageTableDecisions(
    return storageAnswered;
 }
 
+/** One rollup's own decline, as the rollup leg explained it. */
+type MemberDecline = Pick<
+   ConsideredVariant,
+   "code" | "callerDetail" | "comparison"
+> & { code: string };
+
 /**
  * Each rollup's own decline, by synthesized source name, from every rollup
  * leg that tried it (the v1 and `#(rollup)` legs share the kind).
  */
 function rollupMemberDeclines(
    considered: readonly ConsideredVariant[],
-): ReadonlyMap<string, { code: string; callerDetail?: string }> {
-   const out = new Map<string, { code: string; callerDetail?: string }>();
+): ReadonlyMap<string, MemberDecline> {
+   const out = new Map<string, MemberDecline>();
    for (const c of considered) {
       if (c.kind !== "rollup" || !c.members) continue;
       for (const [name, member] of Object.entries(c.members)) {
@@ -696,7 +765,7 @@ function databaseRollupDecisions(
    tally: PathTally,
    tables: readonly TableState[],
    rollupDecision: ConsideredVariant | undefined,
-   memberDeclines: ReadonlyMap<string, { code: string; callerDetail?: string }>,
+   memberDeclines: ReadonlyMap<string, MemberDecline>,
    storageAnswered: boolean,
 ): boolean {
    const { markUsed, skip } = tally;
@@ -740,12 +809,20 @@ function databaseRollupDecisions(
                   ? memberDeclines.get(t.rollupName)
                   : undefined;
             if (own) {
-               skip(t, skipReasonOf(own), own.callerDetail);
+               skip(
+                  t,
+                  skipReasonOf(own),
+                  own.callerDetail,
+                  undefined,
+                  declinedOf(own),
+               );
             } else {
                skip(
                   t,
                   skipReasonOf(rollupDecision),
                   rollupDecision.callerDetail,
+                  undefined,
+                  declinedOf(rollupDecision),
                );
             }
          }

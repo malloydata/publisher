@@ -7,6 +7,11 @@ import { getDuckDBThreads } from "../config";
 import { logger } from "../logger";
 import { lazyCounter } from "../telemetry";
 import { dbDuckDBInternalsMatch } from "./duckdb_instance_sharing";
+import {
+   timingFields,
+   withStatementTiming,
+   type StatementTimingFields,
+} from "./statement_timing";
 
 /**
  * Where a metered statement ran: a model query (`serve`), raw SQL on a managed
@@ -31,7 +36,17 @@ export interface StatementUsage {
     * connection is not a DuckLake one or names no catalog.
     */
    catalog?: string;
+   /**
+    * From the start of metering to the statement's settle: the connection
+    * lookup, the wait for the DuckDB session, and the run. `timing` splits it.
+    */
    durationMs: number;
+   /**
+    * Where the time went on a DuckDB connection (statement_timing.ts): the
+    * wait for its session against the run. Absent when the statement took no
+    * DuckDB statement gate.
+    */
+   timing?: StatementTimingFields;
    rows?: number;
    /**
     * UTF-8 bytes of the statement's result as Publisher serialized it for the
@@ -128,6 +143,28 @@ function optional<T>(read: () => T | undefined): T | undefined {
 }
 
 /**
+ * The record's timing fields, each an opaque number: `gate_wait_ms` and
+ * `exec_ms` add up to `duration_ms`.
+ */
+function timingRecord(usage: StatementUsage): Record<string, number> {
+   const t = usage.timing;
+   if (!t) return {};
+   const duration = Math.max(0, Math.round(usage.durationMs));
+   const wait = Math.min(duration, Math.max(0, Math.round(t.gateWaitMs)));
+   const out: Record<string, number> = {
+      gate_wait_ms: wait,
+      exec_ms: duration - wait,
+      native_pool: t.nativePool,
+   };
+   if (t.nativeInFlight !== undefined) out.native_in_flight = t.nativeInFlight;
+   if (t.instance !== undefined) out.instance = t.instance;
+   if (t.session !== undefined) out.session = t.session;
+   if (t.sessionInFlight !== undefined)
+      out.session_in_flight = t.sessionInFlight;
+   return out;
+}
+
+/**
  * Emits one usage record. Never throws: metering must not fail the statement
  * it describes. Each record carries a `statement_id` of its own, so a collector
  * that delivers a record twice can count it once.
@@ -150,6 +187,7 @@ export function emitStatementUsage(usage: StatementUsage): void {
             ? { bytes_out: Math.max(0, Math.round(usage.bytesOut)) }
             : {}),
          status: usage.status,
+         ...timingRecord(usage),
          ...(threads !== undefined ? { threads } : {}),
          ...(worker ? { worker } : {}),
       });
@@ -161,7 +199,7 @@ export function emitStatementUsage(usage: StatementUsage): void {
 
 type UsageBase = Omit<
    StatementUsage,
-   "durationMs" | "status" | "rows" | "bytesOut"
+   "durationMs" | "status" | "rows" | "bytesOut" | "timing"
 >;
 
 /**
@@ -169,26 +207,33 @@ type UsageBase = Omit<
  * success returns the result and the record, pending: the caller emits it once
  * it knows the size of the response, and must emit it on every other path too.
  * The duration is the statement's own, taken when `body` settles, so the time
- * spent serializing the answer is not counted.
+ * spent serializing the answer is not counted. It includes the wait for the
+ * DuckDB session, which the record also reports apart (`gate_wait_ms`).
  */
 export async function meterStatement<T>(
    base: UsageBase,
    body: () => Promise<T>,
    rowsOf?: (result: T) => number | undefined,
 ): Promise<{ result: T; usage: PendingStatementUsage }> {
-   const start = performance.now();
+   const { timing, result: running } = withStatementTiming(body);
+   const start = timing.startedAt;
+   const split = (durationMs: number) =>
+      optional(() => timingFields(timing, durationMs));
    let result: T;
    try {
-      result = await body();
+      result = await running;
    } catch (error) {
+      const durationMs = performance.now() - start;
       emitStatementUsage({
          ...base,
-         durationMs: performance.now() - start,
+         durationMs,
+         timing: split(durationMs),
          status: "error",
       });
       throw error;
    }
    const durationMs = performance.now() - start;
+   const timingAtSettle = split(durationMs);
    // Outside the body's try: reading the row count is metering's own work, so
    // a failure there is a record without rows, never a failed statement.
    let rows: number | undefined;
@@ -205,6 +250,7 @@ export async function meterStatement<T>(
          emitStatementUsage({
             ...base,
             durationMs,
+            timing: timingAtSettle,
             rows,
             bytesOut,
             status: "ok",

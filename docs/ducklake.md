@@ -207,7 +207,7 @@ server, off unless configured:
 ```bash
 PUBLISHER_ADMIN_PORT=4050 \
 PUBLISHER_ADMIN_CATALOG_DATABASE="host=localhost port=5432 dbname=ducklake user=lake password=…" \
-malloy-publisher --server_root .
+malloy-publisher --root .
 ```
 
 `PUBLISHER_ADMIN_CATALOG_DATABASE` is the Postgres database your catalogs live in. For files in a cloud
@@ -521,7 +521,14 @@ record names no sink; a log collector maps it. Its fields, each left out when th
 | `catalog` | The DuckLake catalog the statement ran on: the connection's `catalog.metadataSchema`, which is also the catalog's name on the admin API. It names the same catalog whatever a connection is called. |
 | `surface` | `serve` (a model query or a notebook cell), `sql` (raw SQL on a `managed` connection), `build` or `load` (an admin load or table PUT). |
 | `package` | The package served or built. |
-| `duration_ms` | Wall-clock milliseconds the statement ran. |
+| `duration_ms` | Wall-clock milliseconds from the start of metering to the statement's settle: the wait for a DuckDB session **plus** the run. On a busy destination most of it can be the wait; `gate_wait_ms` and `exec_ms` split it. |
+| `gate_wait_ms` | Of `duration_ms`, the time before the statement ran on its DuckDB session: everything before the first gate request (the connection lookup, a re-prepare, a cold open of the instance), plus each wait at the session's statement gate (DuckDB runs one statement at a time per session). A run that issues several statements sums them; acquires made in parallel inside one run add up their waits, capped at `duration_ms`. Left out, with the other fields below, when the statement ran on no DuckDB connection. |
+| `exec_ms` | The rest of `duration_ms`, so `gate_wait_ms + exec_ms = duration_ms`. For a single statement it runs from the session's grant to the settle; a run of several statements also counts the JavaScript between them and the building of its result. It includes any wait for a worker of the process's native pool, which Publisher cannot see start: read it with `native_in_flight`. |
+| `native_in_flight` | Blocking DuckDB native calls in flight across the process when the session was granted (the most seen, for a run of several statements). Approximate: a statement's run and its row fetch count as one call, and opening a native connection and the raw statements Publisher runs directly on an instance when it opens, shares or locks one are not counted. When it is at or above `native_pool`, `exec_ms` may include a wait for a native worker. |
+| `native_pool` | The size of the native pool every blocking DuckDB call in the process runs on, as the runtime sizes it. Under Bun (the Docker image): `UV_THREADPOOL_SIZE` when it is an integer of at least 2, else `GOMAXPROCS` on the same terms, else the CPU count (which follows a container's CPU limit, rounded down) with a floor of 2. Under Node (`npx`): `UV_THREADPOOL_SIZE` as libuv reads it (its leading integer, clamped to 1–1024), else 4. Both are read from the environment when the process starts. |
+| `instance` | An opaque number for the DuckDB instance the statement ran on, counted per process: two records of one `worker` with the same number ran on one instance. It names no path, catalog or credential. |
+| `session` | An opaque number for the DuckDB session (connection) the statement ran on, counted per process like `instance`. Today each storage destination has one session per configuration generation. |
+| `session_in_flight` | Statements already queued or running on that session when this one asked for it (the most seen, for a run of several statements). `0` means it did not queue. |
 | `rows` | Rows returned or written, when the result reports a count. |
 | `bytes_out` | UTF-8 bytes of the statement's result as Publisher serialized it for the caller, in the shape asked for: a model query's `result` (`serve`, full or compact; MCP's `execute_query` asks for compact), a notebook cell's `result`, raw SQL's `data` (`sql`). The envelope around it (the HTTP response's other fields, an MCP answer's metadata) is not counted. For Publisher's own MCP `execute_query`, it is the compact result the query returned to the tool, before the tool wraps it and trims rows to fit its size budget: the agent can receive fewer bytes than it counts. Absent on a build or a load, on a failed statement, and when a row or byte cap refused the result. The record of a statement that answered goes out once its result is serialized; `duration_ms` is still the statement's own. |
 | `status` | `ok` or `error`. On `serve` or `sql`, `ok` without `bytes_out` means the statement ran but its result was never returned: a row or byte cap refused it (the caller got a 413), or a later step failed. A collector that counts completed answers should not count those. |
@@ -587,7 +594,7 @@ The same provisioning applies to every DuckDB-backed connection (BigQuery, Snowf
 cloud storage attachments), but it matters most here because DuckLake pulls in the widest set.
 
 Publisher installs the extensions it needs **explicitly**, and controls whether the runtime may fetch
-them from the network with the `EXTENSION_FETCH_POLICY` environment variable:
+them from the network with the `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY` environment variable:
 
 - **`on-demand` (default)** — a missing extension is installed on first use. This is the right mode
   for local/standalone use, where a runtime `INSTALL` _is_ how you provision extensions. Behaviour is
@@ -643,4 +650,4 @@ extension you place there out-of-band (e.g. running Publisher outside Docker, or
 also loads with no network. The network is the only thing `local-only` turns off; if you need an
 extension that isn't present and can't pre-provision it, use `on-demand`.
 
-See [configuration.md](configuration.md#environment-variables--cli-flags) for the `EXTENSION_FETCH_POLICY` reference.
+See [configuration.md](configuration.md#environment-variables--cli-flags) for the `PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY` reference.

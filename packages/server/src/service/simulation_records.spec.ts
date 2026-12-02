@@ -120,23 +120,6 @@ beforeEach(async () => {
    env = await Environment.create(ENV_NAME, envPath, []);
    env.bindVersions(repo, ENV_ID, {
       downloaderFor: (_packageName, location) => copyFrom(location),
-      ensurePackageRecord: async (packageName, description) => {
-         const existing = await repo.getPackageByName(ENV_ID, packageName);
-         if (!existing) {
-            await repo.createPackage({
-               environmentId: ENV_ID,
-               name: packageName,
-               description: description ?? undefined,
-               manifestPath: "",
-            });
-            return true;
-         }
-         return false;
-      },
-      removePackageRecord: async (packageName) => {
-         const row = await repo.getPackageByName(ENV_ID, packageName);
-         if (row) await repo.deletePackage(row.id);
-      },
    });
    // The store installs this resolver (bindVersionRegistry), over the same
    // registry query.
@@ -219,7 +202,7 @@ describe("deleting an unversioned package", () => {
    // release with versioning off left one; a publish today makes a version.
    async function installUnversioned(): Promise<void> {
       const location = source("unv");
-      await env.installPackage("unv", copyFrom(location), undefined, {
+      await env.installPackage("unv", copyFrom(location), {
          update: { location },
       });
       await repo.createPackage({
@@ -307,7 +290,7 @@ describe("reloading a package installed with a manifestLocation in its publisher
       const location = source("m1", undefined, {
          manifestLocation: MANIFEST,
       });
-      await env.installPackage("m1", copyFrom(location), undefined, {
+      await env.installPackage("m1", copyFrom(location), {
          update: { location },
       });
       useSettings(SIMULATE);

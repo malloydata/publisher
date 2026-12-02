@@ -33,9 +33,11 @@ import {
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { parseMalloynb } from "../service/deprecated/malloynb";
 import {
+   agentsNotReadFindings,
    declaredDeprecatedManifestKeys,
    type DeprecatedManifestKey,
 } from "../service/deprecated/manifest_keys";
+import type { ApiPackageWarning } from "../service/classification";
 import * as fs from "fs";
 import * as path from "path";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -62,13 +64,19 @@ import {
    jobFiles,
    ModelCacheView,
    modelFileTexts,
+   urlKey,
    type JobFiles,
 } from "./job_files";
 import { translatorMalloyError } from "../service/translator_error";
 import { extractCheckedModel } from "../service/model_load_checks";
 import { modelInfoOf } from "../service/model_info";
 import { compileNotebookCells } from "../service/model_notebook_cell";
-import { boundedManifestValue } from "../service/package_revision";
+import { boundedDeclaration } from "../service/package_revision";
+import {
+   readPackageWorkflows,
+   workflowsToWire,
+} from "../service/skills/package_workflows";
+import { servedContentSha, type Walked } from "./served_content_sha";
 import {
    PackageMaterializationConfig,
    PackageScope,
@@ -112,8 +120,11 @@ import { renderTagTargets } from "../service/render_tag_targets";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
+import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import {
    collectModelBuildPlan,
+   modelPlanArgs,
+   collectPlanDiagnostics,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
@@ -147,7 +158,9 @@ import type {
    SerializedNotebookCell,
    WorkerBuildPlan,
    WorkerLogMessage,
+   WorkerPlanFindingsMessage,
    WorkerUnhandledRejectionMessage,
+   WorkflowsRead,
 } from "./protocol";
 import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 
@@ -788,6 +801,7 @@ async function declaredReportPaths(
 async function readPackageMetadata(
    packagePath: string,
    modelPaths: readonly string[],
+   readWorkflows: LoadPackageRequest["readWorkflows"],
 ): Promise<{
    name?: string;
    description?: string;
@@ -800,7 +814,10 @@ async function readPackageMetadata(
    manifestWarnings?: string[];
    deprecatedManifestKeys?: DeprecatedManifestKey[];
    retrieval?: PackageRetrievalSettings;
-   agents?: unknown;
+   manifestFindings?: ApiPackageWarning[];
+   workflowsRead?: WorkflowsRead;
+   /** What the walk read that the source content sha covers; the sha itself waits for the compile. */
+   walked?: Walked;
 }> {
    const manifestPath = path.join(packagePath, PACKAGE_MANIFEST_NAME);
    // Inside the package only, and one answer for any manifest that cannot be
@@ -830,6 +847,8 @@ async function readPackageMetadata(
       queryMetadata?: unknown;
       retrieval?: unknown;
       agents?: unknown;
+      skillSets?: unknown;
+      workflows?: unknown;
    };
    try {
       parsed = JSON.parse(contents);
@@ -849,6 +868,25 @@ async function readPackageMetadata(
             `${Array.isArray(parsed) ? "an array" : parsed === null ? "null" : `a ${typeof parsed}`}. ` +
             `Fix: { "name": "my-package" }.`,
       );
+   }
+   // Read before the compile, which answers the main thread's schema fetches
+   // between awaits that a synchronous walk would stall.
+   let workflowsRead: WorkflowsRead | undefined;
+   let walked: Walked | undefined;
+   if (readWorkflows) {
+      const declaration = boundedDeclaration(parsed);
+      const walk = readPackageWorkflows(
+         packagePath,
+         declaration.value,
+         readWorkflows.bundledSkillNames,
+      );
+      workflowsRead = { walk: workflowsToWire(walk) };
+      walked = {
+         walk,
+         ...(declaration.sha !== undefined && {
+            declarationSha: declaration.sha,
+         }),
+      };
    }
    // Scope has two homes (canonical `materialization.scope`, deprecated root);
    // an invalid value or a conflict throws.
@@ -911,7 +949,10 @@ async function readPackageMetadata(
       // Validated and read here so a bad key or unreadable prompt file fails
       // the load by name, and a prompt edit takes effect on reload.
       retrieval: await readPackageRetrieval(packagePath, parsed.retrieval),
-      agents: boundedManifestValue(parsed.agents),
+      // Findings with a code, which a manifestWarning has none of.
+      manifestFindings: agentsNotReadFindings(parsed),
+      workflowsRead,
+      walked,
    };
 }
 
@@ -1077,6 +1118,13 @@ interface LoadContext {
    softDeadline: number;
    /** Each `.malloy` model's plan parts, when the request asked for a plan. */
    planParts?: Map<string, BuildPlanParts>;
+   /**
+    * What the models' plan collection found, returned with the plan; dropped
+    * when the plan is left to the main thread, which derives it again.
+    */
+   planDiagnostics?: PlanDiagnostic[];
+   /** How many of {@link planDiagnostics} were sent as collected. */
+   planDiagnosticsSent?: number;
    /**
     * The companions of cross-file parents' files, compiled once for the
     * package's plan and shared by every model it collects.
@@ -1356,18 +1404,34 @@ async function prepareForMainThread(
       load.planStart ??= performance.now();
       try {
          const parts = emptyBuildPlanParts();
-         await collectModelBuildPlan(parts, {
-            modelPath,
-            packagePath: job.packagePath,
-            materializer,
-            malloyModel: model.model,
-            runtime: model.runtime,
-            getRuntime: companionRuntime,
-            crossFileCompanions: (load.crossFileCompanions ??=
-               newCrossFileCompanions()),
-            chainBuildText: planChainBuildText(job.packagePath, malloyConfig),
-            stringReads: { read: chainBuildStringReads },
-         });
+         await collectPlanDiagnostics((load.planDiagnostics ??= []), () =>
+            collectModelBuildPlan(
+               parts,
+               modelPlanArgs(
+                  {
+                     modelPath,
+                     packagePath: job.packagePath,
+                     materializer,
+                     malloyModel: model.model,
+                     runtime: model.runtime,
+                     getRuntime: companionRuntime,
+                  },
+                  // A load has no bind, so it has no bound inputs: what an
+                  // absent one means is the plan's (`BuildPlanPackage`).
+                  {
+                     planChainBuildText: planChainBuildText(
+                        job.packagePath,
+                        malloyConfig,
+                     ),
+                     planChainStringReads: chainBuildStringReads,
+                  },
+                  {
+                     crossFileCompanions: (load.crossFileCompanions ??=
+                        newCrossFileCompanions()),
+                  },
+               ),
+            ),
+         );
          load.planParts?.set(modelPath, parts);
       } catch (error) {
          if (!load.planError || order < load.planError.order) {
@@ -1376,6 +1440,8 @@ async function prepareForMainThread(
                message: `${modelPath}: ${errMessage(error)}`,
             };
          }
+      } finally {
+         sendPlanFindings(job.requestId, load);
       }
    }
 
@@ -1386,6 +1452,7 @@ async function compileNotebookModel(
    job: LoadPackageRequest,
    malloyConfig: MalloyConfig,
    modelPath: string,
+   files: JobFiles,
 ): Promise<SerializedModel> {
    const compileStart = performance.now();
    const fullPath = path.join(job.packagePath, modelPath);
@@ -1394,6 +1461,10 @@ async function compileNotebookModel(
 
    const { runtime, urlReader } = buildRuntimeForModel(job, malloyConfig);
    const fileContents = await readPackageURL(job.packagePath, modelURL);
+   files.notebookShas.set(
+      urlKey(modelURL.href),
+      createHash("sha256").update(fileContents).digest("hex"),
+   );
    const { materializer, cells } = await compileNotebookCells(
       runtime,
       importBaseURL,
@@ -1474,7 +1545,7 @@ async function compileOneModel(
          );
       }
       if (modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
-         return await compileNotebookModel(job, malloyConfig, modelPath);
+         return await compileNotebookModel(job, malloyConfig, modelPath, files);
       }
       return {
          modelPath,
@@ -1522,9 +1593,10 @@ async function loadPackage(
 
    // Resolved against the ON-DISK tree, before the replacement: a /compile
    // preview proposing an index.malloy must not re-curate the package.
-   const packageMetadata = await readPackageMetadata(
+   const { walked, ...packageMetadata } = await readPackageMetadata(
       job.packagePath,
       modelPaths,
+      job.readWorkflows,
    );
    const refresh: SchemaRefresh | undefined =
       job.refreshTimestamp !== undefined
@@ -1600,6 +1672,7 @@ async function loadPackage(
       job.requestId,
    );
    const loadEnd = performance.now();
+   const fileDigests = fileTextDigests(files);
    return {
       type: "load-package-result",
       requestId: job.requestId,
@@ -1608,7 +1681,18 @@ async function loadPackage(
       models,
       replacementMatchedExisting,
       ...(refresh ? { refreshedSchemaKeys: [...refresh.refetched] } : {}),
-      fileDigests: fileTextDigests(files),
+      fileDigests,
+      ...(walked
+         ? {
+              sourceContentSha: servedContentSha(
+                 job.packagePath,
+                 models,
+                 fileDigests,
+                 files.notebookShas,
+                 walked,
+              ),
+           }
+         : {}),
       loadDurationMs: loadEnd - loadStart,
       timings: {
          // Clamped: rounding can nudge it slightly negative.
@@ -1624,6 +1708,24 @@ async function loadPackage(
       },
       buildPlan,
    };
+}
+
+/**
+ * Send the plan findings collected since the last send
+ * ({@link WorkerPlanFindingsMessage}), so a job that times out after a
+ * model's plan was collected keeps what that model's plan found.
+ */
+function sendPlanFindings(jobId: string, load: LoadContext): void {
+   const found = load.planDiagnostics ?? [];
+   const sent = load.planDiagnosticsSent ?? 0;
+   if (found.length <= sent) return;
+   const msg: WorkerPlanFindingsMessage = {
+      type: "plan-findings",
+      jobId,
+      diagnostics: found.slice(sent),
+   };
+   port.postMessage(msg);
+   load.planDiagnosticsSent = found.length;
 }
 
 /**
@@ -1645,7 +1747,8 @@ async function finishWorkerBuildPlan(
    }
    const start = performance.now();
    const eligibilityRefused: EligibilityRefusals = {};
-   let digestSkipped: string[] = [];
+   // The models' findings, then the tail's.
+   const diagnostics = load.planDiagnostics ?? [];
    try {
       if (load.planError) throw new Error(load.planError.message);
       const parts = emptyBuildPlanParts();
@@ -1655,55 +1758,58 @@ async function finishWorkerBuildPlan(
          if (!own) throw new Error(`Model ${modelPath} did not compile`);
          mergeBuildPlanParts(parts, own);
       }
-      const finished = await finishPackagePlan(parts, {
-         getMalloyConnection: (name: string) =>
-            malloyConfig.connections.lookupConnection(name),
-         versionScoped,
-         // Read on the main thread, which holds the connections; refetched
-         // there under a refreshing load.
-         readUpstreamSchemas: async (tables) =>
-            (
-               await callMain<UpstreamSchemasResponse>((requestId) => {
-                  const req: UpstreamSchemasRequest = {
-                     type: "upstream-schemas",
-                     requestId,
-                     jobId,
-                     tables,
-                  };
-                  port.postMessage(req);
-               })
-            ).readings,
-         // Read on the main thread too, each container once.
-         readTargetContainers: async (containers) =>
-            (
-               await callMain<TargetContainersResponse>((requestId) => {
-                  const req: TargetContainersRequest = {
-                     type: "target-containers",
-                     requestId,
-                     jobId,
-                     containers,
-                  };
-                  port.postMessage(req);
-               })
-            ).readings,
-      });
-      digestSkipped = finished.digestSkipped;
+      const finished = await collectPlanDiagnostics(diagnostics, () =>
+         finishPackagePlan(parts, {
+            getMalloyConnection: (name: string) =>
+               malloyConfig.connections.lookupConnection(name),
+            versionScoped,
+            // Read on the main thread, which holds the connections; refetched
+            // there under a refreshing load.
+            readUpstreamSchemas: async (tables) =>
+               (
+                  await callMain<UpstreamSchemasResponse>((requestId) => {
+                     const req: UpstreamSchemasRequest = {
+                        type: "upstream-schemas",
+                        requestId,
+                        jobId,
+                        tables,
+                     };
+                     port.postMessage(req);
+                  })
+               ).readings,
+            // Read on the main thread too, each container once.
+            readTargetContainers: async (containers) =>
+               (
+                  await callMain<TargetContainersResponse>((requestId) => {
+                     const req: TargetContainersRequest = {
+                        type: "target-containers",
+                        requestId,
+                        jobId,
+                        containers,
+                     };
+                     port.postMessage(req);
+                  })
+               ).readings,
+         }),
+      );
       return {
          ok: true,
-         packagePlan: derivePackagePlan(
-            finished.compiled,
-            materializationConfig,
-            eligibilityRefused,
+         packagePlan: collectPlanDiagnostics(diagnostics, () =>
+            derivePackagePlan(
+               finished,
+               materializationConfig,
+               eligibilityRefused,
+            ),
          ),
          durationMs: performance.now() - (load.planStart ?? start),
-         digestSkipped,
+         diagnostics,
       };
    } catch (error) {
       return {
          ok: false,
          error: errMessage(error),
          durationMs: performance.now() - (load.planStart ?? start),
-         digestSkipped,
+         diagnostics,
          eligibilityRefused,
       };
    }

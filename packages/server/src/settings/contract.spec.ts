@@ -6,6 +6,8 @@ import os from "os";
 import path from "path";
 import { REGISTRY, Settings } from ".";
 import { availableCpus } from "./registry/storage";
+import { defaultSessionsPerDestination } from "../service/destination_sessions";
+import { nativePoolSize } from "../service/statement_timing";
 import { assertServerApis } from "../server_apis";
 import { getServerApiSettings } from "../config";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
@@ -1316,6 +1318,52 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_POSTGRES_POOL_MAX"),
       },
    ],
+   "snowflake.applicationName": [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "PUBLISHER_SNOWFLAKE_APPLICATION_NAME",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible" },
+         expect: value("Credible_Credible"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "" },
+         expect: value(undefined),
+      },
+      {
+         name: "a space is refused, as snowflake-sdk refuses it",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible Data" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "a trailing newline is refused, as the shim refuses it",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "Credible_Credible\n" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "whitespace only is unset, as in the shim",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: " \t " },
+         expect: value(undefined),
+      },
+      {
+         name: "a leading digit is refused",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "1Credible" },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "52 characters is refused",
+         env: { PUBLISHER_SNOWFLAKE_APPLICATION_NAME: "A" + "b".repeat(51) },
+         expect: fails("PUBLISHER_SNOWFLAKE_APPLICATION_NAME"),
+      },
+      {
+         name: "the file is ignored: the ADBC driver reads only the environment",
+         file: { snowflake: { applicationName: "Credible_Credible" } },
+         expect: warned(
+            undefined,
+            "is ignored: it is never read from a config file, so it is a variable only (PUBLISHER_SNOWFLAKE_APPLICATION_NAME).",
+         ),
+      },
+   ],
    "memory.maxBytes": [
       { name: "unset turns the governor off", expect: value(null) },
       {
@@ -1541,6 +1589,42 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a size",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "lots" },
          expect: fails("PUBLISHER_DUCKDB_MEMORY_LIMIT"),
+      },
+   ],
+   "duckdb.sessionsPerDestination": [
+      {
+         name: "unset: half the native pool, capped by query.maxConcurrent",
+         expect: value(defaultSessionsPerDestination(nativePoolSize(), 32)),
+      },
+      {
+         name: "query.maxConcurrent caps the default",
+         env: { PUBLISHER_MAX_CONCURRENT_QUERIES: "1" },
+         expect: value(1),
+      },
+      {
+         name: "query.maxConcurrent 0 does not cap it",
+         env: { PUBLISHER_MAX_CONCURRENT_QUERIES: "0" },
+         expect: value(defaultSessionsPerDestination(nativePoolSize(), 0)),
+      },
+      {
+         name: "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "3" },
+         expect: value(3),
+      },
+      {
+         name: "1 restores one session",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "1" },
+         expect: value(1),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "0" },
+         expect: fails("PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION"),
+      },
+      {
+         name: "not a count",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "many" },
+         expect: fails("PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION"),
       },
    ],
    "duckdb.threads": [
@@ -2020,7 +2104,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "not a URL",
          env: { ...KEY, EMBEDDING_API_BASE: "not a url" },
-         expect: fails("EMBEDDING_API_BASE"),
+         expect: fails("PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL"),
       },
       {
          name: "a rejected retrieval block's base URL is not used",

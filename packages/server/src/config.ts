@@ -11,6 +11,7 @@ import {
    PUBLISHER_CONFIG_NAME,
 } from "./constants";
 import { logger } from "./logger";
+import { caseVariantOf } from "./path_safety";
 import { defaultOpenAiBaseUrl } from "./retrieval/llm/openai_compatible";
 import {
    describeSource,
@@ -274,6 +275,14 @@ export const getDuckDBThreads = (): string | undefined => {
 };
 
 /**
+ * `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` as given; undefined for the
+ * derived default, which destination_sessions.ts computes from the native
+ * pool. See docs/configuration.md.
+ */
+export const getDuckDBSessionsPerDestination = (): number | undefined =>
+   settings.get("duckdb.sessionsPerDestination");
+
+/**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
  * (`PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, e.g. `16MB`); unset issues
  * nothing on attach. Write memory scales with table WIDTH and sits outside
@@ -509,7 +518,7 @@ export const getEmbeddingConfig = (
       new URL(baseUrl);
    } catch {
       throw new Error(
-         `Invalid value for EMBEDDING_API_BASE: expected a URL, got "${rawBase}"`,
+         `Invalid value for PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL: expected a URL, got "${rawBase}"`,
       );
    }
 
@@ -628,8 +637,8 @@ export function embeddingStartupNotices(
       notices.push({
          level: "warn",
          message:
-            `retrieval.embedding names provider "${provider}" but EMBEDDING_API_KEY is not set, so semantic search is off and get_context ranks lexically. ` +
-            `Fix: set EMBEDDING_API_KEY in the server's environment.`,
+            `retrieval.embedding names provider "${provider}" but PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY is not set, so semantic search is off and get_context ranks lexically. ` +
+            `Fix: set PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment.`,
       });
    }
    const reembeds =
@@ -814,6 +823,16 @@ export const getMaxConcurrentQueries = (): number =>
  */
 export const getPostgresPoolMax = (): number =>
    settings.get("postgres.poolMax");
+
+/**
+ * The client application every Snowflake session reports
+ * (`PUBLISHER_SNOWFLAKE_APPLICATION_NAME`), or undefined to leave each driver's
+ * own. A variable only, as the ADBC driver shim reads it too. The registry's
+ * type refuses a value snowflake-sdk would refuse, when the settings load, so
+ * every startup path fails on it before any connection is built.
+ */
+export const getSnowflakeApplicationName = (): string | undefined =>
+   settings.get("snowflake.applicationName");
 
 /**
  * DuckDB extension-fetch policy. Governs whether Publisher's explicit extension
@@ -1137,10 +1156,10 @@ export const getPublisherConfig = (serverRoot: string): PublisherConfig => {
 /**
  * `PUBLISHER_PACKAGE_INLINE_FIELDS`: `on` (the default) or `off`. A TRANSITION
  * flag. On, a package response still carries the fields that moved off
- * `Package` (`buildPlan`, `agents`, `secureGivens`, `embeddingIndex`, the
+ * `Package` (`buildPlan`, `secureGivens`, `embeddingIndex`, the
  * manifest-binding and serving fields), marked deprecated, as it did before
  * they moved. Off, it carries only the package's own fields, and each moved
- * field is read where it now lives: `GET …/build-plan`, `…/agents`,
+ * field is read where it now lives: `GET …/build-plan`,
  * `…/entities`, `…/embedding-index`, or the package's entry in `GET /status`. A later
  * release turns it off by default, and the one after removes it with the
  * fields.
@@ -1617,11 +1636,34 @@ export const getProcessedPublisherConfig = (
       });
    }
 
+   warnOnCaseVariantEnvironments(validEnvironments.map((env) => env.name));
+
    return {
       ...(rawConfig.theme ? { theme: rawConfig.theme } : {}),
       environments: validEnvironments,
    };
 };
+
+/**
+ * Warn for each configured environment whose name differs only in case from
+ * an earlier one. Both still load: on a case-sensitive file system they are
+ * two directories and load today, and refusing would break that deployment.
+ * On a case-insensitive one they resolve to one directory; the API refuses
+ * creating such a pair.
+ */
+function warnOnCaseVariantEnvironments(names: string[]): void {
+   const seen: string[] = [];
+   for (const name of names) {
+      const variant = caseVariantOf(name, seen);
+      if (variant !== undefined) {
+         logger.warn(
+            `Environment "${name}" in ${PUBLISHER_CONFIG_NAME} differs only in letter case from environment "${variant}". On a case-insensitive file system both resolve to one directory, and "${name}"'s DuckDB connections that share a name with "${variant}"'s fail with DuckDBFileScopeConflictError; rename one of them.`,
+            { code: "ENVIRONMENT_NAME_CASE_VARIANT" },
+         );
+      }
+      seen.push(name);
+   }
+}
 
 /**
  * The instance-wide default theme, which ServerStatus carries so the app shell

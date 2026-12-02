@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Building Malloy Models
 
-> **Tool names** are written bare here - `get_context`, `execute_query`, `search_malloy_docs`. The exact prefixed name depends on the host surface; match each against the tools you actually have.
+> **Tool names** are bare here (`get_context`, `execute_query`, `search_malloy_docs`); a host may prefix them, so match each against your tools.
 
 ## Getting Started (New Projects)
 
@@ -33,7 +33,7 @@ Versions for new packages should start at "0.0.1".
 
 **Before creating any files**, check for an existing `publisher.json` in the target directory. If one exists for a different package, create a new subdirectory for your package, don't overwrite another package's config.
 
-In Publisher an environment is a project, and Publisher is single-tenant, so there is no org/tenant layer to model around: one environment holds one set of packages.
+Publisher is single-tenant: model no org or tenant layer.
 
 ## Prior Art Dispatch
 
@@ -144,25 +144,7 @@ For advanced query-based source patterns (window functions, pipelines), see `ref
 
 ## Joined Source File Template
 
-```malloy
-import "customers.malloy"
-import "orders.malloy"
-import "user_order_facts.malloy"
-
-#(doc) Customer health analysis. Use for retention, segmentation, and churn risk.
-source: customer_health is customers extend {
-  join_one: user_order_facts with customer_id
-  join_many: orders on customer_id = orders.customer_id
-
-  dimension:
-    is_at_risk is user_order_facts.days_since_last_order > 90
-      and user_order_facts.total_orders > 1
-
-  measure:
-    revenue_per_customer is orders.sale_price.sum() / nullif(customer_count, 0)
-    at_risk_count is count() { where: is_at_risk = true }
-}
-```
+A template for a joined source file: `reference/joined-source-template.md`.
 
 ## Base vs Joined Sources
 
@@ -249,27 +231,7 @@ Givens are also the substrate for access control - see "Access Control: `#(autho
 
 ## Legacy: reading an existing `#(filter)` model
 
-`#(filter)` is deprecated. Do not add one, and do not copy one from an existing model into a new source. This section is here so you can read, call, and migrate a model that already has them.
-
-Publisher parses the annotation, lists the filters in the API, and **injects a `where:` clause server-side** when a caller passes a value (`filterParams` / `filter_params`). The annotation sits above the `source:` line:
-
-```malloy
-#(filter) [name=NAME] dimension=DIMENSION type=TYPE [implicit] [required]
-```
-
-| Part        | Meaning                                                                                                                             |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `name`      | The API parameter key. Defaults to the dimension name.                                                                              |
-| `dimension` | The dimension the filter targets.                                                                                                   |
-| `type`      | `equal` (`=`), `in` (any of several values), `like` (`~ '%value%'`), `greater_than` (`>`, exclusive), `less_than` (`<`, exclusive). |
-| `required`  | The server returns 400 when a query supplies no value.                                                                              |
-| `implicit`  | Hidden from the UI and the API filter list.                                                                                         |
-
-Publisher formats the value from the dimension's type (`'value'`, bare `true`/`false`, `@YYYY-MM-DD`), so a caller passes it unquoted.
-
-`#(filter)` is not a security boundary. A caller skips it with `bypassFilters: true` in the query request body, or by writing their own query text. Use givens with `#(authorize)` / `#(access_filter)` for access control.
-
-**To migrate** a source, replace each annotation using the table above, then delete it. An optional filter (`type=in`, `like`, `equal`, a range) moves to the reports that offer it, declared and bound there, and the source is left unfiltered; a `required` one stays in the model as a no-default given. `type=greater_than` and `type=less_than` are exclusive, so a plain comparison you convert one to is `>` or `<`, not `>=` or `<=`. `docs/givens.md` § "Coming from `#(filter)`" has a worked conversion.
+`#(filter)` is deprecated: do not add one. To read or migrate one a model already has: `reference/legacy-filter.md`.
 
 ## Access Control: `#(authorize)` and `#(access_filter)`
 
@@ -381,7 +343,7 @@ Step complete. Output: base source files (`.malloy`, one per table) and joined s
 
 **Suggest next steps to the user**, unless your host's instructions say it shows follow-up suggestions of its own:
 
-- Open the model to see it live. On a local Publisher server that is `http://localhost:4000/<environmentName>/<packageName>` for the package, or `http://localhost:4000/<environmentName>/<packageName>/<modelPath>` for a single model file. First confirm the running server actually serves this package (it is in the loaded `publisher.config.json`, or mounted live with `--server_root . --watch-env <env>`); a package the server has not loaded returns a 404, so do not hand over a link to a package that was just authored but never loaded.
+- Open the model to see it live. On a local Publisher server that is `http://localhost:4000/<environmentName>/<packageName>` for the package, or `http://localhost:4000/<environmentName>/<packageName>/<modelPath>` for a single model file. First confirm the running server actually serves this package (it is in the loaded `publisher.config.json`, or mounted live with `--root . --watch-env <env>`); a package the server has not loaded returns a 404, so do not hand over a link to a package that was just authored but never loaded.
 - Run analysis questions against the model (see `skill:malloy-analysis`).
 - When you're ready to serve the model, publishing is out of scope for open-source Publisher v1: self-hosters commit the package to git and use their host's publish path.
 
