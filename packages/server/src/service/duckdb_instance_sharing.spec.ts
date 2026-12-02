@@ -91,7 +91,7 @@ function open(options: Record<string, unknown>): DuckDBConnection {
 }
 
 /**
- * Hold every later `connect()` to `connection`'s shared instance until the
+ * Hold the next `connect()` to `connection`'s shared instance until the
  * test releases or fails it, and report whether the instance was closed. A
  * held connect never reaches DuckDB once the instance is closed, so a
  * regression fails an assertion instead of crashing the process.
@@ -112,9 +112,14 @@ function holdConnects(connection: DuckDBConnection) {
    const gate = new Promise<Error | undefined>((resolve) => {
       settle = resolve;
    });
+   let first = true;
    instance.connect = async () => {
-      const error = await gate;
-      if (error) throw error;
+      // Only the pending open's connect waits; a failing call's probe connects at once.
+      if (first) {
+         first = false;
+         const error = await gate;
+         if (error) throw error;
+      }
       if (closed) throw new Error("connect on a closed instance");
       return connect();
    };
@@ -1264,7 +1269,8 @@ describe("a DuckDB instance that died of a fatal error", () => {
          await started;
          await a.close();
          hardCloseWhenIdle(a);
-         expect(openFilesHere()).toEqual([]);
+         // The call in flight holds the instance, and its file, open: its failure asks the instance whether it died.
+         expect(openFilesHere()).toHaveLength(1);
 
          fail();
          expect(((await inFlight) as Error).message).toMatch(INTERNAL);

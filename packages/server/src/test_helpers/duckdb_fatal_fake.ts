@@ -34,13 +34,24 @@ const deadConnection = () => ({
    interrupt() {},
 });
 
-/** Invalidate the instance `handle` is bound to, as DuckDB does when a statement dies: a fresh connection to it opens and answers the invalidated text. For a spec that fails a handle's statement by hand. */
+/** Wrap `instance`'s native `connect`: `connect` gets the one in place, so wraps compose. The one seam a spec reaches a probe's fresh connection through. */
+export function onNativeConnect(
+   instance: object,
+   connect: (real: () => Promise<unknown>) => Promise<unknown>,
+): void {
+   const target = instance as { connect(): Promise<unknown> };
+   const real = target.connect.bind(target);
+   target.connect = () => connect(real);
+}
+
+/** Invalidate the instance `handle` is bound to, as DuckDB does when a statement dies: a fresh connection to it opens and answers the invalidated text, while one to an instance already closed fails as it does (DuckDB's own "instance closed"). For a spec that fails a handle's statement by hand. */
 export function invalidateInstanceOf(handle: object): void {
    const instance = instanceOfHandle(handle)?.instance;
-   if (instance) {
-      (instance as unknown as { connect(): unknown }).connect = async () =>
-         deadConnection();
-   }
+   if (!instance) return;
+   onNativeConnect(instance, async (real) => {
+      ((await real()) as { disconnectSync(): void }).disconnectSync();
+      return deadConnection();
+   });
 }
 
 /**

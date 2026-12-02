@@ -15,7 +15,10 @@ import {
    failLikeDuckDB,
    INTERNAL_ERROR,
    invalidateInstanceOf,
+   onNativeConnect,
 } from "../test_helpers/duckdb_fatal_fake";
+import { resetInstrumentsForTesting } from "../telemetry";
+import { startMetricsHarness } from "../test_helpers/metrics_harness";
 import { duckDBKillerOf } from "./duckdb_fatal";
 import * as lockdown from "./duckdb_lockdown";
 import {
@@ -1695,8 +1698,13 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          const gate = new Promise<void>(
             (resolve) => (releaseConnect = resolve),
          );
+         // Only the late open's connect waits; the failing call's probe connects at once.
+         let held = false;
          instance.connect = async () => {
-            await gate;
+            if (!held) {
+               held = true;
+               await gate;
+            }
             return connect();
          };
          const late = connectionIn(dir);
@@ -2068,16 +2076,20 @@ describe("a death is DuckDB's verdict", () => {
             (meta): meta is Record<string, unknown> => meta?.code === code,
          );
 
-   /** Replace `activeDB`'s native `connect` with `connect`, which gets the real one. */
-   function onProbeConnect(
-      activeDB: ReturnType<typeof activeDBOf>,
-      connect: (real: () => Promise<unknown>) => Promise<unknown>,
-   ): void {
-      const instance = activeDB.instance as unknown as {
-         connect(): Promise<unknown>;
-      };
-      const real = instance.connect.bind(instance);
-      instance.connect = () => connect(real);
+   /** Run `body` with a reading of the deaths counter, which starts at zero. */
+   async function countingDeaths<T>(
+      body: (deaths: () => Promise<number>) => Promise<T>,
+   ): Promise<T> {
+      const harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      try {
+         return await body(() =>
+            harness.collectCounter("publisher_duckdb_instance_deaths_total"),
+         );
+      } finally {
+         await harness.shutdown();
+         resetInstrumentsForTesting();
+      }
    }
 
    /** A statement on `connection` that fails with INTERNAL while its instance survives, as DuckDB does after a catalog-side error. */
@@ -2094,53 +2106,62 @@ describe("a death is DuckDB's verdict", () => {
       const warn = spyOn(logger, "warn").mockImplementation(() => logger);
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
-         await inTempDir(async (dir) => {
-            const connection = await openIn(dir);
-            const activeDB = activeDBOf(connection);
-            await connection.runSQL("ATTACH ':memory:' AS x");
-            let disconnects = 0;
-            onProbeConnect(activeDB, async (real) => {
-               const fresh = (await real()) as { disconnectSync(): void };
-               const disconnect = fresh.disconnectSync.bind(fresh);
-               fresh.disconnectSync = () => {
-                  disconnects++;
-                  disconnect();
-               };
-               return fresh;
-            });
-            const abandonedBefore = abandonedDuckDBInstanceCount();
-            survivableFailure(connection);
+         await countingDeaths((deaths) =>
+            inTempDir(async (dir) => {
+               const connection = await openIn(dir);
+               const activeDB = activeDBOf(connection);
+               await connection.runSQL("ATTACH ':memory:' AS x");
+               let disconnects = 0;
+               onNativeConnect(activeDB.instance, async (real) => {
+                  const fresh = (await real()) as { disconnectSync(): void };
+                  const disconnect = fresh.disconnectSync.bind(fresh);
+                  fresh.disconnectSync = () => {
+                     disconnects++;
+                     disconnect();
+                  };
+                  return fresh;
+               });
+               const abandonedBefore = abandonedDuckDBInstanceCount();
+               survivableFailure(connection);
 
-            const failure = await connection
-               .runSQL("SELECT 2")
-               .catch((e: unknown) => e as Error);
-            expect(failure).toBeInstanceOf(Error);
-            expect((failure as Error).message).toMatch(/^INTERNAL Error:/);
-            expect(duckDBKillerOf(failure)).toBeUndefined();
-            expect(isDeadDuckDBInstance(activeDB)).toBe(false);
-            expect(abandonedDuckDBInstanceCount()).toBe(abandonedBefore);
-            expect(logged(error, "duckdb_instance_invalidated")).toEqual([]);
-            expect(disconnects).toBe(1);
-            const instance = lockdown.duckDBInstanceId(
-               undefined,
-               activeDB.instance,
-            );
-            expect(logged(warn, "duckdb_fatal_probe")).toEqual([
-               { code: "duckdb_fatal_probe", instance, fatalType: "INTERNAL" },
-            ]);
-            expect(logged(warn, "duckdb_fatal_survived")).toEqual([
-               {
-                  code: "duckdb_fatal_survived",
-                  instance,
-                  fatalType: "INTERNAL",
-               },
-            ]);
-            expect(JSON.stringify(warn.mock.calls)).not.toContain("shared_ptr");
-            expect((await connection.runSQL("SELECT 42 AS n")).rows).toEqual([
-               { n: 42 },
-            ]);
-            await retire(connection);
-         });
+               const failure = await connection
+                  .runSQL("SELECT 2")
+                  .catch((e: unknown) => e as Error);
+               expect(failure).toBeInstanceOf(Error);
+               expect((failure as Error).message).toMatch(/^INTERNAL Error:/);
+               expect(duckDBKillerOf(failure)).toBeUndefined();
+               expect(isDeadDuckDBInstance(activeDB)).toBe(false);
+               expect(abandonedDuckDBInstanceCount()).toBe(abandonedBefore);
+               expect(logged(error, "duckdb_instance_invalidated")).toEqual([]);
+               expect(disconnects).toBe(1);
+               const instance = lockdown.duckDBInstanceId(
+                  undefined,
+                  activeDB.instance,
+               );
+               expect(logged(warn, "duckdb_fatal_probe")).toEqual([
+                  {
+                     code: "duckdb_fatal_probe",
+                     instance,
+                     fatalType: "INTERNAL",
+                  },
+               ]);
+               expect(logged(warn, "duckdb_fatal_survived")).toEqual([
+                  {
+                     code: "duckdb_fatal_survived",
+                     instance,
+                     fatalType: "INTERNAL",
+                  },
+               ]);
+               expect(JSON.stringify(warn.mock.calls)).not.toContain(
+                  "shared_ptr",
+               );
+               expect(await deaths()).toBe(0);
+               expect((await connection.runSQL("SELECT 42 AS n")).rows).toEqual(
+                  [{ n: 42 }],
+               );
+               await retire(connection);
+            }),
+         );
       } finally {
          warn.mockRestore();
          error.mockRestore();
@@ -2188,7 +2209,7 @@ describe("a death is DuckDB's verdict", () => {
             const connection = await openIn(dir);
             const activeDB = activeDBOf(connection);
             let connects = 0;
-            onProbeConnect(activeDB, (real) => {
+            onNativeConnect(activeDB.instance, (real) => {
                connects++;
                return real();
             });
@@ -2214,50 +2235,71 @@ describe("a death is DuckDB's verdict", () => {
       }
    });
 
-   it("a sibling's invalidation during the probe makes the probing statement the killer", async () => {
-      await inTempDir(async (dir) => {
-         const probing = await openIn(dir);
-         const sibling = await openIn(dir);
-         const activeDB = activeDBOf(probing);
-         let release!: () => void;
-         const held = new Promise<void>((resolve) => (release = resolve));
-         let started!: () => void;
-         const connecting = new Promise<void>((resolve) => (started = resolve));
-         onProbeConnect(activeDB, async (real) => {
-            started();
-            await held;
-            return real();
-         });
-         const deaths: unknown[] = [];
-         const unsubscribe = onDuckDBInstanceDead((i) => deaths.push(i));
-         try {
-            survivableFailure(probing);
-            const failing = probing
-               .runSQL("SELECT 2")
-               .catch((e: unknown) => e as Error);
-            await connecting;
-            expect(isDeadDuckDBInstance(activeDB)).toBe(false);
+   it("a sibling's invalidation during the probe makes the probing statement the killer, counted once and logged as its type", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await countingDeaths((deaths) =>
+            inTempDir(async (dir) => {
+               const probing = await openIn(dir);
+               const sibling = await openIn(dir);
+               const activeDB = activeDBOf(probing);
+               let release!: () => void;
+               const held = new Promise<void>((resolve) => (release = resolve));
+               let started!: () => void;
+               const connecting = new Promise<void>(
+                  (resolve) => (started = resolve),
+               );
+               onNativeConnect(activeDB.instance, async (real) => {
+                  started();
+                  await held;
+                  return real();
+               });
+               const dead: unknown[] = [];
+               const unsubscribe = onDuckDBInstanceDead((i) => dead.push(i));
+               try {
+                  survivableFailure(probing);
+                  const failing = probing
+                     .runSQL("SELECT 2")
+                     .catch((e: unknown) => e as Error);
+                  await connecting;
+                  expect(isDeadDuckDBInstance(activeDB)).toBe(false);
 
-            failLikeDuckDB(handleOf(sibling), INVALIDATED_ERROR, () => true, {
-               invalidates: false,
-            });
-            await expect(sibling.runSQL("SELECT 3")).rejects.toBeInstanceOf(
-               DuckDBInstanceReplacingError,
-            );
-            expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+                  failLikeDuckDB(
+                     handleOf(sibling),
+                     INVALIDATED_ERROR,
+                     () => true,
+                     {
+                        invalidates: false,
+                     },
+                  );
+                  await expect(
+                     sibling.runSQL("SELECT 3"),
+                  ).rejects.toBeInstanceOf(DuckDBInstanceReplacingError);
+                  expect(isDeadDuckDBInstance(activeDB)).toBe(true);
 
-            // The probe itself finds a healthy instance; DuckDB's verdict is already in.
-            release();
-            const failure = (await failing) as Error;
-            expect(failure.message).toMatch(/^INTERNAL Error:/);
-            expect(duckDBKillerOf(failure)).toBe(failure);
-            expect(deaths).toEqual([activeDB]);
-            expect(await deadInstanceClosed(activeDB)).toBe("closed");
-         } finally {
-            unsubscribe();
-            release();
-         }
-      });
+                  // The probe itself finds a healthy instance; DuckDB's verdict is already in.
+                  release();
+                  const failure = (await failing) as Error;
+                  expect(failure.message).toMatch(/^INTERNAL Error:/);
+                  expect(duckDBKillerOf(failure)).toBe(failure);
+                  expect(dead).toEqual([activeDB]);
+                  expect(await deaths()).toBe(1);
+                  // The killer's type, not the sibling's FATAL answer that marked it.
+                  expect(
+                     logged(error, "duckdb_instance_invalidated").map(
+                        (meta) => meta.fatalType,
+                     ),
+                  ).toEqual(["INTERNAL"]);
+                  expect(await deadInstanceClosed(activeDB)).toBe("closed");
+               } finally {
+                  unsubscribe();
+                  release();
+               }
+            }),
+         );
+      } finally {
+         error.mockRestore();
+      }
    });
 
    it("a probe that never settles leaves the call unanswered and logged as started", async () => {
@@ -2268,7 +2310,7 @@ describe("a death is DuckDB's verdict", () => {
             const activeDB = activeDBOf(connection);
             let release!: () => void;
             const held = new Promise<void>((resolve) => (release = resolve));
-            onProbeConnect(activeDB, async (real) => {
+            onNativeConnect(activeDB.instance, async (real) => {
                await held;
                return real();
             });
@@ -2303,7 +2345,7 @@ describe("a death is DuckDB's verdict", () => {
          await inTempDir(async (dir) => {
             const connection = await openIn(dir);
             const activeDB = activeDBOf(connection);
-            onProbeConnect(activeDB, () =>
+            onNativeConnect(activeDB.instance, () =>
                Promise.reject(new Error("IO Error: connect exploded")),
             );
             survivableFailure(connection);
@@ -2338,7 +2380,7 @@ describe("a death is DuckDB's verdict", () => {
                disable_database_invalidation: "true",
             });
             let connects = 0;
-            onProbeConnect(activeDB, (real) => {
+            onNativeConnect(activeDB.instance, (real) => {
                connects++;
                return real();
             });
@@ -2354,5 +2396,90 @@ describe("a death is DuckDB's verdict", () => {
       } finally {
          warn.mockRestore();
       }
+   });
+
+   it("the last wrapper closing during the probe leaves the instance open for its verdict, and it closes once the call drains", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         const activeDB = activeDBOf(connection);
+         const closes = countCloses(activeDB);
+         let release!: () => void;
+         const held = new Promise<void>((resolve) => (release = resolve));
+         let started!: () => void;
+         const connecting = new Promise<void>((resolve) => (started = resolve));
+         onNativeConnect(activeDB.instance, async (real) => {
+            started();
+            await held;
+            return real();
+         });
+         // A real death: the instance is invalidated, so a connect to it answers the invalidated text, and one to a closed instance fails.
+         failLikeDuckDB(handleOf(connection), INTERNAL_ERROR, (sql) =>
+            sql.includes("SELECT 2"),
+         );
+         const failing = connection
+            .runSQL("SELECT 2")
+            .catch((e: unknown) => e as Error);
+         await connecting;
+         await connection.close();
+         expect(closes.calls).toBe(0);
+
+         release();
+         const failure = (await failing) as Error;
+         expect(duckDBKillerOf(failure)).toBe(failure);
+         expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(closes.calls).toBeGreaterThan(0);
+      });
+   });
+
+   it("the last wrapper detaching with a call in flight keeps the instance open until the call settles", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         const activeDB = activeDBOf(connection);
+         const shareKey = (connection as unknown as { shareKey: string })
+            .shareKey;
+         const closes = countCloses(activeDB);
+         const held = holdStatement(connection, () => ({
+            getRowObjectsJson: async () => [],
+         }));
+         const inFlight = connection.runSQL("SELECT 9");
+         await held.started;
+         await connection.close();
+         hardCloseWhenIdle(connection);
+         expect(closes.calls).toBe(0);
+         expect(DuckDBConnection.activeDBs[shareKey]).toBe(activeDB);
+
+         held.release();
+         await inFlight;
+         expect(closes.calls).toBe(1);
+         expect(DuckDBConnection.activeDBs[shareKey]).toBeUndefined();
+         expect(hardCloseOutcome(connection)).toBe("disconnected");
+      });
+   });
+
+   it("a lookup while the last wrapper's call is in flight shares the instance, which then outlives the call", async () => {
+      await inTempDir(async (dir) => {
+         const connection = await openIn(dir);
+         const activeDB = activeDBOf(connection);
+         const closes = countCloses(activeDB);
+         const held = holdStatement(connection, () => ({
+            getRowObjectsJson: async () => [],
+         }));
+         const inFlight = connection.runSQL("SELECT 9");
+         await held.started;
+         await connection.close();
+         hardCloseWhenIdle(connection);
+
+         const sharer = await openIn(dir);
+         expect(activeDBOf(sharer)).toBe(activeDB);
+         held.release();
+         await inFlight;
+         expect(closes.calls).toBe(0);
+         expect((await sharer.runSQL("SELECT 5 AS n")).rows).toEqual([
+            { n: 5 },
+         ]);
+         await retire(sharer);
+         expect(closes.calls).toBe(1);
+      });
    });
 });

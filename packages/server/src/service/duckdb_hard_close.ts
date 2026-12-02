@@ -119,6 +119,10 @@ interface Internals {
 const inFlight = new WeakMap<object, number>();
 /** The disconnect waiting for a wrapper's calls to drain. */
 const onDrained = new WeakMap<object, () => void>();
+/** What else waits for a wrapper's calls to drain, run after its disconnect. */
+const afterDrained = new WeakMap<object, Array<() => void>>();
+/** The first fatal error being confirmed on each instance: a sibling's invalidated answer that marks it meanwhile logs this type, the killer's. */
+const probing = new WeakMap<DuckDBActiveInstance, Error>();
 /** The handle a wrapper held when it last detached (closed or idled). */
 const detachedHandle = new WeakMap<object, NativeConnection>();
 /** The handle a wrapper detached with while calls were in flight, kept past its hard close until they settle, so a failing stream still names it. */
@@ -314,6 +318,25 @@ function exit(connection: object): void {
       onDrained.delete(connection);
       drained();
    }
+   const later = afterDrained.get(connection);
+   if (later) {
+      afterDrained.delete(connection);
+      for (const run of later) run();
+   }
+}
+
+/** Run `run` once no call is in flight on `connection`: now, or when the last one settles, after its handle's disconnect. */
+export function whenDuckDBCallsDrain(
+   connection: object,
+   run: () => void,
+): void {
+   if ((inFlight.get(connection) ?? 0) === 0) {
+      run();
+      return;
+   }
+   const waiting = afterDrained.get(connection) ?? [];
+   waiting.push(run);
+   afterDrained.set(connection, waiting);
 }
 
 const ATTACHES = "attach";
@@ -532,7 +555,7 @@ function markInstanceDead(
    logger.error("A fatal DuckDB error invalidated a shared instance", {
       code: "duckdb_instance_invalidated",
       instance: duckDBInstanceId(undefined, instance.instance),
-      fatalType: fatalErrorType(error),
+      fatalType: fatalErrorType(probing.get(instance) ?? error),
    });
    recordDuckDBInstanceDeath();
    // Decided now, before the listeners: a catalog instance is never freed, so its file is refused and, past the cap, its connection held down at once.
@@ -634,7 +657,7 @@ function streamedPart(sql: string): string {
 
 /** `SELECT 1` on a fresh native connection to `instance`, opened and disconnected before it returns: the error DuckDB answered, or undefined. Never throws, and never goes through the wrapped `runDuckDBQuery`, so its own error cannot recurse into {@link statementFailed}. */
 async function probeInstance(instance: DuckDBActiveInstance): Promise<unknown> {
-   // A connect racing a close segfaults; the failing call is still in flight, so nothing can close this instance until the caller returns.
+   // The sharing module holds an instance open while a call is in flight on a wrapper that detached from it, so this connect never races a close (which segfaults).
    let fresh: Awaited<ReturnType<DuckDBActiveInstance["instance"]["connect"]>>;
    try {
       fresh = await instance.instance.connect();
@@ -670,7 +693,9 @@ async function confirmDeath(
       code: "duckdb_fatal_probe",
       ...fields,
    });
+   if (!probing.has(instance)) probing.set(instance, error);
    const answer = await probeInstance(instance);
+   if (probing.get(instance) === error) probing.delete(instance);
    if (deadInstances.has(instance)) return;
    if (
       answer instanceof Error &&

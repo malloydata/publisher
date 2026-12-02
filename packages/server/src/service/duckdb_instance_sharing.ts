@@ -64,6 +64,8 @@ import {
    isKeptDownDuckDBInstance,
    onDuckDBInstanceDead,
    releaseDeadInstanceIfIdle,
+   duckDBCallsInFlight,
+   whenDuckDBCallsDrain,
 } from "./duckdb_hard_close";
 import {
    differsOnlyInLockedSetup,
@@ -749,7 +751,18 @@ export function installDuckDBInstanceSharing(): void {
          return;
       }
       const activeDB = DuckDBConnection.activeDBs[this.shareKey];
+      // db-duckdb closes the instance with its last detach, under a call still running on it; hold it until that call settles, so a failing call can still ask the instance whether it died.
+      const unpin =
+         activeDB?.connections.includes(handle as never) &&
+         activeDB.connections.every((c) => c === handle) &&
+         duckDBCallsInFlight(this) > 0
+            ? pinInstance(activeDB, this)
+            : undefined;
       detachInstance.call(this);
+      if (unpin) {
+         whenDuckDBCallsDrain(this, unpin);
+         return;
+      }
       if (!activeDB || activeDB.connections.length > 0) return;
       dropAliases(activeDB);
    };
@@ -786,26 +799,25 @@ function bindHandle(
 }
 
 /**
- * Run `connect`, a connection's `init()` joining `shared`, while a placeholder
- * in `shared`'s connection list holds the instance open. Malloy adds the
- * joining connection to that list only after `instance.connect()` resolves,
- * so without the placeholder the last other connection detaching meanwhile
- * closes the instance under the pending connect: DuckDB frees the database
- * the connect is using, and the process segfaults. Resolves whether the
- * instance is still open afterwards; when the connect failed and nothing else
- * holds it, it is released, as the last detach would have.
+ * Hold `shared` open with a placeholder in its connection list, for `owner`.
+ * Malloy adds a joining connection to that list only after
+ * `instance.connect()` resolves, so without one the last other connection
+ * detaching meanwhile closes the instance under the pending connect: DuckDB
+ * frees the database the connect is using, and the process segfaults. The
+ * same holds for a call still running on the last wrapper to detach. Returns
+ * the release: whether the instance is still open afterwards; when nothing
+ * else holds it, it is released, as the last detach would have.
  */
-function pinnedWhile(
+function pinInstance(
    shared: DuckDBActiveInstance,
-   connect: () => Promise<void>,
    owner: object,
-): Promise<boolean> {
+): () => boolean {
    const pin = {} as DuckDBActiveInstance["connections"][number];
    // A session pool's lost-catalog check counts its own joining member's pin
    // as its own (duckDBInstanceHasHoldersOutside).
    recordInstancePin(pin, owner);
    shared.connections.push(pin);
-   const unpin = (): boolean => {
+   return (): boolean => {
       shared.connections = shared.connections.filter((c) => c !== pin);
       if (shared.connections.length > 0) return true;
       // A dead instance is closed by the death module, which waits for its handles.
@@ -813,6 +825,19 @@ function pinnedWhile(
       else releaseInstance(shared);
       return false;
    };
+}
+
+/**
+ * Run `connect`, a connection's `init()` joining `shared`, while a placeholder
+ * ({@link pinInstance}) holds the instance open. Resolves whether the
+ * instance is still open afterwards.
+ */
+function pinnedWhile(
+   shared: DuckDBActiveInstance,
+   connect: () => Promise<void>,
+   owner: object,
+): Promise<boolean> {
+   const unpin = pinInstance(shared, owner);
    return connect().then(unpin, (error: unknown) => {
       unpin();
       throw error;
