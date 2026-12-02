@@ -121,7 +121,7 @@ export type ErrorReason =
    | "CONNECTION_CRASHED_BY_QUERY"
    // 424: the connection's own setup (an ATTACH, its setupSQL, a DuckLake
    // attach) crashes its database engine; the fault is its configuration, so
-   // a retry and a restart rerun the same setup.
+   // a retry fails the same way and a restart reruns the same setup.
    | "CONNECTION_SETUP_CRASHED"
    // 503: the connection's DuckDB instance is being replaced, or its DuckLake
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
@@ -1011,7 +1011,7 @@ const DUCKDB_UNRECOVERABLE_MESSAGE =
 /** The fixed words of the refusal held only while a call still on a dead instance has not ended, which that call's end clears; read back like {@link DUCKDB_UNRECOVERABLE_MESSAGE}. */
 export const DUCKDB_DRAIN_OVERDUE_MESSAGE =
    "This connection's DuckDB instance was invalidated by an internal " +
-   "error and a call on it has not ended, so it is refused until that call ends or the server restarts.";
+   "error and a call on it has not ended, so it is refused while that call runs; it is freed when the call ends and the instance closes, or by a server restart.";
 
 /** The fixed words of {@link StoreUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
 const STORE_UNRECOVERABLE_MESSAGE =
@@ -1047,7 +1047,8 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
  * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
  * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
  * the fault is the connection's configuration, so a retry crashes it again and
- * a restart reruns the same setup. It names the error class only, as
+ * a restart reruns the same setup (a retry never reaches it: the latch
+ * answers first). It names the error class only, as
  * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
  */
 export class ConnectionSetupCrashedError extends ConnectionError {
@@ -1057,7 +1058,7 @@ export class ConnectionSetupCrashedError extends ConnectionError {
 
    constructor(readonly fatalType: "INTERNAL" | "FATAL") {
       super(
-         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails the same way. Fix the connection's configuration; a retry and a server restart rerun the same setup.`,
+         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.`,
          { callerSafe: true },
       );
       this.name = "ConnectionSetupCrashedError";
@@ -3019,7 +3020,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
-   // The message is fixed and names the error class only; a retry and a restart both rerun the same setup.
+   // The message is fixed and names the error class only; a retry fails the same way and a restart reruns the same setup.
    connection_setup_crashed: {
       status: 424,
       reason: "CONNECTION_SETUP_CRASHED",

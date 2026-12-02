@@ -23,9 +23,11 @@ import { resetLivenessStateForTests } from "../test_helpers/liveness_state";
 import { logger } from "../logger";
 import {
    ConnectionSetupCrashedError,
+   DUCKDB_DRAIN_OVERDUE_MESSAGE,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    DuckDBQueryCrashedError,
+   duckDBRefusalOfMessage,
    StoreUnrecoverableError,
    DuckLakeCatalogUnavailableError,
    errorReason,
@@ -728,6 +730,75 @@ describe("an environment's DuckDB connection whose instance died", () => {
       }
    });
 
+   it("latches a setup crash whose killer probes second, behind a query's killer whose probe answers first", async () => {
+      const env = environment();
+      let wrapper: DuckDBConnection | undefined;
+      let entered!: () => void;
+      const inFlight = new Promise<void>((resolve) => (entered = resolve));
+      let releaseStep!: () => void;
+      const held = new Promise<void>((resolve) => (releaseStep = resolve));
+      const gates = [0, 1].map(() => {
+         let open!: () => void;
+         const gate = new Promise<void>((resolve) => (open = resolve));
+         let started!: () => void;
+         const probing = new Promise<void>((resolve) => (started = resolve));
+         return { gate, open, probing, started };
+      });
+      const setup = interceptSessionSetup(
+         envPath,
+         async (current) => {
+            wrapper = current;
+            await rawSQL(current, "ATTACH ':memory:' AS x");
+            handleOf(current).run = async () => {
+               entered();
+               await held;
+               throw new Error(INTERNAL_ERROR);
+            };
+            await rawSQL(current, "SELECT 2");
+         },
+         { once: true },
+      );
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         const first = lookup(env).catch((thrown: unknown) => thrown);
+         await inFlight;
+         const sibling = withDuckDBIsolationScope(
+            { owner: "environment", root: envPath, kind: "duckdb" },
+            () =>
+               new DuckDBConnection({
+                  ...(wrapper as unknown as { normalized: object }).normalized,
+               } as never),
+         );
+         await rawSQL(sibling, "SELECT 1");
+         invalidateInstanceOf(handleOf(sibling));
+         let probes = 0;
+         // Each killer's probe waits at its own gate: the query's is first in, the setup step's second.
+         onNativeConnect(activeDBOf(wrapper!).instance, async (connect) => {
+            const mine = gates[probes++];
+            mine.started();
+            await mine.gate;
+            return connect();
+         });
+         handleOf(sibling).run = () =>
+            Promise.reject(new Error(INTERNAL_ERROR));
+         const query = rawSQL(sibling, "SELECT 3").catch((e: unknown) => e);
+         await gates[0].probing;
+         releaseStep();
+         await gates[1].probing;
+         // The query's probe answers first and marks the death in the query's context.
+         gates[0].open();
+         await query;
+         gates[1].open();
+
+         expect(await first).toBeInstanceOf(ConnectionSetupCrashedError);
+         expect(heldDownConnections()).toEqual([]);
+         await sibling.close().catch(() => {});
+      } finally {
+         setup.restore();
+         error.mockRestore();
+      }
+   });
+
    it("abandons the instance of a setup crash once, past the abandon cap too, and never lists the connection", async () => {
       const held: Array<{ release(): void }> = [];
       for (let i = 0; i < 4; i++) {
@@ -821,9 +892,14 @@ describe("an environment's DuckDB connection whose instance died", () => {
       await expect(opened(env)).rejects.toBeInstanceOf(
          DuckDBInstanceReplacingError,
       );
-      await expect(opened(env)).rejects.toBeInstanceOf(
-         DuckDBInstanceUnrecoverableError,
-      );
+      const refused = await opened(env).catch((e: unknown) => e);
+      expect(refused).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+      // Its own words: a restart is not the only cure, and a table's read error quoting them reads back as the same refusal.
+      expect((refused as Error).message).toBe(DUCKDB_DRAIN_OVERDUE_MESSAGE);
+      expect(
+         duckDBRefusalOfMessage(`Invalid SQL, ${DUCKDB_DRAIN_OVERDUE_MESSAGE}`)
+            ?.message,
+      ).toBe(DUCKDB_DRAIN_OVERDUE_MESSAGE);
       // The wrapper that carries the refusal is the one a later lookup finds cached.
       await expect(opened(env)).rejects.toBeInstanceOf(
          DuckDBInstanceUnrecoverableError,
@@ -1457,6 +1533,57 @@ describe("a package's DuckDB sandbox whose instance died", () => {
          );
          expect(setup.calls).toHaveLength(1);
          expect(heldDownConnections()).toEqual([]);
+      } finally {
+         setup.restore();
+      }
+   });
+
+   it("latches nothing for a killer that reaches the sandbox's setup late on an instance a sibling statement already killed: the sandbox is replaced once", async () => {
+      const config = packageConfig();
+      let wrapper: DuckDBConnection | undefined;
+      let entered!: () => void;
+      const inFlight = new Promise<void>((resolve) => (entered = resolve));
+      let releaseStep!: () => void;
+      const held = new Promise<void>((resolve) => (releaseStep = resolve));
+      const setup = interceptSessionSetup(
+         packageRoots.get(config)!,
+         async (sandbox) => {
+            wrapper = sandbox;
+            await rawSQL(sandbox, "SELECT 1");
+            // The step's own statement is in flight when a sibling's kills the instance, and fails with a killer's text afterwards.
+            handleOf(sandbox).run = async () => {
+               entered();
+               await held;
+               throw new Error(INTERNAL_ERROR);
+            };
+            await rawSQL(sandbox, "SELECT 2");
+         },
+         { once: true },
+      );
+      try {
+         const first = sandboxOf(config).catch((thrown: unknown) => thrown);
+         await inFlight;
+         const sibling = withDuckDBIsolationScope(
+            {
+               owner: "package",
+               root: packageRoots.get(config)!,
+               kind: "sandbox",
+            },
+            () =>
+               new DuckDBConnection({
+                  ...(wrapper as unknown as { normalized: object }).normalized,
+               } as never),
+         );
+         await rawSQL(sibling, "SELECT 1");
+         handleOf(sibling).run = () =>
+            Promise.reject(new Error(INVALIDATED_ERROR));
+         await rawSQL(sibling, "SELECT 3").catch(() => {});
+         releaseStep();
+
+         const answered = await first;
+         expect(answered).not.toBeInstanceOf(ConnectionSetupCrashedError);
+         expect(answered).toBe(setup.calls[1]);
+         await sibling.close();
       } finally {
          setup.restore();
       }

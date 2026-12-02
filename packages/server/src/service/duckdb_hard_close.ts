@@ -126,8 +126,11 @@ const afterDrained = new WeakMap<
 >();
 /** The first fatal error being confirmed on each instance: a sibling's invalidated answer that marks it meanwhile logs this type, the killer's. */
 const probing = new WeakMap<DuckDBActiveInstance, Error>();
-/** The watched step each probing killer's statement ran in, read where a sibling marks the death first. */
-const probingSteps = new WeakMap<DuckDBActiveInstance, WatchedStep>();
+/** The watched step each probing killer's statement ran in, by killer: every prober's, since the first to be answered marks the death in its own context. */
+const probingSteps = new WeakMap<
+   DuckDBActiveInstance,
+   Map<Error, WatchedStep>
+>();
 /** The handle a wrapper held when it last detached (closed or idled). */
 const detachedHandle = new WeakMap<object, NativeConnection>();
 /** The handle a wrapper detached with while calls were in flight, kept past its hard close until they settle, so a failing stream still names it. */
@@ -622,11 +625,11 @@ function markInstanceDead(
    }
    deadInstances.add(instance);
    // Claimed here, before the listeners, by the step this statement ran in or by the one whose killer is being probed: a sibling's invalidated answer can mark the death first.
-   const probingKiller = probing.get(instance);
    const claimed = [
       claimSetupKill(currentWatchedStep(), error),
-      probingKiller !== undefined &&
-         claimSetupKill(probingSteps.get(instance), probingKiller),
+      ...[...(probingSteps.get(instance) ?? [])].map(([killer, step]) =>
+         claimSetupKill(step, killer),
+      ),
    ];
    if (claimed.some(Boolean)) setupKilledInstances.add(instance);
    // The record holds real handles only (a pending connect's placeholder never enters it), retired mid-call ones included.
@@ -802,16 +805,16 @@ async function confirmDeath(
       code: "duckdb_fatal_probe",
       ...fields,
    });
-   if (!probing.has(instance)) {
-      probing.set(instance, error);
-      const step = currentWatchedStep();
-      if (step) probingSteps.set(instance, step);
+   if (!probing.has(instance)) probing.set(instance, error);
+   const step = currentWatchedStep();
+   if (step) {
+      let steps = probingSteps.get(instance);
+      if (!steps) probingSteps.set(instance, (steps = new Map()));
+      steps.set(error, step);
    }
    const answer = await probeInstance(instance);
-   if (probing.get(instance) === error) {
-      probing.delete(instance);
-      probingSteps.delete(instance);
-   }
+   if (probing.get(instance) === error) probing.delete(instance);
+   probingSteps.get(instance)?.delete(error);
    if (deadInstances.has(instance)) return;
    if (
       answer instanceof Error &&

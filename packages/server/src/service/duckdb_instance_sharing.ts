@@ -1015,7 +1015,7 @@ function holdDown(
    logger.error(
       source === "drain_overdue"
          ? "A DuckDB connection is refused until the instance draining on its file closes"
-         : "A DuckDB connection is down until the server restarts; an edit that opens it under a new file or new settings frees it, the same file stays refused",
+         : "A DuckDB connection is down until the server restarts; an edit that opens it under a new file or share key frees it, a refused one stays refused",
       {
          code: "duckdb_connection_unrecoverable",
          source,

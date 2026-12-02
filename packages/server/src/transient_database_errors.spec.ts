@@ -321,7 +321,7 @@ function killer(message: string): Error {
 const REPLACING = new DuckDBInstanceReplacingError().message;
 const UNRECOVERABLE = new DuckDBInstanceUnrecoverableError().message;
 const DRAIN_OVERDUE =
-   "This connection's DuckDB instance was invalidated by an internal error and a call on it has not ended, so it is refused until that call ends or the server restarts.";
+   "This connection's DuckDB instance was invalidated by an internal error and a call on it has not ended, so it is refused while that call runs; it is freed when the call ends and the instance closes, or by a server restart.";
 const CATALOG = new DuckLakeCatalogUnavailableError("lake").message;
 const STORE_LOST = new StoreUnrecoverableError().message;
 
