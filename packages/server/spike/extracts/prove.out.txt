@@ -1,0 +1,113 @@
+######## A: load before build; build; drop; decoy main.orders (sales then other)
+clean: no main.orders, no extract tables
+== server 'A' serving (load order: sales then other then refused; )
+{"loaded":["sales"],"loadErrors":[{"package":"other","message":"Error(s) compiling model: | FILE: other.malloy | line 1: Catalog Error: Table with name orders does not exist!"},{"package":"refused","message":"Error(s) compiling model: | FILE: refused.malloy | line 5: extract-collation-unacknowledged: column name (citext collate default) compares case-insensitively at the origin; list it in bytewise= to extract it"}]}
+-- extract events (A)
+{"event":"extract-bound-connection","package":"sales","connection":"credible","leakMode":false,"targets":[{"target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243"}]}
+{"event":"extract-described-at-load","package":"sales","target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243","columns":[{"name":"id","origin":"bigint","typmod":-1,"typname":"int8","duckdb":"BIGINT"},{"name":"account_id","origin":"bigint","typmod":-1,"typname":"int8","duckdb":"BIGINT"},{"name":"name","origin":"citext","typmod":-1,"typname":"citext","collation":{"name":"default","provider":"d","deterministic":true},"duckdb":"VARCHAR","note":"bytewise acknowledged"},{"name":"amount","origin":"numeric(12,2)","typmod":786438,"typname":"numeric","duckdb":"DECIMAL(12,2)"}]}
+{"event":"extract-schema-predicted","package":"sales","target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243","fields":[{"name":"id","type":"number","numberType":"bigint"},{"name":"account_id","type":"number","numberType":"bigint"},{"name":"name","type":"string"},{"name":"amount","type":"number","numberType":"float"}]}
+{"event":"extract-bound-connection","package":"refused","connection":"credible","leakMode":false,"targets":[{"target":"orders","physical":"credible_dest.extracts.orders__x_0ace38134dbd"}]}
+--- refused: run: customers -> { aggregate: customer_count }
+HTTP 424
+{"code":424,"message":"Error(s) compiling model:\nFILE: refused.malloy\nline 5: extract-collation-unacknowledged: column name (citext collate default) compares case-insensitively at the origin; list it in bytewise= to extract it\n  | source: orders is credible.table('orders') extend {\n  |                   ^"}
+--- sales: run: orders -> { aggregate: order_count, revenue }
+HTTP 400
+{"code":400,"message":"Query execution failed: EXTRACT_NOT_BUILT: extract 'credible.orders' (query orders_extract) has no built table; readers never fall back to the origin or to credible.orders (Catalog Error: Table with name orders__x_b5292a20d243 does not exist!)"}
+--- sales: run: orders_c -> { group_by: customers.customer_name; aggregate: order_count }
+HTTP 400
+{"code":400,"message":"Query execution failed: EXTRACT_NOT_BUILT: extract 'credible.orders' (query orders_extract) has no built table; readers never fall back to the origin or to credible.orders (Catalog Error: Table with name orders__x_b5292a20d243 does not exist!)"}
+== build (version 1.0.0)
+{"built":"lake.extracts.orders__x_b5292a20d243","columns":[{"name":"id","origin":"bigint","duckdb":"BIGINT"},{"name":"account_id","origin":"bigint","duckdb":"BIGINT"},{"name":"name","origin":"citext","duckdb":"VARCHAR","note":"bytewise acknowledged"},{"name":"amount","origin":"numeric(12,2)","duckdb":"DECIMAL(12,2)"}],"describe":["id BIGINT","account_id BIGINT","name VARCHAR","amount DECIMAL(12,2)"]}
+--- sales: run: orders -> { aggregate: order_count, revenue }
+HTTP 200
+[{"order_count":3,"revenue":160.35}]
+{"path":{"query":{"sourceName":"orders","groupedBy":[],"filteredBy":[],"measures":["order_count","revenue"]},"servedBy":{"kind":"live"},"considered":[],"notConsidered":[],"warnings":[]}}
+
+--- sales: run: orders -> { select: id, name, amount; order_by: id desc }
+HTTP 200
+[{"id":"9007199254740993","name":"Acme","amount":100.25},{"id":3,"name":"Globex","amount":10},{"id":2,"name":"ACME","amount":50.1}]
+{"path":{"query":{"sourceName":"orders","groupedBy":["id","name","amount"],"filteredBy":[],"measures":[]},"servedBy":{"kind":"live"},"considered":[],"notConsidered":[],"warnings":[]}}
+
+--- sales: run: orders_c -> { group_by: customers.customer_name; aggregate: order_count; order_by: customer_name }
+HTTP 200
+[{"customer_name":"Acme Corp","order_count":2},{"customer_name":"Globex Inc","order_count":1}]
+{"path":{"query":{"sourceName":"orders_c","groupedBy":["customers.customer_name"],"filteredBy":[],"measures":["order_count"]},"servedBy":{"kind":"live"},"considered":[],"notConsidered":[],"warnings":[]}}
+
+--- sales: run: orders_c -> { select: id, customers.customer_name; where: id > 9007199254740992 }
+HTTP 200
+[{"id":"9007199254740993","customer_name":"Acme Corp"}]
+{"path":{"query":{"sourceName":"orders_c","groupedBy":["id","customers.customer_name"],"filteredBy":["id"],"measures":[]},"servedBy":{"kind":"live"},"considered":[],"notConsidered":[],"warnings":[]}}
+
+--- sales: run: orders -> { group_by: name; aggregate: order_count; order_by: name }
+HTTP 200
+[{"name":"ACME","order_count":1},{"name":"Acme","order_count":1},{"name":"Globex","order_count":1}]
+{"path":{"query":{"sourceName":"orders","groupedBy":["name"],"filteredBy":[],"measures":["order_count"]},"servedBy":{"kind":"live"},"considered":[],"notConsidered":[],"warnings":[]}}
+
+== drop the extract table
+dropped lake.extracts.orders__x_b5292a20d243
+--- sales: run: orders -> { aggregate: order_count, revenue }
+HTTP 400
+{"code":400,"message":"Query execution failed: EXTRACT_NOT_BUILT: extract 'credible.orders' (query orders_extract) has no built table; readers never fall back to the origin or to credible.orders (Catalog Error: Table with name orders__x_b5292a20d243 does not exist!)"}
+== someone creates a real main.orders
+created lake.main.orders with one DECOY row (amount 999999.99)
+--- sales: run: orders -> { aggregate: order_count, revenue }
+HTTP 400
+{"code":400,"message":"Query execution failed: EXTRACT_NOT_BUILT: extract 'credible.orders' (query orders_extract) has no built table; readers never fall back to the origin or to credible.orders (Catalog Error: Table with name orders__x_b5292a20d243 does not exist!)"}
+--- sales: run: orders_c -> { group_by: customers.customer_name; aggregate: order_count }
+HTTP 400
+{"code":400,"message":"Query execution failed: EXTRACT_NOT_BUILT: extract 'credible.orders' (query orders_extract) has no built table; readers never fall back to the origin or to credible.orders (Catalog Error: Table with name orders__x_b5292a20d243 does not exist!)"}
+-- extract events (A)
+{"event":"extract-bound-connection","package":"sales","connection":"credible","leakMode":false,"targets":[{"target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243"}]}
+{"event":"extract-described-at-load","package":"sales","target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243","columns":[{"name":"id","origin":"bigint","typmod":-1,"typname":"int8","duckdb":"BIGINT"},{"name":"account_id","origin":"bigint","typmod":-1,"typname":"int8","duckdb":"BIGINT"},{"name":"name","origin":"citext","typmod":-1,"typname":"citext","collation":{"name":"default","provider":"d","deterministic":true},"duckdb":"VARCHAR","note":"bytewise acknowledged"},{"name":"amount","origin":"numeric(12,2)","typmod":786438,"typname":"numeric","duckdb":"DECIMAL(12,2)"}]}
+{"event":"extract-schema-predicted","package":"sales","target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243","fields":[{"name":"id","type":"number","numberType":"bigint"},{"name":"account_id","type":"number","numberType":"bigint"},{"name":"name","type":"string"},{"name":"amount","type":"number","numberType":"float"}]}
+{"event":"extract-bound-connection","package":"refused","connection":"credible","leakMode":false,"targets":[{"target":"orders","physical":"credible_dest.extracts.orders__x_0ace38134dbd"}]}
+{"event":"extract-bound-connection","package":"refused","connection":"credible","leakMode":false,"targets":[{"target":"orders","physical":"credible_dest.extracts.orders__x_0ace38134dbd"}]}
+== stopped
+
+######## B: fresh load WITH the decoy main.orders present, other then sales
+== server 'B' serving (load order: refused then other then sales; )
+{"loaded":["other","sales"],"loadErrors":[{"package":"refused","message":"Error(s) compiling model: | FILE: refused.malloy | line 5: extract-collation-unacknowledged: column name (citext collate default) compares case-insensitively at the origin; list it in bytewise= to extract it"}]}
+--- other: run: orders -> { aggregate: order_count }
+HTTP 200
+[{"order_count":1}]
+{"path":{"query":{"sourceName":"orders","groupedBy":[],"filteredBy":[],"measures":["order_count"]},"servedBy":{"kind":"live"},"considered":[],"notConsidered":[],"warnings":[]}}
+
+--- sales: run: orders -> { aggregate: order_count, revenue }
+HTTP 400
+{"code":400,"message":"Query execution failed: EXTRACT_NOT_BUILT: extract 'credible.orders' (query orders_extract) has no built table; readers never fall back to the origin or to credible.orders (Catalog Error: Table with name orders__x_b5292a20d243 does not exist!)"}
+--- sales: run: orders_c -> { group_by: customers.customer_name; aggregate: order_count }
+HTTP 400
+{"code":400,"message":"Query execution failed: EXTRACT_NOT_BUILT: extract 'credible.orders' (query orders_extract) has no built table; readers never fall back to the origin or to credible.orders (Catalog Error: Table with name orders__x_b5292a20d243 does not exist!)"}
+-- extract events (B)
+{"event":"extract-bound-connection","package":"refused","connection":"credible","leakMode":false,"targets":[{"target":"orders","physical":"credible_dest.extracts.orders__x_0ace38134dbd"}]}
+{"event":"extract-bound-connection","package":"sales","connection":"credible","leakMode":false,"targets":[{"target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243"}]}
+{"event":"extract-described-at-load","package":"sales","target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243","columns":[{"name":"id","origin":"bigint","typmod":-1,"typname":"int8","duckdb":"BIGINT"},{"name":"account_id","origin":"bigint","typmod":-1,"typname":"int8","duckdb":"BIGINT"},{"name":"name","origin":"citext","typmod":-1,"typname":"citext","collation":{"name":"default","provider":"d","deterministic":true},"duckdb":"VARCHAR","note":"bytewise acknowledged"},{"name":"amount","origin":"numeric(12,2)","typmod":786438,"typname":"numeric","duckdb":"DECIMAL(12,2)"}]}
+{"event":"extract-schema-predicted","package":"sales","target":"orders","physical":"credible_dest.extracts.orders__x_b5292a20d243","fields":[{"name":"id","type":"number","numberType":"bigint"},{"name":"account_id","type":"number","numberType":"bigint"},{"name":"name","type":"string"},{"name":"amount","type":"number","numberType":"float"}]}
+== stopped
+
+######## C: LEAK MODE (overlay keyed like the shared connection), sales then other, no decoy
+clean: no main.orders, no extract tables
+== server 'C' serving (load order: sales then other then refused; SPIKE_EXTRACT_LEAK=1)
+{"loaded":["refused","sales"],"loadErrors":[{"package":"other","message":"other.malloy: A .table() source on managed connection 'credible' names 'credible_dest.extracts.orders__x_b5292a20d243', which it may not: a managed connection reads only its own catalog's tables, in the catalog's main schema or one its readableSchemas lists."}]}
+--- other: run: orders -> { aggregate: order_count }
+HTTP 400
+{"code":400,"message":"other.malloy: A .table() source on managed connection 'credible' names 'credible_dest.extracts.orders__x_b5292a20d243', which it may not: a managed connection reads only its own catalog's tables, in the catalog's main schema or one its readableSchemas lists."}
+== stopped
+
+######## D: LEAK MODE, decoy main.orders present, other then sales
+created lake.main.orders with one DECOY row (amount 999999.99)
+== server 'D' serving (load order: refused then other then sales; SPIKE_EXTRACT_LEAK=1)
+{"loaded":["other","sales"],"loadErrors":[{"package":"refused","message":"Error(s) compiling model: | FILE: refused.malloy | line 5: extract-collation-unacknowledged: column name (citext collate default) compares case-insensitively at the origin; list it in bytewise= to extract it"}]}
+--- other: run: orders -> { aggregate: order_count }
+HTTP 200
+[{"order_count":1}]
+{"path":{"query":{"sourceName":"orders","groupedBy":[],"filteredBy":[],"measures":["order_count"]},"servedBy":{"kind":"live"},"considered":[],"notConsidered":[],"warnings":[]}}
+
+--- sales: run: orders -> { aggregate: order_count, revenue }
+HTTP 400
+{"code":400,"message":"Query execution failed: Catalog Error: Table with name \"credible.orders\" does not exist because schema \"credible\" does not exist.\n\nLINE 4: FROM credible.orders as base\n             ^"}
+--- sales: run: orders -> { select: name, amount }
+HTTP 400
+{"code":400,"message":"Query execution failed: Catalog Error: Table with name \"credible.orders\" does not exist because schema \"credible\" does not exist.\n\nLINE 4: FROM credible.orders as base\n             ^"}
+== stopped
+clean: no main.orders, no extract tables

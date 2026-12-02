@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   extractBoundConnection,
+   type PackageIdentity,
+} from "./extracts_spike/extracts_spike";
+import {
    bigqueryBuildCompareBinary,
    chainBuildStringReads,
    planChainBuildText,
@@ -1326,6 +1330,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             typeof environmentMalloyConfig === "function"
                ? environmentMalloyConfig
                : () => Package.toMalloyConfig(environmentMalloyConfig),
+            // SPIKE(extracts): who this package is, for its extract binding.
+            {
+               environmentName,
+               packageName,
+               version: versionId ?? "unversioned",
+               packagePath,
+            },
          );
 
          return await Package.loadViaWorker(
@@ -5351,7 +5362,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private static buildPackageMalloyConfig(
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
+      extractIdentity?: PackageIdentity,
    ): MalloyConfig {
+      // SPIKE(extracts): one bound connection per package and name.
+      const extractBound = new Map<string, Promise<Connection | undefined>>();
       const malloyConfig = new MalloyConfig(
          {
             connections: {
@@ -5390,6 +5404,25 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                // The sandbox is a DuckDB connection the package owns, which a
                // `storage=` build cannot read (materialization eligibility).
                return recordConnectionType(connection, "duckdb");
+            }
+            // SPIKE(extracts): a package declaring extracts into `name` reads
+            // `name` through its own bound connection.
+            if (extractIdentity) {
+               let bound = extractBound.get(name);
+               if (!bound) {
+                  bound = (async () =>
+                     extractBoundConnection(
+                        extractIdentity,
+                        name,
+                        getEnvironmentMalloyConfig,
+                        (await getEnvironmentMalloyConfig().connections.lookupConnection(
+                           name,
+                        )) as Connection,
+                     ))();
+                  extractBound.set(name, bound);
+               }
+               const conn = await bound;
+               if (conn) return conn;
             }
             // The *current* environment config, so a connection swap needs no reload.
             return getEnvironmentMalloyConfig().connections.lookupConnection(

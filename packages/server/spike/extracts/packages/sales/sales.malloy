@@ -1,0 +1,12 @@
+#(extract) into="credible.orders" bytewise=["name"] freshness.window="1h"
+query: orders_extract is pg.table('public.orders') -> { select: id, account_id, name, amount }
+
+source: orders is credible.table('orders') extend {
+  measure: revenue is amount.sum()
+  measure: order_count is count()
+}
+
+source: orders_c is credible.table('orders') extend {
+  join_one: customers is credible.table('customers') on account_id = customers.id
+  measure: order_count is count()
+}

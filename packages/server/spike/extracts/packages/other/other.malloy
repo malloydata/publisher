@@ -1,0 +1,3 @@
+source: orders is credible.table('orders') extend {
+  measure: order_count is count()
+}

@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { registerExtractDestinations } from "./extracts_spike/extracts_spike";
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { isUnderStorageLocation } from "../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
@@ -1163,6 +1164,14 @@ export class Environment {
     * builds refuse and materialized queries go live.
     */
    private rebuildDestinationMalloyConfig(): void {
+      // SPIKE(extracts): packages reach the destinations at load.
+      registerExtractDestinations(this.environmentName, {
+         config: () => this.getStorageDestinationMalloyConfig(),
+         destinations: () =>
+            this.namedDestinations().flatMap((d) =>
+               d.name ? [{ name: d.name, schema: destinationSchemaOf(d) }] : [],
+            ),
+      });
       const previous = this.destinationMalloyConfig;
       try {
          // Rooted apart from the connections' files so a destination never

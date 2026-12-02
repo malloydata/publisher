@@ -1,0 +1,75 @@
+{
+  "frozenConfig": false,
+  "environments": [
+    {
+      "name": "spike",
+      "packages": [
+        {
+          "name": "sales",
+          "location": "/Users/kjnesbit/publisher/.claude/worktrees/agent-a41b6bbe74159fa21/packages/server/spike/extracts/packages/sales"
+        },
+        {
+          "name": "other",
+          "location": "/Users/kjnesbit/publisher/.claude/worktrees/agent-a41b6bbe74159fa21/packages/server/spike/extracts/packages/other"
+        },
+        {
+          "name": "refused",
+          "location": "/Users/kjnesbit/publisher/.claude/worktrees/agent-a41b6bbe74159fa21/packages/server/spike/extracts/packages/refused"
+        }
+      ],
+      "connections": [
+        {
+          "name": "pg",
+          "type": "postgres",
+          "postgresConnection": {
+            "host": "127.0.0.1",
+            "port": 57491,
+            "databaseName": "origin",
+            "userName": "postgres",
+            "password": "spike"
+          }
+        },
+        {
+          "name": "credible",
+          "type": "ducklake",
+          "managed": true,
+          "ducklakeConnection": {
+            "catalog": {
+              "postgresConnection": {
+                "host": "127.0.0.1",
+                "port": 57492,
+                "databaseName": "catalog",
+                "userName": "postgres",
+                "password": "spike"
+              }
+            },
+            "storage": {
+              "bucketUrl": "/private/tmp/claude-501/-Users-kjnesbit-publisher/c3a55fae-1847-4454-aafc-76033617172d/scratchpad/extracts-spike/lake-data/"
+            }
+          }
+        }
+      ],
+      "storageDestinations": [
+        {
+          "name": "credible_dest",
+          "type": "ducklake",
+          "ducklakeConnection": {
+            "destinationSchema": "extracts",
+            "catalog": {
+              "postgresConnection": {
+                "host": "127.0.0.1",
+                "port": 57492,
+                "databaseName": "catalog",
+                "userName": "postgres",
+                "password": "spike"
+              }
+            },
+            "storage": {
+              "bucketUrl": "/private/tmp/claude-501/-Users-kjnesbit-publisher/c3a55fae-1847-4454-aafc-76033617172d/scratchpad/extracts-spike/lake-data/"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

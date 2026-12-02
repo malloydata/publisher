@@ -1,0 +1,12 @@
+// The same extract with no bytewise=: `name` is citext, so the load must refuse it.
+#(extract) into="credible.orders" freshness.window="1h"
+query: orders_extract is pg.table('public.orders') -> { select: id, account_id, name, amount }
+
+source: orders is credible.table('orders') extend {
+  measure: order_count is count()
+}
+
+// An unrelated source in the same file, which D14 says should still serve.
+source: customers is credible.table('customers') extend {
+  measure: customer_count is count()
+}

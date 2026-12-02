@@ -1198,9 +1198,14 @@ export class PackageLoadPool {
          return;
       }
       try {
-         const conn = await ctx.connections.lookupConnection(
+         const looked = await ctx.connections.lookupConnection(
             msg.connectionName,
          );
+         // SPIKE(extracts): leak mode reports the shared connection's
+         // identity for an overlay, as an overlay inside it would.
+         const conn =
+            ((looked as unknown as { __spikeMetadataOf?: typeof looked })
+               .__spikeMetadataOf ?? looked);
          const schemas = managedSchemasOf(conn);
          const remoteType = remoteConnectionTypeOf(conn);
          reply({
