@@ -28,8 +28,14 @@
  *   before it disconnects the sibling's handle.
  * - `store [txn]`: the same invalidation on the publisher.db store; `txn` fires it
  *   inside `transaction()`, after an uncommitted write.
- * - `invalidated-text`: the trigger on a bare instance, and what the next
- *   statement on it answers.
+ * - `invalidated-text [txn]`: the trigger on a bare instance (with `txn`,
+ *   inside BEGIN), and what the next statement on it answers.
+ * - `probe-connect [txn]`: the same, then a fresh native connection to the
+ *   invalidated instance: what its connect and its `SELECT 1` answer, and that
+ *   the process survives to print.
+ * - `survives`: the trigger on a wrapper opened with invalidation off, as an
+ *   isolated session is: the error answers as itself, nothing is abandoned,
+ *   and the next query returns 42.
  *
  * Both new modes work under FATAL_FIXTURE_DIR, which the parent removes once
  * the child has exited: Windows holds DuckDB's files past a close, and an
@@ -605,8 +611,8 @@ async function store(txn: boolean) {
    };
 }
 
-/** The engine's own answers, on a bare instance: the trigger's error, then what the next statement on the dead instance says. */
-async function invalidatedText() {
+/** A bare instance after the trigger's error, `txn` inside BEGIN: its first fatal error. */
+async function invalidatedInstance(txn: boolean) {
    const dir = scratchDir("text-");
    const parquet = join(dir, "enc.parquet");
    await writeEncryptedParquet(parquet);
@@ -614,6 +620,7 @@ async function invalidatedText() {
    const connection = await instance.connect();
    await connection.run(PARQUET_KEY);
    await connection.run("SET parquet_metadata_cache = true");
+   if (txn) await connection.run("BEGIN TRANSACTION");
    let error: unknown = null;
    for (let attempt = 0; attempt < 3 && !error; attempt++) {
       error = await connection.run(triggerSQL("duckdb", parquet)).then(
@@ -621,11 +628,84 @@ async function invalidatedText() {
          (e: unknown) => e,
       );
    }
+   return { instance, connection, error: error ? message(error) : null };
+}
+
+/** The engine's own answers, on a bare instance: the trigger's error, then what the next statement on the dead instance says. */
+async function invalidatedText(txn: boolean) {
+   const { connection, error } = await invalidatedInstance(txn);
    const after = await connection.run("SELECT 1").then(
       () => null,
       (e: unknown) => message(e),
    );
-   return { error: error ? message(error) : null, after };
+   return { error, after };
+}
+
+/** What a fresh native connection to a really invalidated instance answers: its connect, its `SELECT 1`, and its disconnect. The child printing at all means none of them crashed the process. */
+async function probeConnect(txn: boolean) {
+   const { instance, error } = await invalidatedInstance(txn);
+   let fresh: Awaited<ReturnType<typeof instance.connect>> | undefined;
+   const connect = await instance.connect().then(
+      (c) => {
+         fresh = c;
+         return null;
+      },
+      (e: unknown) => message(e),
+   );
+   const select = fresh
+      ? await fresh.run("SELECT 1").then(
+           () => null,
+           (e: unknown) => message(e),
+        )
+      : null;
+   let disconnect: string | null = null;
+   try {
+      fresh?.disconnectSync();
+   } catch (e) {
+      disconnect = message(e);
+   }
+   return { error, connect, select, disconnect };
+}
+
+/** The trigger on a wrapper opened with invalidation off, as an isolated session is: DuckDB survives it, so the error is its own and the next query runs. */
+async function survives() {
+   type Options = { buildInstanceOptions(): Record<string, string> };
+   class InvalidationOff extends MalloyDuckDBConnection {}
+   const base = MalloyDuckDBConnection.prototype as unknown as Options;
+   (InvalidationOff.prototype as unknown as Options).buildInstanceOptions =
+      function (this: MalloyDuckDBConnection) {
+         return {
+            ...base.buildInstanceOptions.call(this),
+            disable_database_invalidation: "true",
+         };
+      };
+   const dir = scratchDir("survives-");
+   const parquet = join(dir, "enc.parquet");
+   await writeEncryptedParquet(parquet);
+   const connection = new InvalidationOff({
+      name: "c",
+      databasePath: ":memory:",
+      workingDirectory: dir,
+   });
+   await connection.runSQL(PARQUET_KEY);
+   await connection.runSQL("SET parquet_metadata_cache = true");
+   const error = await fire(
+      connection,
+      triggerSQL("duckdb", parquet),
+      false,
+      "",
+   );
+   const next = await connection.runSQL("SELECT 42 AS n").then(
+      ({ rows }) => Number((rows[0] as { n: unknown }).n),
+      (e: unknown) => message(e),
+   );
+   return {
+      error: error && message(error),
+      invalidated: isInvalidatedDuckDBConnection(connection),
+      abandoned: abandonedDuckDBInstanceCount(),
+      unrecoverable: faultNow(),
+      next,
+   };
 }
 
 const [mode, scenarioName, table] = process.argv.slice(2);
@@ -650,11 +730,15 @@ const result =
                 : mode === "store"
                   ? await store(scenarioName === "txn")
                   : mode === "invalidated-text"
-                    ? await invalidatedText()
-                    : (() => {
-                         throw new Error(
-                            `Unknown fixture scenario: ${mode} ${scenarioName}`,
-                         );
-                      })();
+                    ? await invalidatedText(scenarioName === "txn")
+                    : mode === "probe-connect"
+                      ? await probeConnect(scenarioName === "txn")
+                      : mode === "survives"
+                        ? await survives()
+                        : (() => {
+                             throw new Error(
+                                `Unknown fixture scenario: ${mode} ${scenarioName}`,
+                             );
+                          })();
 console.log(`RESULT ${JSON.stringify(result)}`);
 process.exit(0);
