@@ -119,6 +119,8 @@ export const MATERIALIZATION_TEST_SEAMS = {
       "pins a target's address so a spec can collide two",
    "service/materialization/run/column_contract_capture.ts#fakeContractReadsForTests":
       "replaces the contract capture's catalog reads",
+   "service/materialization/run/stored_table_read.ts#settleAbandonedReadsForTests":
+      "waits out and clears the still-closing marks between specs",
    "service/materialization/serve/join_rollup.ts#allowGivenTermJoinsForTests":
       "lets the join branch over a given term run in specs",
    "service/materialization/serve/source_capability.ts#setCapabilityWaitMsForTests":

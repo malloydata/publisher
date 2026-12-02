@@ -275,9 +275,21 @@ async function readStoredTables(
 /**
  * The destinations, in this process, whose last read ran out of time with a
  * statement still running, by {@link destinationKey}: each until that read's
- * session has closed.
+ * session has closed, with that close (which removes it).
  */
-const stillClosing = new Set<string>();
+const stillClosing = new Map<string, Promise<void>>();
+
+/**
+ * Wait for every abandoned read's session to close, which clears its mark
+ * and its timer: a spec's `afterEach`, so a read one spec abandons never
+ * holds a destination the next reads (marks are per process, and a session
+ * can take longer to close on some platforms than a spec waits).
+ */
+export async function settleAbandonedReadsForTests(): Promise<void> {
+   while (stillClosing.size > 0) {
+      await Promise.all([...stillClosing.values()]);
+   }
+}
 
 /**
  * How long a destination may stay {@link stillClosing} before it is warned
@@ -298,7 +310,6 @@ function markStillClosing(
    work: Promise<void>,
    warnMs: number,
 ): void {
-   stillClosing.add(key);
    logger.warn(
       "A bind's read of a storage destination ran out of time with a catalog statement still running; until it ends, binds read none of this destination's tables, which answer live",
       { destinationName },
@@ -312,12 +323,17 @@ function markStillClosing(
       );
    }, warnMs);
    (timer as { unref?: () => void }).unref?.();
-   void work
-      .catch(() => undefined)
-      .finally(() => {
-         clearTimeout(timer);
-         stillClosing.delete(key);
-      });
+   // Set before the close is chained, so a read that has already settled
+   // still clears its mark, on the next turn.
+   stillClosing.set(
+      key,
+      work
+         .catch(() => undefined)
+         .finally(() => {
+            clearTimeout(timer);
+            stillClosing.delete(key);
+         }),
+   );
 }
 
 /**

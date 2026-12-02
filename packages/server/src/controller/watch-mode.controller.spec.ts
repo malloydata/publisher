@@ -178,8 +178,61 @@ describe("live reload of what a package's workflows serve", () => {
       await new Promise<void>((resolve) =>
          controller!.watcher!.on("ready", resolve),
       );
+      await watcherSettled();
       return { reloaded, announced, announcedFile };
    }
+
+   let probes = 0;
+   /**
+    * Resolves once a file written now is reported, so the files a spec
+    * writes next are not lost. On macOS a directory watch is an FSEvents
+    * stream that libuv rebuilds each time a directory is added to the
+    * watched set (the initial scan, a directory created after it): an event
+    * that lands while it is rebuilt, or before the stream reports at all, is
+    * never delivered, and the spec would wait for it until it timed out. A
+    * probe at the environment's root (no package's, so nothing recompiles
+    * or is announced for it) is written again until one write is reported.
+    */
+   async function watcherSettled(): Promise<void> {
+      const probe = path.join(envDir, `watch-probe-${++probes}.css`);
+      let seen = false;
+      const onEvent = (file: string) => {
+         if (file === probe) seen = true;
+      };
+      const watcher = controller!.watcher!;
+      watcher.on("add", onEvent);
+      watcher.on("change", onEvent);
+      try {
+         const deadline = Date.now() + 8_000;
+         for (let write = 0; !seen; write++) {
+            if (Date.now() > deadline) {
+               throw new Error("the watcher reported no write of its probe");
+            }
+            fs.writeFileSync(probe, String(write));
+            const wait = Date.now() + 250;
+            while (!seen && Date.now() < wait) {
+               await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+         }
+      } finally {
+         watcher.off("add", onEvent);
+         watcher.off("change", onEvent);
+      }
+   }
+
+   /** Resolves once the watcher holds the directory `dir`, then once it reports again (see {@link watcherSettled}). */
+   const isWatchingDirs = async (...dirs: string[]) => {
+      const deadline = Date.now() + 8_000;
+      while (
+         !dirs.every(
+            (dir) => controller!.watcher!.getWatched()[dir] !== undefined,
+         )
+      ) {
+         if (Date.now() > deadline) throw new Error(`${dirs} are not watched`);
+         await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await watcherSettled();
+   };
 
    /** A model save always recompiles, so its announcement closes the window in which an earlier file save would have shown up. */
    const sentinelSaved = async (
@@ -270,6 +323,8 @@ describe("live reload of what a package's workflows serve", () => {
 
       // The file's first save after the declaration must still recompile.
       await isWatching(early);
+      // Adding it rebuilt the watch (see watcherSettled).
+      await watcherSettled();
       fs.writeFileSync(early, "print(2)");
       await announcedFile(early);
       const late = path.join(skill, "late.py");
@@ -377,6 +432,13 @@ describe("live reload of what a package's workflows serve", () => {
       fs.mkdirSync(path.join(skill, "__pycache__"));
       fs.mkdirSync(path.join(skill, "scratch"));
       fs.mkdirSync(path.join(envDir, "pkg", "wf"));
+      // Each new directory is added to the watched set, which on macOS
+      // rebuilds the FSEvents stream: write once that is done.
+      await isWatchingDirs(
+         path.join(skill, "__pycache__"),
+         path.join(skill, "scratch"),
+         path.join(envDir, "pkg", "wf"),
+      );
       const skillignore = path.join(skill, ".skillignore");
       fs.writeFileSync(skillignore, "scratch/\n*.log\n");
       await announcedFile(skillignore);
