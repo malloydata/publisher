@@ -384,6 +384,60 @@ describe("the extracts contract", () => {
       });
    }
 
+   it("EXTRACT_SQL_REFUSED names tables as written, never a bound name or another package's", () => {
+      const sentence = (text: string) => text.replace(/\s+/g, " ");
+      const names =
+         "names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table";
+      const v0Responses = parse(
+         readFileSync(resolve(REPO_ROOT, "api-doc.yaml"), "utf8"),
+      ).components.responses as Record<string, { description: string }>;
+      expect(sentence(v0Responses.BadRequest.description)).toContain(names);
+      expect(
+         sentence(v0.Error.properties?.reason?.description ?? ""),
+      ).toContain(names);
+      expect(sentence(v1.ErrorReason.description ?? "")).toContain(names);
+      expect(sentence(docs)).toContain(
+         "the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table",
+      );
+   });
+
+   it("v1 query-model lists the extract reasons it answers, by status", () => {
+      const doc = parse(
+         readFileSync(resolve(REPO_ROOT, "api-doc.v1.yaml"), "utf8"),
+      ) as {
+         paths: Record<
+            string,
+            Record<
+               string,
+               {
+                  operationId?: string;
+                  responses?: Record<string, { description?: string }>;
+               }
+            >
+         >;
+      };
+      const op = Object.values(doc.paths)
+         .flatMap((item) => Object.values(item))
+         .find((o) => o?.operationId === "query-model");
+      const badRequest = op?.responses?.["400"]?.description ?? "";
+      const conflict = op?.responses?.["409"]?.description ?? "";
+      for (const reason of [
+         "EXTRACT_QUERY_NOT_RUNNABLE",
+         "EXTRACT_SQL_REFUSED",
+      ]) {
+         expect(badRequest).toContain(`\`${reason}\``);
+         expect(conflict).not.toContain(reason);
+      }
+      for (const reason of [
+         "EXTRACT_NOT_BUILT",
+         "EXTRACT_REFUSED",
+         "EXTRACT_EXPIRED",
+      ]) {
+         expect(conflict).toContain(`\`${reason}\``);
+         expect(badRequest).not.toContain(reason);
+      }
+   });
+
    it("v1: an external manifest may carry an extract entry's dataAsOf and extract", () => {
       const text = v1.ManifestEntry.description ?? "";
       expect(text).toContain("`callerTableId`, `dataAsOf` and `extract`");

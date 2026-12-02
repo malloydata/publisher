@@ -1712,7 +1712,15 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
           description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
-            `COMPILE_ERROR`, `QUERY_REJECTED`."
+            `COMPILE_ERROR`, `QUERY_REJECTED`.
+            `EXTRACT_QUERY_NOT_RUNNABLE` (in development): the query is rooted at an extract query, which only its build runs.
+            `EXTRACT_SQL_REFUSED` (in development): SQL the query runs on an extract-bound connection reads past its extracts' scope."
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "An extract the query reads cannot answer (in development; not yet emitted by any release). `reason`:
+            `EXTRACT_NOT_BUILT`: no table for its target here yet.
+            `EXTRACT_REFUSED`: the extract was refused when the version loaded.
+            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
@@ -5949,8 +5957,9 @@ components:
         EXTRACT_QUERY_NOT_RUNNABLE (400, also in development) means the query is rooted at an extract query itself (by
         `queryName`, an ad-hoc `run:` or MCP): only the extract's build runs it; read the extract through its target's
         `.table()`. EXTRACT_SQL_REFUSED (400, also in development) means SQL a query runs on a connection the package
-        extracts into (an ad-hoc `sql_*` expression included) reads past what its extracts may read. Neither is
-        retried."
+        extracts into (an ad-hoc `sql_*` expression included) reads past what its extracts may read; its message names
+        the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
+        package's table. Neither is retried."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED

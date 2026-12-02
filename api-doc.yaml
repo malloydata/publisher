@@ -4613,7 +4613,9 @@ components:
           * EXTRACT_SQL_REFUSED: SQL a query runs on a connection the package
             extracts into (an ad-hoc query's `sql_*` expression included)
             reads past what that connection's extracts may read. The query
-            itself is wrong; not retried.
+            itself is wrong; not retried. Its message names the tables as the
+            caller or model wrote them, never a bound physical name
+            (`<address>__g<n>`) or another package's table.
       content:
         application/json:
           schema:
@@ -11667,7 +11669,9 @@ components:
             EXTRACT_SQL_REFUSED, on a 400 from a query (in development), means
             SQL the query runs on a connection the package extracts into (an
             ad-hoc `sql_*` expression included) reads past what its extracts
-            may read. Neither is retried. The message names the target as the model writes it
+            may read; its message names the tables as the caller or model
+            wrote them, never a bound physical name (`<address>__g<n>`) or
+            another package's table. Neither is retried. The message names the target as the model writes it
             (`credible.orders`) and the extract query, never a physical table.
 
             MATERIALIZATION_REFUSED means a valid materialization declaration
