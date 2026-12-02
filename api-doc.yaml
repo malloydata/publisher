@@ -1270,6 +1270,11 @@ paths:
       description: |
         Retrieves a table from the specified database schema, resolved in
         the context of the named package.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into, a declared target in `main` is not one of the
+        package's tables. A read of its columns or collations answers
+        400 `reason` EXTRACT_TARGET_REFUSED (`extract-target-introspection`).
       parameters:
         - name: environmentName
           in: path
@@ -1369,6 +1374,11 @@ paths:
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with
         `method` `host`.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into, a declared target in `main` is not one of the
+        package's tables. A read of its stats answers
+        400 `reason` EXTRACT_TARGET_REFUSED (`extract-target-introspection`).
       parameters:
         - name: environmentName
           in: path
@@ -1434,6 +1444,13 @@ paths:
       description: |
         Creates a Malloy source from a SQL statement using the specified
         connection, resolved in the context of the named package.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into (`#(extract) into=`), every statement is
+        refused, whatever it names, and no SQL runs: 400 `reason`
+        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
+        through the package's models; the environment-scoped route reads the
+        database as it is.
       parameters:
         - name: environmentName
           in: path
@@ -1501,6 +1518,13 @@ paths:
         Subject to the same PUBLISHER_QUERY_MAX_ROWS row cap as the
         environment-level sqlQuery endpoint, and to the same single-SELECT
         rule on a DuckDB-backed connection: any other statement answers 400.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into (`#(extract) into=`), every statement is
+        refused, whatever it names, and no SQL runs: 400 `reason`
+        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
+        through the package's models; the environment-scoped route reads the
+        database as it is.
       parameters:
         - name: environmentName
           in: path
@@ -1589,6 +1613,13 @@ paths:
       description: |
         Creates a temporary table from a SQL statement using the specified
         database connection, resolved in the context of the named package.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into (`#(extract) into=`), every statement is
+        refused, whatever it names, and no SQL runs: 400 `reason`
+        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
+        through the package's models; the environment-scoped route reads the
+        database as it is.
       parameters:
         - name: environmentName
           in: path
@@ -2696,7 +2727,9 @@ paths:
         target as the model writes it and the extract query, never a physical table. A query
         rooted at the extract query itself (`queryName` naming it, or an ad-hoc `run:` that
         starts from it) is refused 400 EXTRACT_QUERY_NOT_RUNNABLE: only the extract's build
-        runs it, and its rows are read through the target's `.table()`.
+        runs it, and its rows are read through the target's `.table()`. A statement the query
+        runs on the extract-bound connection that reads past its extracts' scope is refused 400
+        EXTRACT_SQL_REFUSED.
       parameters:
         - name: environmentName
           in: path
@@ -4598,14 +4631,28 @@ paths:
 components:
   responses:
     BadRequest:
-      description: >-
+      description: |
         The request was malformed or cannot be performed given the current
-        state of the system. With `reason: EXTRACT_QUERY_NOT_RUNNABLE` (in
-        development, not yet emitted by any release), the query is rooted at
-        an extract query itself (its `queryName`, or an ad-hoc `run:`
-        starting from it): only the extract's build runs that query, so it
-        never answers and is not retried; read the extract through its
-        target's `.table()`. The body carries `extract`.
+        state of the system. Typed reasons (in development, not yet emitted by
+        any release):
+
+          * EXTRACT_QUERY_NOT_RUNNABLE: the query is rooted at an extract
+            query itself (its `queryName`, an ad-hoc `run:` starting from it,
+            or MCP). Only the extract's build runs that query; read the
+            extract through its target's `.table()`. The body carries
+            `extract` (`ExtractUnavailableDetails`). Not retried.
+          * EXTRACT_SQL_REFUSED: SQL on a connection the package extracts
+            into that the package may not run: a model query's statement
+            reading past its extracts' scope, or any statement on a
+            package-scoped raw-SQL route (`sqlQuery`, `sqlSource`,
+            `sqlTemporaryTable` in a package). Not retried. Its message names the tables
+            as the caller or model wrote them, never a bound physical name
+            (`<address>__g<n>`) or another package's table.
+          * EXTRACT_TARGET_REFUSED: a package-scoped read of a declared
+            extract target's table in `main` (its columns, collations or
+            stats; `extract-target-introspection`), also through MCP
+            `search_database_schema`. The database's table of that name is
+            not the extract. Listings leave the target out. Not retried.
       content:
         application/json:
           schema:
@@ -11609,12 +11656,24 @@ components:
             never answered live: not from its origin, and not from a table of
             the managed database that shares the target's name. Each is
             deferred, not wrong: the same query succeeds once the extract's
-            state changes. EXTRACT_QUERY_NOT_RUNNABLE (400, also in
-            development) is the exception, permanent and never retried: the query is rooted at the extract
-            query itself (REST `queryName`, an ad-hoc `run:`, MCP), which only
-            the extract's build runs, so it never answers; read the extract
-            through its target's `.table()`. The message names the target as the model writes it
-            (`credible.orders`) and the extract query, never a physical table.
+            state changes.
+
+            EXTRACT_QUERY_NOT_RUNNABLE, on a 400 from a query (in development),
+            means the query is rooted at the extract query itself (REST
+            `queryName`, an ad-hoc `run:`, MCP), which only the extract's build
+            runs; read the extract through its target's `.table()`.
+            EXTRACT_SQL_REFUSED, on a 400 (in development), means SQL on a
+            connection the package extracts into that the package may not run:
+            a model query's statement reading past its extracts' scope, or any
+            statement on a package-scoped raw-SQL route;
+            its message names the tables as the caller or model wrote them,
+            never a bound physical name (`<address>__g<n>`) or another
+            package's table. EXTRACT_TARGET_REFUSED, on a 400 (in
+            development), means a package-scoped read of a declared target's
+            table in `main` (columns, collations, stats), which is not the
+            extract. None of the three is retried. The EXTRACT_* messages name
+            the target as the model writes it (`credible.orders`) and the
+            extract query, never a physical table.
 
             MATERIALIZATION_REFUSED means a valid materialization declaration
             this server will not build, and the body's `refusalReason` is the
@@ -11763,7 +11822,8 @@ components:
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_NOT_BUILT, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            EXTRACT_QUERY_NOT_RUNNABLE, MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
+            EXTRACT_QUERY_NOT_RUNNABLE, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED,
+            MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,

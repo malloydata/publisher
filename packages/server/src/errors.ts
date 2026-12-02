@@ -178,6 +178,9 @@ export type ErrorReason =
    // package loaded, or older than its freshness.max=. The same query
    // succeeds once the extract's state changes.
    | ExtractUnavailableReason
+   // 400: a package-scoped connection route refused for the package's
+   // extracts (ExtractRouteRefusedError); permanent, never retried.
+   | ExtractRouteRefusedReason
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
    | "MANIFEST_BIND_FAILED"
@@ -658,6 +661,35 @@ export class BadRequestError extends Error {
 export class BuildInstructionsInvalidError extends BadRequestError {
    override get kind(): "build_instructions_invalid" {
       return "build_instructions_invalid";
+   }
+}
+
+/**
+ * Why a package-scoped connection route was refused for the package's
+ * extracts (extracts/extract_route_policy.ts): `EXTRACT_SQL_REFUSED`, raw SQL
+ * on a connection the package extracts into (`extract-raw-sql`);
+ * `EXTRACT_TARGET_REFUSED`, a read of a declared target's table in `main`
+ * (`extract-target-introspection`).
+ */
+export type ExtractRouteRefusedReason =
+   | "EXTRACT_SQL_REFUSED"
+   | "EXTRACT_TARGET_REFUSED";
+
+/**
+ * A package-scoped connection route refused because of the package's
+ * extracts. 400 with the reason: permanent, never retried. The message names
+ * the tables as the caller wrote them, never a physical table.
+ */
+export class ExtractRouteRefusedError extends BadRequestError {
+   override get kind(): "extract_route_refused" {
+      return "extract_route_refused";
+   }
+
+   constructor(
+      readonly reason: ExtractRouteRefusedReason,
+      message: string,
+   ) {
+      super(message);
    }
 }
 
@@ -2244,6 +2276,7 @@ type CompileRefusedKind =
    | "unparseable_text";
 type BadRequestKind =
    | "bad_request"
+   | "extract_route_refused"
    | "table_ownership"
    | "build_instructions_invalid"
    | "invalid_argument"
@@ -2273,6 +2306,7 @@ interface ErrorByKind {
    version_registry_unbound: VersionRegistryUnboundError;
    not_implemented: NotImplementedError;
    bad_request: BadRequestError;
+   extract_route_refused: ExtractRouteRefusedError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    invalid_argument: InvalidArgumentError;
@@ -2374,6 +2408,7 @@ const ERROR_CLASSES: {
    version_registry_unbound: VersionRegistryUnboundError,
    not_implemented: NotImplementedError,
    bad_request: BadRequestError,
+   extract_route_refused: ExtractRouteRefusedError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    invalid_argument: InvalidArgumentError,
@@ -2630,6 +2665,20 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcpSetup: "package",
    },
    bad_request: BAD_REQUEST,
+   extract_route_refused: {
+      status: 400,
+      reason: (error) => error.reason,
+      // Raised by a route the caller chose, never while a model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: (error) => [
+            error.reason === "EXTRACT_SQL_REFUSED"
+               ? "Do not retry: raw SQL on a connection this package extracts into is refused whatever it names. Query the package's models instead, or run the SQL on the environment's connection, which reads the database as it is."
+               : "Do not retry: this table is the database's own, not the package's extract, which is read only through the package's models. Query a source over the target's .table() instead.",
+         ],
+      },
+   },
    build_instructions_invalid: {
       status: 400,
       reason: "BUILD_INSTRUCTIONS_INVALID",

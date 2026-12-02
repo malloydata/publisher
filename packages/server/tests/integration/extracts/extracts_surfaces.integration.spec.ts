@@ -322,7 +322,12 @@ describe.skipIf(!url)("extracts: readers fail closed on every surface", () => {
 
    /** A refusal (4xx), never a row of the decoy. */
    function expectRefused(answer: Answer, code: string) {
-      expect(answer.status).toBe(400);
+      expect([answer.status, answer.body.reason]).toEqual([
+         400,
+         code === "extract-raw-sql"
+            ? "EXTRACT_SQL_REFUSED"
+            : "EXTRACT_TARGET_REFUSED",
+      ]);
       expect(JSON.stringify(answer.body)).toContain(code);
       expect(JSON.stringify(answer.body)).not.toContain("DECOY");
    }

@@ -3414,6 +3414,74 @@
       ]
     }
   },
+  "ExtractRouteRefusedError sql": {
+    "class": "ExtractRouteRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders)",
+        "reason": "EXTRACT_SQL_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders)",
+      "suggestions": [
+        "Do not retry: raw SQL on a connection this package extracts into is refused whatever it names. Query the package's models instead, or run the SQL on the environment's connection, which reads the database as it is."
+      ],
+      "reason": "EXTRACT_SQL_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders)",
+      "suggestions": [
+        "Do not retry: raw SQL on a connection this package extracts into is refused whatever it names. Query the package's models instead, or run the SQL on the environment's connection, which reads the database as it is."
+      ],
+      "reason": "EXTRACT_SQL_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "ExtractRouteRefusedError target": {
+    "class": "ExtractRouteRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target",
+        "reason": "EXTRACT_TARGET_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target",
+      "suggestions": [
+        "Do not retry: this table is the database's own, not the package's extract, which is read only through the package's models. Query a source over the target's .table() instead."
+      ],
+      "reason": "EXTRACT_TARGET_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target",
+      "suggestions": [
+        "Do not retry: this table is the database's own, not the package's extract, which is read only through the package's models. Query a source over the target's .table() instead."
+      ],
+      "reason": "EXTRACT_TARGET_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractUnavailableError query not runnable": {
     "class": "ExtractUnavailableError",
     "http": {

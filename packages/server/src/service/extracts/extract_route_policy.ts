@@ -32,7 +32,10 @@
  * Pure but for reading the package's declarations.
  */
 
-import { BadRequestError, ServiceUnavailableError } from "../../errors";
+import {
+   ExtractRouteRefusedError,
+   ServiceUnavailableError,
+} from "../../errors";
 import { foldedTablePathParts } from "../quoting";
 import { extractBinderOf } from "./extract_binding";
 
@@ -73,7 +76,8 @@ export function assertNoRawSqlOnBoundConnection(
    packageName: string,
 ): void {
    if (targets.size === 0) return;
-   throw new BadRequestError(
+   throw new ExtractRouteRefusedError(
+      "EXTRACT_SQL_REFUSED",
       `${EXTRACT_RAW_SQL_ROUTE}: raw SQL on ${connection} is refused in package ${packageName}, ` +
          `which declares extracts into it (${[...targets]
             .sort()
@@ -127,7 +131,8 @@ export function assertNotDeclaredTarget(
    packageName: string,
 ): void {
    if (!namesDeclaredTarget(path, connection, dialect, targets)) return;
-   throw new BadRequestError(
+   throw new ExtractRouteRefusedError(
+      "EXTRACT_TARGET_REFUSED",
       `${EXTRACT_TARGET_INTROSPECTION}: ${connection} table ${path} is refused in package ${packageName}, ` +
          `which declares it an extract target: the package reads it only from its extract, ` +
          `and the database's own table of that name is not the extract.`,

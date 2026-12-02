@@ -46,6 +46,7 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
+   ExtractRouteRefusedError,
    ExtractUnavailableError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
@@ -585,6 +586,22 @@ const CASES: Array<[string, () => unknown]> = [
             { queryName: "orders_extract", modelPath: "sales.malloy" },
             'built 7200s ago; freshness.max="1h"',
             { builtAt: "2026-12-02T00:00:00.000Z", freshnessMaxSeconds: 3600 },
+         ),
+   ],
+   [
+      "ExtractRouteRefusedError sql",
+      () =>
+         new ExtractRouteRefusedError(
+            "EXTRACT_SQL_REFUSED",
+            "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders)",
+         ),
+   ],
+   [
+      "ExtractRouteRefusedError target",
+      () =>
+         new ExtractRouteRefusedError(
+            "EXTRACT_TARGET_REFUSED",
+            "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target",
          ),
    ],
    [

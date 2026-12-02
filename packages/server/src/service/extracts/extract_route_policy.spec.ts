@@ -13,7 +13,10 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { BadRequestError } from "../../errors";
+import {
+   ExtractRouteRefusedError,
+   internalErrorToHttpError,
+} from "../../errors";
 import { ExtractBinder } from "./extract_binding";
 import {
    assertNoRawSqlOnBoundConnection,
@@ -66,7 +69,7 @@ describe("the extract route policy", () => {
    it("refuses raw SQL on a bound connection whatever it names, and only there", () => {
       expect(() =>
          assertNoRawSqlOnBoundConnection(ORDERS, "credible", "sales"),
-      ).toThrow(BadRequestError);
+      ).toThrow(ExtractRouteRefusedError);
       expect(() =>
          assertNoRawSqlOnBoundConnection(ORDERS, "credible", "sales"),
       ).toThrow(/^extract-raw-sql: .*credible\.orders/);
@@ -143,5 +146,35 @@ describe("the extract route policy", () => {
             ORDERS,
          ),
       ).toEqual([{ resource: "orders" }]);
+   });
+
+   it("refuses with a typed reason: EXTRACT_SQL_REFUSED and EXTRACT_TARGET_REFUSED, each a 400", () => {
+      const reasonOf = (fn: () => void) => {
+         try {
+            fn();
+         } catch (error) {
+            return [
+               (error as ExtractRouteRefusedError).reason,
+               internalErrorToHttpError(error as Error).status,
+            ];
+         }
+         return undefined;
+      };
+      expect(
+         reasonOf(() =>
+            assertNoRawSqlOnBoundConnection(ORDERS, "credible", "sales"),
+         ),
+      ).toEqual(["EXTRACT_SQL_REFUSED", 400]);
+      expect(
+         reasonOf(() =>
+            assertNotDeclaredTarget(
+               "credible.main.orders",
+               "credible",
+               "duckdb",
+               ORDERS,
+               "sales",
+            ),
+         ),
+      ).toEqual(["EXTRACT_TARGET_REFUSED", 400]);
    });
 });

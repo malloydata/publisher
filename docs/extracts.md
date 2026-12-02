@@ -72,11 +72,12 @@ origin or from the managed database's own table of the target's name:
 
 - **Raw SQL and introspection.** At package scope (`/packages/{pkg}/connections/{conn}/…`, and
   the MCP `search_database_schema` tool given a package), raw SQL (`sqlQuery`, `sqlSource`,
-  `sqlTemporaryTable`) on a connection the package extracts into is refused with
-  `extract-raw-sql`, whatever it names: an extract is read only through the package's models,
+  `sqlTemporaryTable`) on a connection the package extracts into is refused, 400 `reason`
+  `EXTRACT_SQL_REFUSED` (`extract-raw-sql`), whatever it names: an extract is read only through the package's models,
   and a view or a table function could reach a target's rows under another name. A declared
   target is not one of that connection's tables there: a listing leaves it out, and a read of its
-  columns, collations or stats is refused with `extract-target-introspection`. The environment's
+  columns, collations or stats is refused, 400 `reason` `EXTRACT_TARGET_REFUSED`
+  (`extract-target-introspection`). Neither is retried. The environment's
   own routes (`/connections/{conn}/…`) read the database as it is, under no package's name.
 - **`storage=` builds.** A `storage=` build reads its source through the environment's
   connection, not the package's binding, so a source on a connection its package extracts into

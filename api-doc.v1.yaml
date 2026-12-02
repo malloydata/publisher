@@ -1712,7 +1712,15 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
           description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
-            `COMPILE_ERROR`, `QUERY_REJECTED`."
+            `COMPILE_ERROR`, `QUERY_REJECTED`.
+            `EXTRACT_QUERY_NOT_RUNNABLE` (in development): the query is rooted at an extract query, which only its build runs.
+            `EXTRACT_SQL_REFUSED` (in development): SQL the query runs on an extract-bound connection reads past its extracts' scope."
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "An extract the query reads cannot answer (in development; not yet emitted by any release). `reason`:
+            `EXTRACT_NOT_BUILT`: no table for its target here yet.
+            `EXTRACT_REFUSED`: the extract was refused when the version loaded.
+            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
@@ -5937,8 +5945,15 @@ components:
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
         EXTRACT_QUERY_NOT_RUNNABLE (400, also in development) means the query is rooted at an extract query itself (by
-        `queryName`, an ad-hoc `run:` or MCP): only the extract's build runs it, so it never answers; read the extract
-        through its target's `.table()`."
+        `queryName`, an ad-hoc `run:` or MCP): only the extract's build runs it; read the extract through its target's
+        `.table()`. EXTRACT_SQL_REFUSED (400, also in development) means SQL on a connection the package extracts into
+        that the package may not run: a model query's statement reading past its extracts' scope, or any statement on a
+        package-scoped raw-SQL route; its message names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
+        package's table. EXTRACT_TARGET_REFUSED (400, also in development) means a package-scoped read of a declared
+        target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
+        out. None of the three is retried. In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
+        form, and no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
+        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -5948,6 +5963,8 @@ components:
         - EXTRACT_REFUSED
         - EXTRACT_EXPIRED
         - EXTRACT_QUERY_NOT_RUNNABLE
+        - EXTRACT_SQL_REFUSED
+        - EXTRACT_TARGET_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY
