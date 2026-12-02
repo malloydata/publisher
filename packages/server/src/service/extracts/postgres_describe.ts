@@ -41,7 +41,15 @@ import type {
 /** The part of a `pg` client the describe uses. */
 export interface PgDescribeSession {
    query(
-      config: string | { name?: string; text: string; values?: unknown[] },
+      config:
+         | string
+         | {
+              name?: string;
+              text: string;
+              values?: unknown[];
+              /** `extended`: parse, bind and execute, which runs one statement only. */
+              queryMode?: "extended";
+           },
       values?: unknown[],
    ): Promise<{
       rows: Record<string, unknown>[];
@@ -102,7 +110,6 @@ const PG_EXACT: Readonly<Record<string, string>> = {
    int2: "BIGINT",
    int4: "BIGINT",
    int8: "BIGINT",
-   float4: "DOUBLE",
    float8: "DOUBLE",
    bool: "BOOLEAN",
    date: "DATE",
@@ -118,9 +125,32 @@ const PG_EXACT: Readonly<Record<string, string>> = {
 const PG_INTEGERS = new Set(["int2", "int4", "int8"]);
 
 /** The cast each unmapped `pg_catalog` type takes, when one other than text fits. */
-const PG_CASTS: Readonly<Record<string, string>> = {
-   money: '::"numeric(38,2)"',
+const PG_CASTS: Readonly<Record<string, { cast: string; note: string }>> = {
+   money: {
+      cast: '::"numeric(38,2)"',
+      note: "the extract holds the amount as a numeric, without its currency format",
+   },
+   float4: {
+      cast: '::"float8"',
+      note: "widens to float8: the extract holds the double nearest each value, so 0.1 reads 0.10000000149011612",
+   },
 };
+
+/**
+ * Most digits a `numeric(p,s)` column may have for its `sum` to keep scale
+ * `s` as `DECIMAL(38,s)`: ten integer digits of headroom, so the sum of up
+ * to 10^10 values each at the column's maximum still fits. A wider column's
+ * sum could overflow DuckDB's 38 digits and fail the build, so it is refused
+ * with a cast instead.
+ */
+const SUM_MAX_PRECISION = 28;
+
+/** The fix that casts a value to text. */
+const TEXT_CAST = {
+   cast: '::"text"',
+   changesValues: true,
+   note: "the extract holds the cast's values, not the original type",
+} as const;
 
 interface TypeRow {
    typname: string;
@@ -211,9 +241,11 @@ class PgCatalog {
       await this.session.query("SAVEPOINT extract_collation");
       let r: Awaited<ReturnType<PgDescribeSession["query"]>>;
       try {
-         r = await this.session.query(
-            `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.${pgIdent(column)} FROM (${body}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
-         );
+         // The extended protocol runs one statement, whatever `body` holds.
+         r = await this.session.query({
+            text: `SELECT ${PG_COLLATION_COLUMNS} FROM pg_collation c, pg_database d WHERE c.oid = (pg_collation_for((SELECT q.${pgIdent(column)} FROM (${body}) q LIMIT 0)))::regcollation AND d.datname = current_database()`,
+            queryMode: "extended",
+         });
          await this.session.query("RELEASE SAVEPOINT extract_collation");
       } catch (err) {
          await this.session.query("ROLLBACK TO SAVEPOINT extract_collation");
@@ -258,16 +290,21 @@ class PgCatalog {
          return { type: { kind: "list", origin, element: element.type } };
       }
       if (row.typtype === "c" && row.typrelid !== 0) {
-         const fields = [];
-         for (const a of await this.attributes(row.typrelid)) {
-            const member = await this.resolve(
-               a.atttypid,
-               a.atttypmod,
-               depth + 1,
-            );
-            fields.push({ name: a.attname, type: member.type });
-         }
-         return { type: { kind: "struct", origin, fields } };
+         // Not mapped: a composite's members are not addressable in Malloy,
+         // and its text form is what a cast keeps.
+         const members = (await this.attributes(row.typrelid)).map(
+            (a) => a.attname,
+         );
+         return {
+            type: {
+               kind: "unmapped",
+               origin,
+               fix: {
+                  ...TEXT_CAST,
+                  note: `casts the record to its text form; or select each member (${members.join(", ")}) as its own column in the origin's SQL`,
+               },
+            },
+         };
       }
       if (row.typtype === "b" && row.typname === "citext") {
          return {
@@ -289,29 +326,17 @@ class PgCatalog {
                base: row.typname,
             };
          }
+         const cast = PG_CASTS[row.typname];
          return {
             type: {
                kind: "unmapped",
                origin,
-               fix: {
-                  cast: PG_CASTS[row.typname] ?? '::"text"',
-                  changesValues: true,
-                  note: "the extract holds the cast's values, not the original type",
-               },
+               fix: cast ? { ...cast, changesValues: true } : TEXT_CAST,
             },
+            base: row.typname,
          };
       }
-      return {
-         type: {
-            kind: "unmapped",
-            origin,
-            fix: {
-               cast: '::"text"',
-               changesValues: true,
-               note: "the extract holds the cast's values, not the original type",
-            },
-         },
-      };
+      return { type: { kind: "unmapped", origin, fix: TEXT_CAST } };
    }
 }
 
@@ -391,32 +416,6 @@ async function withText(
       );
       return { ...t, element };
    }
-   if (t.kind === "struct") {
-      const attrs = await catalog.attributes(row.typrelid);
-      const fields = [];
-      for (const f of t.fields) {
-         const a = attrs.find((x) => x.attname === f.name);
-         fields.push(
-            a && hasText(f.type)
-               ? {
-                    name: f.name,
-                    type: await withText(
-                       catalog,
-                       f.type,
-                       () =>
-                          a.attcollation !== 0
-                             ? catalog.collation(a.attcollation)
-                             : collation(),
-                       a.atttypid,
-                       a.atttypmod,
-                       depth + 1,
-                    ),
-                 }
-               : f,
-         );
-      }
-      return { ...t, fields };
-   }
    if (t.kind !== "scalar" || t.duckdb !== "VARCHAR") return t;
    if (row.typname === "citext") {
       return {
@@ -428,11 +427,18 @@ async function withText(
       };
    }
    if (row.typname === "bpchar" && row.nspname === "pg_catalog") {
+      // As text the padding is gone, so values compare as Postgres
+      // compared them: the preferred fix.
       return {
          ...t,
          text: {
             kind: "equality",
             reason: `is ${t.origin}, which ignores trailing spaces when it compares`,
+         },
+         textCast: {
+            cast: '::"text"',
+            changesValues: true,
+            note: "drops the trailing spaces, so the extract compares the values as Postgres compares them",
          },
       };
    }
@@ -454,9 +460,11 @@ async function describeOperand(
          : `(${origin.sql}) AS extract_operand`;
    await session.query("SAVEPOINT extract_operand");
    try {
-      const described = await session.query(
-         `SELECT ${pgIdent(origin.column)} FROM ${from} LIMIT 0`,
-      );
+      // The extended protocol runs one statement, whatever `from` holds.
+      const described = await session.query({
+         text: `SELECT ${pgIdent(origin.column)} FROM ${from} LIMIT 0`,
+         queryMode: "extended",
+      });
       await session.query("RELEASE SAVEPOINT extract_operand");
       const f = described.fields[0];
       if (!f) return undefined;
@@ -478,10 +486,11 @@ async function describeOperand(
 const SCALE_KEEPING = new Set(["sum", "min", "max"]);
 
 /**
- * A bare `numeric` output column read through what computes it: `sum`,
- * `min` or `max` of a `numeric(p,s)` column is `DECIMAL(38,s)`, of an
- * integer column `DECIMAL(38,0)`; anything else stays unconstrained, saying
- * what it is.
+ * A bare `numeric` output column read through what computes it: `min` or
+ * `max` of a `numeric(p,s)` column is that column's `DECIMAL(p,s)`; `sum`
+ * of one is `DECIMAL(38,s)` when p leaves headroom
+ * ({@link SUM_MAX_PRECISION}), and `sum` of an integer column
+ * `DECIMAL(38,0)`; anything else stays unconstrained, saying what it is.
  */
 async function aggregateNumeric(
    session: PgDescribeSession,
@@ -507,20 +516,42 @@ async function aggregateNumeric(
       };
    }
    const operand = await describeOperand(session, catalog, agg.operand);
-   if (operand?.base && PG_INTEGERS.has(operand.base)) {
+   if (!operand) {
+      return {
+         ...type,
+         reason: `${name} of a column whose type could not be read`,
+      };
+   }
+   const o = operand.type;
+   if (operand.base && PG_INTEGERS.has(operand.base)) {
       return { kind: "scalar", origin: type.origin, duckdb: "DECIMAL(38,0)" };
    }
-   if (operand?.type.kind === "scalar" && operand.base === "numeric") {
-      const scale = /^DECIMAL\(\d+,(\d+)\)$/.exec(operand.type.duckdb)?.[1];
-      if (scale !== undefined) {
-         return {
-            kind: "scalar",
-            origin: type.origin,
-            duckdb: `DECIMAL(${DUCKDB_MAX_PRECISION},${scale})`,
-         };
-      }
+   if (operand.base !== "numeric") {
+      return { ...type, reason: `${name} of a ${o.origin} column` };
    }
-   return { ...type, reason: `${name} of a bare numeric column` };
+   if (o.kind === "unconstrained") {
+      // `a bare numeric column`, or `numeric(50,2), past what … holds`.
+      return { ...type, reason: `${name} of ${o.reason}` };
+   }
+   const m =
+      o.kind === "scalar" ? /^DECIMAL\((\d+),(\d+)\)$/.exec(o.duckdb) : null;
+   if (!m || o.kind !== "scalar") {
+      return { ...type, reason: `${name} of a ${o.origin} column` };
+   }
+   if (agg.fn !== "sum") {
+      return { kind: "scalar", origin: type.origin, duckdb: o.duckdb };
+   }
+   if (Number(m[1]) > SUM_MAX_PRECISION) {
+      return {
+         ...type,
+         reason: `${name} of ${o.origin}, which may overflow DECIMAL(${DUCKDB_MAX_PRECISION},${m[2]})`,
+      };
+   }
+   return {
+      kind: "scalar",
+      origin: type.origin,
+      duckdb: `DECIMAL(${DUCKDB_MAX_PRECISION},${m[2]})`,
+   };
 }
 
 /**
@@ -533,10 +564,16 @@ export async function describePostgresColumns(
    sql: string,
    shapes: ReadonlyMap<string, ExtractColumnShape>,
    statement: string,
+   timeoutMs: number,
 ): Promise<DescribedColumn[]> {
    const body = unfinalizedPostgresSQL(sql);
    await session.query("BEGIN READ ONLY");
    try {
+      // A lock the describe waits on (an ACCESS EXCLUSIVE `ALTER`, say), or
+      // a statement that runs long, ends within the describe's own budget.
+      const ms = Math.max(1, Math.floor(timeoutMs));
+      await session.query(`SET LOCAL statement_timeout = ${ms}`);
+      await session.query(`SET LOCAL lock_timeout = ${ms}`);
       const catalog = new PgCatalog(session);
       const described = await session.query({
          name: statement,

@@ -26,6 +26,10 @@ import {
 } from "../governance/ir/extract_columns";
 import { describeBigQueryColumns } from "./bigquery_describe";
 import {
+   DEFAULT_DESCRIBE_TIMEOUT_MS,
+   DescribeDeadline,
+} from "./describe_timeout";
+import {
    type DescribedColumn,
    type ExtractDescription,
    judgeExtractColumns,
@@ -64,6 +68,13 @@ export interface DescribeExtractOptions {
    readonly query?: string;
    /** The `bytewise=` list: text paths (`name`, `rec.field`, `tags[]`) acknowledged to compare byte-wise. */
    readonly bytewise?: readonly string[];
+   /**
+    * The most the describe waits on its origin, in milliseconds
+    * ({@link DEFAULT_DESCRIBE_TIMEOUT_MS} unless given): the connect, a lock,
+    * each statement, a dry run and each `tables.get`. Past it the extract is
+    * refused as an unreachable origin.
+    */
+   readonly timeoutMs?: number;
 }
 
 /**
@@ -79,9 +90,15 @@ export function extractQueryOf(prepared: {
    };
 }
 
-/** A Postgres session of `connection`'s own, from its pool where it has one. */
+/**
+ * A Postgres session of `connection`'s own, from its pool where it has one,
+ * every step within `deadline`. A session whose connect outlasts it is
+ * ended once the connect settles; one whose describe does is ended at once,
+ * which ends what it was running.
+ */
 async function withPostgresSession<T>(
    connection: Connection,
+   deadline: DescribeDeadline,
    run: (session: PgDescribeSession) => Promise<T>,
 ): Promise<T> {
    const c = connection as unknown as {
@@ -93,13 +110,26 @@ async function withPostgresSession<T>(
    if (typeof c.getClient !== "function") {
       throw new Error("the connection holds no Postgres client");
    }
-   const client = await c.getClient.call(connection);
-   await client.connect();
+   const getClient = c.getClient.bind(connection);
+   const client = await deadline.bound("the connection", getClient());
+   const connecting = client.connect();
+   try {
+      await deadline.bound("the connection", connecting);
+   } catch (err) {
+      connecting.then(
+         () => client.end().catch(() => undefined),
+         () => undefined,
+      );
+      throw err;
+   }
    try {
       if (typeof c.connectionSetup === "function") {
-         await c.connectionSetup.call(connection, client);
+         await deadline.bound(
+            "the connection's setup",
+            c.connectionSetup.call(connection, client),
+         );
       }
-      return await run(client);
+      return await deadline.bound("the describe", run(client));
    } finally {
       await client.end().catch(() => undefined);
    }
@@ -127,18 +157,31 @@ export async function describeExtractColumns(
    };
    const shapes = new Map(query.columns.map((c) => [c.name, c]));
    const dialect = connection.dialectName;
+   const deadline = new DescribeDeadline(
+      options.timeoutMs ?? DEFAULT_DESCRIBE_TIMEOUT_MS,
+   );
    let described: DescribedColumn[];
    try {
       if (dialect === "postgres") {
          const statement = `extract_describe_${crypto.randomBytes(6).toString("hex")}`;
-         described = await withPostgresSession(connection, (session) =>
-            describePostgresColumns(session, query.sql, shapes, statement),
+         described = await withPostgresSession(
+            connection,
+            deadline,
+            (session) =>
+               describePostgresColumns(
+                  session,
+                  query.sql,
+                  shapes,
+                  statement,
+                  deadline.ms,
+               ),
          );
       } else if (dialect === "standardsql") {
          described = await describeBigQueryColumns(
             connection,
             query.sql,
             shapes,
+            deadline,
          );
       } else {
          return {

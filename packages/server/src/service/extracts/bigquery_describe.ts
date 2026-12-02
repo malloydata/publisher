@@ -7,14 +7,21 @@
  * modes and nested fields, which tell `NUMERIC` from `BIGNUMERIC` from
  * `FLOAT64` where Malloy's own types do not, and each string's collation.
  *
- * A string the schema names a collation for compares under it. One it names
- * none for is byte-wise only when the dry run is proved to report collation
- * on this connection (the canary materialization's reads use) and every
- * table the dry run lists is a base table holding no collated column, each
- * read with `tables.get` (a metadata call, no query job); a dry run fails to
- * carry collation through a view over a collated table. Short of that, a
- * plain projection of a table column is read from that table's own schema;
- * anything else is unknown, with the reason.
+ * Each string field's collation is read from the result schema itself,
+ * field by field: the engine resolves it there through views, authorized
+ * views included, through `COLLATE` and through propagation
+ * (`serve/collation/bigquery.ts`, `DryRunResult`), so a collation the
+ * schema names is the verdict whatever else holds. The list of referenced
+ * tables is not: it names a view's base tables rather than the view and
+ * leaves an authorized view out, so it can be partial. A string the schema
+ * names no collation for is therefore byte-wise only when the dry run is
+ * proved to report collation on this connection (the canary
+ * materialization's reads use) and every table it lists is a base table
+ * holding no collated column, each read with `tables.get` (a metadata call,
+ * no query job). Short of that, a plain projection of a table column is read
+ * from that table's own schema; anything else is unknown, with the reason.
+ *
+ * Every call to BigQuery is bounded by the describe's timeout.
  */
 
 import type { Connection } from "@malloydata/malloy";
@@ -31,6 +38,10 @@ import {
    dryRunResult,
 } from "../materialization";
 import { bigqueryNamesNoCollation } from "../materialization/domain/collation";
+import {
+   type DescribeDeadline,
+   DescribeTimeoutError,
+} from "./describe_timeout";
 import type {
    DescribedColumn,
    OriginType,
@@ -56,6 +67,8 @@ const EXACT: Readonly<Record<string, string>> = {
    STRING: "VARCHAR",
    DATE: "DATE",
    TIMESTAMP: "TIMESTAMP",
+   // A civil date and time, no zone, to the microsecond: DuckDB's TIMESTAMP.
+   DATETIME: "TIMESTAMP",
 };
 
 /** The cast each unmapped type takes, and what it changes. */
@@ -63,10 +76,6 @@ const CASTS: Readonly<Record<string, { cast: string; note: string }>> = {
    BIGNUMERIC: {
       cast: '::"NUMERIC"',
       note: "rounds to 9 decimal places at the origin",
-   },
-   DATETIME: {
-      cast: '::"TIMESTAMP"',
-      note: "reads the civil time as UTC",
    },
 };
 
@@ -212,12 +221,14 @@ function fieldAt(
 /**
  * Each output column of `sql` (Malloy's compiled SQL for a BigQuery origin)
  * as a dry run on `connection` types it. `shapes` are the query's IR, by
- * output name. Throws when the dry run fails or returns no schema.
+ * output name. Throws when the dry run fails or returns no schema, and a
+ * {@link DescribeTimeoutError} when any call outlasts `deadline`.
  */
 export async function describeBigQueryColumns(
    connection: Connection,
    sql: string,
    shapes: ReadonlyMap<string, ExtractColumnShape>,
+   deadline: DescribeDeadline,
 ): Promise<DescribedColumn[]> {
    const io = catalogIO(connection);
    if (io.dryRun === undefined || io.tableGet === undefined) {
@@ -228,8 +239,18 @@ export async function describeBigQueryColumns(
          "the connection prepends setup SQL, which makes a dry run describe a script rather than the query",
       );
    }
-   const dryRun = io.dryRun.bind(io);
-   const tableGet = io.tableGet.bind(io);
+   const ioDryRun = io.dryRun.bind(io);
+   const ioTableGet = io.tableGet.bind(io);
+   const dryRun = (q: string) => deadline.bound("the dry run", ioDryRun(q));
+   const tableGet = (parts: readonly string[]) =>
+      deadline.bound(`tables.get of ${parts.join(".")}`, ioTableGet(parts));
+   /** A failed read is the caller's to judge; running out of time is not. */
+   const unlessTimeout =
+      <T>(fallback: T) =>
+      (err: unknown): T => {
+         if (err instanceof DescribeTimeoutError) throw err;
+         return fallback;
+      };
    const statistics = await dryRun(sql);
    const fields = (statistics?.schema as { fields?: unknown } | undefined)
       ?.fields;
@@ -239,7 +260,7 @@ export async function describeBigQueryColumns(
 
    const canary = await dryRun(DRY_RUN_CANARY_SQL).then(
       canaryPassed,
-      () => false,
+      unlessTimeout(false),
    );
    let gap: string | undefined = canary ? undefined : "canary";
    if (gap === undefined) {
@@ -251,7 +272,8 @@ export async function describeBigQueryColumns(
             let resource: BigQueryTableResource;
             try {
                resource = await tableGet([t.project, t.dataset, t.table]);
-            } catch {
+            } catch (err) {
+               if (err instanceof DescribeTimeoutError) throw err;
                gap = "referenced_table_unread";
                break;
             }
@@ -274,7 +296,9 @@ export async function describeBigQueryColumns(
    const projectionTable = (tablePath: string) => {
       let t = tables.get(tablePath);
       if (!t) {
-         t = tableGet(bqPathSegments(tablePath)).catch(() => undefined);
+         t = tableGet(bqPathSegments(tablePath)).catch(
+            unlessTimeout<BigQueryTableResource | undefined>(undefined),
+         );
          tables.set(tablePath, t);
       }
       return t;

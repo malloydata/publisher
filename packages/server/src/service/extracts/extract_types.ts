@@ -53,6 +53,12 @@ export type OriginType =
         readonly duckdb: string;
         /** For text, how it compares. */
         readonly text?: TextComparison;
+        /**
+         * For text that compares differently for equality, a cast that makes
+         * it compare byte-wise as the origin compares it (`character(n)`
+         * as text): offered before `bytewise=`.
+         */
+        readonly textCast?: OriginCast;
      }
    | {
         /** A type no DuckDB type holds exactly. */
@@ -185,6 +191,33 @@ function leavesOf(t: OriginType, path: string, out: Leaf[] = []): Leaf[] {
 }
 
 /**
+ * The fix for an unmapped member at `path` of column `column`: select the
+ * member as its own column, cast, and leave the column out. A member under
+ * an array has no query column of its own, so its fix is the note alone.
+ */
+function memberFix(
+   query: string | undefined,
+   column: string,
+   path: string,
+   fix: OriginCast,
+): ExtractFix {
+   if (path.includes("[]")) {
+      return {
+         requires_confirmation: true,
+         note: `cast the member in the origin's SQL, or leave ${column} out of the query; ${fix.note ?? ""}`.trim(),
+         edits: [],
+      };
+   }
+   return castFix(
+      query,
+      path.replace(/\./g, "_"),
+      `${path}${fix.cast}`,
+      true,
+      `select the member as its own column and leave ${column} out of the query${fix.note ? `; ${fix.note}` : ""}`,
+   );
+}
+
+/**
  * The findings and description of `columns`, under `ctx`: an unmapped or
  * unconstrained leaf refuses its column (a cast fix when the leaf is the
  * column itself); a text leaf that compares differently for equality, or
@@ -212,18 +245,19 @@ export function judgeExtractColumns(
          const top = leaf.path === column.name;
          if (t.kind === "unmapped") {
             refused = true;
-            const fix: ExtractFix[] =
-               top && t.fix
-                  ? [
-                       castFix(
-                          ctx.query,
-                          column.name,
-                          castExpression(column, t.fix.cast),
-                          t.fix.changesValues,
-                          t.fix.note,
-                       ),
-                    ]
-                  : [];
+            const fix: ExtractFix[] = !t.fix
+               ? []
+               : top
+                 ? [
+                      castFix(
+                         ctx.query,
+                         column.name,
+                         castExpression(column, t.fix.cast),
+                         t.fix.changesValues,
+                         t.fix.note,
+                      ),
+                   ]
+                 : [memberFix(ctx.query, column.name, leaf.path, t.fix)];
             findings.push({
                code: "extract-type-unmapped",
                severity: "error",
@@ -238,7 +272,7 @@ export function judgeExtractColumns(
                code: "extract-numeric-unconstrained",
                severity: "error",
                location: at(leaf.path),
-               message: `${where}${leaf.path} is ${t.reason} on ${ctx.connectionName}, which has no fixed scale`,
+               message: `${where}${leaf.path} is ${t.reason} on ${ctx.connectionName}; no DECIMAL of a fixed scale is sure to hold it`,
                why: "an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column",
                fix: top
                   ? [
@@ -274,7 +308,20 @@ export function judgeExtractColumns(
                      c.kind === "equality"
                         ? "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open"
                         : "if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted",
-                  fix: [bytewiseFix(ctx.query, leaf.path)],
+                  fix: [
+                     ...(top && t.textCast
+                        ? [
+                             castFix(
+                                ctx.query,
+                                column.name,
+                                castExpression(column, t.textCast.cast),
+                                t.textCast.changesValues,
+                                t.textCast.note,
+                             ),
+                          ]
+                        : []),
+                     bytewiseFix(ctx.query, leaf.path),
+                  ],
                });
             } else if (c.kind === "order") {
                findings.push({
