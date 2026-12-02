@@ -665,7 +665,7 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
    }
 
    it("answers with the bytes the query scanned, which a publisher proxy reads from data", async () => {
-      const { controller } = buildStreamingController({
+      const { controller, seenOptions } = buildStreamingController({
          rows: [{ a: 1 }],
          runStats: { queryCostBytes: 1234 },
       });
@@ -683,6 +683,11 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
          runStats?: { queryCostBytes?: number };
       };
       expect(parsed.runStats).toEqual({ queryCostBytes: 1234 });
+      // The driver is handed the callback itself, whatever a caller sent.
+      expect(
+         typeof (seenOptions.value as { onRunStats?: unknown } | undefined)
+            ?.onRunStats,
+      ).toBe("function");
    });
 
    it("routes through runSQLStream and asks the driver for cap+1 rows", async () => {
