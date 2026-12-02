@@ -343,6 +343,38 @@ describe("the extracts contract", () => {
          "no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query",
       );
       expect(docs).toContain("none (`fix: []`) for a member under an array");
+   });
+
+   it("docs/extracts.md carries phase 1's wording for its codes", () => {
+      const row = (code: string) =>
+         docs.split("\n").find((l) => l.startsWith(`| \`${code}\``)) ?? "";
+      const rawSql = row("extract-raw-sql");
+      expect(rawSql).toContain(
+         "<q> reads <conn>.sql(…), whose tables an extract's table name cannot account for: read each table with <conn>.table() instead",
+      );
+      expect(rawSql).toContain("`A raw SQL expression on '<connection>'");
+      expect(rawSql).toContain("a query-time refusal");
+      expect(rawSql).toContain("a load line");
+      const unqualified = row("extract-table-unqualified");
+      for (const part of [
+         "`schema` on Postgres and the others",
+         "`project` on BigQuery",
+         "`database and schema` on Snowflake",
+         "`absolute path`",
+      ]) {
+         expect(unqualified).toContain(part);
+      }
+      const identity = row("extract-connection-identity-incomplete");
+      for (const part of [
+         "MotherDuck names `organization`",
+         "`catalog.postgresConnection`",
+         "`a configuration (it does not resolve)`",
+      ]) {
+         expect(identity).toContain(part);
+      }
+      expect(row("extract-destination-unconfigured")).toContain(
+         "`<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads`",
+      );
       expect(docs).toContain("Targets compare case-insensitively");
       expect(docs).toContain(
          "rounds to 9 decimal places at the origin; pick the scale the values need",
