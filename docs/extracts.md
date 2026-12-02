@@ -183,9 +183,11 @@ never byte for byte, so the same instant echoed at another precision or offset i
 
 **Garbage collection.** A host may drop `<address>__g<n>` only when no stored manifest bound to a
 loaded version names it AND no serving replica's `/status` reports it as an extract's `generation`.
-Publisher's own reclaim drops only what its run records name (a failed run's tables, a deleted
-run's); it never scans the destination, so a generation a build wrote that no manifest names,
-built but never bound or not bindable, is the host's to drop, under the same rule.
+Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in
+`auto` mode, an archived or deleted version's own tables that no other run names. Deleting a run is
+record-only. Every other generation, including one a host instructed and never bound, is the
+host's to drop, under the rule above. Drop it with `drop-table` (v0 `drop-materialized-table`),
+which refuses `TABLE_IN_USE` while a run or a loaded copy still names it.
 
 ### `/status`: extracts per version
 

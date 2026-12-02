@@ -491,6 +491,9 @@ describe("the extracts contract", () => {
    });
 
    it("the host's questions: empty bind, activation gate, one address, dataAsOf, reclaim", () => {
+      // C5: what Publisher drops itself; everything else is the host's.
+      const GC =
+         "Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in `auto` mode, an archived or deleted version's own tables that no other run names. Deleting a run is record-only. Every other generation, including one a host instructed and never bound, is the host's to drop, under the rule above. Drop it with `drop-table` (v0 `drop-materialized-table`), which refuses `TABLE_IN_USE` while a run or a loaded copy still names it.";
       const flat = (text: string | undefined) =>
          (text ?? "").replace(/\s+/g, " ");
       for (const schemas of [v0, v1]) {
@@ -507,7 +510,8 @@ describe("the extracts contract", () => {
             "`dataAsOf` is read as an instant (RFC 3339, compared by time to the millisecond), never byte for byte",
          );
          // C5: Publisher reclaims only what its runs record.
-         expect(fields).toContain("It never scans the destination");
+         expect(fields).toContain(GC);
+         expect(fields).not.toContain("a deleted run's");
          // C2: the digest is required, the URI is not enough.
          const status = flat(schemas.ExtractStatus.description);
          expect(status).toContain(
@@ -519,7 +523,7 @@ describe("the extracts contract", () => {
          "**An empty manifest**",
          "**One address per target.**",
          "**`dataAsOf` is an instant.**",
-         "it never scans the destination",
+         GC,
          "The bound URI alone is not sufficient",
       ]) {
          expect(flat(docs)).toContain(phrase);
