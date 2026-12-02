@@ -745,7 +745,7 @@ One sequence, numbered 1 to 8, with three tracks beside it, one per surface that
 
 **The critical path to the window** is 1 → 3 → 4 → 6 → 7: v1 waits only on step 3, because it is built over today's storage. Step 5 depends on v1 (`apply` uses `If-Match`) and is needed before R because Credible's warm-start work reads its fields. **Track B** is the rest of the storage design; it changes no route shape in either API, so it can land at any point after step 3, in a 0.x release or a 1.x release. Landing B1 and B2 before 1.0.0 means extending the v0 mappers to their records; landing them in 1.x spares that work at the cost of their benefits arriving later, and the 1.0 store promise then covers their migrations. **Track C** is independent and can start now, with its first item (the `#(filter)` fix) in step 2. **Track D** is the configuration registry's own migration; it touches neither the storage nor the API, so D1 lands when its PRs are ready, which starts the alias counters early, and D2 must be out no later than R so that 1.0.0 removes aliases that have already been strict for a while; D3 is that removal.
 
-Every performance claim is measured on the k6 load harness already on `main` (`packages/server/k6-tests/perf/`, a `perf:smoke` run-to-completion job in CI, the baseline in `docs/performance.md`). Test tiers are the publisher's (`test:unit`, `test:component`, `test:integration`, the hammer scenarios); "standalone check" means the Docker image on an empty root with the example packages plus an upgrade of a root the previous release created; "Credible check" means the image on gcp dev with the pin bumped, read through the M0 dashboard and worker logs. Each step's hammer scenarios are written before its code, from its acceptance list.
+Every performance claim is measured on the k6 load harness already on `main` (`packages/server/k6-tests/perf/`, with the baseline in `docs/performance.md`); in CI, `main-thread-regression.yml` guards the worker's main thread. Test tiers are the publisher's (`test:unit`, `test:component`, `test:integration`, the hammer scenarios); "standalone check" means the Docker image on an empty root with the example packages plus an upgrade of a root the previous release created; "Credible check" means the image on gcp dev with the pin bumped, read through the M0 dashboard and worker logs. Each step's hammer scenarios are written before its code, from its acceptance list.
 
 ### Step 1: the versioning stack merges
 
@@ -1753,7 +1753,7 @@ Three kinds of setting are exceptions, and the registry marks them:
 Variables Publisher does not own keep their names and stay outside the registry: `NODE_ENV`,
 `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` (which the Docker image sets to its RDS CA bundle), `OTEL_*`,
 `GOOGLE_APPLICATION_CREDENTIALS`, libpq's `PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLCERT`, `PGSSLKEY`, `PGSERVICE`,
-`PGHOSTADDR`, `PGCHANNELBINDING`, `PGGSSENCMODE`, `PGREQUIREAUTH`, `PGSSLCRL`, `PGSSLCRLDIR` and `PGSSLMINPROTOCOLVERSION` (which Publisher's Postgres connection setup also reads), and the `ADBC_*` variables the Docker image's driver shim reads.
+`PGHOSTADDR`, `PGCHANNELBINDING`, `PGGSSENCMODE`, `PGREQUIREAUTH`, `PGSSLCRL`, `PGSSLCRLDIR` and `PGSSLMINPROTOCOLVERSION` (which Publisher's Postgres connection setup also reads), the `ADBC_*` variables the Docker image's driver shim reads, and `UV_THREADPOOL_SIZE` and `GOMAXPROCS` (which size the native pool DuckDB's blocking calls run on, reported by `statement_usage` as `native_pool`).
 
 #### Types, read the same way from every source
 

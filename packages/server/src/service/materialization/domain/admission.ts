@@ -49,9 +49,50 @@ interface ScopeReads {
    readonly gated: boolean;
 }
 
+/**
+ * Why a comparison of a string declines, in a closed list a client may read:
+ *
+ * - `strings_unread`: how the source compares the string could not be read
+ *   (a catalog or dry-run read failed or could not say), or a stored table's
+ *   record of it is missing, so it is not known to compare byte for byte;
+ * - `collation_mismatch`: the source compares it under a collation the
+ *   stored table does not keep (BigQuery's `und:ci`, a Postgres ICU or
+ *   nondeterministic collation, an instance default), or two values it
+ *   combines compare under different ones;
+ * - `caller_collate`: the query's own text sets a collation (a `COLLATE` in
+ *   a raw SQL expression or an extension it adds), which the stored copy
+ *   does not apply as the warehouse does.
+ */
+export type ComparisonWhy =
+   | "strings_unread"
+   | "collation_mismatch"
+   | "caller_collate";
+
+/**
+ * How a declined comparison's string compares at its source, as a
+ * contract records a column's `compare`: `unread`, not known; `none`, not
+ * byte for byte; `equality`, byte for byte for equality only (the query
+ * orders by it).
+ */
+export type ComparisonCompare = "unread" | "none" | "equality";
+
+/**
+ * The comparison a probe declined on, structured: the field path of the
+ * queried source it compares (dotted, as the query names it), when one is
+ * to blame, how that compares, and why it declines. Never a table, dataset,
+ * project, connection or stored column name.
+ */
+export interface ComparisonDecline {
+   readonly field?: string;
+   readonly compare: ComparisonCompare;
+   readonly why: ComparisonWhy;
+}
+
 /** A collation probe's answer: why it refuses, or undefined when it does not. */
 interface ProbeAnswer {
    readonly refusal: string | undefined;
+   /** With a refusal: the comparison it declined on, when the probe says. */
+   readonly comparison?: ComparisonDecline;
 }
 
 /**
@@ -174,6 +215,8 @@ export type AdmissionVerdict =
         readonly reason: AdmissionDecline;
         /** Internal: for logs and the router's detail, never the wire. */
         readonly detail: string;
+        /** A comparison decline's structured account, from its probe. */
+        readonly comparison?: ComparisonDecline;
      }
    | { readonly admit: "needs_probe"; readonly probe: ProbeRequest };
 
@@ -232,7 +275,10 @@ export function keepsGatesWhenReadExact(
 
 /** A comparison's outcome: a refusal (or none), or the probe it needs first. */
 type ComparisonOutcome =
-   | { readonly refusal: string | undefined }
+   | {
+        readonly refusal: string | undefined;
+        readonly comparison?: ComparisonDecline;
+     }
    | { readonly probe: ProbeRequest };
 
 /**
@@ -268,7 +314,13 @@ function comparisonRefusal(
 const decline = (
    reason: AdmissionDecline,
    detail: string,
-): AdmissionVerdict => ({ admit: false, reason, detail });
+   comparison?: ComparisonDecline,
+): AdmissionVerdict => ({
+   admit: false,
+   reason,
+   detail,
+   ...(comparison ? { comparison } : {}),
+});
 
 const needs = (probe: ProbeRequest): AdmissionVerdict => ({
    admit: "needs_probe",
@@ -305,6 +357,7 @@ function rowScopeVerdict(
       : decline(
            "row_scope_comparison",
            "the query's source scopes its rows by a column a stored table does not compare as its source does",
+           outcome.comparison,
         );
 }
 
@@ -318,6 +371,7 @@ function queryFilterVerdict(facts: ReadFacts): AdmissionVerdict | undefined {
    if (filters === undefined || !filters.applies) return undefined;
    if (filters.reads === "no_string") return undefined;
    let why: string | undefined;
+   let comparison: ComparisonDecline | undefined;
    if (filters.reads === "unread") {
       why = "the query's filters unread";
    } else if (filters.tables.length === 0) {
@@ -326,12 +380,14 @@ function queryFilterVerdict(facts: ReadFacts): AdmissionVerdict | undefined {
       const outcome = comparisonRefusal("filters", filters.tables, facts);
       if ("probe" in outcome) return needs(outcome.probe);
       why = outcome.refusal;
+      comparison = outcome.comparison;
    }
    return why === undefined
       ? undefined
       : decline(
            "query_filter_comparison",
            `the query filters on a column a stored table does not compare as its source does: ${why}`,
+           comparison,
         );
 }
 
@@ -368,6 +424,7 @@ function resultOrderVerdict(facts: ReadFacts): AdmissionVerdict | undefined {
          return decline(
             "result_order_comparison",
             `the result ${what} a string a stored table does not compare as its source does: ${outcome.refusal}`,
+            outcome.comparison,
          );
       }
    }

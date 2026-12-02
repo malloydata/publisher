@@ -6,6 +6,8 @@ import os from "os";
 import path from "path";
 import { REGISTRY, Settings } from ".";
 import { availableCpus } from "./registry/storage";
+import { defaultSessionsPerDestination } from "../service/destination_sessions";
+import { nativePoolSize } from "../service/statement_timing";
 import { assertServerApis } from "../server_apis";
 import { getServerApiSettings } from "../config";
 import { withSettings, type SettingsInput } from "../test_helpers/settings_env";
@@ -1587,6 +1589,42 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a size",
          env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "lots" },
          expect: fails("PUBLISHER_DUCKDB_MEMORY_LIMIT"),
+      },
+   ],
+   "duckdb.sessionsPerDestination": [
+      {
+         name: "unset: half the native pool, capped by query.maxConcurrent",
+         expect: value(defaultSessionsPerDestination(nativePoolSize(), 32)),
+      },
+      {
+         name: "query.maxConcurrent caps the default",
+         env: { PUBLISHER_MAX_CONCURRENT_QUERIES: "1" },
+         expect: value(1),
+      },
+      {
+         name: "query.maxConcurrent 0 does not cap it",
+         env: { PUBLISHER_MAX_CONCURRENT_QUERIES: "0" },
+         expect: value(defaultSessionsPerDestination(nativePoolSize(), 0)),
+      },
+      {
+         name: "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "3" },
+         expect: value(3),
+      },
+      {
+         name: "1 restores one session",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "1" },
+         expect: value(1),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "0" },
+         expect: fails("PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION"),
+      },
+      {
+         name: "not a count",
+         env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "many" },
+         expect: fails("PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION"),
       },
    ],
    "duckdb.threads": [

@@ -347,6 +347,16 @@ export class PackageMaterialization {
       return this.binding.bindingState();
    }
 
+   /** See {@link BindingLifecycle.holdBindingState}. */
+   holdBindingState(state: ReturnType<BindingLifecycle["bindingState"]>): void {
+      this.binding.holdBindingState(state);
+   }
+
+   /** See {@link BindingLifecycle.releaseBindingState}. */
+   releaseBindingState(): void {
+      this.binding.releaseBindingState();
+   }
+
    /** See {@link BindingLifecycle.getBuildManifestEntries}. */
    getBuildManifestEntries(): BuildManifest["entries"] | undefined {
       return this.binding.getBuildManifestEntries();
@@ -443,8 +453,8 @@ export class PackageMaterialization {
     * the entry count (a bind may carry no database entries); called after both
     * tiers apply.
     */
-   markManifestBound(uri: string): void {
-      this.binding.markManifestBound(uri);
+   markManifestBound(uri: string, digest?: string): void {
+      this.binding.markManifestBound(uri, digest);
       this.clearFailuresOfBoundTables();
    }
 
@@ -533,6 +543,16 @@ export class PackageMaterialization {
    /** See {@link BindingLifecycle.bind}. */
    bind(update: BindUpdate): void {
       this.binding.bind(update);
+   }
+
+   /** See {@link BindingLifecycle.recordManifestBound}. */
+   recordManifestBound(key: string): void {
+      this.binding.recordManifestBound(key);
+   }
+
+   /** See {@link BindingLifecycle.manifestRebindUnchanged}. */
+   manifestRebindUnchanged(key: string): boolean {
+      return this.binding.manifestRebindUnchanged(key);
    }
 
    /** See {@link BindingLifecycle.hasUnreadDatabaseTables}. */
@@ -932,6 +952,7 @@ export class PackageMaterialization {
          ...this.storedColumnTypeWarnings(),
          ...this.nativeSchemaWarnings(),
          ...this.databaseTableUnreadWarnings(),
+         ...this.storedStringsCompareUnknownWarnings(),
          ...this.servedCopyWarnings(),
          ...this.gateJoinFreshnessWarnings(),
          ...this.repeatedJoinOneKeyWarnings(),
@@ -1134,6 +1155,11 @@ export class PackageMaterialization {
          this.owner.models(),
          this.binding.typeFindings(),
       );
+   }
+
+   /** See {@link BindingLifecycle.storedStringsCompareUnknownWarnings}. */
+   storedStringsCompareUnknownWarnings(): ApiPackageWarning[] {
+      return this.binding.storedStringsCompareUnknownWarnings();
    }
 
    /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */

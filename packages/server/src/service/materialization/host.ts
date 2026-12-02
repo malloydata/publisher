@@ -311,7 +311,7 @@ export interface MaterializationEnvironment {
       packageName: string,
       versionId: string,
       read: (reader: ServingReader) => Promise<Record<string, ManifestEntry>>,
-      options?: { onlyIfMoved?: boolean },
+      options?: { onlyIfMoved?: boolean; keepServingOnTransient?: boolean },
    ): Promise<boolean>;
 }
 

@@ -292,6 +292,12 @@ export type ObservedColumns =
          * the log alone, never the API.
          */
         detail?: string;
+        /**
+         * The read failed on a transient database error (the database out
+         * of sessions, a session lost, a connect refused or timed out:
+         * `isTransientDatabaseError`).
+         */
+        transient?: true;
      };
 
 /** Why the bind could not read a database table's columns. */

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { equalityOnlyExpr, gateReadsOfQuery } from "../../reads/gate_reads";
 import { resultReadsOfQuery } from "../../reads/result_reads";
 import { catalogIO } from "./catalog_io";
-import { lookupSourceRefusal, lookupStoredRefusal } from "../admission_lookup";
+import { lookupSourceDecline, lookupStoredRefusal } from "../admission_lookup";
 import {
    readStringCapabilities,
    recordStringCapabilities,
@@ -18,6 +18,13 @@ import { captureDatabaseContract } from "../../run/column_contract_capture";
 import { type Binding, makeSnapshot } from "../../domain/binding";
 import { DUCKDB_COLLATION } from "./duckdb";
 import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
+
+/** The source side's refusal, as text (`lookupSourceDecline`'s). */
+async function lookupSourceRefusal(
+   args: Parameters<typeof lookupSourceDecline>[0],
+): Promise<string | undefined> {
+   return (await lookupSourceDecline(args))?.refusal;
+}
 
 /** The reads over a connection, through the I/O `collation/catalog_io.ts` builds. */
 const duckdbCollation = (c: Connection, sql: string) =>

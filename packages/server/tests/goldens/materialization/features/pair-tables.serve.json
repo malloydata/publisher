@@ -229,6 +229,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_pair_parent_only",
             "detail": "The table stores this source once per child of its inlined join_many and the query reads no child field, so it is answered without this table, which would read every child row to count each parent once.",
             "kind": "materialized",
             "origin": "materialize",
@@ -655,6 +656,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "served_copy_pair_shape",
             "detail": "The table stores more than one inlined join_many, one block of rows each, and the query reads more than one of them (live aggregates each by its own key over their cross product, which no block holds), so it is answered without this table.",
             "kind": "materialized",
             "origin": "materialize",

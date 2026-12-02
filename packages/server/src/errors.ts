@@ -1923,6 +1923,8 @@ export class DatabaseBusyError extends ServiceUnavailableError {
    }
 
    readonly connectionName: string;
+   /** The schema read's own error text: what the database said. */
+   readonly detail: string;
 
    constructor(connectionName: string, detail: string) {
       super(
@@ -1930,6 +1932,7 @@ export class DatabaseBusyError extends ServiceUnavailableError {
       );
       this.name = "DatabaseBusyError";
       this.connectionName = connectionName;
+      this.detail = detail;
    }
 }
 
@@ -2035,9 +2038,10 @@ export function databaseBusyMarker(
  * Whether a schema read that failed with `message` is worth reading again
  * after a short wait: the database refused it at once for lack of sessions,
  * or dropped the session mid-read. A read that still fails after the
- * retries is a busy database ({@link databaseBusyMarker}), except a dropped
- * session, which then fails as it would have (a misconfigured host must
- * stay visible).
+ * retries stops the load with a {@link DatabaseBusyError}, a dropped session
+ * included (`isTransientDatabaseMessage`): its caller retries the load up
+ * to a cap, then reports it with its last error, so a misconfigured host
+ * stays visible.
  */
 export function databaseRefusedRead(message: string | undefined): boolean {
    if (!message || hasDeterministicMarker(message)) return false;
