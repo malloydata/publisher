@@ -104,7 +104,11 @@ strip the parts that are not the question (a system preamble, a UI-injected
 scope line, a pasted table); and keep the trace or request id on the case as
 `source`, so a case can be taken back to the session it came from. Almost
 none of these arrive with a golden, which is fine: bare questions are a
-coverage measurement. Where the log also holds the query the agent ran, that
+coverage measurement. One kind gets a key from the data itself: a question
+about something the data does not hold (a season after its last one). Once two
+different queries confirm the gap, the key is `kind: unanswerable`, with a
+rubric naming what is missing and both queries kept as its evidence, and the
+question is scored like any other. Where the log also holds the query the agent ran, that
 is NOT a golden. It is what an unevaluated agent did, and importing it as a
 key scores the model against its own past behavior.
 

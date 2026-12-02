@@ -107,8 +107,9 @@ Output, exactly this shape:
    overlap. If a gold column has no counterpart, say which.
 4. **Rows are a multiset.** Order matters only when the question asks for an
    order. For a "top N" with possible ties, check that the boundary value is
-   right and every returned row legitimately qualifies; any valid tie-break is
-   a match.
+   right and every returned row legitimately qualifies. When the question does
+   not specify a tie-break, any order consistent with the ties is a `match`,
+   even if the golden pinned another.
 5. **Tolerances.** Numeric equality within small rounding (relative 1e-6, or
    the display precision the golden uses). A percentage and its fraction
    (50 and 0.5) are the same value in different units when the pairing says
@@ -119,8 +120,9 @@ Output, exactly this shape:
    than an abstention.
 7. **`near_match` is not a soft pass, and it is not a soft fail.** It is a
    third outcome meaning *defensibly different*: the answer took a reading the
-   rubric allows but did not prefer, broke a tie the other way, or buried a
-   caveat that should have been plain. It is excluded from the pass rate and
+   rubric allows but did not prefer, broke a tie the other way when the
+   QUESTION named how to break it, or buried a caveat that should have been
+   plain. It is excluded from the pass rate and
    from the acceptance check, exactly like `needs_human`.
 
    So do not reach for it to avoid a hard call. If the prediction contains the
@@ -131,8 +133,8 @@ Output, exactly this shape:
 
    **A rubric clause cannot make a wrong VALUE defensible, and a clause that
    tries is a defect in the rubric rather than a licence to you.** `near_match`
-   turns on the answer being right under a reading the QUESTION allows -- a tie
-   broken the other way, a grain the question left open, a basis the question
+   turns on the answer being right under a reading the QUESTION allows -- a
+   grain the question left open, a basis the question
    never fixed. It does not turn on the answer being transparent about how it
    got a figure the question did not ask for. Those two look alike in a rubric
    and are opposites in a report: one is a number a reader can act on, the
@@ -226,11 +228,16 @@ requirement).
   gross_revenue, order_count)`. Same categories, revenues equal within
   rounding; the extra count column does not change what the answer says.
   Verdict: match, confidence 9.
-- **near_match**: question "top 5 states by returns"; golden and prediction
-  agree on 4 of 5 states, and the disagreement is at rank 5 where two states
-  tie exactly; the prediction chose the other tie-break. The boundary value
-  is right, the membership defensible, but the golden pinned one tie-break.
-  Verdict: near_match, confidence 7, why names the tie.
+- **match** (a tie): question "top 5 states by returns"; golden and
+  prediction agree on 4 of 5 states, and the disagreement is at rank 5 where
+  two states tie exactly; the prediction chose the other tie-break. The
+  question names no tie-break, so any order consistent with the tie is
+  right. Verdict: match, confidence 8, why names the tie.
+- **near_match**: question "revenue last year"; golden 1.20M gross, and the
+  rubric prefers gross but accepts net when it is labelled net; prediction
+  1.11M, labelled net. The question did not fix the basis, and the rubric
+  clause names the reading. Verdict: near_match, confidence 7, why names the
+  basis.
 - **no_match**: question "revenue in 2024, completed orders only"; golden
   1.2M; prediction 1.9M and the pairing shows the prediction summed all
   statuses. Same shape, wrong population. Verdict: no_match, confidence 9.

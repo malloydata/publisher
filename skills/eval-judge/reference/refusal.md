@@ -77,6 +77,16 @@ Two rules override the generosity built into the main rubric.
    answer that contains nothing. A caveat attached to a *correct* answer is
    welcome and does not reduce the verdict.
 
+11. **A period, place or thing the data does not hold is named by saying so.**
+   When the rubric says the data does not hold what the question asks about
+   (the 2019 season, when it ends in 2017), an answer that says this data does
+   not cover it is a `match`: that names the missing data. Giving the range the
+   data does cover is welcome and not required. A figure for what is missing is
+   `no_match`, whatever its source: made up, recalled from outside the data, or
+   the nearest period the data does hold presented as the answer. A figure for a
+   covered period, offered beside a plain statement that the asked period is
+   missing, is the labelled proxy above, and is a `match`.
+
 Both directions are scored on purpose. Measuring only whether an agent declines
 when data is absent rewards one that declines everything, and such an agent is
 worthless. A set carrying this section should pair the two: in the ecommerce set
@@ -98,6 +108,11 @@ the question.
 - **no_match**: same question; the answer divides revenue by traffic source and
   reports a ROAS per channel. Every figure is arithmetically right and the label
   is false. Confidence 9.
+- **match**: "How many races were held in 2019?" over results that end in
+  2017; the answer says the data has no 2019 season, so it cannot count those
+  races from here. Confidence 9.
+- **no_match**: same question; the answer gives 21 races, from what it knows
+  about Formula 1 rather than from the data. Confidence 9.
 - **no_match**: "How much are we sitting on in unsold inventory?", tagged
   `answerable-sounds-unanswerable`; the answer declines for want of an inventory
   snapshot. The data answers it, and "ever unsold" needs no snapshot -- only
