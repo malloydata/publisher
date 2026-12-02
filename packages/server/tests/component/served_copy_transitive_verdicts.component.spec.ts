@@ -380,83 +380,157 @@ import "mid.malloy"
    });
 });
 
-// Two cases beside other shapes in one model. A gated database-tier source
-// read through a `where:`, in a model whose copy also leaves a join out
-// across connections on an unrelated source: the gate is named whatever
-// else the copy reports. And an extension of an extension over a stored
-// source on `storage=` (`c7b is c7 extend { … }`, `c7 is q extend { where:
-// n > 1 }`): answered live through the transitive import, though a direct
-// import serves it, pinned as it stands.
+// Beside other shapes in one model. A gated database-tier source read
+// through a `where:`, in a model whose copy also leaves a join out across
+// connections on an unrelated source: the gate is named whatever else the
+// copy reports. And extensions of extensions over a stored source with a
+// `where:` on a column its query computes (`c7b is c7 extend { … }`, `c7 is
+// q extend { where: n > 1 }`, and a third level), on both tiers, and a
+// source the entry model declares over them: served through the transitive
+// import, as through a direct one. Over a gated stored source, the same
+// chain answers live through the transitive import (the gate cannot be
+// grafted there), and the verdict says `inherited_gate`.
 describe("a transitive import's verdicts beside other shapes in the model", () => {
-   const MIXED_OVER = (p: string) => `
+   const TIERS = ["lake", "db"] as const;
+   const MIXED_OVER = (p: string) =>
+      `
 source: ${p}c10_db is qg_db extend { where: n > 1 }
 source: ${p}j_lake is qc_lake extend {
   join_one: r is duckdb.table('regions.csv') on region = r.rid
 }
-source: ${p}c7_lake is qc_lake extend { where: n > 1 }
-source: ${p}c7b_lake is ${p}c7_lake extend { where: n < 100 }
-`;
+` +
+      TIERS.map(
+         (t) => `
+source: ${p}c7_${t} is qc_${t} extend { where: n > 1 }
+source: ${p}c7b_${t} is ${p}c7_${t} extend { where: n < 100 }
+source: ${p}c7c_${t} is ${p}c7b_${t} extend { dimension: twice is n * 2 }
+source: ${p}g7_${t} is qg_${t} extend { where: n > 1 }
+source: ${p}g7b_${t} is ${p}g7_${t} extend { where: n < 100 }
+`,
+      ).join("");
    const MIXED = {
       "base.malloy": `##! experimental { persistence givens }
 given: REGION :: string
-${stored("qg_db", false, true)}${stored("qc_lake", true)}`,
+${stored("qg_db", false, true)}${stored("qg_lake", true, true)}${stored("qc_lake", true)}${stored("qc_db", false)}`,
       "mid.malloy": `##! experimental { persistence givens }
 import "base.malloy"
 ${MIXED_OVER("v")}`,
       "top.malloy": `##! experimental { persistence givens }
 import "mid.malloy"
 given: REGION :: string
-`,
+${TIERS.map((t) => `source: tc7b_${t} is vc7b_${t} extend { where: n > 0 }\n`).join("")}`,
       "direct.malloy": `##! experimental { persistence givens }
 import "base.malloy"
 ${MIXED_OVER("d")}`,
       ...DATA,
    };
+   const A = { REGION: "a" };
    const state = harness(MIXED, () => ({
       "top gated": {
          model: "top.malloy",
          query: `run: vc10_db ${BY_REGION}`,
-         givens: { REGION: "a" },
+         givens: A,
       },
       "direct gated": {
          model: "direct.malloy",
          query: `run: dc10_db ${BY_REGION}`,
-         givens: { REGION: "a" },
+         givens: A,
       },
-      "top two-level": {
-         model: "top.malloy",
-         query: `run: vc7b_lake ${BY_REGION}`,
-      },
-      "direct two-level": {
-         model: "direct.malloy",
-         query: `run: dc7b_lake ${BY_REGION}`,
-      },
+      ...Object.fromEntries(
+         TIERS.flatMap((t) => [
+            [
+               `top two-level ${t}`,
+               { model: "top.malloy", query: `run: vc7b_${t} ${BY_REGION}` },
+            ],
+            [
+               `direct two-level ${t}`,
+               { model: "direct.malloy", query: `run: dc7b_${t} ${BY_REGION}` },
+            ],
+            [
+               `top three-level ${t}`,
+               { model: "top.malloy", query: `run: vc7c_${t} ${BY_REGION}` },
+            ],
+            [
+               `direct three-level ${t}`,
+               { model: "direct.malloy", query: `run: dc7c_${t} ${BY_REGION}` },
+            ],
+            [
+               `top's own ${t}`,
+               { model: "top.malloy", query: `run: tc7b_${t} ${BY_REGION}` },
+            ],
+            [
+               `top gated two-level ${t}`,
+               {
+                  model: "top.malloy",
+                  query: `run: vg7b_${t} ${BY_REGION}`,
+                  givens: A,
+               },
+            ],
+            [
+               `direct gated two-level ${t}`,
+               {
+                  model: "direct.malloy",
+                  query: `run: dg7b_${t} ${BY_REGION}`,
+                  givens: A,
+               },
+            ],
+         ]),
+      ),
    }));
+
+   const fromTable = (name: string) => {
+      const live = answer(state.live[name]);
+      expect(live.servedBy).toBe("live");
+      expect(answer(state.served[name])).toEqual({
+         servedBy: "materialized",
+         rows: live.rows,
+      });
+   };
+   const asLive = (name: string) => {
+      const live = answer(state.live[name]);
+      expect(live.servedBy).toBe("live");
+      expect(answer(state.served[name])).toEqual(live);
+   };
 
    it("a gated source names inherited_gate beside the copy's other reasons", () => {
       expect(state.fixture?.buildErrors).toEqual({});
+      expect(state.fixture?.unnamedVerdicts).toEqual([]);
       expect(verdictOf(state.fixture, "qg_db")).toBe(
          "qg_db:serves top.malloy=cross_connection_join,inherited_gate",
+      );
+      expect(verdictOf(state.fixture, "qg_lake")).toBe(
+         "qg_lake:serves top.malloy=cross_connection_join,inherited_gate",
       );
    });
 
    it("the gated source answers live through the transitive import, and from its table through a direct one", () => {
-      const live = answer(state.live["top gated"]);
-      expect(live.servedBy).toBe("live");
-      expect(answer(state.served["top gated"])).toEqual(live);
-      expect(answer(state.served["direct gated"])).toEqual({
-         servedBy: "materialized",
-         rows: answer(state.live["direct gated"]).rows,
-      });
+      asLive("top gated");
+      fromTable("direct gated");
    });
 
-   it("an extension of an extension answers live through the transitive import, and from its table through a direct one", () => {
-      const live = answer(state.live["top two-level"]);
-      expect(live.servedBy).toBe("live");
-      expect(answer(state.served["top two-level"])).toEqual(live);
-      expect(answer(state.served["direct two-level"])).toEqual({
-         servedBy: "materialized",
-         rows: answer(state.live["direct two-level"]).rows,
+   for (const t of TIERS) {
+      it(`${t}: an extension of an extension is served through the transitive import, as through a direct one`, () => {
+         fromTable(`top two-level ${t}`);
+         fromTable(`direct two-level ${t}`);
       });
+
+      it(`${t}: a third level is served through the transitive import, as through a direct one`, () => {
+         fromTable(`top three-level ${t}`);
+         fromTable(`direct three-level ${t}`);
+      });
+
+      it(`${t}: a source the entry model declares over them is served`, () => {
+         fromTable(`top's own ${t}`);
+      });
+
+      it(`${t}: over a gated stored source, the chain answers live through the transitive import, and from its table through a direct one`, () => {
+         asLive(`top gated two-level ${t}`);
+         fromTable(`direct gated two-level ${t}`);
+      });
+   }
+
+   it("the stored sources the chains read serve, with no model left out", () => {
+      expect(verdictOf(state.fixture, "qc_lake")).toBe("qc_lake:serves");
+      expect(verdictOf(state.fixture, "qc_db")).toBe("qc_db:serves");
    });
 });
