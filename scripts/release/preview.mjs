@@ -4,7 +4,7 @@
 
 // The "Next release" issue: what the next release from main would publish,
 // rewritten on every push to main and after every release. A `hold-release`
-// label on it holds the daily release.
+// label on it holds the release.
 //
 //   node scripts/release/preview.mjs update --plan <plan.json> --notes <notes.md>
 //   node scripts/release/preview.mjs held      prints held=true or held=false
@@ -30,7 +30,7 @@ export function previewBody(plan, notes) {
     MARKER,
     `What the next release publishes, as of \`main\` at ${sha}. This issue is rewritten on every push to main.`,
     "",
-    `The release runs daily at 07:00 UTC and tags the newest commit that passed macOS, Windows and the main-thread check. Add the \`${HOLD}\` label to this issue to hold it; remove the label to let the next run release.`,
+    `Each release run tags the newest commit that passed macOS, Windows and the main-thread check. Add the \`${HOLD}\` label to this issue to hold releases; remove the label to let the next run release.`,
     "",
   ];
   if (!plan.releases.length) {

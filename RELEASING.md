@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # Releasing Publisher
 
 Releases here are automatic. Every merge that changes shipped code publishes a prerelease to npm,
-and every day the release tags the newest commit that passed the release gates and publishes it.
+and on a schedule the release tags the newest commit that passed the release gates and publishes it.
 A release is tags on a commit already on `main`: nothing is committed to make one, and no PR waits
 to merge. Nothing you can forget decides whether a change ships, and an optional changeset adds the
 story. A breaking change is declared in its PR and released as a minor, with its migration note.
@@ -25,8 +25,8 @@ The short version:
   release note. Without one, the change is listed by its PR title.
 - **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, and the
   main-thread check), one run at a time on the newest commit, and mark each commit they test with
-  the result. Every day the release takes the newest commit since the last release whose marks
-  pass, tags it, and publishes `latest`, the Docker image and the GitHub Release from it. A commit
+  the result. On its schedule, today once a day, the release takes the newest commit since the last
+  release whose marks pass, tags it, and publishes `latest`, the Docker image and the GitHub Release from it. A commit
   that fails a gate is passed over; nothing on the merge path waits for a gate.
 - **The "Next release" issue** shows what the next release would publish, rewritten on every push.
   A `hold-release` label on it holds the release.
@@ -75,7 +75,7 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 | Channel | npm dist-tag | Docker tags | GitHub Release | Published when | Version looks like |
 |---|---|---|---|---|---|
 | Canary | `canary` | `canary`, plus the exact version, at most hourly | No | npm: a merge to `main` changes shipped code. Docker: hourly, when `main` has moved | `0.19.5-canary.20261215183012.3f2a9c1` |
-| Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | Daily, from the newest commit whose release gates passed | `0.19.4` |
+| Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | On the release schedule, from the newest commit whose release gates passed | `0.19.4` |
 
 A prerelease version is the version the next release will have, then the commit's merge time and its
 short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
@@ -208,7 +208,7 @@ changes nothing about what ships.
                                       on the newest commit         publisher/main-thread
                                          │
                                          ▼
-                     daily 07:00 UTC: newest commit since the last release whose marks pass
+                     on the schedule: newest commit since the last release whose marks pass
                                          │
                                          ▼
                        tags ──▶ npm @latest ──▶ Docker :latest ──▶ GitHub Release
@@ -231,8 +231,9 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.
-3. **Every day at 07:00 UTC, the release takes the newest commit since the last release that carries
-   both marks as successes.** It lists every PR between the last release's tag and that commit. A PR with a
+3. **On its schedule, the release takes the newest commit since the last release that carries both
+   marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:00 UTC.
+   Nothing else depends on it, so releasing more often is a change to that one line. It lists every PR between the last release's tag and that commit. A PR with a
    changeset is described by it; a PR without one is listed by its title, at the level its title
    implies, for the packages its paths touch. A line with nothing shipped since its last tag is not
    released, and with nothing to release, the run ends. If the newest gate run failed, the release
@@ -287,15 +288,15 @@ Experimental surfaces can change in any release; that is what the label is for.
 ### Landing a breaking change
 
 A breaking change is a PR into `main` with a `!` title and a changeset whose note is the migration
-step: what stops working, and what to do instead. The next daily release is a minor, with the break
+step: what stops working, and what to do instead. The next release is a minor, with the break
 first in its notes. Split anything in the PR that is not breaking, such as a fix or an additive field,
 into its own PR, so it ships as a patch and is not read as part of the break.
 
 ### Fixes for older versions
 
 **Within a line, the fix is to upgrade.** A user on 0.19.2 when 0.19.6 is current gets the fix by
-moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases every day, so a fix always
-ships from `main`.
+moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases on a schedule, so a fix
+always ships from `main`.
 
 **Only the current line is supported.** A breaking release can follow any day, so the fix for an
 older line is to upgrade, and there are no backports.
@@ -382,7 +383,7 @@ that is testing it, or run `Release gates` by hand on `main`, then release.
 The "Next release" issue lists its packages, versions and notes as of `main`'s head.
 
 **How do I hold a release?**
-Add the `hold-release` label to the "Next release" issue. The daily run releases nothing while it is
+Add the `hold-release` label to the "Next release" issue. No run releases anything while it is
 there; remove it to resume.
 
 **The release gates failed.**
