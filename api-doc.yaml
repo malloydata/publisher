@@ -12703,6 +12703,15 @@ components:
         every other a refusal means absence from `sources`.
       required: [name, sourceID, tier, reason, message]
       properties:
+        neverLive:
+          type: boolean
+          description: >-
+            True when the refused declaration is an extract (`#(extract)
+            into=`), whose readers fail closed rather than answering live
+            while it is refused. Absent means false: the refused source
+            answers live, as every other refusal does. Not emitted by this
+            release: Publisher sets it only once every serving surface fails
+            an extract's readers closed.
         origin:
           type: string
           enum: [persist, materialize, view, query, rollup]
@@ -13056,6 +13065,18 @@ components:
       properties:
         name:
           type: string
+        neverLive:
+          type: boolean
+          description: >-
+            True when this entry's table is the only answer its readers get:
+            an extract's table (`#(extract) into=`), which is never answered
+            live, so a missing, refused or expired table is an error
+            (`EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never
+            a fallback to the origin. Absent means false: the table is a cache
+            of a live source, as every other entry is. A host must not plan or
+            serve a `neverLive` entry with a live fallback. Not emitted by this
+            release: Publisher sets it only once every serving surface fails
+            an extract's readers closed.
         sourceID:
           type: string
         connectionName:

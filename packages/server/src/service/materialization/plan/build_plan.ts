@@ -48,6 +48,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { readsTable } from "../domain/table_name";
+import { neverLiveField } from "../domain/never_live";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -2933,6 +2934,9 @@ function wireSourceOf(
       ...planDynamicFields(source),
       annotationFields,
       modelPath,
+      // An extract's table is never live. No table this plan holds is one
+      // (extracts are bound at load, not yet planned), so none is marked.
+      ...neverLiveField(false),
    };
 }
 

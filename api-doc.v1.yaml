@@ -6889,6 +6889,14 @@ components:
         - connectionName
         - columns
       properties:
+        neverLive:
+          type: boolean
+          description: True when this entry's table is the only answer its readers get, an extract's table (`#(extract)
+            into=`), which is never answered live, so a missing, refused or expired table is an error (`EXTRACT_NOT_BUILT`,
+            `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never a fallback to the origin. Absent means false. A host must not plan or
+            serve a `neverLive` entry with a live fallback. Not emitted by this release, which sets it only once every
+            serving surface fails an extract's readers closed.
+          readOnly: true
         connectionName:
           type: string
         dialect:
@@ -7751,6 +7759,12 @@ components:
         - reason
         - message
       properties:
+        neverLive:
+          type: boolean
+          description: True when the refused declaration is an extract (`#(extract) into=`), whose readers fail closed rather
+            than answering live while it is refused. Absent means false. Not emitted by this release, which sets it only once
+            every serving surface fails an extract's readers closed.
+          readOnly: true
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` model that declares this source, mirroring
