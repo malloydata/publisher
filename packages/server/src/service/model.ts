@@ -3352,6 +3352,16 @@ export class Model {
       return this.servedCopy.problems();
    }
 
+   /**
+    * Whether this model's served copy judged before and must compile again
+    * to be the copy queries read now: an invalidation dropped it, or the
+    * tables moved since. Verdicts read its last judgment meanwhile, so the
+    * package compiles it again at once (`recompileServedCopies`).
+    */
+   public servedCopyStale(): boolean {
+      return this.servedCopyEnabled() && this.servedCopy.isStale();
+   }
+
    /** Drop every compiled leg (the destinations or the model changed). */
    public invalidateCompiledLegs(): void {
       this.servedCopy.forgetFailures();

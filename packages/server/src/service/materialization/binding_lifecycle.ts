@@ -64,6 +64,7 @@ import {
    recordStoredColumnTypeMismatch,
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
+import { withRecompileSlot } from "./recompile_slots";
 import type { MaterializationSummary } from "./materialization_summary";
 import type { Model } from "../model";
 import {
@@ -1199,6 +1200,15 @@ export class BindingLifecycle implements BoundTables {
                }),
             );
             this.bindTypeFindings(next.bindings);
+         } else {
+            // The same tables: each copy is compiled already, unless
+            // something dropped it since (an invalidation), which this
+            // commit compiles again as any other would.
+            await Promise.all(
+               [...this.owner.models().values()]
+                  .filter((model) => model.servedCopyStale())
+                  .map((model) => model.prepareServedCopyOver(next)),
+            );
          }
          // What each source's gates and row scope read, over this commit's
          // tables: a commit that changes only the manifest entries (a
@@ -1253,6 +1263,47 @@ export class BindingLifecycle implements BoundTables {
       }, delay);
       (timer as { unref?: () => void }).unref?.();
       this.lapseTimer = timer;
+   }
+
+   /**
+    * Compile again, behind any commit in flight (as a lapse is), every
+    * model's served copy that judged before and is no longer current: an
+    * invalidation (a destination list change, a DuckLake reopen, the
+    * destinations attached again) drops a compiled copy without compiling
+    * it, and until a copy compiled since lands its verdicts read the
+    * dropped copy's judgment. Never throws.
+    */
+   recompileServedCopies(): Promise<void> {
+      const run = this.commitChain.then(async () => {
+         if (this.disposed) return;
+         const stale = [...this.owner.models().values()].filter((model) =>
+            model.servedCopyStale(),
+         );
+         if (stale.length === 0) return;
+         // Within the process-wide limit: one invalidation recompiles every
+         // package and cached version. Only the copy and its scope facts:
+         // an invalidation changes neither the warehouse nor the model's
+         // runtime, so the string capabilities read at the last bind hold,
+         // and the next bind reads them again.
+         await withRecompileSlot(async () => {
+            if (this.disposed) return;
+            const snapshot = this.snapshot();
+            await Promise.all(
+               stale.map(async (model) => {
+                  await model.prepareServedCopyOver(snapshot);
+                  await model.recordScopeFactsOver(snapshot);
+               }),
+            );
+         });
+      });
+      const settled = run.catch((err: unknown) => {
+         logger.warn("Could not compile the served copies again", {
+            packageName: this.owner.packageName(),
+            code: errorCodeOf(err),
+         });
+      });
+      this.commitChain = settled;
+      return settled;
    }
 
    /** The commit {@link scheduleLapse} arms: every model compiled over the tables read now. */

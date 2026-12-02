@@ -6,6 +6,7 @@ import {
    describeKeyType,
    joiningKeySide,
    keyTypeProblem,
+   nativeBigintCast,
    recordedKeyType,
 } from "./key_type";
 
@@ -94,10 +95,12 @@ describe("keyTypeProblem: whether a key's two sides compare in one type", () => 
       expect(keyTypeProblem(bigint, { type: "number" })).toEqual({
          problem: "different",
          proven: false,
+         noWidth: ["joining"],
       });
       expect(keyTypeProblem({ type: "number" }, bigint)).toEqual({
          problem: "different",
          proven: false,
+         noWidth: ["joined"],
       });
    });
    it("refuses a joined key outside the scalar key types", () => {
@@ -159,5 +162,46 @@ describe("describeKeyType", () => {
       expect(describeKeyType({ type: "sql native", rawType: "UUID" })).toBe(
          "sql native, UUID",
       );
+   });
+});
+
+describe("keyTypeProblem: which side records no number width", () => {
+   const number = { type: "number" };
+   const bigint = { type: "number", numberType: "bigint" };
+   it("names each number side a `::number` cast left without a width", () => {
+      expect(keyTypeProblem(number, number)).toEqual({
+         problem: "different",
+         proven: false,
+         noWidth: ["joined", "joining"],
+      });
+      expect(keyTypeProblem(number, bigint)).toEqual({
+         problem: "different",
+         proven: false,
+         noWidth: ["joined"],
+      });
+      expect(keyTypeProblem(bigint, number)).toEqual({
+         problem: "different",
+         proven: false,
+         noWidth: ["joining"],
+      });
+      // An expression whose type is not recorded has no width to name.
+      expect(keyTypeProblem(bigint, undefined)).toEqual({
+         problem: "different",
+         proven: false,
+      });
+   });
+});
+
+describe("nativeBigintCast: the native bigint a key's cast records a width with", () => {
+   it("spells a bigint in the dialect's own type name, one its compiler reads as a bigint", () => {
+      expect(nativeBigintCast("standardsql")).toBe("INT64");
+      expect(nativeBigintCast("postgres")).toBe("bigint");
+      expect(nativeBigintCast("trino")).toBe("bigint");
+      expect(nativeBigintCast("duckdb")).toBe("BIGINT");
+      expect(nativeBigintCast("snowflake")).toBe("BIGINT");
+      // MySQL's CAST names no integer type (`SIGNED` records none); an exact
+      // decimal of 20 digits is read as a bigint, and holds every BIGINT
+      // UNSIGNED, which a SELECT-time cast would otherwise clamp.
+      expect(nativeBigintCast("mysql")).toBe("DECIMAL(20,0)");
    });
 });

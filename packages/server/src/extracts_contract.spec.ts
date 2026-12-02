@@ -1,0 +1,381 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import { readFileSync } from "fs";
+import { resolve } from "path";
+import { parse } from "yaml";
+
+/**
+ * The extracts contract a control plane builds against ahead of the
+ * implementation: the plan's `extract`, the build instruction's and the
+ * manifest entry's `extract`, `/status` extracts, the finding codes, the path
+ * report's `extract` kind and the `EXTRACT_*` 409 body. Both specs declare it
+ * with the same components, bar each spec's own names for a table and its
+ * destination (and v1's `tableId`), each marked as not yet emitted; and
+ * docs/extracts.md words every finding code with its class.
+ */
+const REPO_ROOT = resolve(import.meta.dir, "../../..");
+
+type Schema = {
+   type?: string | string[];
+   description?: string;
+   required?: string[];
+   enum?: string[];
+   pattern?: string;
+   readOnly?: boolean;
+   minItems?: number;
+   $ref?: string;
+   items?: Schema;
+   allOf?: Schema[];
+   properties?: Record<string, Schema>;
+};
+
+function schemasOf(file: string): Record<string, Schema> {
+   return parse(readFileSync(resolve(REPO_ROOT, file), "utf8")).components
+      .schemas as Record<string, Schema>;
+}
+
+const v0 = schemasOf("api-doc.yaml");
+const v1 = schemasOf("api-doc.v1.yaml");
+const docs = readFileSync(resolve(REPO_ROOT, "docs/extracts.md"), "utf8");
+
+const NOT_EMITTED = "In development; not yet emitted by any release.";
+const ADDRESS = "^[a-z0-9_]+__x[0-9a-f]{16}$";
+const ref = (name: string) => `#/components/schemas/${name}`;
+const keys = (schema: Schema) => Object.keys(schema.properties ?? {}).sort();
+const sorted = (names: string[]) => [...names].sort();
+
+/** The components both specs declare. */
+const SHARED = [
+   "ExtractPlan",
+   "ExtractInstruction",
+   "ExtractManifestFields",
+   "ExtractStatus",
+   "ExtractFindingCode",
+   "ExtractFinding",
+   "ExtractFix",
+   "ExtractEdit",
+   "ExtractUnavailableDetails",
+   "QueryPathExtract",
+];
+
+/** A v1 component in v0's words: its table, destination and manifest names, and no `tableId`. */
+function inV0Words(schema: Schema): Schema {
+   const copy = structuredClone(schema);
+   delete copy.properties?.tableId;
+   const text = JSON.stringify(copy)
+      .replaceAll("tableName", "physicalTableName")
+      .replaceAll("destinationName", "storageDestinationName")
+      .replaceAll("RunManifest", "BuildManifest");
+   return JSON.parse(text) as Schema;
+}
+
+/** A property of `schema`, looking through an `allOf`. */
+function propertyOf(schema: Schema, name: string): Schema | undefined {
+   return (
+      schema.properties?.[name] ??
+      schema.allOf?.map((s) => s.properties?.[name]).find(Boolean)
+   );
+}
+
+describe("the extracts contract", () => {
+   it("v0 and v1 declare the same extract components, bar each spec's table names", () => {
+      for (const name of SHARED) {
+         expect(v1[name]).toBeDefined();
+         expect(v0[name]).toEqual(inV0Words(v1[name]));
+      }
+      // v1 names the bound table by its tableId where it has one.
+      expect(v1.ExtractStatus.properties?.tableId).toBeDefined();
+      expect(v1.QueryPathExtract.properties?.tableId).toBeDefined();
+   });
+
+   for (const [name, schemas] of [
+      ["v0", v0],
+      ["v1", v1],
+   ] as const) {
+      const table = name === "v0" ? "physicalTableName" : "tableName";
+      const destination =
+         name === "v0" ? "storageDestinationName" : "destinationName";
+      const tableId = name === "v1" ? ["tableId"] : [];
+
+      it(`${name}: every extract component says it is not yet emitted`, () => {
+         for (const component of SHARED.filter(
+            (c) => c !== "ExtractFix" && c !== "ExtractEdit",
+         )) {
+            expect(schemas[component].description).toContain(NOT_EMITTED);
+         }
+      });
+
+      it(`${name}: the plan entry carries extract and neverLive, both optional`, () => {
+         const plan = schemas.PersistSourcePlan;
+         expect(plan.properties?.extract?.$ref).toBe(ref("ExtractPlan"));
+         expect(plan.required ?? []).not.toContain("extract");
+         for (const schema of ["PersistSourcePlan", "RefusedSource"]) {
+            const field = schemas[schema].properties?.neverLive;
+            expect(field?.type).toBe("boolean");
+            expect(schemas[schema].required ?? []).not.toContain("neverLive");
+            expect(field?.description).toContain("Absent means false");
+            expect(field?.description).toContain("Not emitted");
+         }
+         const extract = schemas.ExtractPlan;
+         expect(keys(extract)).toEqual(
+            sorted([
+               "target",
+               "address",
+               "queryName",
+               "modelPath",
+               "freshnessMaxSeconds",
+               "bytewise",
+            ]),
+         );
+         expect(sorted(extract.required ?? [])).toEqual(
+            sorted(["target", "address", "queryName", "modelPath"]),
+         );
+         expect(extract.properties?.address?.pattern).toBe(ADDRESS);
+         expect(extract.description).toContain(
+            "`freshness.fallback` is ignored",
+         );
+      });
+
+      it(`${name}: a refused extract carries its finding and the extract refusal reason`, () => {
+         const refused = schemas.RefusedSource;
+         expect(refused.properties?.extractFinding?.$ref).toBe(
+            ref("ExtractFinding"),
+         );
+         const reasons =
+            name === "v0"
+               ? refused.properties?.reason?.enum
+               : schemas.RefusalReason.enum;
+         expect(reasons).toContain(
+            name === "v0" ? "extract_finding" : "EXTRACT_FINDING",
+         );
+      });
+
+      it(`${name}: an extract's build instruction carries the generation the host chose`, () => {
+         const field = schemas.BuildInstruction.properties?.extract;
+         expect(field?.$ref).toBe(ref("ExtractInstruction"));
+         expect(schemas.BuildInstruction.required ?? []).not.toContain(
+            "extract",
+         );
+         const instruction = schemas.ExtractInstruction;
+         expect(keys(instruction)).toEqual(["generation"]);
+         expect(instruction.required).toEqual(["generation"]);
+         expect(instruction.description).toContain(
+            "`<address>__g<generation>`",
+         );
+         expect(instruction.description).toContain("never overwritten");
+         expect(instruction.description).toContain(`\`${table}\``);
+         // auto mode never wedges on a generation written but not recorded.
+         expect(instruction.description).toContain("whichever is higher");
+      });
+
+      it(`${name}: a manifest entry carries what the build reports and the host echoes`, () => {
+         const field = propertyOf(schemas.ManifestEntry, "extract");
+         expect(field?.$ref).toBe(ref("ExtractManifestFields"));
+         const fields = schemas.ExtractManifestFields;
+         expect(keys(fields)).toEqual(
+            sorted(["target", "address", "generation"]),
+         );
+         expect(sorted(fields.required ?? [])).toEqual(
+            sorted(["target", "address", "generation"]),
+         );
+         expect(fields.properties?.address?.pattern).toBe(ADDRESS);
+         expect(fields.description).toContain("`dataAsOf`");
+         expect(fields.description).toContain("no `neverLive`");
+         expect(fields.description).toContain("may drop");
+         // dataAsOf travels with extract, and an extract entry without it binds nothing.
+         expect(fields.description).toContain("required on an extract's entry");
+         expect(fields.description).toContain("no `dataAsOf`");
+         expect(
+            propertyOf(schemas.ManifestEntry, "dataAsOf")?.readOnly,
+         ).not.toBe(true);
+      });
+
+      it(`${name}: the collation-order notice is a package load warning line`, () => {
+         const text = schemas.ExtractFindingCode.description ?? "";
+         expect(text).toContain("[extract-collation-order] <message>");
+         expect(text).toContain("`Package.warnings`");
+         expect(text).toContain("`VersionStatus.warnings`");
+      });
+
+      it(`${name}: /status lists this replica's extracts per version`, () => {
+         const holder =
+            name === "v0"
+               ? schemas.PackageStatusEntryFields
+               : schemas.VersionStatus;
+         const field = holder.properties?.extracts;
+         expect(field?.type).toBe("array");
+         expect(field?.items?.$ref).toBe(ref("ExtractStatus"));
+         const status = schemas.ExtractStatus;
+         expect(keys(status)).toEqual(
+            sorted([
+               "target",
+               "queryName",
+               "modelPath",
+               "address",
+               "state",
+               table,
+               destination,
+               ...tableId,
+               "generation",
+               "dataAsOf",
+               "manifestGeneration",
+               "freshnessMaxSeconds",
+               "expiresAt",
+               "finding",
+               "problem",
+            ]),
+         );
+         expect(status.properties?.state?.enum).toEqual([
+            "bound",
+            "not_built",
+            "refused",
+            "expired",
+         ]);
+         expect(sorted(status.required ?? [])).toEqual(
+            sorted(["address", "modelPath", "queryName", "state", "target"]),
+         );
+         expect(status.description).toContain("THIS server");
+         expect(status.description).toContain("aggregates");
+      });
+
+      it(`${name}: findings, fixes and edits have their pinned shapes`, () => {
+         expect(keys(schemas.ExtractFinding)).toEqual(
+            sorted(["code", "severity", "location", "message", "why", "fix"]),
+         );
+         expect(
+            keys(schemas.ExtractFinding.properties?.location ?? {}),
+         ).toEqual(sorted(["file", "line", "query", "column"]));
+         expect(
+            schemas.ExtractFinding.properties?.location?.properties?.line
+               ?.description,
+         ).toContain("0-based");
+         expect(keys(schemas.ExtractFix)).toEqual(
+            sorted(["requiresConfirmation", "note", "edits"]),
+         );
+         // A fix makes at least one edit; advice alone is fix: [] with the advice in why or message.
+         expect(schemas.ExtractFix.properties?.edits?.minItems).toBe(1);
+         expect(schemas.ExtractFix.description).toContain("`fix: []`");
+         expect(schemas.ExtractFix.description).toContain(
+            "a refusal with an empty `fix` rejects a publish",
+         );
+         expect(keys(schemas.ExtractEdit)).toEqual(
+            sorted(["kind", "query", "column", "expression", "value"]),
+         );
+         expect(schemas.ExtractEdit.properties?.kind?.enum).toEqual([
+            "set_query_column",
+            "add_bytewise",
+         ]);
+         // Only refusals and notices are ExtractFindings; declaration codes are load lines.
+         expect(schemas.ExtractFindingCode.enum).not.toContain(
+            "extract-not-query",
+         );
+         expect(schemas.ExtractFindingCode.description).toContain("1-based");
+      });
+
+      it(`${name}: the path report has an extract kind naming each extract read`, () => {
+         expect(schemas.QueryPathTableKind.enum).toContain("extract");
+         const field = schemas.QueryPathServer.properties?.extracts;
+         expect(field?.items?.$ref).toBe(ref("QueryPathExtract"));
+         expect(sorted(schemas.QueryPathExtract.required ?? [])).toEqual(
+            sorted(["target", table, "generation", "dataAsOf"]),
+         );
+      });
+
+      it(`${name}: the EXTRACT_* 409 body carries ExtractUnavailableDetails`, () => {
+         const reasons = [
+            "EXTRACT_NOT_BUILT",
+            "EXTRACT_REFUSED",
+            "EXTRACT_EXPIRED",
+         ];
+         if (name === "v0") {
+            expect(schemas.Error.properties?.extract?.$ref).toBe(
+               ref("ExtractUnavailableDetails"),
+            );
+            for (const reason of reasons) {
+               expect(schemas.Error.properties?.reason?.description).toContain(
+                  reason,
+               );
+            }
+         } else {
+            for (const reason of reasons) {
+               expect(schemas.ErrorReason.enum).toContain(reason);
+            }
+            expect(schemas.Error.properties?.details?.description).toContain(
+               "`ExtractUnavailableDetails`",
+            );
+         }
+         const details = schemas.ExtractUnavailableDetails;
+         expect(keys(details)).toEqual(
+            sorted([
+               "target",
+               "queryName",
+               "modelPath",
+               "findingCode",
+               "generation",
+               "dataAsOf",
+               "freshnessMaxSeconds",
+            ]),
+         );
+         expect(sorted(details.required ?? [])).toEqual(
+            sorted(["modelPath", "queryName", "target"]),
+         );
+         expect(details.description).toContain("not retried");
+      });
+   }
+
+   it("v1: an external manifest may carry an extract entry's dataAsOf and extract", () => {
+      const text = v1.ManifestEntry.description ?? "";
+      expect(text).toContain("`callerTableId`, `dataAsOf` and `extract`");
+      expect(text).toContain("must carry `dataAsOf`");
+      // A non-extract entry's supplied dataAsOf is read as its age anchor, as v0 reads it.
+      expect(propertyOf(v1.ManifestEntry, "dataAsOf")?.description).toContain(
+         "as the table's age anchor",
+      );
+   });
+
+   it("docs/extracts.md states the target collision rule and both numeric notes", () => {
+      expect(docs).toContain("`minItems: 1`");
+      expect(docs).toContain("carries `fix: []`");
+      // An unmapped member under an array has no edit: fix: [], advice in why.
+      expect(docs).toContain(
+         "no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query",
+      );
+      expect(docs).toContain("none (`fix: []`) for a member under an array");
+      expect(docs).toContain("Targets compare case-insensitively");
+      expect(docs).toContain(
+         "rounds to 9 decimal places at the origin; pick the scale the values need",
+      );
+      expect(docs).toContain(
+         "keeps the column's scale; a sum past 38 digits cannot be held",
+      );
+      expect(docs).toContain("[extract-collation-order] <message>");
+   });
+
+   it("docs/extracts.md words every finding code with its class", () => {
+      const codes = [
+         ...(v1.ExtractFindingCode.enum ?? []),
+         "extract-not-query",
+         "extract-invalid",
+         "extract-unknown-key",
+         "extract-into-invalid",
+         "extract-freshness-window-missing",
+         "extract-target-duplicate",
+         "extract-refined",
+         "extract-query-referenced",
+         "extract-in-notebook",
+         "extract-raw-sql",
+         "extract-destination-unconfigured",
+         "extract-reader-stored",
+      ];
+      for (const code of codes) {
+         expect(docs).toMatch(
+            new RegExp(
+               `^\\| \`${code}\`[^|]*\\| (declaration|refusal|notice)`,
+               "m",
+            ),
+         );
+      }
+   });
+});
