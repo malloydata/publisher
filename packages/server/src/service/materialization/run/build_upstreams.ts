@@ -548,9 +548,11 @@ export function upstreamEntryIsCurrent(
    entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
    planFacts: Pick<
       ChainedPlanFacts,
-      "declaredTiersByAddress" | "connectionsByAddress"
+      "declaredTiersByAddress" | "connectionsByAddress" | "withheldKeys"
    >,
 ): boolean {
+   // An address sources on two connections share names neither's table.
+   if (planFacts.withheldKeys?.has(address)) return false;
    // Built on a connection none of the address's sources is on: another
    // connection's table, whatever its tier.
    const connections = planFacts.connectionsByAddress?.[address];

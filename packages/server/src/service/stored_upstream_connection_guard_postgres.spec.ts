@@ -107,7 +107,7 @@ describe.skipIf(!POSTGRES_URL)(
          const facade = pkg.materialization() as unknown as {
             plan: { withheldKeys: ReadonlySet<string> };
          };
-         const withheld = [...facade.plan.withheldKeys];
+         const withheld = [...(facade.plan.withheldKeys ?? [])];
          if (withheld.length > 0) return withheld[0];
          // Before the guard, the plan addressed both at it.
          return Object.values(pkg.getBuildPlan()!.sources).find(
@@ -187,7 +187,9 @@ describe.skipIf(!POSTGRES_URL)(
                name,
                type: "postgres",
                fingerprint: "one-project-wide-fingerprint",
-               postgresConnection: { connectionString: urlWithSearchPath(name) },
+               postgresConnection: {
+                  connectionString: urlWithSearchPath(name),
+               },
             })) as never,
             [],
          );
