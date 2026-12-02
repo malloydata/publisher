@@ -314,8 +314,9 @@ describe("isTransientDatabaseError", () => {
 });
 
 describe("refuseTransientlyUnread", () => {
-   it("throws only for a table whose read failed transiently, naming each", () => {
-      expect(() => refuseTransientlyUnread(undefined)).not.toThrow();
+   it("throws only for a served table whose read failed transiently, naming each", () => {
+      const served = new Set(["read", "gone", "denied", "busy"]);
+      expect(() => refuseTransientlyUnread(undefined, served)).not.toThrow();
       expect(() =>
          refuseTransientlyUnread(
             new Map([
@@ -329,6 +330,7 @@ describe("refuseTransientlyUnread", () => {
                   },
                ],
             ]),
+            served,
          ),
       ).not.toThrow();
       let thrown: unknown;
@@ -345,6 +347,7 @@ describe("refuseTransientlyUnread", () => {
                   },
                ],
             ]),
+            served,
          );
       } catch (error) {
          thrown = error;
@@ -356,5 +359,21 @@ describe("refuseTransientlyUnread", () => {
       expect((thrown as Error).message).toContain(
          "sorry, too many clients already",
       );
+   });
+
+   it("lets a table served live now bind, whatever its read", () => {
+      const busy = new Map([
+         [
+            "busy",
+            {
+               unread: "timed_out" as const,
+               transient: true as const,
+            },
+         ],
+      ]);
+      expect(() => refuseTransientlyUnread(busy, new Set())).not.toThrow();
+      expect(() =>
+         refuseTransientlyUnread(busy, new Set(["other"])),
+      ).not.toThrow();
    });
 });

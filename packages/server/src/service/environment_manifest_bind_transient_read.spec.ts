@@ -17,9 +17,13 @@
  * - A refusable bind (a PUT of a version's manifest, a PATCH of
  *   `manifestLocation`) is refused with a 503, and the package serves what
  *   it served before, never a re-read of it.
- * - A package with nothing bound yet, and a read that fails for a reason that
- *   is not transient, bind as before: what was read serves, the rest
- *   answers live and is read again by the unread retry.
+ * - A table at an address served live now (nothing bound yet, a table unread
+ *   before), and a read that fails for a reason that is not transient, bind
+ *   as before: what was read serves, the rest answers live and is read again
+ *   by the unread retry.
+ * - The manifest bound now, named again, stays `bound`: nothing failed to
+ *   land. Another manifest after a retry window ran out gets a window of its
+ *   own. A refused bind's restore never holds back.
  *
  * Driven on a real Package in a real Environment over DuckDB; the read's
  * failure is injected on the connection's `DESCRIBE` of one table.
@@ -171,6 +175,9 @@ describe("a manifest bind whose read of its tables fails", () => {
       await duckdb.runSQL(
          "CREATE OR REPLACE TABLE summary_b AS SELECT 1 AS a, 43::BIGINT AS n",
       );
+      await duckdb.runSQL(
+         "CREATE OR REPLACE TABLE summary_c AS SELECT 1 AS a, 44::BIGINT AS n",
+      );
       const conn = duckdb as unknown as {
          runSQL: (sql: string, options?: unknown) => Promise<unknown>;
       };
@@ -228,7 +235,7 @@ describe("a manifest bind whose read of its tables fails", () => {
          expect(problems()).toEqual([]);
       });
 
-      it("keeps serving the bound tables when a full rebind cannot read them again", async () => {
+      it("keeps serving the bound tables when a full (PATCH) rebind cannot read them again", async () => {
          fault.tables = ["summary_a"];
          fault.error = tooManyClients;
          await bindManifest("always");
@@ -297,6 +304,9 @@ describe("a manifest bind whose read of its tables fails", () => {
          // transient failure stops the bind before the recompile applies
          // the database tier's new table.
          const mz = pkg.materialization();
+         const served = spyOn(mz, "servedTableIds").mockReturnValue(
+            new Set([id, "stored"]),
+         );
          const read = spyOn(mz, "readStorageColumns").mockImplementation(
             async (entries) =>
                new Map(
@@ -326,7 +336,110 @@ describe("a manifest bind whose read of its tables fails", () => {
             expect(fields().boundManifestDigest).toBe(boundDigest);
          } finally {
             read.mockRestore();
+            served.mockRestore();
          }
+      });
+
+      it("refuses a version-manifest PUT with a 503, restoring nothing and reading nothing again", async () => {
+         fault.tables = ["summary_a", "summary_b"];
+         fault.error = tooManyClients;
+         await writeManifest("summary_b");
+         let refused: unknown;
+         try {
+            await (
+               env as unknown as {
+                  bindVersionManifest(
+                     loaded: Package,
+                     path: string,
+                     options: { refuseOnFailure?: boolean },
+                  ): Promise<void>;
+               }
+            ).bindVersionManifest(pkg, manifest, { refuseOnFailure: true });
+         } catch (error) {
+            refused = error;
+         }
+         expect(refused).toBeInstanceOf(ManifestBindFailedError);
+         const answer = internalErrorToHttpError(refused as Error, {
+            log: false,
+         });
+         expect(answer.status).toBe(503);
+         expect(answer.headers).toEqual({ "Retry-After": "5" });
+         // The new table's read alone: no restore read the bound one again.
+         expect(attempts).toBe(1);
+         expect(pkg.getManifestLocation()).toBe(manifest);
+         expect(await total(pkg)).toBe(42);
+         expect(fields().manifestBindingStatus).toBe("bound");
+         expect(fields().boundManifestDigest).toBe(boundDigest);
+      });
+
+      it("stays bound when the manifest bound now, named again, cannot be read again", async () => {
+         // Something moved, so the rebind reads its tables again.
+         const mz = pkg.materialization();
+         const moved = spyOn(mz, "hasUnreadDatabaseTables").mockReturnValue(
+            true,
+         );
+         const unchanged = spyOn(
+            pkg,
+            "manifestRebindUnchanged",
+         ).mockReturnValue(false);
+         try {
+            fault.tables = ["summary_a"];
+            fault.error = tooManyClients;
+            await bindManifest();
+            expect(attempts).toBe(1);
+            expect(fields().manifestBindingStatus).toBe("bound");
+            expect(fields().boundManifestDigest).toBe(boundDigest);
+            await bindManifest("if-changed", "refuse");
+            expect(fields().manifestBindingStatus).toBe("bound");
+            expect(await total(pkg)).toBe(42);
+            // Nothing to retry.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(attempts).toBe(2);
+            expect(problems()).toEqual([]);
+         } finally {
+            moved.mockRestore();
+            unchanged.mockRestore();
+         }
+      });
+
+      it("gives another manifest a retry window of its own after one ran out", async () => {
+         fault.tables = ["summary_b", "summary_c"];
+         fault.error = tooManyClients;
+         await writeManifest("summary_b");
+         await bindManifest();
+         await eventually(
+            "the first window passes",
+            async () => problems().length > 0,
+         );
+         const before = attempts;
+         await writeManifest("summary_c");
+         await bindManifest();
+         await eventually(
+            "the new manifest is retried",
+            async () => attempts > before + 1,
+         );
+         fault.error = undefined;
+         await eventually(
+            "the new manifest binds",
+            async () => (await total(pkg)) === 44,
+         );
+         expect(problems()).toEqual([]);
+      });
+
+      it("binds a refused bind's restore even when its read fails transiently", async () => {
+         const before = pkg.materialization().bindingState();
+         fault.tables = ["summary_a"];
+         fault.error = tooManyClients;
+         await (
+            env as unknown as {
+               restoreBinding(pkg: Package, before: unknown): Promise<void>;
+            }
+         ).restoreBinding(pkg, before);
+         // Restored, its unreadable table live, never bind_failed or retried.
+         expect(fields().manifestBindingStatus).toBe("bound");
+         expect(fields().boundManifestDigest).toBe(boundDigest);
+         expect(await total(pkg)).toBe(1);
+         expect(problems()).toEqual([]);
       });
 
       it("binds as before when the read fails for a reason that is not transient", async () => {
@@ -338,6 +451,26 @@ describe("a manifest bind whose read of its tables fails", () => {
          expect(fields().manifestBindingStatus).toBe("bound");
          expect(await total(pkg)).toBe(1);
       });
+   });
+
+   it("binds a table served live now, whose read fails transiently", async () => {
+      // Bound, but its table unread (live) since the first bind.
+      fault.tables = ["summary_a"];
+      fault.error = permissionDenied;
+      await writeManifest("summary_a");
+      await bindManifest();
+      expect(await total(pkg)).toBe(1);
+      fault.tables = ["summary_b"];
+      fault.error = tooManyClients;
+      const nextDigest = await writeManifest("summary_b");
+      await bindManifest();
+      expect(fields().manifestBindingStatus).toBe("bound");
+      expect(fields().boundManifestDigest).toBe(nextDigest);
+      fault.error = undefined;
+      await eventually(
+         "the unread retry reads it",
+         async () => (await total(pkg)) === 43,
+      );
    });
 
    it("binds what it read on a package with nothing bound yet", async () => {

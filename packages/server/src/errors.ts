@@ -2438,7 +2438,7 @@ export interface ErrorMapping<E> {
    /** The HTTP body also carries the compile problems. */
    problems?: (error: E) => HttpErrorAnswer["json"]["problems"];
    /** Response headers to send with the error (Retry-After on a 503). */
-   headers?: (error: E) => Record<string, string>;
+   headers?: (error: E) => Record<string, string> | undefined;
    mcp: McpAdvice<E>;
    mcpSetup?: McpSetupScope;
 }
@@ -2918,6 +2918,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             : error.problem === "invalid"
               ? "MANIFEST_INVALID"
               : "MANIFEST_BIND_FAILED",
+      // A transient failure's 503 says when to send it again: the database
+      // retries back off from 2 s, so sooner only meets it still busy.
+      headers: (error) =>
+         error.transient ? { "Retry-After": "5" } : undefined,
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },

@@ -650,13 +650,13 @@ for a Postgres restart or a managed database's failover.
   several versions share takes the version out of service on any failure instead, so it never
   reads rows another definition built; it loads again, from the store, when next read.
 - A **manifest bind**: the package serves as it did (`bind_failed`). That includes a bind whose
-  read of the columns of the tables it binds fails on a transient error, on a package that
-  already serves stored tables: the bind applies nothing, so the tables bound before keep
-  serving rather than answering live, and the whole bind is tried again. A refusable bind
-  (`PUT …/versions/{version}/manifest`, or a `PATCH` naming a `manifestLocation`) answers 503
-  `MANIFEST_BIND_FAILED` instead, with nothing applied, and is the caller's to send again. With
-  nothing bound yet, the tables that were read bind, and the rest answer live until a read of
-  them succeeds.
+  read of the columns of a table it serves from a stored table now fails on a transient error:
+  the bind applies nothing, so the tables bound before keep serving rather than answering live,
+  and the whole bind is tried again (a different manifest starts a window of its own). A
+  refusable bind (`PUT …/versions/{version}/manifest`, or a `PATCH` naming a `manifestLocation`)
+  answers 503 `MANIFEST_BIND_FAILED` with `Retry-After` instead, with nothing applied, and is the
+  caller's to send again. A table served live now binds as before, answering live until a read
+  of it succeeds.
 - A configured package's **boot publish** (the first load outside watch mode), from a local
   directory or a remote location (GitHub, `gs://`, `s3://`): until the window passes it is a load
   not yet done. A remote one is published again from the copy boot fetched, so the location is

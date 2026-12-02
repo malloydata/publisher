@@ -198,14 +198,20 @@ export class TransientTableReadError extends Error {
 
 /**
  * Throw {@link TransientTableReadError} when a bind's read of its tables
- * (`observed`, by content address) left any unread on a transient error.
+ * (`observed`, by content address) left unread, on a transient error, a
+ * table at an address the package serves from a stored table now
+ * (`served`). An address served live now gains nothing from holding the
+ * bind back: it binds, answers live, and is read again.
  */
 export function refuseTransientlyUnread(
    observed: ReadonlyMap<string, ObservedColumns> | undefined,
+   served: ReadonlySet<string>,
 ): void {
-   if (!observed) return;
+   if (!observed || served.size === 0) return;
    const unread = [...observed].flatMap(([id, o]) =>
-      "unread" in o && o.transient ? [{ id, detail: o.detail }] : [],
+      "unread" in o && o.transient && served.has(id)
+         ? [{ id, detail: o.detail }]
+         : [],
    );
    if (unread.length === 0) return;
    throw new TransientTableReadError(

@@ -3922,12 +3922,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       options: {
          ifChanged?: boolean;
          /**
-          * A manifest bind over a binding that serves: a table whose read
-          * failed on a transient database error stops the reload before it
-          * changes anything (TransientTableReadError), so the tables bound
-          * before keep serving instead of answering live.
+          * A manifest bind over a binding that serves: a table at an address
+          * served from a stored table now whose read failed on a transient
+          * database error stops the reload before it changes anything
+          * (TransientTableReadError), so the tables bound before keep
+          * serving instead of answering live.
           */
-         refuseTransientlyUnread?: boolean;
+         refuseTransientlyUnread?: ReadonlySet<string>;
       } = {},
    ): Promise<boolean> {
       const requested = JSON.stringify(entries);
@@ -3960,7 +3961,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                : await this.quoteBoundTableNames(entries);
          // Each table's columns as its warehouse holds them now.
          const observed = await this.mz.readDatabaseColumns(quoted);
-         if (options.refuseTransientlyUnread) refuseTransientlyUnread(observed);
+         if (options.refuseTransientlyUnread) {
+            refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
+         }
          await this.rereadWithdrawnUpstreams();
          await this.mz.bindCompiled({
             database: quoted,
@@ -3984,7 +3987,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
       const observed = await this.mz.readDatabaseColumns(entries);
-      if (options.refuseTransientlyUnread) refuseTransientlyUnread(observed);
+      if (options.refuseTransientlyUnread) {
+         refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
+      }
       // As Malloy reads it: each entry also under its compiler key.
       const buildManifest = underCompilerKeys(
          { entries: toTableNameManifest(entries) },

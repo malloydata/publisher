@@ -540,6 +540,11 @@ export class Environment {
     */
    private readonly transientRetries = new TransientRetries(redactPgSecrets);
    /**
+    * For each manifest bind's transient retry record, what the failures it
+    * counts were binding (`retryManifestBindIfTransient`).
+    */
+   private readonly bindRetryAttempts = new Map<string, string>();
+   /**
     * The manifest each copy last bound, as fetched: what a refused bind's
     * restore binds again (restoreBinding), since the URI may hold another
     * build by then.
@@ -4097,6 +4102,10 @@ export class Environment {
                   before.boundManifestUri,
                   "always",
                   Promise.resolve(bound.manifest),
+                  "serve-live",
+                  // What serves now is the refused bind's, not a binding to
+                  // keep: a transient read binds that table live instead.
+                  { restoring: true },
                );
                return;
             }
@@ -5349,8 +5358,19 @@ export class Environment {
        * for a caller that puts the previous binding back.
        */
       onFailure: "serve-live" | "refuse" = "serve-live",
+      /**
+       * `restoring`: a refused bind's restore of the manifest bound before
+       * it, which never holds back on a transient read (what serves while
+       * it runs is the refused bind's state, not a binding to keep).
+       */
+      options: { restoring?: boolean } = {},
    ): Promise<void> {
       const packageName = pkg.getPackageName();
+      // What this attempt binds, for its transient retry: the location until
+      // the manifest is read, then its bind key.
+      let attemptKey = manifestLocation;
+      // Rebinding the very manifest bound now (its key, and still bound).
+      let rebindingBound = false;
       // Simulation binds no host manifest and never fetches one: the package
       // serves live, and its warning says why.
       if (simulationActive()) {
@@ -5383,6 +5403,10 @@ export class Environment {
             storageEntries,
             this.storageDestinationsOf(storageEntries),
          );
+         attemptKey = bindKey;
+         rebindingBound =
+            recompile === "if-changed" &&
+            pkg.materialization().boundManifestKey() === bindKey;
          if (
             recompile === "if-changed" &&
             pkg.manifestRebindUnchanged(bindKey)
@@ -5417,14 +5441,18 @@ export class Environment {
          const hasDatabase = Object.keys(tableNameManifest).length > 0;
          const hadDatabase = pkg.materialization().hasBoundTableNameManifest();
 
-         // Over a binding that serves, a table whose columns a transient
-         // database error left unread stops the bind before it applies
-         // anything (TransientTableReadError): the tables bound before keep
-         // serving, as a refresh keeps the stored tables of an upstream it
-         // could not read, rather than answering live on the database that
-         // just refused a read; the bind is tried again (the catch). With
-         // nothing bound, there is nothing to keep: what was read binds.
-         const keepBoundOnTransientRead = hadDatabase || hadStorage;
+         // A table at an address served from a stored table now, whose
+         // columns a transient database error left unread, stops the bind
+         // before it applies anything (TransientTableReadError): the tables
+         // bound before keep serving, as a refresh keeps the stored tables
+         // of an upstream it could not read, rather than answering live on
+         // the database that just refused a read; the bind is tried again
+         // (the catch). An address served live now (nothing bound yet, a new
+         // source, a table unread before) binds: it answers live either
+         // way, and is read again. A restore never holds back.
+         const keepServed = options.restoring
+            ? new Set<string>()
+            : pkg.materialization().servedTableIds();
          // Read before the recompile, which applies the database tier, so a
          // storage read that stops the bind stops it before anything moved.
          const storageObserved =
@@ -5433,7 +5461,7 @@ export class Environment {
                     .materialization()
                     .readStorageColumns(storageEntries, this)
                : undefined;
-         if (keepBoundOnTransientRead) refuseTransientlyUnread(storageObserved);
+         refuseTransientlyUnread(storageObserved, keepServed);
 
          // Recompile first: it is the only step that can throw, and the catch
          // reports "no manifest applied", which would be false if the new
@@ -5442,7 +5470,7 @@ export class Environment {
             (hasDatabase || hadDatabase) &&
             (await pkg.reloadAllModels(tableNameManifest, {
                ifChanged: recompile === "if-changed",
-               refuseTransientlyUnread: keepBoundOnTransientRead,
+               refuseTransientlyUnread: keepServed,
             }));
          // No recompile, so read again here what a rebind reads again: the
          // upstream of a stored table withdrawn while it was unread.
@@ -5462,9 +5490,9 @@ export class Environment {
          // rebinds on anything but `bound`. Entry counts distinguish empty.
          pkg.materialization().markManifestBound(manifestLocation, digest);
          pkg.materialization().recordManifestBound(bindKey);
-         this.transientRetries.succeeded(
-            transientKey("bind", packageName, pkg.getVersionId()),
-         );
+         const retryKey = transientKey("bind", packageName, pkg.getVersionId());
+         this.transientRetries.succeeded(retryKey);
+         this.bindRetryAttempts.delete(retryKey);
          recordManifestBind("success");
          // A host manifest bound: the host owns the version from now on.
          // Only here, so a manifest that never binds (a mistyped URL) marks
@@ -5492,6 +5520,24 @@ export class Environment {
          // serve on, and a refused bind has nothing to restore.
          const unapplied = err instanceof TransientTableReadError;
          const transient = isTransientDatabaseError(err);
+         if (unapplied && rebindingBound) {
+            // The manifest it names is the one bound now, and its tables
+            // serve as they were read: nothing failed to land, so it stays
+            // `bound` (a host confirming by digest sees it landed), and the
+            // tables are read again at the next bind that reads them.
+            recordManifestBind("unchanged");
+            logger.warn(
+               "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
+               {
+                  environmentName: this.environmentName,
+                  packageName,
+                  manifestLocation,
+                  transient,
+                  error: err.message,
+               },
+            );
+            return;
+         }
          recordManifestBind(timedOut ? "timeout" : "failure");
          logger.warn(
             onFailure === "refuse"
@@ -5523,7 +5569,13 @@ export class Environment {
             );
          }
          pkg.materialization().markManifestBindFailed();
-         this.retryManifestBindIfTransient(pkg, manifestLocation, err);
+         this.retryManifestBindIfTransient(
+            pkg,
+            manifestLocation,
+            err,
+            attemptKey,
+            recompile,
+         );
       }
    }
 
@@ -5539,13 +5591,25 @@ export class Environment {
       pkg: Package,
       manifestLocation: string,
       error: unknown,
+      /** What the failed attempt bound: its location, or its bind key. */
+      attemptKey: string,
+      /** The failed attempt's recompile mode, which its retries keep. */
+      recompile: "always" | "if-changed",
    ): void {
       const packageName = pkg.getPackageName();
       const versionId = pkg.getVersionId();
       const key = transientKey("bind", packageName, versionId);
       if (!isTransientDatabaseError(error)) {
          this.transientRetries.forget(key);
+         this.bindRetryAttempts.delete(key);
          return;
+      }
+      // Another manifest than the one the record's failures were for starts
+      // a window of its own: an exhausted record must not leave a later
+      // manifest unretried.
+      if (this.bindRetryAttempts.get(key) !== attemptKey) {
+         this.transientRetries.forget(key);
+         this.bindRetryAttempts.set(key, attemptKey);
       }
       const failure = this.transientRetries.failed(key, error, () => {
          const current = (p: Package) =>
@@ -5558,7 +5622,7 @@ export class Environment {
                this.transientRetries.forget(key);
                return;
             }
-            await this.bindManifest(pkg, manifestLocation);
+            await this.bindManifest(pkg, manifestLocation, recompile);
          };
          const run =
             versionId !== undefined
@@ -6310,6 +6374,10 @@ export class Environment {
       let running = this.configuredPublishRetriesRunning.get(packageName);
       if (!running) {
          const fingerprint = await entry.fingerprint?.();
+         // Dropped meanwhile (a delete, or a retry set in its place): it
+         // publishes nothing, so a delete never meets a version it did not
+         // wait for, and no publish reads a kept copy being removed.
+         if (this.configuredPublishRetries.get(packageName) !== entry) return;
          // Re-read after the await: another caller may have started one.
          running = this.configuredPublishRetriesRunning.get(packageName);
          if (!running) {
@@ -6855,7 +6923,7 @@ export class Environment {
       // Nothing publishes a refused configured package after this: remove
       // the remote copies kept for it.
       for (const [packageName, entry] of this.configuredPublishRetries) {
-         this.releaseConfiguredPublishMount(packageName, entry);
+         if (entry.releaseMount) this.dropConfiguredPublishRetry(packageName);
       }
       for (const backoff of this.planRefreshBackoff.values()) {
          if (backoff.timer) clearTimeout(backoff.timer);
