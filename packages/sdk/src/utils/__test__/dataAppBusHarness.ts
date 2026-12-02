@@ -1,11 +1,13 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// What the host specs share: a fake MessagePort with a browser's semantics, the frame a host is
-// mounted on, and the runner of utils/dataAppBus.fixture.json, so the SDK's createDataAppBridge and
-// the vanilla Publisher.embed are held to one list of steps. Imported by dataAppBridge.spec.ts and,
-// by relative path, packages/server/src/runtime/publisher.spec.ts. It sits under __test__ so the
-// build, the declaration emit and the bundle leave it out.
+// What the host specs share: a fake MessagePort with a browser's semantics, the task queue the ports
+// and windows deliver through (and the hook that picks which source's task runs next), the frame a
+// host is mounted on, the link between a page's window and its host's, and the runner of
+// utils/dataAppBus.fixture.json, so the SDK's createDataAppBridge and the vanilla Publisher.embed
+// are held to one list of steps. Imported by dataAppBridge.spec.ts and, by relative path, the
+// server's runtime specs. It sits under __test__ so the build, the declaration emit and the bundle
+// leave it out.
 
 import { expect, it } from "bun:test";
 
@@ -39,13 +41,20 @@ interface Task {
    run: () => void;
 }
 const tasks: Task[] = [];
-let overtake = false;
+
+// Picks which source's head task runs next when more than one source has one: given those sources, in the
+// order their heads were queued, the index to run. Unset, the first-queued task runs.
+export type TaskChooser = (sources: readonly unknown[]) => number;
+let chooser: TaskChooser | null = null;
+export function chooseTasks(next: TaskChooser | null) {
+   chooser = next;
+}
 
 // Each MessagePort is its own task source (HTML spec), so a message posted on one port may run after
 // one posted later on another. Off by default: tasks run in the order they were posted. On, a
 // port's messages still keep their order, but the port that heard last runs first.
 export function overtakeAcrossPorts(on: boolean) {
-   overtake = on;
+   chooseTasks(on ? (sources) => sources.length - 1 : null);
 }
 
 // Queues `run` as a task of `source`, and drains one task per real macrotask.
@@ -55,7 +64,10 @@ export function queueTask(source: unknown, run: () => void) {
       const heads = tasks.filter(
          (t, i) => tasks.findIndex((o) => o.source === t.source) === i,
       );
-      const next = overtake ? heads[heads.length - 1] : tasks[0];
+      const next =
+         heads.length > 1 && chooser
+            ? heads[chooser(heads.map((t) => t.source))]
+            : tasks[0];
       if (!next) return;
       tasks.splice(tasks.indexOf(next), 1);
       next.run();
@@ -69,6 +81,9 @@ export async function settleTasks() {
       quiet = tasks.length === 0 ? quiet + 1 : 0;
    }
 }
+
+// Runs the tasks queued so far once each, and not what they queue: a step short of settling, so a caller can act in between.
+export const tickTasks = hop;
 
 // A MessagePort as a browser has it, enough for the bus: messages queue until onmessage is set and
 // are then delivered one task each, a closed port (or one whose peer closed) drops them silently, a
@@ -192,6 +207,60 @@ export function fakeFrame(nonceOf: () => string): BusFrame {
       },
       fromPage: (label, data) => pageEnd(label).postMessage(data),
    };
+}
+
+// The page's window and the host's, joined as a browser joins an iframe and its parent: a window post is
+// a task of the receiving window's own source, arriving stamped with its origin and source, and a
+// transferred port arrives detached. A reload is another page window on the same link.
+export interface FrameLink {
+   pageWin: Json | null;
+   // What the host sees as iframe.contentWindow, and what the page sees as window.parent.
+   child: Json;
+   parent: Json;
+}
+export function frameLink(
+   hostWin: Json,
+   hostOrigin: string,
+   pageOrigin: string,
+): FrameLink {
+   const toPage = Symbol("window messages to the page");
+   const toHost = Symbol("window messages to the host");
+   const link: FrameLink = { pageWin: null, child: null, parent: null };
+   link.child = {
+      postMessage(msg: Json, targetOrigin: string, transfer: FakePort[] = []) {
+         const ports = transfer.map((port) => port.transfer());
+         const data = structuredClone(msg);
+         queueTask(toPage, () => {
+            const win = link.pageWin;
+            if (!win) return;
+            if (targetOrigin !== "*" && targetOrigin !== pageOrigin) return;
+            win.dispatchEvent(
+               new win.MessageEvent("message", {
+                  data,
+                  origin: hostOrigin,
+                  source: link.parent,
+                  ports,
+               }),
+            );
+         });
+      },
+   };
+   link.parent = {
+      postMessage(msg: Json, targetOrigin: string) {
+         const data = structuredClone(msg);
+         queueTask(toHost, () => {
+            if (targetOrigin !== "*" && targetOrigin !== hostOrigin) return;
+            hostWin.dispatchEvent(
+               new hostWin.MessageEvent("message", {
+                  data,
+                  origin: pageOrigin,
+                  source: link.child,
+               }),
+            );
+         });
+      },
+   };
+   return link;
 }
 
 // A host under test: the frame it is mounted on, and the API both hosts share.

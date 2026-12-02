@@ -11,25 +11,36 @@ import {
    spyOn,
 } from "bun:test";
 import fs from "fs";
-import { Window } from "happy-dom";
 import path from "path";
-import {
-   createDataAppBridge,
-   createDataAppNonce,
-   withDataAppNonce,
-} from "../../../sdk/src/utils/dataAppBridge";
 import {
    describeBusFixture,
    envelope,
    fakeFrame,
    FakeMessageChannel,
-   FakePort,
+   frameLink,
    type Json,
    overtakeAcrossPorts,
    plain,
-   queueTask,
    settleTasks,
 } from "../../../sdk/src/utils/__test__/dataAppBusHarness";
+import {
+   APP_ORIGIN,
+   boot,
+   bootHost,
+   type Boot,
+   CONTEXT,
+   flush,
+   HOST,
+   jsonResponse,
+   type Hello,
+   type MountHost,
+   NONCE,
+   PAGE,
+   pageIn,
+   rowsResult,
+   sdk,
+   vanilla,
+} from "../test_helpers/data_app_bus_wiring";
 import { testFileURL } from "../test_helpers/test_file_url";
 
 /**
@@ -44,326 +55,11 @@ import { testFileURL } from "../test_helpers/test_file_url";
  * show is a browser dropping a message whose targetOrigin does not match.
  */
 
-const SOURCE = fs.readFileSync(path.join(__dirname, "publisher.js"), "utf8");
-
-const PAGE = "https://pub.example.com";
-const HOST = "https://host.example.com";
 const WILD = "https://t1.apps.example.com:8443";
-const NONCE = "0123456789abcdef0123456789abcdef";
-const PAGE_URL = `${PAGE}/environments/env1/packages/pkg1/index.html#publisher-nonce=${NONCE}`;
-const CONTEXT = {
-   v: 1,
-   environment: "env1",
-   package: "pkg1",
-   versionId: "1.0.3",
-   apiBase: "/api/v0",
-   hostOrigins: ["'self'", HOST, "https://*.apps.example.com:8443"],
-};
 const QUERY_URL = `${PAGE}/api/v0/environments/env1/packages/pkg1/models/m.malloy/query`;
-
-interface Posted {
-   msg: Json;
-   port: number;
-}
-interface Offer {
-   msg: Json;
-   targetOrigin: string;
-}
-interface FetchCall {
-   url: string;
-   init: Json;
-}
-type FetchReply = {
-   status?: number;
-   body?: Json;
-   raw?: string;
-};
-
-// A virtual clock behind the window's setTimeout, so waits are advanced, not slept.
-function makeClock() {
-   let now = 0;
-   let nextId = 1;
-   const timers = new Map<number, { at: number; fn: () => void }>();
-   return {
-      setTimeout(fn: () => void, ms = 0) {
-         const id = nextId++;
-         timers.set(id, { at: now + ms, fn });
-         return id;
-      },
-      clearTimeout(id: number) {
-         timers.delete(id);
-      },
-      async advance(ms: number) {
-         const target = now + ms;
-         for (;;) {
-            const due = [...timers.entries()]
-               .filter(([, t]) => t.at <= target)
-               .sort((a, b) => a[1].at - b[1].at)[0];
-            if (!due) break;
-            timers.delete(due[0]);
-            now = due[1].at;
-            due[1].fn();
-            await flush();
-         }
-         now = target;
-      },
-      pending: () => timers.size,
-      // happy-dom schedules a hashchange for history.replaceState; a browser fires none.
-      runDue() {
-         for (const [id, t] of [...timers]) {
-            if (t.at <= now) {
-               timers.delete(id);
-               t.fn();
-            }
-         }
-      },
-   };
-}
-
-// Ports deliver one task per message, so a flush runs them all, and what they queue, before it returns.
-const flush = settleTasks;
-
-function jsonResponse(reply: FetchReply) {
-   const status = reply.status ?? 200;
-   return {
-      ok: status >= 200 && status < 300,
-      status,
-      statusText: status === 200 ? "OK" : "Error",
-      json: async () => {
-         if (reply.raw !== undefined) return JSON.parse(reply.raw);
-         return reply.body;
-      },
-   };
-}
-
-const rowsResult = (n: number) => ({
-   status: 200,
-   body: {
-      result: JSON.stringify(Array.from({ length: n }, (_, i) => ({ i }))),
-   },
-});
-
-// One hello the page was handed: the host's end of its channel.
-interface Hello {
-   n: number;
-   channel: FakeMessageChannel;
-   host: FakePort;
-}
-
-interface Boot {
-   win: Json;
-   clock: ReturnType<typeof makeClock>;
-   // What the page posted on a port, in order, and which hello's port (1-based).
-   posted: Posted[];
-   // What it posted to its parent as a window message: the offers.
-   offers: Offer[];
-   resizes: Offer[];
-   fetched: FetchCall[];
-   replies: FetchReply[];
-   Publisher: Json;
-   parent: Json;
-   send(
-      data: unknown,
-      origin?: string,
-      source?: unknown,
-      ports?: unknown[],
-   ): void;
-   hello(opts?: {
-      origin?: string;
-      source?: unknown;
-      ports?: unknown[];
-      data?: unknown;
-   }): Hello;
-   // The host's reply to a proof: `payload` as given, whatever it is.
-   proofReply(h: Hello, payload: unknown): Promise<void>;
-   // The bind, { kind: "bind", ...payload }; a payload of its own `kind` makes it another reply.
-   bind(h?: Hello, payload?: Json): Promise<void>;
-   // The host posting on a port the page was handed.
-   toPage(data: unknown, h?: Hello): Promise<void>;
-   proofOf(h?: Hello): Json;
-   postedOfType(type: string): Posted[];
-}
-
-function boot(
-   opts: {
-      url?: string;
-      context?: Json | string | null;
-      iframe?: boolean;
-      // A window.parent that records, with window.top left as the window itself: a top-level page.
-      spyParentOnly?: boolean;
-      fetchReplies?: FetchReply[];
-      eventSource?: boolean;
-      ancestorOrigins?: string[];
-      referrer?: string;
-      loading?: boolean;
-      noStructuredClone?: boolean;
-      state?: unknown;
-      // A window.parent that delivers, for a page wired to a host (see frameLink).
-      parent?: Json;
-   } = {},
-): Boot {
-   const win: Json = new Window({
-      url: opts.url ?? PAGE_URL,
-      settings: { disableIframePageLoading: true },
-   });
-   const clock = makeClock();
-   win.setTimeout = clock.setTimeout;
-   win.clearTimeout = clock.clearTimeout;
-   win.MessageChannel = FakeMessageChannel;
-   // happy-dom's window has none; a browser does, bar older ones.
-   win.structuredClone = opts.noStructuredClone ? undefined : structuredClone;
-   if (opts.ancestorOrigins) {
-      Object.defineProperty(win.location, "ancestorOrigins", {
-         value: opts.ancestorOrigins,
-      });
-   }
-   if (opts.referrer !== undefined) {
-      Object.defineProperty(win.document, "referrer", { value: opts.referrer });
-   }
-   if (opts.loading) {
-      Object.defineProperty(win.document, "readyState", {
-         value: "loading",
-         configurable: true,
-      });
-   }
-
-   // `offers` is window traffic to the parent; the legacy envelope-less resize message is kept apart in `resizes`.
-   const offers: Offer[] = [];
-   const resizes: Offer[] = [];
-   const parent = opts.parent ?? {
-      postMessage(msg: unknown, targetOrigin: string) {
-         const entry = { msg: plain(msg), targetOrigin };
-         if (entry.msg.protocol === "publisher") offers.push(entry);
-         else if (entry.msg.type === "publisher:resize") resizes.push(entry);
-      },
-   };
-   if (opts.iframe !== false) {
-      Object.defineProperty(win, "parent", { value: parent });
-      Object.defineProperty(win, "top", { value: parent });
-   } else if (opts.spyParentOnly) {
-      Object.defineProperty(win, "parent", { value: parent });
-   }
-
-   const context = opts.context === undefined ? CONTEXT : opts.context;
-   if (context !== null) {
-      const el = win.document.createElement("script");
-      el.setAttribute("type", "application/json");
-      el.setAttribute("id", "publisher-context");
-      el.textContent =
-         typeof context === "string" ? context : JSON.stringify(context);
-      win.document.head.appendChild(el);
-   }
-
-   const fetched: FetchCall[] = [];
-   const replies = [...(opts.fetchReplies ?? [])];
-   win.fetch = async (url: string, init: Json) => {
-      fetched.push({ url, init });
-      return jsonResponse(replies.shift() ?? rowsResult(1));
-   };
-   if (opts.eventSource) {
-      win.EventSource = class {
-         static created: string[] = [];
-         static listeners: Record<string, () => void> = {};
-         constructor(url: string) {
-            (win.EventSource as Json).created.push(url);
-         }
-         addEventListener(name: string, fn: () => void) {
-            (win.EventSource as Json).listeners[name] = fn;
-         }
-      };
-   }
-
-   // The session history entry's state, as a reload of that entry finds it.
-   if (opts.state !== undefined) {
-      win.history.replaceState(opts.state, "", win.location.href);
-   }
-   win.eval(SOURCE);
-   clock.runDue();
-
-   const posted: Posted[] = [];
-   const hellos: Hello[] = [];
-   const send = (
-      data: unknown,
-      origin = HOST,
-      source: unknown = parent,
-      ports: unknown[] = [],
-   ) => {
-      win.dispatchEvent(
-         new win.MessageEvent("message", { data, origin, source, ports }),
-      );
-   };
-   const proofOf = (h: Hello = hellos.at(-1)!) =>
-      posted.find(
-         (p) => p.port === h.n && p.msg.type === "hello" && !p.msg.reply,
-      )?.msg;
-   const toPage = async (data: unknown, h: Hello = hellos.at(-1)!) => {
-      h.host.postMessage(data);
-      await flush();
-   };
-   return {
-      win,
-      clock,
-      posted,
-      offers,
-      resizes,
-      fetched,
-      replies,
-      Publisher: win.Publisher,
-      parent,
-      send,
-      hello: (o = {}) => {
-         const channel = new FakeMessageChannel();
-         const h: Hello = {
-            n: hellos.length + 1,
-            channel,
-            host: channel.port1,
-         };
-         channel.port2.onSent = (msg) => posted.push({ msg, port: h.n });
-         hellos.push(h);
-         send(
-            "data" in o ? o.data : envelope("hello"),
-            o.origin ?? HOST,
-            o.source ?? parent,
-            o.ports ?? [channel.port2],
-         );
-         return h;
-      },
-      proofReply: (h, payload) =>
-         toPage(
-            envelope("hello", { id: proofOf(h).id, reply: true, payload }),
-            h,
-         ),
-      bind: (h = hellos.at(-1)!, payload = {}) =>
-         toPage(
-            envelope("hello", {
-               id: proofOf(h).id,
-               reply: true,
-               payload: { kind: "bind", ...payload },
-            }),
-            h,
-         ),
-      toPage,
-      proofOf,
-      postedOfType: (type: string) => posted.filter((p) => p.msg.type === type),
-   };
-}
-
 // A page that makes queries but is not framed by a host: no bus, so nothing to wait for.
 const bootPlain = (opts: Parameters<typeof boot>[0] = {}) =>
    boot({ iframe: false, ...opts });
-
-// A host page that has loaded publisher.js, with a slot to embed in.
-function bootHost() {
-   const page = boot({
-      iframe: false,
-      context: null,
-      url: "https://host.example.com/page",
-   });
-   const slot = page.win.document.createElement("div");
-   slot.setAttribute("id", "slot");
-   page.win.document.body.appendChild(slot);
-   return page;
-}
 
 async function boundPage(opts: Parameters<typeof boot>[0] = {}) {
    const page = boot(opts);
@@ -3496,136 +3192,6 @@ describe("Publisher.embed (host side)", () => {
 // The real page runtime and each real host, in two happy-dom windows joined the way a browser joins an iframe and its
 // parent: a window post is a task that arrives stamped with its origin and source, and a transferred port arrives detached.
 describe("the page runtime wired to each host, through the fake channel", () => {
-   const HOST_ORIGIN = "https://host.example.com";
-   const APP_ORIGIN = "https://app.example.com";
-   const E2E_SRC = `${APP_ORIGIN}/environments/e/packages/p/index.html`;
-
-   interface Link {
-      pageWin: Json | null;
-      // What the host sees as iframe.contentWindow, and what the page sees as window.parent.
-      child: Json;
-      parent: Json;
-   }
-   function frameLink(hostWin: Json): Link {
-      const link: Link = { pageWin: null, child: null, parent: null };
-      link.child = {
-         postMessage(
-            msg: Json,
-            targetOrigin: string,
-            transfer: FakePort[] = [],
-         ) {
-            const ports = transfer.map((port) => port.transfer());
-            const data = structuredClone(msg);
-            queueTask("window", () => {
-               const win = link.pageWin;
-               if (!win) return;
-               if (
-                  targetOrigin !== "*" &&
-                  targetOrigin !== win.location.origin
-               ) {
-                  return;
-               }
-               win.dispatchEvent(
-                  new win.MessageEvent("message", {
-                     data,
-                     origin: HOST_ORIGIN,
-                     source: link.parent,
-                     ports,
-                  }),
-               );
-            });
-         },
-      };
-      link.parent = {
-         postMessage(msg: Json, targetOrigin: string) {
-            const data = structuredClone(msg);
-            queueTask("window", () => {
-               if (targetOrigin !== "*" && targetOrigin !== HOST_ORIGIN) return;
-               hostWin.dispatchEvent(
-                  new hostWin.MessageEvent("message", {
-                     data,
-                     origin: link.pageWin?.location.origin,
-                     source: link.child,
-                  }),
-               );
-            });
-         },
-      };
-      return link;
-   }
-
-   // A page document loaded in the frame: a reload is another of these on the same link.
-   function pageIn(link: Link, src: string) {
-      const page = boot({
-         url: src,
-         parent: link.parent,
-         ancestorOrigins: [HOST_ORIGIN],
-      });
-      link.pageWin = page.win;
-      return page;
-   }
-
-   interface E2eHost {
-      iframe: Json;
-      nonce: string;
-      src: string;
-      send(type: string, payload?: unknown): Promise<unknown>;
-      on(type: string, fn: (payload: unknown) => unknown): () => void;
-      destroy(): void;
-      load(): void;
-   }
-   type MountHost = (
-      hostPage: Boot,
-      link: Link,
-      options?: Json,
-      again?: E2eHost,
-   ) => E2eHost;
-
-   const vanilla: MountHost = (hostPage, link, options = {}) => {
-      const handle = hostPage.Publisher.embed("#slot", {
-         src: E2E_SRC,
-         ...options,
-      });
-      Object.defineProperty(handle.iframe, "contentWindow", {
-         value: link.child,
-      });
-      const src = handle.iframe.getAttribute("src");
-      return {
-         iframe: handle.iframe,
-         nonce: /publisher-nonce=([0-9a-f]+)$/.exec(src)![1],
-         src,
-         send: handle.send,
-         on: handle.on,
-         destroy: handle.destroy,
-         load: () =>
-            handle.iframe.dispatchEvent(new hostPage.win.Event("load")),
-      };
-   };
-   // Given `again`, a bridge created anew on the frame that host had: a remount.
-   const sdk: MountHost = (hostPage, link, options = {}, again) => {
-      const iframe =
-         again?.iframe ?? hostPage.win.document.createElement("iframe");
-      const nonce = again?.nonce ?? createDataAppNonce();
-      if (!again) {
-         iframe.setAttribute("src", withDataAppNonce(E2E_SRC, nonce));
-         Object.defineProperty(iframe, "contentWindow", { value: link.child });
-      }
-      const bridge = createDataAppBridge(iframe, {
-         src: E2E_SRC,
-         nonce,
-         ...options,
-      });
-      return {
-         iframe,
-         nonce,
-         src: iframe.getAttribute("src"),
-         send: (type, payload) => bridge.send(type as never, payload as never),
-         on: (type, fn) => bridge.on(type as never, fn as never),
-         destroy: () => bridge.destroy(),
-         load: () => iframe.dispatchEvent(new hostPage.win.Event("load")),
-      };
-   };
-
    const deferredToken = () => {
       let resolve!: (token: string) => void;
       const promise = new Promise<string>((r) => (resolve = r));
@@ -3649,7 +3215,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
       describe(name, () => {
          it("answers the second hello at once and the first when getToken settles, so the page's first query carries the token and the host's givens in one fetch", async () => {
             const hostPage = bootHost();
-            const link = frameLink(hostPage.win);
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const token = deferredToken();
             const host = mountHost(hostPage, link, {
                getToken: () => token.promise,
@@ -3679,7 +3245,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
 
          it("keeps the host's held givens over the startup defaults of a reloaded page that registers onGivensChange after its proof", async () => {
             const hostPage = bootHost();
-            const link = frameLink(hostPage.win);
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const host = mountHost(hostPage, link, { getToken: () => "tok" });
             const first = pageIn(link, host.src);
             first.Publisher.onGivensChange(() => {});
@@ -3709,7 +3275,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
 
          it("binds a page whose host has no getToken at once, with no token, so its first query is not left waiting", async () => {
             const hostPage = bootHost();
-            const link = frameLink(hostPage.win);
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const host = mountHost(hostPage, link);
             const page = pageIn(link, host.src);
             const query = page.Publisher.query("m.malloy", "run: x");
@@ -3722,7 +3288,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
 
          it("hears a startup report once when the ack's flush delivers it before the bind", async () => {
             const hostPage = bootHost();
-            const link = frameLink(hostPage.win);
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const token = deferredToken();
             const host = mountHost(hostPage, link, {
                getToken: () => token.promise,
@@ -3742,7 +3308,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
 
          it("binds the page's last startup report, not its first, and without a key it removed, when the ack's flush delivers them before the bind", async () => {
             const hostPage = bootHost();
-            const link = frameLink(hostPage.win);
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const token = deferredToken();
             const host = mountHost(hostPage, link, {
                getToken: () => token.promise,
@@ -3763,7 +3329,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
 
          it("hears the handles and the givens the page held for the bind once each", async () => {
             const hostPage = bootHost();
-            const link = frameLink(hostPage.win);
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
             const token = deferredToken();
             const host = mountHost(hostPage, link, {
                getToken: () => token.promise,
@@ -3792,7 +3358,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
 
    it("delivers an emit made while a replacement bridge's proof is unanswered to that bridge, on a frame that had already loaded", async () => {
       const hostPage = bootHost();
-      const link = frameLink(hostPage.win);
+      const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
       const old = sdk(hostPage, link, { getToken: () => "tok-1" });
       const page = pageIn(link, old.src);
       await settleTasks();
@@ -3842,7 +3408,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
       // A page bound to a first host with tok-1, whose frame a new bridge takes over with a getToken that settles when told.
       async function remounted() {
          const hostPage = bootHost();
-         const link = frameLink(hostPage.win);
+         const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
          const old = sdk(hostPage, link, { getToken: () => "tok-1" });
          const page = pageIn(link, old.src);
          await settleTasks();
