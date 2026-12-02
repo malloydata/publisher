@@ -1862,6 +1862,96 @@ source: stored is duckdb.table('lab') extend {
       ).not.toThrow();
    });
 
+   describe("on a `publisher` proxy", () => {
+      it("is refused as a proxy when the plan does not plan proxies as the host", async () => {
+         const source = (await persistSources(model)).stored;
+         const err = refusalOf(() =>
+            assertTierEligible(source, true, {
+               connectionTypes: { duckdb: "publisher" },
+            }),
+         );
+         expect(err.reason).toBe("storage_source_unsupported");
+         expect(err.message).toContain(
+            "its connection 'duckdb' is a 'publisher' connection, a proxy to the host",
+         );
+      });
+
+      it("is checked as the host's connection when the plan plans it as the host", async () => {
+         const source = (await persistSources(model)).stored;
+         for (const type of ["postgres", "bigquery", "snowflake"]) {
+            expect(() =>
+               assertTierEligible(source, true, {
+                  connectionTypes: { duckdb: "publisher" },
+                  hostConnectionTypes: { duckdb: type },
+               }),
+            ).not.toThrow();
+         }
+      });
+
+      it("is refused, saying the host would refuse it too, when the host's connection cannot be read", async () => {
+         const source = (await persistSources(model)).stored;
+         const err = refusalOf(() =>
+            assertTierEligible(source, true, {
+               connectionTypes: { duckdb: "publisher" },
+               hostConnectionTypes: { duckdb: "duckdb" },
+            }),
+         );
+         expect(err.reason).toBe("storage_source_unsupported");
+         expect(err.message).toContain(
+            "its connection 'duckdb' is a proxy to a 'duckdb' connection on the host, so the host would refuse it too",
+         );
+         expect(err.message).toContain("Drop 'storage='");
+      });
+
+      it("meets the host's DuckLake rule: author SQL is refused", async () => {
+         const source = (await persistSources(model)).stored;
+         const err = refusalOf(() =>
+            assertTierEligible(source, true, {
+               connectionTypes: { duckdb: "publisher" },
+               hostConnectionTypes: { duckdb: "ducklake" },
+            }),
+         );
+         expect(err.reason).toBe("storage_source_unsupported");
+         expect(err.message).toContain(
+            "connection 'duckdb' is a DuckLake catalog",
+         );
+      });
+
+      it("reaches the checks after the connection's, which a proxy refusal hid", async () => {
+         const source = (
+            await persistSources(`##! experimental { persistence parameters }
+source: base is duckdb.sql("SELECT 1 AS amount, 'US' AS region")
+#@ persist storage="lake"
+source: stored(p::number) is base -> { group_by: region; aggregate: c is count() }`)
+         ).stored;
+         const asProxy = refusalOf(() =>
+            assertTierEligible(source, true, {
+               connectionTypes: { duckdb: "publisher" },
+            }),
+         );
+         expect(asProxy.reason).toBe("storage_source_unsupported");
+         const asHost = refusalOf(() =>
+            assertTierEligible(source, true, {
+               connectionTypes: { duckdb: "publisher" },
+               hostConnectionTypes: { duckdb: "postgres" },
+            }),
+         );
+         expect(asHost.reason).toBe("free_parameter");
+      });
+
+      it("is checked as the host's by the serve side's storage eligibility too", async () => {
+         const source = (await persistSources(model)).stored;
+         const out = collectSourceEligibility({
+            tables: { [source.sourceID]: { source, kind: "persist" } as never },
+            connectionDigests: {},
+            connectionTypes: { duckdb: "publisher" },
+            hostConnectionTypes: { duckdb: "postgres" },
+            addresses: {},
+         });
+         expect(out.refused[source.sourceID]).toBeUndefined();
+      });
+   });
+
    it("is refused by the serve side's storage eligibility too", async () => {
       const source = (await persistSources(model)).stored;
       const out = collectSourceEligibility({

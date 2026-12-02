@@ -1670,6 +1670,7 @@ async function loadPackage(
       // Only a published version's tables are named per version.
       !!job.publishedVersion && packageMetadata.scope === "version",
       job.requestId,
+      job.planProxiesAsHost === true,
    );
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
@@ -1741,6 +1742,8 @@ async function finishWorkerBuildPlan(
    versionScoped: boolean,
    /** The job the main thread answers this load's requests for. */
    jobId: string,
+   /** See LoadPackageRequest.planProxiesAsHost. */
+   planProxiesAsHost: boolean,
 ): Promise<WorkerBuildPlan | undefined> {
    if (!load.planParts || load.failed || load.planLeftToMainThread) {
       return undefined;
@@ -1763,6 +1766,7 @@ async function finishWorkerBuildPlan(
             getMalloyConnection: (name: string) =>
                malloyConfig.connections.lookupConnection(name),
             versionScoped,
+            planProxiesAsHost,
             // Read on the main thread, which holds the connections; refetched
             // there under a refreshing load.
             readUpstreamSchemas: async (tables) =>

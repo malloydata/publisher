@@ -55,6 +55,7 @@ export type RunPlan = Pick<PackagePlan, "builds" | "connectionDigests"> &
       Pick<
          PackagePlan,
          | "connectionTypes"
+         | "hostConnectionTypes"
          | "managedConnections"
          | "versionScoped"
          | "tableFolds"
@@ -109,6 +110,9 @@ export async function compileRunPlan(
          builds: packagePlan.builds,
          connectionDigests: packagePlan.connectionDigests,
          connectionTypes: packagePlan.connectionTypes,
+         ...(packagePlan.hostConnectionTypes
+            ? { hostConnectionTypes: packagePlan.hostConnectionTypes }
+            : {}),
          managedConnections: packagePlan.managedConnections,
          versionScoped: packagePlan.versionScoped,
          tableFolds: packagePlan.tableFolds,

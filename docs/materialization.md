@@ -2134,9 +2134,11 @@ each query would be answered from one, and what only the host can say. The desig
 Start the server with `PUBLISHER_MATERIALIZE_SIMULATE=true` (or `--materialize-simulate`) and
 `--watch-env <environment>`. A workspace `create-malloy-package` scaffolds does both: its `npm start`
 and `reset` scripts carry `--materialize-simulate` beside `--watch-env`, and
-`npm start -- --no-materialize-simulate` starts it without (see [scaffolding.md](scaffolding.md)). This release simulates **direct connections** (DuckDB, Postgres,
-BigQuery and the rest, read with your own credentials). Predicting a host's plan through a
-`publisher` proxy, and its DuckLake lake, comes later: those facts are `not_knowable_locally`.
+`npm start -- --no-materialize-simulate` starts it without (see [scaffolding.md](scaffolding.md)). A source on a **direct connection** (DuckDB, Postgres,
+BigQuery and the rest) is read with your own credentials. A source on a `publisher` proxy is planned
+as the type of the host connection the proxy stands for (see **A proxy's remote type**
+below), and its stats come from the host. Reading the host's DuckLake lake, and the facts only the
+host's configuration decides, come later: those facts are `not_knowable_locally`.
 
 **What a simulated build makes.** On each load, reload and save that compiles, the package's plan is
 compiled as a run compiles it and the run's instructions derived as an auto-run derives them, so each
@@ -2330,7 +2332,13 @@ simulation it is rejected, as before.
 **A proxy's remote type.** Every `publisher` proxy under `connections` is now recorded with the type
 of the connection it proxies (`duckdb`, `ducklake`, `postgres`, ...), read from its remote's
 `getConnection` answer. Planning against a host needs the type: the proxy's dialect is the remote's,
-and a dialect does not tell DuckDB from DuckLake. A `publisher` destination entry's type is not
+and a dialect does not tell DuckDB from DuckLake. Under simulation, an unversioned package plans a
+`storage=` source on a proxy as that type: a Postgres, BigQuery or Snowflake source is admitted, a
+DuckLake source is refused for author SQL as on the host, and any other type is refused with a message
+that says the host would refuse it too. A proxy whose host named no type is refused as a proxy. Its
+simulated stats are the host's (`method: "host"`). When the destination `storage=` names is not
+declared on this server, the table is still simulated, its queries are answered live, and a
+`destination` fact says so. A `publisher` destination entry's type is not
 recorded yet: no destination connection is built for it, so the coming simulation reads the lake's
 type itself.
 

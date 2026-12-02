@@ -184,6 +184,13 @@ the same dialect. With no lake proxy,
 or none matching the destination `storage=` names, the verdicts that need the destination are
 `not_knowable_locally` and the rest is still predicted.
 
+**Shipped (source side).** The plan carries `hostConnectionTypes`, the remote type of each proxy,
+when its caller asks it to plan proxies as the host: under simulation, for an unversioned package,
+decided on the main thread and sent to the load worker, since `plan/` reads no setting. The `storage=`
+gate reads it in place of `publisher`. A proxy's simulated stats go through its stats forward
+(`method: "host"`). A destination `storage=` names that this server does not declare is reported in a
+`destination` fact, and the table's queries are answered live. Reading the lake proxy is still to come.
+
 **Same-catalog and managed verdicts** (`sameCatalogTablesReadable`, `managedTablePathRefusal`,
 `isSameCatalog`, `managedConnections`) compare connection configs this server cannot see, so they are
 `not_knowable_locally` unless Credible forwards them.
@@ -653,7 +660,9 @@ stats API (#2086, #2107, #2125) ─────────────┘      
 
 - **Shipped:** everything left of Credible's arrow, plus the dry-run summary (#2113), the CLI and
   `not_rerooted` (#2099), and the scaffolded simulate default (#2121).
-- **Next:** Credible's forwarding and lake proxy, which need nothing more from Publisher.
+- **Next:** Credible's forwarding and lake proxy. Publisher still owes reading the lake proxy: the
+  planner does not read a `publisher` destination entry yet, so a host's destination is reported as
+  not declared here.
 - **After:** `compare`, `estimate-sql` and build-cost calibration; the draft rung needs DuckLake
   branches and an answer for the database tier.
 

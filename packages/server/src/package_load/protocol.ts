@@ -195,6 +195,13 @@ export interface LoadPackageRequest {
     */
    publishedVersion?: boolean;
    /**
+    * Plan each `publisher` proxy as the host connection it stands for
+    * (`CompiledBuildPlan.hostConnectionTypes`). Decided on the main thread,
+    * which reads the setting (simulated materialization, unversioned
+    * package). Absent: proxies plan as proxies.
+    */
+   planProxiesAsHost?: boolean;
+   /**
     * Plan each `.malloy` model's entities for the main thread to resolve (see
     * SerializedModel.entities). Set by the loads that compute the package's
     * entities: a load that serves it, and the package-scope compile.

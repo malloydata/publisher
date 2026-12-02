@@ -66,6 +66,15 @@ export interface CompiledBuildPlan<Finding = unknown> {
     */
    connectionTypes?: Record<string, string>;
    /**
+    * For each `publisher` proxy, the type of the host connection it stands
+    * for, by name, when the plan was asked to plan proxies as the host would
+    * (`planProxiesAsHost`, simulated materialization of an unversioned
+    * package). The `storage=` gate reads it in place of `publisher`, so a
+    * proxy source meets the host's rules rather than being refused as a
+    * proxy. Data, as `connectionTypes` is. Absent: proxies plan as proxies.
+    */
+   hostConnectionTypes?: Record<string, string>;
+   /**
     * The connections configured `managed` (a catalog an orchestrator
     * provisions, whose tables are built inside the catalog by SQL Malloy
     * generates), by name, sorted. Data, as `connectionTypes` is. Absent: none.

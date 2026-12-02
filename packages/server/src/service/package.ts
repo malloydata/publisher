@@ -288,6 +288,7 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
+import { plansProxiesAsHost } from "./simulation";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -1803,6 +1804,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             withEntities: true,
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
+            ...(plansProxiesAsHost(versionId)
+               ? { planProxiesAsHost: true }
+               : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
          }),
       );
@@ -2022,6 +2026,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
+   }
+
+   /** See `BuildPlanPackage.plansProxiesAsHost`. */
+   public plansProxiesAsHost(): boolean {
+      return plansProxiesAsHost(this.getVersionId());
    }
 
    /** `getPackageMetadata().scope`, without building the rest of the metadata. */
@@ -2647,6 +2656,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                computeBuildPlan: true,
                ...(this.getVersionId() !== undefined
                   ? { publishedVersion: true }
+                  : {}),
+               ...(this.plansProxiesAsHost()
+                  ? { planProxiesAsHost: true }
                   : {}),
                // Behind publishes, reloads and compiles: a connection edit's
                // re-derivations never hold a user's load up for more than

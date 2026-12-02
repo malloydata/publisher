@@ -34,7 +34,10 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
-import { quoteIdentifier } from "../quoting";
+import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
+import { forwardedTableStats } from "../db_utils";
+import { PUBLISHER } from "../dialects/publisher";
+import { quoteIdentifier, tablePathParts } from "../quoting";
 import {
    contractKeyName,
    type ContractKeyCheck,
@@ -52,6 +55,8 @@ import type { PredictedColumn, PredictionMethod } from "./simulated_columns";
 import { probeSelect } from "./run/warehouse_sql";
 import { fromSubselect } from "./subselect";
 import { packageRelativeSourceID } from "./text/read_text";
+
+type ApiConnection = components["schemas"]["Connection"];
 
 type Fact = components["schemas"]["MaterializationFact"];
 
@@ -457,6 +462,43 @@ export async function predictKeys(
    return out;
 }
 
+/**
+ * One upstream table's stats. A `publisher` proxy's are the host's, through
+ * its stats forward (`method: "host"`), as the host would read them; a table
+ * named by one part leaves the host no schema to read it in, so it is read
+ * here, as the host's connection type reads it, never counted on a DuckLake
+ * catalog. A direct connection's are read here.
+ */
+async function upstreamTableStats(
+   connection: MalloyConnection,
+   tablePath: string,
+   signal: AbortSignal,
+): Promise<TableStats> {
+   const config = connectionConfigOf(connection) as ApiConnection | undefined;
+   if (config?.type === PUBLISHER.type) {
+      const parts = tablePathParts(tablePath, connection.dialectName);
+      if (parts && parts.length > 1) {
+         // The host reads a path of several parts as given, whatever schema
+         // the route names (connection.controller.ts, metadataTablePath).
+         const forwarded = await forwardedTableStats(
+            config,
+            parts[parts.length - 2],
+            tablePath,
+         );
+         if (forwarded) return forwarded;
+      }
+   }
+   return readTableStats({
+      connection,
+      tablePath,
+      countRows: true,
+      signal,
+      ...(config?.type === PUBLISHER.type
+         ? { connectionType: remoteConnectionTypeOf(connection) }
+         : {}),
+   });
+}
+
 /** Each base table's stats, or why they cannot be read. */
 async function baseTableStats(
    table: PredictedTable,
@@ -486,12 +528,7 @@ async function baseTableStats(
          async () => {
             try {
                const bounded = await budget.run((signal) =>
-                  readTableStats({
-                     connection,
-                     tablePath: read.table,
-                     countRows: true,
-                     signal,
-                  }),
+                  upstreamTableStats(connection, read.table, signal),
                );
                if ("timedOut" in bounded) {
                   note({

@@ -74,6 +74,8 @@ interface EligibilityPlan {
    addresses: PlanAddresses;
    /** See `CompiledBuildPlan.connectionTypes`. */
    connectionTypes?: Record<string, string>;
+   /** See `CompiledBuildPlan.hostConnectionTypes`. */
+   hostConnectionTypes?: Record<string, string>;
    /** See `CompiledBuildPlan.managedConnections`. */
    managedConnections?: readonly string[];
    /** See `CompiledBuildPlan.accessReads`. */
@@ -531,12 +533,17 @@ export function withoutSources<
 export function tierGateInputs(
    compiled: Pick<
       EligibilityPlan,
-      "tables" | "connectionTypes" | "managedConnections" | "accessReads"
+      | "tables"
+      | "connectionTypes"
+      | "hostConnectionTypes"
+      | "managedConnections"
+      | "accessReads"
    >,
 ): TierGateInputs {
    return {
       tables: compiled.tables,
       connectionTypes: compiled.connectionTypes,
+      hostConnectionTypes: compiled.hostConnectionTypes,
       managedConnections: compiled.managedConnections,
       accessReads: compiled.accessReads,
    };
@@ -754,6 +761,7 @@ function eligibilityOf(
       assertMaterializationEligible(source, deriveAnnotationFields(source), {
          gateEnforcedAtRead: keepsGate,
          connectionTypes: ctx.gateInputs.connectionTypes,
+         hostConnectionTypes: ctx.gateInputs.hostConnectionTypes,
       }),
    );
    return storage
@@ -869,6 +877,7 @@ function storageVerdict(
       assertMaterializationEligible(source, deriveAnnotationFields(source), {
          gateEnforcedAtRead: kept,
          connectionTypes: compiled.connectionTypes,
+         hostConnectionTypes: compiled.hostConnectionTypes,
       });
       // A table whose build reads the current time is not served, however it
       // was built.

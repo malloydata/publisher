@@ -317,6 +317,8 @@ export interface LoadPackageJob {
    computeBuildPlan?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
+   /** See {@link LoadPackageRequest.planProxiesAsHost}. */
+   planProxiesAsHost?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
    withEntities?: boolean;
    /** See {@link LoadPackageRequest.readWorkflows}. */
@@ -716,6 +718,7 @@ export class PackageLoadPool {
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
+         ...(qj.request.planProxiesAsHost ? { planProxiesAsHost: true } : {}),
          withEntities: qj.request.withEntities,
          ...(qj.request.readWorkflows
             ? { readWorkflows: qj.request.readWorkflows }

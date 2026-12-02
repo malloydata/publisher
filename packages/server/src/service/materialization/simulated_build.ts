@@ -201,6 +201,14 @@ export class SimulationCache {
    }
 }
 
+/**
+ * Why a storage destination cannot hold its tables locally
+ * ({@link SimulateBuildRequest.destinationAbsence}); undefined when it can.
+ */
+export type DestinationAbsence = (
+   destinationName: string,
+) => Promise<"not_declared" | "catalog_missing" | undefined>;
+
 /** What {@link simulateBuild} reads. */
 interface SimulateBuildRequest {
    /** The package as loaded: its plan is compiled from it, as a run compiles it. */
@@ -210,11 +218,13 @@ interface SimulateBuildRequest {
    packagePath: string;
    cache: SimulationCache;
    /**
-    * Whether a storage destination's catalog does not exist locally (no
-    * build created it), so its tables cannot be re-rooted onto and are
-    * answered live: such a table says so in a fact.
+    * Why a storage destination cannot hold its tables locally, if it
+    * cannot: no destination of that name is declared on this server (the
+    * host's, named by a package that proxies to it), or its catalog does not
+    * exist yet (no build created it). Its tables cannot be re-rooted onto and
+    * are answered live: such a table says so in a fact.
     */
-   destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
+   destinationAbsence?: DestinationAbsence;
    /** The simulated build's time; now when absent. */
    now?: Date;
 }
@@ -518,7 +528,7 @@ async function simulateTable(
       packagePath: string;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
-      destinationCatalogMissing?: (destinationName: string) => Promise<boolean>;
+      destinationAbsence?: DestinationAbsence;
       /** The contracts of the tables its build stacks on ({@link stackedOnContracts}). */
       stackedOn?: readonly (ColumnContract | undefined)[];
    },
@@ -600,13 +610,17 @@ async function simulateTable(
    };
    const keys = await predictKeys(base, runPlan, context);
    const facts = await simulationFacts(base, source, keys, context);
-   if (
-      planned.destinationName &&
-      (await context.destinationCatalogMissing?.(planned.destinationName))
-   ) {
+   const absence = planned.destinationName
+      ? await context.destinationAbsence?.(planned.destinationName)
+      : undefined;
+   if (absence) {
+      const why =
+         absence === "not_declared"
+            ? `storage destination "${planned.destinationName}" is not declared on this server`
+            : `no catalog of storage destination "${planned.destinationName}" exists locally`;
       facts.push({
          fact: "destination",
-         value: `no catalog of storage destination "${planned.destinationName}" exists locally, so the served copy cannot re-root onto this table and its queries are reported answered live; against a destination whose catalog exists (the host's), it may serve`,
+         value: `${why}, so the served copy cannot re-root onto this table and its queries are reported answered live; against a destination whose catalog exists (the host's), it may serve`,
          basis: "not_knowable_locally",
       });
    }
@@ -1080,8 +1094,8 @@ async function simulateBuildUnmetered(
          packagePath: request.packagePath,
          note,
          budget,
-         ...(request.destinationCatalogMissing
-            ? { destinationCatalogMissing: request.destinationCatalogMissing }
+         ...(request.destinationAbsence
+            ? { destinationAbsence: request.destinationAbsence }
             : {}),
          ...(stackedOn ? { stackedOn } : {}),
       });

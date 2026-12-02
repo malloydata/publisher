@@ -21,6 +21,7 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
    remoteConnectionTypeOf,
+   resolveRemoteConnectionTypes,
 } from "./connection_type";
 
 describe("a proxy's remote connection type", () => {
@@ -44,6 +45,20 @@ describe("a proxy's remote connection type", () => {
       const direct = recordConnectionType({}, "postgres");
       expect(remoteConnectionTypeOf(direct)).toBe(undefined);
       expect(remoteConnectionTypeOf(undefined)).toBe(undefined);
+   });
+
+   it("is listed by name for each proxy whose host named it, and for nothing else", () => {
+      const connections = new Map<string, object>([
+         [
+            "warehouse",
+            recordConnectionType({}, "publisher", { remoteType: "postgres" }),
+         ],
+         ["unnamed", recordConnectionType({}, "publisher")],
+         ["direct", recordConnectionType({}, "bigquery")],
+      ]);
+      expect(resolveRemoteConnectionTypes(connections)).toEqual({
+         warehouse: "postgres",
+      });
    });
 });
 

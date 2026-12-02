@@ -120,11 +120,13 @@ export function assertMaterializationEligible(
       gateEnforcedAtRead?: boolean;
       /** The plan's connection types (`TierGateInputs.connectionTypes`). */
       connectionTypes?: TierGateInputs["connectionTypes"];
+      /** See `TierGateInputs.hostConnectionTypes`. */
+      hostConnectionTypes?: TierGateInputs["hostConnectionTypes"];
    } = {},
 ): void {
    const sourceName = persistSource.name;
 
-   assertStorageBuildReadsConnection(persistSource, options.connectionTypes);
+   assertStorageBuildReadsConnection(persistSource, options);
 
    assertNoUnboundParameter(persistSource);
 
@@ -177,14 +179,22 @@ export function assertMaterializationEligible(
  */
 function assertStorageBuildReadsConnection(
    persistSource: PersistSource,
-   connectionTypes: TierGateInputs["connectionTypes"],
+   {
+      connectionTypes,
+      hostConnectionTypes,
+   }: Pick<TierGateInputs, "connectionTypes" | "hostConnectionTypes">,
 ): void {
-   const type = connectionTypes?.[persistSource.connectionName];
+   // A proxy the plan plans as the host's connection is checked as that
+   // connection, so its source meets the rules the host would apply.
+   const hostType = hostConnectionTypes?.[persistSource.connectionName];
+   const type = hostType ?? connectionTypes?.[persistSource.connectionName];
    if (type === undefined) return;
    if (!storageBuildReadsConnectionType(type)) {
       throw new MaterializationEligibilityError({
          reason: "storage_source_unsupported",
-         message: unreadableSourceConnectionMessage(persistSource, type),
+         message: unreadableSourceConnectionMessage(persistSource, type, {
+            proxied: hostType !== undefined,
+         }),
       });
    }
    // A DuckLake source builds into its own catalog only, on a read-write
@@ -1007,6 +1017,12 @@ export interface TierGateInputs {
     */
    connectionTypes?: Readonly<Record<string, string>>;
    /**
+    * The host connection type of each `publisher` proxy the plan plans as
+    * the host's connection (`CompiledBuildPlan.hostConnectionTypes`); the
+    * `storage=` gate reads it in place of `publisher`.
+    */
+   hostConnectionTypes?: Readonly<Record<string, string>>;
+   /**
     * The connections configured `managed`, by name
     * (`CompiledBuildPlan.managedConnections`): every table built on one is
     * built inside its catalog by SQL Malloy generates.
@@ -1160,6 +1176,7 @@ export function assertTierEligible(
       assertMaterializationEligible(source, annotationFields, {
          gateEnforcedAtRead: gateEnforcedAtRead(source.sourceID, plan, true),
          connectionTypes: plan?.connectionTypes,
+         hostConnectionTypes: plan?.hostConnectionTypes,
       });
       assertBuildReadsNoCurrentTime(source, plan);
       return;

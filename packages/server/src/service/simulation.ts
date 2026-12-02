@@ -23,6 +23,17 @@ export function simulationActive(): boolean {
 }
 
 /**
+ * Whether a package's plan plans each `publisher` proxy as the host
+ * connection it stands for (`CompiledBuildPlan.hostConnectionTypes`), so a
+ * proxy `storage=` source meets the host's rules instead of being refused as
+ * a proxy: under simulation, for an unversioned package. A published
+ * version keeps planning proxies as proxies.
+ */
+export function plansProxiesAsHost(versionId: string | undefined): boolean {
+   return versionId === undefined && simulationActive();
+}
+
+/**
  * Throw 409 `SIMULATION_ACTIVE` when simulation is on. `action` names the
  * write as the message reads it ("dropping a materialized table").
  */
