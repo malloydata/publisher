@@ -53,6 +53,9 @@ on:
       # store's Postgres semantics), with everything they exercise. The
       # environment holds the lock a version's rebind races a refresh under.
       - "packages/server/src/service/materialization/**"
+      # An extract's describe, and the IR reader it reads a query's columns with.
+      - "packages/server/src/service/extracts/**"
+      - "packages/server/src/service/governance/ir/extract_columns.ts"
       - "packages/server/src/service/environment.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
@@ -118,6 +121,9 @@ on:
       # store's Postgres semantics), with everything they exercise. The
       # environment holds the lock a version's rebind races a refresh under.
       - "packages/server/src/service/materialization/**"
+      # An extract's describe, and the IR reader it reads a query's columns with.
+      - "packages/server/src/service/extracts/**"
+      - "packages/server/src/service/governance/ir/extract_columns.ts"
       - "packages/server/src/service/environment.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
@@ -378,6 +384,18 @@ jobs:
         run: |
           cd packages/server
           bun test --timeout 100000 ./src/service/materialization/run/database_native_types.spec.ts
+
+      # An extract query's columns described on this job's Postgres: types from
+      # the row description and the catalog, citext through domains and arrays,
+      # an ICU nondeterministic collation, and the scale sum/min/max keep, as a
+      # role with no TEMP privilege. The spec creates and drops its own database
+      # and role.
+      - name: Run extract describe integration tests
+        env:
+          PUBLISHER_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/malloy_test
+        run: |
+          cd packages/server
+          bun test --timeout 100000 ./src/service/extracts/describe_extract_postgres.spec.ts
 
       # The MySQL and Trino rows of the capability table observed on this job's
       # servers (their conformance specs, the probes test_helpers/dialect_evidence.ts

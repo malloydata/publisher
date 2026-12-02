@@ -1,0 +1,300 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The conversion rule of an extract, as pure functions over what an origin's
+ * describe read: each column's origin type as a tree ({@link OriginType}),
+ * judged into the DuckDB type that holds every value exactly, and the
+ * findings that refuse a column no DuckDB type holds, a numeric with no fixed
+ * scale, and text whose comparison changes once it compares bytes.
+ *
+ * Text is judged per leaf, by path: `name`, `rec.field`, `tags[]`,
+ * `items[].sku`. A leaf that compares differently for equality (a
+ * nondeterministic collation, `citext`, `character(n)`, BigQuery `und:ci`),
+ * or that the describe could not read, is refused until its path is in
+ * `bytewise=`; a leaf whose equality is unchanged but whose sort order
+ * differs gets an info finding.
+ */
+
+import {
+   bytewiseFix,
+   castFix,
+   type ExtractFinding,
+   type ExtractFix,
+} from "./extract_findings";
+
+/** How a text leaf compares at the origin, as a byte-wise copy changes it. */
+export type TextComparison =
+   /** Byte for byte, as DuckDB compares: nothing changes. */
+   | { readonly kind: "bytewise" }
+   /** Equality unchanged, sort order differs: `collation` orders it at the origin. */
+   | { readonly kind: "order"; readonly collation: string }
+   /** Equality changes: `reason` says how (a collation, a type). */
+   | { readonly kind: "equality"; readonly reason: string }
+   /** Not determined: `reason` says why. */
+   | { readonly kind: "unknown"; readonly reason: string };
+
+/** A cast that maps an unmapped column, as Malloy text after the expression. */
+export interface OriginCast {
+   /** The Malloy cast, `::"text"`. */
+   readonly cast: string;
+   /** Whether the cast changes values (rounds, drops a zone): the author's call. */
+   readonly changesValues: boolean;
+   readonly note?: string;
+}
+
+/** One column of an extract query's result, as its origin types it. */
+export type OriginType =
+   | {
+        readonly kind: "scalar";
+        /** The origin's own name for the type: `numeric(12,2)`, `cidom`, `INT64`. */
+        readonly origin: string;
+        /** The DuckDB type that holds every value exactly. */
+        readonly duckdb: string;
+        /** For text, how it compares. */
+        readonly text?: TextComparison;
+     }
+   | {
+        /** A type no DuckDB type holds exactly. */
+        readonly kind: "unmapped";
+        readonly origin: string;
+        readonly fix?: OriginCast;
+     }
+   | {
+        /** A Postgres `numeric` with no fixed scale. */
+        readonly kind: "unconstrained";
+        readonly origin: string;
+        /** What makes it unconstrained: `a bare numeric column`, `avg`, … */
+        readonly reason: string;
+     }
+   | {
+        readonly kind: "list";
+        readonly origin: string;
+        readonly element: OriginType;
+     }
+   | {
+        readonly kind: "struct";
+        readonly origin: string;
+        readonly fields: readonly {
+           readonly name: string;
+           readonly type: OriginType;
+        }[];
+     };
+
+/** How one text leaf of a column compares, and whether `bytewise=` lists it. */
+export interface ExtractStringPath {
+   /** `name`, `rec.field`, `tags[]`. */
+   readonly path: string;
+   readonly comparison: TextComparison;
+   /** Whether `bytewise=` lists the path. */
+   readonly acknowledged: boolean;
+}
+
+/** One output column of an extract, described. */
+export interface ExtractColumn {
+   readonly name: string;
+   /** The origin's type, as the origin names it. */
+   readonly originType: string;
+   /**
+    * The DuckDB type the extract stores the column as, which holds every
+    * value exactly; absent when an error finding refuses the column.
+    */
+   readonly duckdbType?: string;
+   /** Each text leaf of the column and how it compares at the origin. */
+   readonly strings: readonly ExtractStringPath[];
+}
+
+/** What the describe says of an extract query: its columns, and its findings. */
+export interface ExtractDescription {
+   readonly columns: readonly ExtractColumn[];
+   readonly findings: readonly ExtractFinding[];
+}
+
+/** Where the extract is declared, and what it acknowledges. */
+export interface ExtractContext {
+   /** The origin connection's name, for messages. */
+   readonly connectionName: string;
+   readonly file?: string;
+   readonly query?: string;
+   /** The paths listed in `bytewise=`. */
+   readonly bytewise: readonly string[];
+}
+
+/** One described column, before judging: its name, type and Malloy text. */
+export interface DescribedColumn {
+   readonly name: string;
+   readonly type: OriginType;
+   /** The Malloy text the column was written as, for a cast fix. */
+   readonly code?: string;
+}
+
+/** A DuckDB identifier, quoted unless it is a plain lower-case name. */
+function duckdbName(name: string): string {
+   return /^[a-z_][a-z0-9_]*$/.test(name)
+      ? name
+      : `"${name.replace(/"/g, '""')}"`;
+}
+
+/** The DuckDB type of `t`, or undefined when any part of it is unmapped. */
+export function duckdbTypeOf(t: OriginType): string | undefined {
+   switch (t.kind) {
+      case "scalar":
+         return t.duckdb;
+      case "list": {
+         const element = duckdbTypeOf(t.element);
+         return element === undefined ? undefined : `${element}[]`;
+      }
+      case "struct": {
+         const members: string[] = [];
+         for (const f of t.fields) {
+            const m = duckdbTypeOf(f.type);
+            if (m === undefined) return undefined;
+            members.push(`${duckdbName(f.name)} ${m}`);
+         }
+         return `STRUCT(${members.join(", ")})`;
+      }
+      default:
+         return undefined;
+   }
+}
+
+/** The Malloy text of `column` with `cast` applied. */
+function castExpression(column: DescribedColumn, cast: string): string {
+   const code = column.code ?? column.name;
+   const simple = /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code);
+   return `${simple ? code : `(${code})`}${cast}`;
+}
+
+/** The fixed scale a numeric fix casts to when nothing fixes one. */
+export const UNCONSTRAINED_NUMERIC_CAST = '::"numeric(38,9)"';
+
+interface Leaf {
+   readonly path: string;
+   readonly type: OriginType;
+}
+
+/** Every leaf of `t`, with its path under `path`. */
+function leavesOf(t: OriginType, path: string, out: Leaf[] = []): Leaf[] {
+   if (t.kind === "list") return leavesOf(t.element, `${path}[]`, out);
+   if (t.kind === "struct") {
+      for (const f of t.fields) leavesOf(f.type, `${path}.${f.name}`, out);
+      return out;
+   }
+   out.push({ path, type: t });
+   return out;
+}
+
+/**
+ * The findings and description of `columns`, under `ctx`: an unmapped or
+ * unconstrained leaf refuses its column (a cast fix when the leaf is the
+ * column itself); a text leaf that compares differently for equality, or
+ * unknown, refuses it until `bytewise=` lists its path; a text leaf with a
+ * different sort order gets an info finding.
+ */
+export function judgeExtractColumns(
+   columns: readonly DescribedColumn[],
+   ctx: ExtractContext,
+): ExtractDescription {
+   const acknowledged = new Set(ctx.bytewise);
+   const findings: ExtractFinding[] = [];
+   const out: ExtractColumn[] = [];
+   const at = (column: string) => ({
+      ...(ctx.file !== undefined ? { file: ctx.file } : {}),
+      ...(ctx.query !== undefined ? { query: ctx.query } : {}),
+      column,
+   });
+   const where = ctx.query !== undefined ? `${ctx.query}.` : "";
+   for (const column of columns) {
+      let refused = false;
+      const strings: ExtractStringPath[] = [];
+      for (const leaf of leavesOf(column.type, column.name)) {
+         const t = leaf.type;
+         const top = leaf.path === column.name;
+         if (t.kind === "unmapped") {
+            refused = true;
+            const fix: ExtractFix[] =
+               top && t.fix
+                  ? [
+                       castFix(
+                          ctx.query,
+                          column.name,
+                          castExpression(column, t.fix.cast),
+                          t.fix.changesValues,
+                          t.fix.note,
+                       ),
+                    ]
+                  : [];
+            findings.push({
+               code: "extract-type-unmapped",
+               severity: "error",
+               location: at(leaf.path),
+               message: `${where}${leaf.path} is ${t.origin} on ${ctx.connectionName}; no DuckDB type holds it exactly`,
+               why: "an extract must hold every value exactly",
+               fix,
+            });
+         } else if (t.kind === "unconstrained") {
+            refused = true;
+            findings.push({
+               code: "extract-numeric-unconstrained",
+               severity: "error",
+               location: at(leaf.path),
+               message: `${where}${leaf.path} is ${t.reason} on ${ctx.connectionName}, which has no fixed scale`,
+               why: "an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column",
+               fix: top
+                  ? [
+                       castFix(
+                          ctx.query,
+                          column.name,
+                          castExpression(column, UNCONSTRAINED_NUMERIC_CAST),
+                          true,
+                          "rounds to 9 decimal places at the origin; pick the scale the values need",
+                       ),
+                    ]
+                  : [],
+            });
+         } else if (t.kind === "scalar" && t.text !== undefined) {
+            const listed = acknowledged.has(leaf.path);
+            strings.push({
+               path: leaf.path,
+               comparison: t.text,
+               acknowledged: listed,
+            });
+            const c = t.text;
+            if ((c.kind === "equality" || c.kind === "unknown") && !listed) {
+               refused = true;
+               findings.push({
+                  code: "extract-collation-unacknowledged",
+                  severity: "error",
+                  location: at(leaf.path),
+                  message:
+                     c.kind === "equality"
+                        ? `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'`
+                        : `could not determine how ${where}${leaf.path} compares on ${ctx.connectionName} (${c.reason}); confirm it is safe to compare exactly`,
+                  why:
+                     c.kind === "equality"
+                        ? "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open"
+                        : "if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted",
+                  fix: [bytewiseFix(ctx.query, leaf.path)],
+               });
+            } else if (c.kind === "order") {
+               findings.push({
+                  code: "extract-collation-order",
+                  severity: "info",
+                  location: at(leaf.path),
+                  message: `${where}${leaf.path} orders by ${c.collation} on ${ctx.connectionName}, by bytes extracted`,
+                  why: "equality is unchanged; order_by, min, max and range filters over it can differ",
+                  fix: [],
+               });
+            }
+         }
+      }
+      const duckdbType = refused ? undefined : duckdbTypeOf(column.type);
+      out.push({
+         name: column.name,
+         originType: column.type.origin,
+         ...(duckdbType !== undefined ? { duckdbType } : {}),
+         strings,
+      });
+   }
+   return { columns: out, findings };
+}

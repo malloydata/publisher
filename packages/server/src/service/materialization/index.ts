@@ -49,3 +49,13 @@ export {
    type ColumnCollations,
    type TableStats,
 } from "./run/table_metadata_read";
+// An extract's describe (`service/extracts/`): the dry run and its canary,
+// and Malloy's Postgres SQL without its JSON wrapper.
+export { catalogIO } from "./serve/collation/catalog_io";
+export {
+   bqPathSegments,
+   canaryPassed,
+   DRY_RUN_CANARY_SQL,
+   dryRunResult,
+} from "./serve/collation/bigquery";
+export { unfinalizedPostgresSQL } from "./serve/collation/postgres";
