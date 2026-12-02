@@ -10,9 +10,10 @@
  *   only, extract_scan.ts), so an edited query, or an edited source it reads,
  *   builds a new table, while a comment, a doc note or a moved file does not;
  * - its `into=` target;
- * - the identity of each connection it reads: the connection's digest, which
- *   is the host's stable fingerprint where the host sets one, so an edit
- *   that points a connection elsewhere re-addresses the extract;
+ * - the identity of each connection it reads: the host's fingerprint, else
+ *   the data-locating fields of its configuration, never a credential
+ *   (extract_connection_identity.ts), so pointing a connection at other data
+ *   re-addresses the extract and rotating its password or key does not;
  * - the environment and package, so a table is reused only within its own
  *   package (two packages with one query pay for two tables).
  *
@@ -34,7 +35,7 @@ export interface ExtractNameInput {
       ExtractDeclaration,
       "connection" | "target" | "queryText" | "ancestors" | "readsConnections"
    >;
-   /** Each connection it reads, by name: its digest, or undefined when it does not resolve. */
+   /** Each connection it reads, by name: its identity (extract_connection_identity.ts), or undefined when it does not resolve. */
    connectionIdentities: Readonly<Record<string, string | undefined>>;
 }
 

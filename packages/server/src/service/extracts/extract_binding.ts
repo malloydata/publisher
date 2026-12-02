@@ -95,6 +95,7 @@ import {
    type ExtractColumn,
    type ExtractColumnPredictor,
 } from "./extract_columns";
+import { extractConnectionIdentity } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
 import {
    formatExtractFindings,
@@ -910,8 +911,15 @@ export class ExtractBinder {
       for (const d of declared) {
          const identities: Record<string, string | undefined> = {};
          for (const c of d.readsConnections) {
+            // Its data identity, never a credential: a rotated password or
+            // key keeps the extract's table (extract_connection_identity.ts).
             identities[c] = await this.base(c)
-               .then((conn) => conn.getDigest())
+               .then((conn) =>
+                  extractConnectionIdentity(
+                     c,
+                     connectionConfigOf(conn) as ApiConnection | undefined,
+                  ),
+               )
                .catch(() => undefined);
          }
          const physical = extractPhysicalName({

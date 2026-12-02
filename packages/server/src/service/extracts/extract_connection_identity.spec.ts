@@ -1,0 +1,341 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import type { components } from "../../api";
+import { extractConnectionIdentity } from "./extract_connection_identity";
+import { extractPhysicalName } from "./extract_name";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+/** A value no identity may carry: every credential in these configs is one. */
+const SECRET = "S3CRET-sentinel";
+
+const name = (config: ApiConnection) =>
+   extractPhysicalName({
+      environmentName: "e",
+      packageName: "p",
+      declaration: {
+         connection: "credible",
+         target: "orders",
+         queryText: "q is origin . table ( 't' ) -> { select: * }",
+         ancestors: [],
+         readsConnections: ["origin"],
+      },
+      connectionIdentities: {
+         origin: extractConnectionIdentity("origin", config),
+      },
+   });
+
+/** Each type, with every credential its config takes set to a secret. */
+const CONFIGS: Record<string, ApiConnection> = {
+   postgres: {
+      name: "origin",
+      type: "postgres",
+      postgresConnection: {
+         host: "db.internal",
+         port: 5432,
+         databaseName: "sales",
+         userName: `user-${SECRET}`,
+         password: SECRET,
+      },
+   },
+   postgresString: {
+      name: "origin",
+      type: "postgres",
+      postgresConnection: {
+         connectionString: `postgres://user-${SECRET}:${SECRET}@db.internal:5433/sales?sslpassword=${SECRET}`,
+      },
+   },
+   bigquery: {
+      name: "origin",
+      type: "bigquery",
+      bigqueryConnection: {
+         defaultProjectId: "proj",
+         location: "US",
+         billingProjectId: `bill-${SECRET}`,
+         serviceAccountKeyJson: `{"private_key":"${SECRET}"}`,
+         impersonateServiceAccount: `sa-${SECRET}@x.iam`,
+      },
+   },
+   snowflake: {
+      name: "origin",
+      type: "snowflake",
+      snowflakeConnection: {
+         account: "acme-xy",
+         database: "SALES",
+         schema: "PUBLIC",
+         warehouse: `wh-${SECRET}`,
+         role: `role-${SECRET}`,
+         username: `user-${SECRET}`,
+         password: SECRET,
+         privateKey: `-----BEGIN ${SECRET}-----`,
+         privateKeyPass: SECRET,
+      },
+   },
+   trino: {
+      name: "origin",
+      type: "trino",
+      trinoConnection: {
+         server: "trino.internal",
+         port: 8080,
+         catalog: "hive",
+         schema: "sales",
+         user: `user-${SECRET}`,
+         password: SECRET,
+         peakaKey: SECRET,
+      },
+   },
+   mysql: {
+      name: "origin",
+      type: "mysql",
+      mysqlConnection: {
+         host: "mysql.internal",
+         port: 3306,
+         database: "sales",
+         user: `user-${SECRET}`,
+         password: SECRET,
+      },
+   },
+   databricks: {
+      name: "origin",
+      type: "databricks",
+      databricksConnection: {
+         host: "dbx.cloud",
+         path: `/sql/${SECRET}`,
+         token: SECRET,
+         oauthClientId: `client-${SECRET}`,
+         oauthClientSecret: SECRET,
+         defaultCatalog: "main",
+         defaultSchema: "sales",
+         setupSQL: `CREATE SECRET s (KEY_ID '${SECRET}')`,
+      },
+   },
+   sqlserver: {
+      name: "origin",
+      type: "sqlserver",
+      sqlserverConnection: {
+         server: "mssql.internal",
+         port: 1433,
+         database: "sales",
+         user: `user-${SECRET}`,
+         password: SECRET,
+         clientId: `client-${SECRET}`,
+         clientSecret: SECRET,
+         tenantId: `tenant-${SECRET}`,
+      },
+   },
+   motherduck: {
+      name: "origin",
+      type: "motherduck",
+      motherduckConnection: { database: "sales", accessToken: SECRET },
+   },
+   duckdb: {
+      name: "origin",
+      type: "duckdb",
+      duckdbConnection: { setupSQL: `CREATE SECRET (KEY_ID '${SECRET}')` },
+   },
+} as never;
+
+/** `config` with every occurrence of the secret replaced: a rotation. */
+const rotated = (config: ApiConnection): ApiConnection =>
+   JSON.parse(JSON.stringify(config).replaceAll(SECRET, "R0TATED-value"));
+
+describe("an extract's connection identity", () => {
+   for (const [label, config] of Object.entries(CONFIGS)) {
+      it(`${label}: holds no credential, user, role or compute setting`, () => {
+         expect(extractConnectionIdentity("origin", config)).not.toContain(
+            SECRET,
+         );
+      });
+
+      it(`${label}: rotating every credential keeps the extract's table`, () => {
+         expect(name(rotated(config))).toBe(name(config));
+      });
+   }
+
+   it("is renamed when the connection points at other data", () => {
+      const pg = CONFIGS.postgres;
+      const moved = (change: Record<string, unknown>) =>
+         name({
+            ...pg,
+            postgresConnection: { ...pg.postgresConnection, ...change },
+         } as ApiConnection);
+      expect(moved({ host: "db2.internal" })).not.toBe(name(pg));
+      expect(moved({ databaseName: "sales2" })).not.toBe(name(pg));
+      expect(moved({ port: 5440 })).not.toBe(name(pg));
+      const viaString = (s: string) =>
+         name({
+            name: "origin",
+            type: "postgres",
+            postgresConnection: { connectionString: s },
+         } as ApiConnection);
+      expect(viaString("postgres://u:p@db.internal:5433/other")).not.toBe(
+         viaString("postgres://u:p@db.internal:5433/sales"),
+      );
+      expect(viaString("postgres://u:p@db.internal:5433/sales")).toBe(
+         name(CONFIGS.postgresString),
+      );
+      const sf = CONFIGS.snowflake;
+      expect(
+         name({
+            ...sf,
+            snowflakeConnection: { ...sf.snowflakeConnection, database: "X" },
+         } as ApiConnection),
+      ).not.toBe(name(sf));
+      const bq = CONFIGS.bigquery;
+      expect(
+         name({
+            ...bq,
+            bigqueryConnection: {
+               ...bq.bigqueryConnection,
+               defaultProjectId: "other",
+            },
+         } as ApiConnection),
+      ).not.toBe(name(bq));
+   });
+
+   it("ignores the host's stamped fingerprint, which covers the whole connection set", () => {
+      const stamped = (fingerprint: string) =>
+         name({ ...CONFIGS.postgres, fingerprint } as ApiConnection);
+      expect(stamped("fp-1")).toBe(stamped("fp-2"));
+      expect(stamped("fp-1")).toBe(name(CONFIGS.postgres));
+   });
+
+   it("keeps the name when the principal changes: user, role, service account", () => {
+      const sf = CONFIGS.snowflake;
+      expect(
+         name({
+            ...sf,
+            snowflakeConnection: {
+               ...sf.snowflakeConnection,
+               username: "other_user",
+               role: "OTHER_ROLE",
+               warehouse: "OTHER_WH",
+            },
+         } as ApiConnection),
+      ).toBe(name(sf));
+      const bq = CONFIGS.bigquery;
+      expect(
+         name({
+            ...bq,
+            bigqueryConnection: {
+               ...bq.bigqueryConnection,
+               impersonateServiceAccount: "other@x.iam",
+               billingProjectId: "other-billing",
+               location: "EU",
+            },
+         } as ApiConnection),
+      ).toBe(name(bq));
+      const pg = CONFIGS.postgres;
+      expect(
+         name({
+            ...pg,
+            postgresConnection: { ...pg.postgresConnection, userName: "u2" },
+         } as ApiConnection),
+      ).toBe(name(pg));
+   });
+
+   it("reads BigQuery's data project from its key when no default project is set", () => {
+      const fromKey = (project: string) =>
+         name({
+            name: "origin",
+            type: "bigquery",
+            bigqueryConnection: {
+               serviceAccountKeyJson: JSON.stringify({
+                  project_id: project,
+                  private_key: SECRET,
+               }),
+            },
+         } as ApiConnection);
+      expect(fromKey("a")).not.toBe(fromKey("b"));
+   });
+
+   it("drops an Azure attachment's SAS, and reads its host, container and path", () => {
+      const azure = (url: string) =>
+         extractConnectionIdentity("origin", {
+            name: "origin",
+            type: "duckdb",
+            duckdbConnection: {
+               attachedDatabases: [
+                  {
+                     name: "lake",
+                     type: "azure",
+                     azureConnection: { sasUrl: url },
+                  },
+               ],
+            },
+         } as ApiConnection);
+      const base = "https://acct.blob.core.windows.net";
+      const one = azure(`${base}/c/data.duckdb?sig=${SECRET}`);
+      expect(one).not.toContain(SECRET);
+      expect(one).toBe(azure(`${base}/c/data.duckdb?sig=other`));
+      expect(one).not.toBe(azure(`${base}/c2/data.duckdb?sig=x`));
+   });
+
+   it("names a DuckLake origin by its data path, metadata schema and catalog database", () => {
+      const lake = (metadataSchema: string, password: string) =>
+         name({
+            name: "origin",
+            type: "ducklake",
+            ducklakeConnection: {
+               storage: { bucketUrl: "s3://b/lake/" },
+               catalog: {
+                  metadataSchema,
+                  postgresConnection: {
+                     host: "cat",
+                     databaseName: "lake",
+                     password,
+                  },
+               },
+            },
+         } as ApiConnection);
+      expect(lake("m", SECRET)).toBe(lake("m", "rotated"));
+      expect(lake("m", SECRET)).not.toBe(lake("m2", SECRET));
+   });
+
+   it("hashes an unknown type's whole configuration, with no secret field", () => {
+      const unknown = (password: string) =>
+         extractConnectionIdentity("origin", {
+            name: "origin",
+            type: "newdb",
+            postgresConnection: { host: "h", password },
+            configEtag: password,
+         } as never);
+      expect(unknown(SECRET)).not.toContain(SECRET);
+      expect(unknown(SECRET)).toBe(unknown("rotated"));
+   });
+
+   it("keeps the name when another connection of the environment is edited", () => {
+      const withOther = (other: string) =>
+         extractPhysicalName({
+            environmentName: "e",
+            packageName: "p",
+            declaration: {
+               connection: "credible",
+               target: "orders",
+               queryText: "q",
+               ancestors: [],
+               readsConnections: ["origin"],
+            },
+            connectionIdentities: {
+               origin: extractConnectionIdentity("origin", CONFIGS.postgres),
+               other,
+            },
+         });
+      expect(withOther("a")).toBe(withOther("b"));
+   });
+
+   it("reads a libpq keyword string's host, port and database, never its password", () => {
+      const identity = extractConnectionIdentity("origin", {
+         name: "origin",
+         type: "postgres",
+         postgresConnection: {
+            connectionString: `host=db.internal port=5433 dbname=sales user=u password=${SECRET}`,
+         },
+      } as ApiConnection);
+      expect(identity).not.toContain(SECRET);
+      expect(identity).toContain("db.internal");
+      expect(identity).toContain("sales");
+   });
+});
