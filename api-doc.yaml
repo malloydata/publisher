@@ -15184,13 +15184,18 @@ components:
           description: Why it matters.
         fix:
           type: array
-          description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state.
+          description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
           items:
             $ref: "#/components/schemas/ExtractFix"
 
     ExtractFix:
       type: object
-      description: One alternative fix to an extract finding, its edits applied in order.
+      description: >-
+        One alternative fix to an extract finding, its edits applied in order.
+        A fix always makes at least one edit: advice that would be only a
+        `note` is not a fix. A refusal with no edit to offer carries `fix: []`
+        and puts that advice in its `why` or `message`, so the host rule that
+        a refusal with an empty `fix` rejects a publish still applies to it.
       required: [requiresConfirmation, edits]
       properties:
         requiresConfirmation:
@@ -15201,6 +15206,8 @@ components:
           description: What the fix changes, for the author deciding.
         edits:
           type: array
+          minItems: 1
+          description: The edits, in order; never empty.
           items:
             $ref: "#/components/schemas/ExtractEdit"
 

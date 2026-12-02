@@ -209,7 +209,9 @@ package serves. Each is an `ExtractFinding` (`ExtractFindingCode`): `code`, `sev
 (file, a 0-based `line`, query, column; model names only, never a physical table), `message`, `why`
 and `fix`. `fix` lists alternatives, first preferred, each an ordered list of edits:
 `set_query_column` sets an output column of the extract query to an expression, and `add_bytewise`
-adds paths to its `bytewise=`. An alternative that changes answers has
+adds paths to its `bytewise=`. Every fix makes at least one edit (`edits` has `minItems: 1`): advice
+that would be only a note is not a fix, so a refusal with no edit to offer carries `fix: []` and puts
+that advice in its `why` or `message`, and the host rule below still rejects a publish carrying it. An alternative that changes answers has
 `requiresConfirmation: true`; an agent applies only unflagged ones and asks about the rest.
 
 **A host rule, not Publisher's:** a publish carrying a refusal whose `fix` is empty is rejected; a

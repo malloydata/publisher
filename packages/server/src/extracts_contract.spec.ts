@@ -24,6 +24,7 @@ type Schema = {
    enum?: string[];
    pattern?: string;
    readOnly?: boolean;
+   minItems?: number;
    $ref?: string;
    items?: Schema;
    allOf?: Schema[];
@@ -253,6 +254,12 @@ describe("the extracts contract", () => {
          expect(keys(schemas.ExtractFix)).toEqual(
             sorted(["requiresConfirmation", "note", "edits"]),
          );
+         // A fix makes at least one edit; advice alone is fix: [] with the advice in why or message.
+         expect(schemas.ExtractFix.properties?.edits?.minItems).toBe(1);
+         expect(schemas.ExtractFix.description).toContain("`fix: []`");
+         expect(schemas.ExtractFix.description).toContain(
+            "a refusal with an empty `fix` rejects a publish",
+         );
          expect(keys(schemas.ExtractEdit)).toEqual(
             sorted(["kind", "query", "column", "expression", "value"]),
          );
@@ -322,9 +329,15 @@ describe("the extracts contract", () => {
       const text = v1.ManifestEntry.description ?? "";
       expect(text).toContain("`callerTableId`, `dataAsOf` and `extract`");
       expect(text).toContain("must carry `dataAsOf`");
+      // A non-extract entry's supplied dataAsOf is read as its age anchor, as v0 reads it.
+      expect(propertyOf(v1.ManifestEntry, "dataAsOf")?.description).toContain(
+         "as the table's age anchor",
+      );
    });
 
    it("docs/extracts.md states the target collision rule and both numeric notes", () => {
+      expect(docs).toContain("`minItems: 1`");
+      expect(docs).toContain("carries `fix: []`");
       expect(docs).toContain("Targets compare case-insensitively");
       expect(docs).toContain(
          "rounds to 9 decimal places at the origin; pick the scale the values need",
