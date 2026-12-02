@@ -45,6 +45,8 @@ export interface ScriptedChat {
    model: ChatModel;
    /** Every prompt the model received, in arrival order (repair re-asks included). */
    prompts: string[];
+   /** The system prompt of every request, in the same order as `prompts`. */
+   systems: Array<string | undefined>;
    /** The `maxTokens` of every request, in arrival order. */
    maxTokens: Array<number | undefined>;
    /** Most requests ever in flight at once. */
@@ -60,12 +62,14 @@ export function scriptedChat(
    options: { delayMs?: number } = {},
 ): ScriptedChat {
    const prompts: string[] = [];
+   const systems: Array<string | undefined> = [];
    const maxTokens: Array<number | undefined> = [];
    let inFlight = 0;
    let peak = 0;
    const raw: RawChat = {
       async send(req) {
          prompts.push(req.prompt);
+         systems.push(req.system);
          maxTokens.push(req.maxTokens);
          inFlight += 1;
          peak = Math.max(peak, inFlight);
@@ -86,6 +90,7 @@ export function scriptedChat(
          retry: NO_WAIT_RETRY,
       }),
       prompts,
+      systems,
       maxTokens,
       maxInFlight: () => peak,
    };

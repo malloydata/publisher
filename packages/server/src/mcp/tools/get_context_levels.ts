@@ -10,12 +10,17 @@
  *
  * The shapes are the hosted retrieval API's (`listing`, `environments`,
  * `packages`, `package_info`), without its organizations and workspaces,
- * which a Publisher does not have. One difference: hosted can search every
- * package of an environment at once, but Publisher indexes each package on
- * its own, so a search needs a package, named in `scopes` or entered because
- * it is the only one.
+ * which a Publisher does not have. One difference: hosted can search several
+ * packages at once, but Publisher indexes each package on its own, so a
+ * search needs one package, named in `scopes` or entered because it is the
+ * only one. A search that names none, with several in reach, is answered as
+ * hosted answers it: with the packages it could have meant, a warning that
+ * starts "Search requires a package scope.", and nothing searched.
+ *
+ * Every listing is alphabetical, ignoring case (compareNamesIgnoringCase).
  */
 
+import { compareNamesIgnoringCase } from "../../compare_text";
 import { InvalidArgumentError } from "../../errors";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
 import { FCJ_MAX_CHARS } from "../../constants";
@@ -162,6 +167,39 @@ function withinBudget<T>(entries: readonly T[]): T[] {
    return kept;
 }
 
+/**
+ * The first warning of a search that named no package: nothing was searched,
+ * and the call to make instead. Agent skills key on the opening sentence,
+ * which is the hosted service's, and on "Nothing was searched": keep both.
+ * `cut`: the package list did not fit in one response, so the package meant
+ * may not be in it; the "Returned X of N packages" warning that follows says
+ * so in full.
+ */
+function searchNeedsPackage(
+   all: ReadonlyArray<{ environment: string; package: string }>,
+   cut: boolean,
+   onlyEnvironment: string | undefined,
+   namedEnvironment: string | undefined,
+   /** The call's `scopes` named these packages, more than one. */
+   namedInScopes = false,
+): string {
+   const [env, pkg] =
+      all.length === 1
+         ? [all[0].environment, all[0].package]
+         : [onlyEnvironment ?? "<environment>", "<package>"];
+   const example = `[{"environment": ${JSON.stringify(env)}, "package": ${JSON.stringify(pkg)}}]`;
+   const where = namedEnvironment
+      ? `environment "${namedEnvironment}"`
+      : "this server";
+   const count = `${all.length} ${all.length === 1 ? "package" : "packages"}`;
+   if (namedInScopes) {
+      return `Search requires a package scope. A search covers one package, and scopes named ${count} that this server serves. Call get_context again with the same search_targets and \`scopes\` set to the one that holds the data, e.g. ${example}, and search each other package in a call of its own. Nothing was searched.`;
+   }
+   return cut
+      ? `Search requires a package scope. Call get_context again with the same search_targets and \`scopes\` set to the package that holds the data, e.g. ${example}. Nothing was searched: ${where} serves ${count}, more than fit in this list, so the one you need may not be in it; list_packages names every package.`
+      : `Search requires a package scope. Call get_context again with the same search_targets and \`scopes\` set to the package from this list that holds the data, e.g. ${example}. Nothing was searched: ${where} serves ${count}.`;
+}
+
 /** The targets a call with none lists: a source's fields, or a package's sources. */
 function listingTargets(
    scope: NonNullable<GetContextParams["scopes"]>[number],
@@ -190,8 +228,9 @@ export async function resolveLevel(
 ): Promise<LevelOutcome> {
    const environment = params.environment?.trim() || undefined;
    const scope = params.scopes?.[0];
+   const severalScopes = (params.scopes?.length ?? 0) > 1;
 
-   if (scope) {
+   if (scope && !severalScopes) {
       if (environment && environment !== scope.environment) {
          return {
             kind: "error",
@@ -234,8 +273,10 @@ export async function resolveLevel(
     * A search is entered only when the catalog is complete: with an
     * environment that could not be listed, or a package still on its first
     * load, the lone package that loaded may not be the one meant, and a miss
-    * there would read as "not modelled". A listing is entered either way,
-    * since its warnings say what is missing.
+    * there would read as "not modelled". So such a search searches nothing
+    * and is answered like one with several packages in reach: with the
+    * package that loaded, and warnings naming what is missing. A listing is
+    * entered either way, since its warnings say what is missing.
     */
    const enter = (
       env: CatalogEnvironment,
@@ -243,15 +284,8 @@ export async function resolveLevel(
       seen: readonly CatalogEnvironment[],
    ): LevelOutcome => {
       const pkgName = served(env)[0];
-      const gaps = incompleteness(seen);
-      if (ranked && gaps.length > 0) {
-         return {
-            kind: "error",
-            ...(environment ? { environment } : {}),
-            error: new InvalidArgumentError(
-               `Only ${env.name}/${pkgName} has loaded, but ${gaps.join(" and ")}, so it may not be the package to search. Fix: name the package in scopes, e.g. scopes: [{"environment": "${env.name}", "package": "${pkgName}"}], or ask again once the server has finished loading.`,
-            ),
-         };
+      if (ranked && incompleteness(seen).length > 0) {
+         return listPackages([env], seen, { unscopedSearch: true });
       }
       const what = ranked
          ? " and searched it"
@@ -296,35 +330,60 @@ export async function resolveLevel(
    };
 
    /**
-    * List `env`'s packages. `report` is the environments whose failures the
+    * List the packages of `envs`, alphabetically by environment and then
+    * package, ignoring case. `report` is the environments whose failures the
     * warnings name: every environment when the call named none, so a failure
     * elsewhere is not hidden behind the one environment that has packages.
+    *
+    * With `unscopedSearch`, the call was a search that named no package:
+    * nothing is searched, and the first warning says to call again with one
+    * of these packages in `scopes`.
     */
    const listPackages = (
-      env: CatalogEnvironment,
+      envs: readonly CatalogEnvironment[],
       report: readonly CatalogEnvironment[],
-      entered?: string,
+      {
+         entered,
+         unscopedSearch = false,
+         namedInScopes = false,
+      }: {
+         entered?: string;
+         unscopedSearch?: boolean;
+         namedInScopes?: boolean;
+      } = {},
    ): LevelOutcome => {
-      const refused = refuseOffset("packages");
+      // A search names no listing level, so its offset was meant for search
+      // results that were never produced; only a listing call is refused.
+      const refused = unscopedSearch ? undefined : refuseOffset("packages");
       if (refused) return refused;
-      const all = env.packages
-         .filter(isServed)
-         .map((p) => {
-            const line = p.description
-               ? oneLineSummary(p.description)
-               : undefined;
-            return {
-               environment: env.name,
-               package: p.name,
-               ...(line ? { one_line_summary: line } : {}),
-            };
-         })
-         .sort((a, b) => (a.package < b.package ? -1 : 1));
+      const all = envs
+         .flatMap((env) =>
+            env.packages.filter(isServed).map((p) => {
+               const line = p.description
+                  ? oneLineSummary(p.description)
+                  : undefined;
+               return {
+                  environment: env.name,
+                  package: p.name,
+                  ...(line ? { one_line_summary: line } : {}),
+               };
+            }),
+         )
+         .sort(
+            (a, b) =>
+               compareNamesIgnoringCase(a.environment, b.environment) ||
+               compareNamesIgnoringCase(a.package, b.package),
+         );
       const packages = withinBudget(all);
+      const only = envs.length === 1 ? envs[0].name : undefined;
+      const cut = packages.length < all.length;
       const warnings = [
+         ...(unscopedSearch
+            ? [searchNeedsPackage(all, cut, only, environment, namedInScopes)]
+            : []),
          ...(entered ? [entered] : []),
          ...healthWarnings(report, true),
-         ...(packages.length < all.length
+         ...(cut
             ? [
                  `Returned ${packages.length} of ${all.length} packages: the rest do not fit in one response. Name a package in scopes to list its sources, or call list_packages for every package.`,
               ]
@@ -332,7 +391,7 @@ export async function resolveLevel(
       ];
       return {
          kind: "listing",
-         environment: env.name,
+         ...(only ? { environment: only } : {}),
          payload: {
             sources: [],
             listing: "packages",
@@ -343,6 +402,36 @@ export async function resolveLevel(
          },
       };
    };
+
+   // Several scopes: a search names one package, so one naming several
+   // searches nothing and lists the packages it named, as a search naming
+   // none does. A listing, or several entries for one package, is refused.
+   if (severalScopes) {
+      const named = new Set(
+         params.scopes!.map((s) => `${s.environment}\u0000${s.package}`),
+      );
+      if (!searching || named.size === 1) {
+         return {
+            kind: "error",
+            ...(environment ? { environment } : {}),
+            error: new InvalidArgumentError(
+               `Invalid scopes: ${searching ? "a search takes one scopes entry for its package" : "a listing takes one scopes entry"}, and this call sends ${params.scopes!.length}. Fix: send one entry, e.g. [{"environment": "<environment>", "package": "<package>"}], narrowed to a model, source or field if you need to.`,
+            ),
+         };
+      }
+      const envs = catalog
+         .map((env) => ({
+            ...env,
+            packages: env.packages.filter((p) =>
+               named.has(`${env.name}\u0000${p.name}`),
+            ),
+         }))
+         .filter((env) => env.packages.some(isServed));
+      return listPackages(envs, envs, {
+         unscopedSearch: true,
+         namedInScopes: true,
+      });
+   }
 
    if (environment) {
       const env = catalog.find((e) => e.name === environment);
@@ -360,6 +449,9 @@ export async function resolveLevel(
          return enter(env, `${env.name} serves one package`, [env]);
       }
       if (searching) {
+         if (pkgs.length > 1) {
+            return listPackages([env], [env], { unscopedSearch: true });
+         }
          const why = env.error
             ? `its packages could not be listed: ${env.error}`
             : env.packages.some((p) => p.loading)
@@ -369,13 +461,11 @@ export async function resolveLevel(
             kind: "error",
             environment,
             error: new InvalidArgumentError(
-               pkgs.length > 1
-                  ? `A search needs one package: Publisher indexes each package on its own. Fix: add scopes: [{"environment": "${env.name}", "package": "<one of: ${names(pkgs)}>"}].`
-                  : `A search needs one package, and environment "${env.name}" has none to search: ${why}. Fix: call get_status or list_packages for load errors, or search another environment.`,
+               `A search needs one package, and environment "${env.name}" has none to search: ${why}. Fix: call get_status or list_packages for load errors, or search another environment.`,
             ),
          };
       }
-      return listPackages(env, [env]);
+      return listPackages([env], [env]);
    }
 
    const withPackages = catalog.filter((e) => served(e).length > 0);
@@ -384,33 +474,31 @@ export async function resolveLevel(
       return enter(withPackages[0], "This server serves one package", catalog);
    }
    if (searching) {
-      const all = withPackages.flatMap((e) =>
-         served(e).map((p) => `${e.name}/${p}`),
-      );
-      return {
-         kind: "error",
-         error: new InvalidArgumentError(
-            all.length === 0
-               ? "A search needs one package, and this server serves none. Fix: call get_status for load errors, or list_packages."
-               : `A search needs one package: Publisher indexes each package on its own. Fix: add scopes: [{"environment": "<env>", "package": "<package>"}], one of ${names(all)}.`,
-         ),
-      };
+      if (total === 0) {
+         return {
+            kind: "error",
+            error: new InvalidArgumentError(
+               "A search needs one package, and this server serves none. Fix: call get_status for load errors, or list_packages.",
+            ),
+         };
+      }
+      return listPackages(withPackages, catalog, { unscopedSearch: true });
    }
    if (withPackages.length === 1) {
       const env = withPackages[0];
-      return listPackages(
-         env,
-         catalog,
-         `Only environment ${env.name} has packages that loaded, so this lists its packages. Name it in environment from now on.`,
-      );
+      return listPackages([env], catalog, {
+         entered: `Only environment ${env.name} has packages that loaded, so this lists its packages. Name it in environment from now on.`,
+      });
    }
 
    const refused = refuseOffset("environments");
    if (refused) return refused;
-   const environments = withPackages.map((e) => ({
-      environment: e.name,
-      packages: served(e).length,
-   }));
+   const environments = withPackages
+      .map((e) => ({
+         environment: e.name,
+         packages: served(e).length,
+      }))
+      .sort((a, b) => compareNamesIgnoringCase(a.environment, b.environment));
    const warnings = healthWarnings(catalog, false);
    if (environments.length === 0 && warnings.length === 0) {
       warnings.push(

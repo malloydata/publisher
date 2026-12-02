@@ -5,6 +5,12 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { sanitizeLunrQuery as sanitize } from "../../retrieval/shared";
 import { entityId } from "../../retrieval/search/response";
 import { registerGetContextTool } from "./get_context_tool";
+import { z } from "zod/v3";
+import {
+   convergedContextShape,
+   MAX_EXAMPLE_VALUES,
+   resolveRequest,
+} from "./get_context_request";
 import { registerListPackagesTool } from "./list_packages_tool";
 import { docOnlyText, docText } from "../../retrieval/model/package_entities";
 import { setRetrievalConfig } from "../../retrieval/config";
@@ -1073,9 +1079,11 @@ describe("get_context discovery tiers", () => {
          }),
       );
       // The hit itself is a field carrying only its own (empty) doc...
-      const hit = rankedEntities(payload)[0];
-      expect(hit.entity_type).toBe("dimension");
-      expect(hit.description).toBeUndefined();
+      const hit = rankedEntities(payload).find(
+         (e: { entity_type: string }) => e.entity_type === "dimension",
+      );
+      expect(hit).toBeDefined();
+      expect(hit?.description).toBeUndefined();
       // ...and its source's guidance arrives regardless, on the container the
       // field now nests inside, which is what makes placement independent of
       // how the question was phrased.
@@ -1454,13 +1462,14 @@ describe("get_context discovery tiers", () => {
             ],
          ),
       ).toEqual([
+         // Alphabetical, ignoring case, whatever the kind. The declared join
+         // is an entity of this source too: a drill-down is where an agent
+         // learns what it can traverse.
          ["view", "by_month"],
-         ["dimension", "status"],
-         ["measure", "total_revenue"],
-         // The declared join is an entity of this source too: a drill-down is
-         // where an agent learns what it can traverse.
          ["join", "customer"],
+         ["dimension", "status"],
          ["query", "top_orders"],
+         ["measure", "total_revenue"],
       ]);
       // The card is one source of one, however many entities nest in it.
       expect(payload.total_available).toBe(1);
@@ -1517,7 +1526,7 @@ describe("get_context discovery tiers", () => {
             (c: { source_info: { resource_id: { source: string } } }) =>
                c.source_info.resource_id.source,
          ),
-      ).toEqual(["orders", "customers"]);
+      ).toEqual(["customers", "orders"]);
       // An overview names sources, never their fields.
       expect(
          payload.sources.every(
@@ -1566,7 +1575,8 @@ describe("get_context discovery tiers", () => {
          }),
       );
       // The source is the card, not an entity, so the limit buys two FIELDS
-      // rather than the source row plus one field.
+      // rather than the source row plus one field: the first two
+      // alphabetically.
       expect(
          payload.sources[0].entities.map(
             (e: { entity_type: string; name: string }) => [
@@ -1576,7 +1586,7 @@ describe("get_context discovery tiers", () => {
          ),
       ).toEqual([
          ["view", "by_month"],
-         ["dimension", "status"],
+         ["join", "customer"],
       ]);
    });
 });
@@ -1900,6 +1910,21 @@ describe("get_context discovery under a lock (secure givens)", () => {
       // `plain` is locked on a plain given, which hides nothing.
       expect(names(payload)).toEqual(["chart", "open_src", "plain"]);
       expect(payload.total_available).toBe(3);
+   });
+
+   it("refuses a listing whose givens name one no source declares, as a search does, naming it", async () => {
+      const result = await handlerFor()({
+         search_targets: [{ target_type: "source" }],
+         scopes: [{ environment: "specs", package: "clinic" }],
+         givens: { ROLEZ: ["clinician"] },
+      });
+      expect(result.isError).toBe(true);
+      const parsed = parse(result);
+      expect(parsed.sources).toEqual([]);
+      expect(parsed.retrieval_reason).toBe("invalid-givens");
+      expect(parsed.error).toContain(
+         'Invalid givens: no source in this call\'s scope declares the given "ROLEZ".',
+      );
    });
 
    it("omits a source whose lock reads a secure given the trusted tier did not supply", async () => {
@@ -3244,15 +3269,16 @@ describe("list_packages", () => {
       );
       const { environments } = parse(await handler({}));
       const packages = environments[0].packages;
+      // Alphabetical, so the failed package comes first here.
       expect(packages).toHaveLength(2);
-      expect(packages[0]).toMatchObject({ name: "good" });
-      expect(packages[1]).toEqual({
+      expect(packages[1]).toMatchObject({ name: "good" });
+      expect(packages[0]).toEqual({
          name: "broken",
          error: "Compile failed: unexpected token",
       });
       // No stale marker: this package is not serving anything at all, which is
       // the distinction the marker exists to draw.
-      expect("stale" in packages[1]).toBe(false);
+      expect("stale" in packages[0]).toBe(false);
    });
 
    it("marks a stale package, which listPackages reports as healthy", async () => {
@@ -3370,5 +3396,84 @@ describe("list_packages", () => {
       expect(parsed).not.toHaveProperty("results");
       expect(parsed.error).toContain("listPackages");
       expect(parsed.error).not.toContain("getContext");
+   });
+});
+
+describe("get_context example_values", () => {
+   const scopes = [{ environment: "env", package: "pkg" }];
+   const call = (target: Record<string, unknown>) =>
+      captureHandler({})({ search_targets: [target], scopes });
+   const errorText = async (target: Record<string, unknown>) => {
+      const out = await call(target);
+      expect(out.isError).toBe(true);
+      return JSON.stringify(out.content);
+   };
+
+   it("refuses example_values on any target but a dimension, naming the target", async () => {
+      expect(
+         await errorText({
+            target_type: "measure",
+            search_text: "revenue",
+            example_values: ["beer"],
+         }),
+      ).toContain(
+         "Invalid search_targets[0]: example_values is for a dimension target only, and this one is measure.",
+      );
+   });
+
+   it("refuses a dimension target with example_values and no search_text, and a blank example", async () => {
+      expect(
+         await errorText({
+            target_type: "dimension",
+            example_values: ["beer"],
+         }),
+      ).toContain("needs search_text describing the field");
+      expect(
+         await errorText({
+            target_type: "dimension",
+            search_text: "kind of drink",
+            example_values: ["beer", "  "],
+         }),
+      ).toContain(
+         "Invalid search_targets[0].example_values[1]: an example value must be a value, not blank.",
+      );
+   });
+
+   it("takes at most five values, in the tool's input schema", () => {
+      const schema = z.object(convergedContextShape);
+      const target = (n: number) => ({
+         search_targets: [
+            {
+               target_type: "dimension",
+               search_text: "kind of drink",
+               example_values: Array.from({ length: n }, (_, i) => `v${i}`),
+            },
+         ],
+      });
+      expect(MAX_EXAMPLE_VALUES).toBe(5);
+      expect(schema.safeParse(target(5)).success).toBe(true);
+      const six = schema.safeParse(target(6));
+      expect(six.success).toBe(false);
+      expect(JSON.stringify(six.error?.issues)).toContain(
+         "example_values takes at most 5 values per dimension target.",
+      );
+   });
+
+   it("carries a dimension target's examples, trimmed and once each, onto the resolved search", () => {
+      const resolved = resolveRequest({
+         scopes,
+         search_targets: [
+            {
+               target_type: "dimension",
+               search_text: "kind of drink",
+               example_values: [" beer ", "beer", "cider"],
+            },
+            { target_type: "measure", search_text: "sales" },
+         ],
+      });
+      expect(resolved.searches.map((s) => s.exampleValues)).toEqual([
+         ["beer", "cider"],
+         undefined,
+      ]);
    });
 });

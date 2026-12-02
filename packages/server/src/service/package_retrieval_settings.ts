@@ -25,18 +25,6 @@ import { pathToFileURL } from "url";
 import { callerVisibleText } from "../package_relative_text";
 
 /**
- * The variants of the prompt the fcj index build sends to write a node's
- * search rows (`retrieval.fcj.questionsPrompt`); the text of each is in
- * retrieval/llm/prompts/questions.ts. Declared here, with the rest of the
- * manifest settings, so validating publisher.json needs no retrieval code.
- */
-export const QUESTIONS_PROMPTS = ["questions", "phrases", "values"] as const;
-export type QuestionsPrompt = (typeof QUESTIONS_PROMPTS)[number];
-
-/** Rows a node gets by default; also the count the default text was written for. */
-export const DEFAULT_QUESTIONS_PER_NODE = 3;
-
-/**
  * `auto`: on when the operator has an LLM configured, off otherwise.
  * `true`: always on; a package that says so on a server with no LLM does not
  * load. `false`: off.
@@ -97,26 +85,13 @@ export interface SourceSummaryConfig {
 }
 
 /**
- * The knobs of the `fcj` engine, from `retrieval.fcj`. Every key is optional
- * and has a default; see DEFAULT_FCJ_SETTINGS.
+ * A package's search settings, from `retrieval.fcj`. Every key is optional
+ * and has a default; see DEFAULT_FCJ_SETTINGS. Each is something a package
+ * author has a reason to set: what the index build may send to the LLM or
+ * the embedding provider, how many values it reads, and whether the final
+ * ranking step runs.
  */
 export interface FcjSettings {
-   /** Candidates kept per target after the find stage (N). */
-   perTarget: number;
-   /** Score multiplier per join hop when a candidate is seen from another source. */
-   hopDiscount: number;
-   /** A source covers a target when its best candidate is at least this share of the target's best anywhere. */
-   coverFraction: number;
-   /** Weight of a measure target in a source's score; other targets weigh 1. */
-   measureWeight: number;
-   /** Most clusters the connect stage picks. */
-   maxClusters: number;
-   /** Fields kept per target inside one cluster after rescoring. */
-   clusterTopK: number;
-   /** Deepest join chain a source's reach follows. */
-   reachDepth: number;
-   /** Rank by keyword (BM25) beside embedding closeness. */
-   keyword: boolean;
    /** Index-time questions written by the LLM, embedded as extra rows. */
    questions: StageEnabled;
    /** Index-time split of a long doc by the LLM; a rule-based split otherwise. */
@@ -126,219 +101,62 @@ export interface FcjSettings {
    /** Most distinct values indexed per dimension, the most frequent kept. */
    valueCap: number;
    /**
-    * PROVISIONAL, on by default. With `values` on, the stored values are also
-    * embedded at index time (`value_embeddings`), and the find stage ranks
-    * dimensions by the meaning of a target's value phrases as a fourth list,
-    * beside the spelling match. A gated source's values are embedded only
-    * when it is keyed by the givens `retrieval.dimensionValues.givens` lists
-    * (CatalogSource.partitionKey). Off: spelling only, as before.
+    * On by default. With `values` on, the stored values are also embedded at
+    * index time (`value_embeddings`), and search ranks dimensions by the
+    * meaning of a value target's text as a fourth list, beside the spelling
+    * match. A gated source's values are embedded only when it is keyed by
+    * the givens `retrieval.dimensionValues.givens` lists
+    * (CatalogSource.partitionKey). Off: spelling only, and no stored value
+    * is sent to the embedding provider.
     */
    valueEmbeddings: boolean;
-   /** One LLM call per cluster that picks the fields to return. */
+   /** The final ranking step's model calls (box 5). Off: search's order. */
    judge: StageEnabled;
-   /**
-    * PROVISIONAL, off (0) by default; a diagnostic of the connect rule. A
-    * source that scores at least this share of the home's score on the same
-    * targets joins the home's cluster (up to three), so the judge chooses
-    * between near-tied sources instead of set cover keeping only the first.
-    */
-   contenderShare: number;
-   /**
-    * PROVISIONAL, off by default; a diagnostic of the connect rule. A field an
-    * extension inherits unchanged is folded into the field where it is
-    * defined, so an extension competes only with the fields it adds.
-    */
-   collapseCopies: boolean;
-   /**
-    * `list` by default: the judge sees every target's find-stage top
-    * `listTopK`, grouped by owning source, plus the structural extras, with no
-    * cluster filter. `clusters` first groups the candidates into at most
-    * `maxClusters` clusters of sources that explain the targets together, and
-    * the judge picks inside each.
-    */
-   connect: FcjConnect;
-   /** 30 by default. With `connect: "list"`: find-stage candidates per target the judge sees. */
-   listTopK: number;
-   /**
-    * PROVISIONAL, `questions` by default. Which wording of llm/prompts/questions.ts
-    * writes the index-time rows of a field: questions a person asks, the
-    * search phrases an agent types, or questions that use the field's values
-    * (its doc's value list, then its stored values).
-    * A package prompt file (`retrieval.prompts.questions`) wins over it.
-    */
-   questionsPrompt: QuestionsPrompt;
-   /** PROVISIONAL, 3 by default. Index-time rows written per field and view. */
-   questionsPerNode: number;
-   /**
-    * PROVISIONAL, `auto` by default (on with `connect: "list"`, off with
-    * `clusters`). After the judge, the response also returns "also likely"
-    * fields, marked as such: up to `alsoLikelyTwins` fields with the same
-    * name and kind as each pick on other sources, and one field for each name
-    * the judge wrote in its reasons or caveats that no pick carries. See
-    * also_likely.ts.
-    */
-   alsoLikely: FcjAlsoLikely;
-   /** PROVISIONAL, 2 by default. Most same-named fields added per pick by `alsoLikely`. */
-   alsoLikelyTwins: number;
-   /**
-    * PROVISIONAL, `indexed` by default. `indexed`: a joined field the
-    * compiled model carries as a copy on the joining source (a join to a
-    * source extended in the join, or a field added there) is a searchable row
-    * of its own, and routes are listed two joins deep. `routes`: a joined
-    * copy of a field that has a node on its own source is not indexed; the
-    * field is searched once, on its own source, and the judge's list and the
-    * response show every route to it from the other listed sources, at any
-    * depth. Fields of a join to a raw table or SQL (no source of their own)
-    * stay indexed on the joining source in both.
-    */
-   joinedCopies: FcjJoinedCopies;
-   /**
-    * PROVISIONAL, 3 by default; read with `connect: "list"` only. Under each
-    * candidate field the judge's list shows up to this many routes to it from
-    * the other listed sources (shortest first, any depth), each with its own
-    * number. A picked route is returned on the joining source's card under
-    * the id it has there (`measure:order_items:products.product_count`). 0
-    * shows none and keeps the list as it was.
-    */
-   listRoutes: number;
-   /**
-    * PROVISIONAL, 4 by default; read with `listRoutes` above 0. After the
-    * judge, when one target's picks hold this many routes or more beside
-    * their own fields (the field and a route to it both picked), those routes
-    * are dropped and the fields kept. A route picked in place of its field is
-    * never dropped. 0 keeps every pick.
-    */
-   dropRoutesAt: number;
-   /**
-    * PROVISIONAL, 3 by default. Above 0, a field whose own source is
-    * not served (an unpublished source, or a raw table or SQL join) gets a
-    * searchable joined copy on each served source that reaches it, at any
-    * depth up to the join walk's guard (8 joins, 1,000 paths per source), at
-    * most this many copies per field, shortest path first. The entity index
-    * stops at two joins, so a field of an unpublished source three or more
-    * joins away cannot be found without it. Fields of served sources keep
-    * their behaviour: found once on their own source, reached by routes.
-    */
-   unservedCopies: number;
-   /**
-    * PROVISIONAL, off by default. A target whose search_text is a list
-    * ("state, city and zip of the venue") is also searched item by item
-    * (split.ts), each item with its shared subject; the whole phrase is always
-    * searched too. The judge sees the whole phrase's list and each item's,
-    * and the picks merge back under the target. On a request with a list
-    * target, the judge is also told to say "not found by this search", never
-    * that a field does not exist, and the "named" also-likely rule ignores
-    * absence sentences. A request with no list target runs exactly as with
-    * the option off.
-    */
-   splitBundles: boolean;
-   /**
-    * PROVISIONAL, 0 (no cap) by default; read with `splitBundles` only. Most
-    * picks kept per item of a split list, in the judge's order. The rest are
-    * dropped and named in the split trace (`capped`). Same-named copies on
-    * other sources can still come back as "also likely" twins.
-    */
-   splitItemPicks: number;
-   /**
-    * PROVISIONAL, off by default. The "date or time range" rule: when the
-    * request text names a date or time range (a year, a month name, a
-    * quarter, "last", "since", "this", "past", "daily", "weekly", "YTD" and
-    * the like), then for each source a returned measure sits on, up to two of
-    * that source's date or time fields are added after the judge, unless a
-    * date or time field of that source already came back (date_range.ts).
-    */
-   dateRange: boolean;
-   /**
-    * 30 by default; read with `connect: "list"`. Above 0, the judge's list per
-    * target is the fused top `listTopK` plus any find candidate ranked this
-    * high or better in the meaning list or the keyword list alone. Such a
-    * candidate is marked `union` in the connect trace. 0 uses the fused top
-    * alone.
-    */
-   listUnion: number;
-   /**
-    * On by default. Adds the readings rule to the judge's
-    * instructions, for every target type: a phrase with more than one
-    * plausible reading, that the model docs do not settle, gets a field for
-    * each reading; a rate or per-unit target also gets the measures it is
-    * computed from.
-    */
-   readingsRule: boolean;
-   /**
-    * PROVISIONAL, off by default. After the judge, among a target's picks
-    * that are one inherited field on near-identical sources (the catalog's
-    * `twinKey`: the same definition on sources whose rows differ), keep only
-    * the judge's best (or its first listed) unless the judge said the
-    * question could mean either set of rows. Routes, joined copies and
-    * fields with other names are never dropped.
-    */
-   twinRule: boolean;
-   /**
-    * PROVISIONAL, null by default: the judge uses `retrieval.llm`, as every
-    * other LLM step does. Set, the judge alone asks this model; the index-time
-    * steps keep `retrieval.llm`'s. Only the model name: the provider, its
-    * host and its key are the operator's (`retrieval.llm`), never a
-    * package's, so a package cannot send the server's key or the judge's
-    * prompts anywhere else. For comparing judge models on one build.
-    */
-   judgeLlm: FcjJudgeLlm | null;
 }
 
-export interface FcjJudgeLlm {
-   /** A model of the operator's `retrieval.llm.provider`. */
-   model: string;
-}
-
-const FCJ_CONNECT_MODES = ["clusters", "list"] as const;
-export type FcjConnect = (typeof FCJ_CONNECT_MODES)[number];
-const FCJ_ALSO_LIKELY = ["auto", true, false] as const;
-export type FcjAlsoLikely = (typeof FCJ_ALSO_LIKELY)[number];
-const FCJ_JOINED_COPIES = ["indexed", "routes"] as const;
-export type FcjJoinedCopies = (typeof FCJ_JOINED_COPIES)[number];
-
-/** Whether the "also likely" fields are added under these settings. */
-export function alsoLikelyOn(
-   settings: Pick<FcjSettings, "alsoLikely" | "connect">,
-): boolean {
-   return settings.alsoLikely === "auto"
-      ? settings.connect === "list"
-      : settings.alsoLikely;
-}
+/**
+ * Keys of `retrieval.fcj` that an earlier release read and this one does
+ * not: the connect modes, their tuning and the experiments around them are
+ * gone, so there is one engine (docs/retrieval.md). Each still loads,
+ * whatever its value, and is reported by {@link ignoredRetrievalWarnings}.
+ */
+const IGNORED_FCJ_KEYS: readonly string[] = [
+   "perTarget",
+   "hopDiscount",
+   "coverFraction",
+   "measureWeight",
+   "maxClusters",
+   "clusterTopK",
+   "reachDepth",
+   "keyword",
+   "contenderShare",
+   "collapseCopies",
+   "connect",
+   "listTopK",
+   "questionsPrompt",
+   "questionsPerNode",
+   "alsoLikely",
+   "alsoLikelyTwins",
+   "joinedCopies",
+   "listRoutes",
+   "dropRoutesAt",
+   "unservedCopies",
+   "splitBundles",
+   "splitItemPicks",
+   "dateRange",
+   "listUnion",
+   "readingsRule",
+   "twinRule",
+   "judgeLlm",
+];
 
 export const DEFAULT_FCJ_SETTINGS: FcjSettings = {
-   perTarget: 30,
-   hopDiscount: 0.9,
-   coverFraction: 0.5,
-   measureWeight: 1.5,
-   maxClusters: 3,
-   clusterTopK: 10,
-   reachDepth: 3,
-   keyword: true,
    questions: "auto",
    docParts: "auto",
    values: true,
    valueCap: 5_000,
    valueEmbeddings: true,
    judge: "auto",
-   contenderShare: 0,
-   collapseCopies: false,
-   connect: "list",
-   listTopK: 30,
-   questionsPrompt: "questions",
-   questionsPerNode: DEFAULT_QUESTIONS_PER_NODE,
-   alsoLikely: "auto",
-   alsoLikelyTwins: 2,
-   joinedCopies: "indexed",
-   listRoutes: 3,
-   dropRoutesAt: 4,
-   unservedCopies: 3,
-   splitBundles: false,
-   splitItemPicks: 0,
-   dateRange: false,
-   listUnion: 30,
-   readingsRule: true,
-   twinRule: false,
-   judgeLlm: null,
 };
 
 export interface PackageRetrievalSettings {
@@ -494,84 +312,16 @@ function fcjBoolean(
    return value as boolean;
 }
 
-function fcjConnect(obj: Record<string, unknown>): FcjConnect {
-   const value = obj.connect ?? DEFAULT_FCJ_SETTINGS.connect;
-   if (!(FCJ_CONNECT_MODES as readonly unknown[]).includes(value)) {
-      fail(
-         `Invalid publisher.json retrieval.fcj.connect: expected one of ${FCJ_CONNECT_MODES.join(", ")}, got ${describe(obj.connect)}. ` +
-            `Fix: "connect": "clusters" (source groups) or "list" (the find stage's top listTopK per target).`,
-      );
-   }
-   return value as FcjConnect;
-}
-
-function fcjQuestionsPrompt(obj: Record<string, unknown>): QuestionsPrompt {
-   const value = obj.questionsPrompt ?? DEFAULT_FCJ_SETTINGS.questionsPrompt;
-   if (!(QUESTIONS_PROMPTS as readonly unknown[]).includes(value)) {
-      fail(
-         `Invalid publisher.json retrieval.fcj.questionsPrompt: expected one of ${QUESTIONS_PROMPTS.join(", ")}, got ${describe(obj.questionsPrompt)}. ` +
-            `Fix: "questionsPrompt": "questions" (what a person asks), "phrases" (what an agent types as a search target) or "values" (questions that filter by the field's values).`,
-      );
-   }
-   return value as QuestionsPrompt;
-}
-
-function fcjAlsoLikely(obj: Record<string, unknown>): FcjAlsoLikely {
-   const value = obj.alsoLikely ?? DEFAULT_FCJ_SETTINGS.alsoLikely;
-   if (!(FCJ_ALSO_LIKELY as readonly unknown[]).includes(value)) {
-      fail(
-         `Invalid publisher.json retrieval.fcj.alsoLikely: expected "auto", true or false, got ${describe(obj.alsoLikely)}. ` +
-            `Fix: "alsoLikely": "auto" (on with connect "list", off with "clusters").`,
-      );
-   }
-   return value as FcjAlsoLikely;
-}
-
-function fcjJoinedCopies(obj: Record<string, unknown>): FcjJoinedCopies {
-   const value = obj.joinedCopies ?? DEFAULT_FCJ_SETTINGS.joinedCopies;
-   if (!(FCJ_JOINED_COPIES as readonly unknown[]).includes(value)) {
-      fail(
-         `Invalid publisher.json retrieval.fcj.joinedCopies: expected one of ${FCJ_JOINED_COPIES.join(", ")}, got ${describe(obj.joinedCopies)}. ` +
-            `Fix: "joinedCopies": "indexed" (joined copies are searchable rows) or "routes" (each field is searched on its own source and shown with its routes).`,
-      );
-   }
-   return value as FcjJoinedCopies;
-}
-
-function fcjJudgeLlm(obj: Record<string, unknown>): FcjJudgeLlm | null {
-   const raw = obj.judgeLlm;
-   if (raw === undefined || raw === null) return null;
-   const example = `"judgeLlm": { "model": "claude-haiku-5-5" }`;
-   const o = objectBlock(raw, "retrieval.fcj.judgeLlm", ["model"], example);
-   if (typeof o.model !== "string" || o.model.trim() === "") {
-      fail(
-         `Invalid publisher.json retrieval.fcj.judgeLlm.model: expected a non-empty string, got ${describe(o.model)}. ` +
-            `The provider, host and key are the server's retrieval.llm settings. Fix: ${example}`,
-      );
-   }
-   return { model: (o.model as string).trim() };
-}
-
 function parseFcj(raw: unknown): FcjSettings {
    const obj = objectBlock(
       raw,
       "retrieval.fcj",
-      FCJ_KEYS,
-      `"fcj": { "perTarget": ${DEFAULT_FCJ_SETTINGS.perTarget} }`,
+      [...FCJ_KEYS, ...IGNORED_FCJ_KEYS],
+      `"fcj": { "values": true }`,
    );
    const int = (key: keyof FcjSettings, min: number, max: number) =>
       fcjNumber(obj, key, { min, max, integer: true });
-   const real = (key: keyof FcjSettings, min: number, max: number) =>
-      fcjNumber(obj, key, { min, max, integer: false });
    return {
-      perTarget: int("perTarget", 1, 500),
-      hopDiscount: real("hopDiscount", 0, 1),
-      coverFraction: real("coverFraction", 0, 1),
-      measureWeight: real("measureWeight", 0, 10),
-      maxClusters: int("maxClusters", 1, 10),
-      clusterTopK: int("clusterTopK", 1, 100),
-      reachDepth: int("reachDepth", 0, 10),
-      keyword: fcjBoolean(obj, "keyword"),
       // Unset means the default, which for these three is "auto".
       questions: parseEnabled(obj.questions, "retrieval.fcj.questions"),
       docParts: parseEnabled(obj.docParts, "retrieval.fcj.docParts"),
@@ -579,25 +329,6 @@ function parseFcj(raw: unknown): FcjSettings {
       valueCap: int("valueCap", 1, 1_000_000),
       valueEmbeddings: fcjBoolean(obj, "valueEmbeddings"),
       judge: parseEnabled(obj.judge, "retrieval.fcj.judge"),
-      contenderShare: real("contenderShare", 0, 1),
-      collapseCopies: fcjBoolean(obj, "collapseCopies"),
-      connect: fcjConnect(obj),
-      listTopK: int("listTopK", 1, 500),
-      questionsPrompt: fcjQuestionsPrompt(obj),
-      questionsPerNode: int("questionsPerNode", 1, 8),
-      alsoLikely: fcjAlsoLikely(obj),
-      alsoLikelyTwins: int("alsoLikelyTwins", 0, 10),
-      joinedCopies: fcjJoinedCopies(obj),
-      listRoutes: int("listRoutes", 0, 20),
-      dropRoutesAt: int("dropRoutesAt", 0, 20),
-      unservedCopies: int("unservedCopies", 0, 20),
-      splitBundles: fcjBoolean(obj, "splitBundles"),
-      splitItemPicks: int("splitItemPicks", 0, 50),
-      dateRange: fcjBoolean(obj, "dateRange"),
-      listUnion: int("listUnion", 0, 200),
-      readingsRule: fcjBoolean(obj, "readingsRule"),
-      twinRule: fcjBoolean(obj, "twinRule"),
-      judgeLlm: fcjJudgeLlm(obj),
    };
 }
 
@@ -619,7 +350,7 @@ export function parsePackageRetrieval(raw: unknown): {
    if (typeof raw !== "object" || Array.isArray(raw)) {
       fail(
          `Invalid publisher.json retrieval: expected an object, got ${describe(raw)}. ` +
-            `Fix: "retrieval": { "fcj": { "perTarget": 30 } }`,
+            `Fix: "retrieval": { "fcj": { "values": true } }`,
       );
    }
    const obj = raw as Record<string, unknown>;
@@ -694,6 +425,19 @@ export function ignoredRetrievalWarnings(raw: unknown): string[] {
    for (const [key, why] of Object.entries(IGNORED_RETRIEVAL_KEYS)) {
       if (obj[key] !== undefined && obj[key] !== null) {
          warnings.push(ignoredKeyWarning(`retrieval.${key}`, why));
+      }
+   }
+   const fcj = obj.fcj;
+   if (typeof fcj === "object" && fcj !== null && !Array.isArray(fcj)) {
+      for (const key of IGNORED_FCJ_KEYS) {
+         if ((fcj as Record<string, unknown>)[key] !== undefined) {
+            warnings.push(
+               ignoredKeyWarning(
+                  `retrieval.fcj.${key}`,
+                  "the search engine it tuned is gone; get_context now ranks by source with one judge call per source.",
+               ),
+            );
+         }
       }
    }
    const prompts = obj.prompts;

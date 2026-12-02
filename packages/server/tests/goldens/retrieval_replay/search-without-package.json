@@ -1,0 +1,52 @@
+{
+  "case": "search-without-package",
+  "about": "A ranked search that names no package on a server with several.",
+  "request": {
+    "search_targets": [
+      {
+        "target_type": "measure",
+        "search_text": "total revenue"
+      }
+    ]
+  },
+  "response": {
+    "is_error": false,
+    "payload": {
+      "sources": [],
+      "listing": "packages",
+      "packages": [
+        {
+          "environment": "replay",
+          "package": "replay-clusters",
+          "one_line_summary": "Synthetic fixture for the retrieval replay: a joined star with two extensions of its fact, and islands that each answer…"
+        },
+        {
+          "environment": "replay",
+          "package": "replay-listed-only",
+          "one_line_summary": "A package the retrieval replay lists by name and description and never loads."
+        },
+        {
+          "environment": "replay",
+          "package": "replay-values",
+          "one_line_summary": "Synthetic fixture for the retrieval replay: dimensions tagged #(index), so a stored-value target has values to match."
+        },
+        {
+          "environment": "replay-second-environment",
+          "package": "replay-listed-in-second-environment",
+          "one_line_summary": "A package in a second environment, which the retrieval replay lists and never loads."
+        }
+      ],
+      "total_available": 4,
+      "returned": 4,
+      "warnings": [
+        "Search requires a package scope. Call get_context again with the same search_targets and `scopes` set to the package from this list that holds the data, e.g. [{\"environment\": \"<environment>\", \"package\": \"<package>\"}]. Nothing was searched: this server serves 4 packages."
+      ]
+    }
+  },
+  "traffic": {
+    "embedding_calls": 0,
+    "embedded_texts": [],
+    "judge_calls": 0,
+    "judge": []
+  }
+}

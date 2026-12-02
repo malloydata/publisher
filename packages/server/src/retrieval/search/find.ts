@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Stage 1, find: for each search target, the N nodes of the right type in
- * the whole catalog most likely to be what it asks for. No structure yet and
- * no model call.
+ * Box 3, search: for each Query, the N nodes of the right type in the
+ * request's scope most likely to be what its target asks for, its Hits. No
+ * structure yet and no model call.
  *
  * Up to four ranked lists per target, fused by reciprocal rank (k = 60):
  *
@@ -19,7 +19,15 @@
  *   "Athletic Shoes".
  *
  * A `dimension` target's text describes a field and is never searched as a
- * value; a caller sends each value as its own `dimensional_value` target.
+ * value. Its `exampleValues` are: each is searched by spelling and by
+ * meaning as a value target's text is, so a dimension holding one is on the
+ * value lists for the target, and each value it matched names the example.
+ *
+ * A `source` target's hits are sources. Its closeness list ranks the
+ * embedding rows of the source and of every field of it, of any kind, and
+ * folds each to its source (the source's best row), so a source whose doc
+ * is silent is still found by its fields; its keyword list ranks the
+ * sources' own texts.
  *
  * Fusing by rank, not by score, because the scores are not on one
  * scale: a cosine of 0.6 and a BM25 of 7 say nothing about each other, while
@@ -33,7 +41,6 @@ import type { CatalogNode } from "../model/catalog";
 import type { FcjIndex } from "../index/index_build";
 import type { ValueAllow, ValueMatch } from "../index/values_index";
 import { bestFacet } from "../index/vectors";
-import { terms } from "../index/keyword";
 
 /** The reciprocal-rank constant; 60 is the value the method was published with. */
 const RRF_K = 60;
@@ -41,7 +48,7 @@ const RRF_K = 60;
 /** How deep each list is read before fusing. */
 const LIST_DEPTH = 200;
 
-type FindTargetType =
+type TargetType =
    | "source"
    | "dimension"
    | "measure"
@@ -49,23 +56,23 @@ type FindTargetType =
    | "join"
    | "dimensional_value";
 
-/** One search target as the engine works on it. */
-export interface FindTarget {
+/** One search target of the Call, as the engine works on it. */
+export interface Target {
    /** Position in the caller's `search_targets`. */
    index: number;
-   type: FindTargetType;
+   type: TargetType;
    text: string;
    /** Node kinds the target may return. */
    kinds: readonly string[];
    /**
-    * With `splitBundles`: this target is one item of the list in the target
-    * whose index this is (split.ts). Engine-made; never on a caller's target.
+    * A `dimension` target's example values: values the user named that the
+    * field should hold, searched as a value target's text is.
     */
-   partOf?: number;
+   exampleValues?: readonly string[];
 }
 
 /** The node kinds each target type selects. */
-export const KINDS_BY_FIND_TARGET: Record<FindTargetType, readonly string[]> = {
+export const KINDS_BY_TARGET: Record<TargetType, readonly string[]> = {
    source: ["source"],
    dimension: ["dimension"],
    measure: ["measure"],
@@ -74,7 +81,17 @@ export const KINDS_BY_FIND_TARGET: Record<FindTargetType, readonly string[]> = {
    dimensional_value: ["dimension"],
 };
 
-export interface Candidate {
+/** What box 3 searches for one target (built by box 2, queries.ts). */
+export interface Query {
+   target: Target;
+   /** The target's text as a unit vector; absent without an embedding provider. */
+   vector?: Float32Array;
+   /** Each of the target's `exampleValues` as a unit vector, in their order. */
+   exampleVectors?: Float32Array[];
+}
+
+/** One node a target's search found, with its rank on each list that found it. */
+export interface Hit {
    key: string;
    /** Fused score: the sum of 1 / (k + rank) over the lists the node is on. */
    score: number;
@@ -89,16 +106,21 @@ export interface Candidate {
    /** The embedding row that gave the cosine (`derived`, `q1`, ...). */
    facet?: string;
    bm25?: number;
-   /** The stored values that nominated it, best first: spelling, then meaning. */
-   values?: ValueMatch[];
+   /**
+    * The stored values that nominated it, best first: spelling, then
+    * meaning. For a `dimension` target's example values, each names the
+    * example it matched (`phrase`).
+    */
+   values?: Array<ValueMatch & { phrase?: string }>;
    valueScore?: number;
    /** The best cosine of a stored value it holds, spread-divided, when meaning nominated it. */
    valueMeaningScore?: number;
 }
 
-export interface FindResult {
-   target: FindTarget;
-   candidates: Candidate[];
+/** One target's hits, best first. */
+export interface Hits {
+   target: Target;
+   candidates: Hit[];
    /** Length of each list before fusing, for the trace. */
    lists: {
       close: number;
@@ -110,23 +132,18 @@ export interface FindResult {
    valuePhrases: string[];
    /** The phrases it was asked about by meaning (those with a vector). */
    meaningPhrases: string[];
-   /**
-    * With `listUnion` above 0: candidates past `perTarget` that rank within
-    * `listUnion` on the meaning (close) or keyword list alone, each with its
-    * 1-based fused rank. Read by connect's list union only.
-    */
-   beyond?: Array<Candidate & { fusedRank: number }>;
 }
 
 /**
  * The phrases a target asks the value index about, by spelling and by
- * meaning: a `dimensional_value` target's text as written, and nothing for
- * any other target.
+ * meaning: a `dimensional_value` target's text as written, a `dimension`
+ * target's example values, and nothing for any other target.
  */
-function valuePhrasesOf(target: FindTarget): string[] {
-   return target.type === "dimensional_value" && target.text.trim() !== ""
-      ? [target.text]
-      : [];
+function valuePhrasesOf(target: Target): string[] {
+   if (target.type === "dimensional_value")
+      return target.text.trim() !== "" ? [target.text] : [];
+   if (target.type === "dimension") return [...(target.exampleValues ?? [])];
+   return [];
 }
 
 /** Fuse ranked key lists by reciprocal rank; ties by key. */
@@ -155,13 +172,11 @@ export function fuseByRank(
 }
 
 /**
- * Score every node `allow` admits against one target, by the three lists.
- * Exported for the connect stage, which runs the same scoring inside one
- * cluster with no N cut.
+ * Score every node `allow` admits against one target, by the four lists.
  */
 export function rankTarget(
    index: FcjIndex,
-   target: FindTarget,
+   target: Target,
    query: Float32Array | undefined,
    allow: (node: CatalogNode) => boolean,
    options: {
@@ -175,11 +190,13 @@ export function rankTarget(
        * (callerKeyOf). A value stored under a key matches only that key.
        */
       callerKey?: (dimension: string) => string | undefined;
+      /** A `dimension` target's example values' vectors (Query.exampleVectors). */
+      exampleVectors?: readonly Float32Array[];
    },
-): Omit<FindResult, "target"> & { all: Candidate[] } {
+): Omit<Hits, "target"> & { all: Hit[] } {
    const admitted = new Map<string, CatalogNode>();
    for (const node of index.catalog.nodes.values()) {
-      if (target.kinds.includes(node.kind) && !node.copyOf && allow(node))
+      if (target.kinds.includes(node.kind) && allow(node))
          admitted.set(node.key, node);
    }
    // A value target's phrase is the value; how close it is to a field's name
@@ -187,9 +204,14 @@ export function rankTarget(
    const useClose = target.type !== "dimensional_value" && query !== undefined;
    const close: Array<{ key: string; cosine: number; facet: string }> = [];
    if (useClose) {
-      for (const key of admitted.keys()) {
-         const best = bestFacet(query, index.vectors.get(key));
-         if (best) close.push({ key, cosine: best.score, facet: best.facet });
+      if (target.type === "source") {
+         close.push(...closeBySource(index, query, admitted, allow));
+      } else {
+         for (const key of admitted.keys()) {
+            const best = bestFacet(query, index.vectors.get(key));
+            if (best)
+               close.push({ key, cosine: best.score, facet: best.facet });
+         }
       }
       close.sort((a, b) => b.cosine - a.cosine || (a.key < b.key ? -1 : 1));
    }
@@ -201,10 +223,17 @@ export function rankTarget(
       admitted.has(d) && (key === undefined || options.callerKey?.(d) === key);
    const nominations =
       phrases.length > 0 ? index.values.nominate(phrases, valueAllow) : [];
-   // By meaning: the one phrase is the target's text, so its vector is `query`.
+   // By meaning: a value target's one phrase is its text, so its vector is
+   // `query`; a dimension target's examples have vectors of their own.
+   const vectors =
+      target.type === "dimensional_value"
+         ? phrases.map(() => query)
+         : (options.exampleVectors ?? []);
    const meaning: Array<{ phrase: string; vec: Float32Array }> =
-      options.valueMeaning && query && index.values.embedded > 0
-         ? phrases.map((phrase) => ({ phrase, vec: query }))
+      options.valueMeaning && index.values.embedded > 0
+         ? phrases.flatMap((phrase, i) =>
+              vectors[i] ? [{ phrase, vec: vectors[i]! }] : [],
+           )
          : [];
    const meaningNoms =
       meaning.length > 0
@@ -224,12 +253,24 @@ export function rankTarget(
    const keywordBy = new Map(keywordTop.map((c) => [c.key, c]));
    const valueBy = new Map(valueTop.map((c) => [c.dimension, c]));
    const meaningBy = new Map(meaningTop.map((c) => [c.dimension, c]));
-   const all = fused.map<Candidate>((f) => {
+   const all = fused.map<Hit>((f) => {
       const c = closeBy.get(f.key);
       const kw = keywordBy.get(f.key);
       const v = valueBy.get(f.key);
       const mv = meaningBy.get(f.key);
-      const matches = mergeMatches(v?.matches, mv?.matches);
+      const matches = withPhrases(
+         target,
+         mergeMatches(v?.matches, mv?.matches),
+         (phrase) =>
+            index.values.nominate([phrase], (d, key) =>
+               d === f.key ? valueAllow(d, key) : false,
+            ),
+         meaning,
+         (m) =>
+            index.values.nominateByMeaning([m], (d, key) =>
+               d === f.key ? valueAllow(d, key) : false,
+            ),
+      );
       return {
          key: f.key,
          score: f.score,
@@ -260,6 +301,77 @@ export function rankTarget(
    };
 }
 
+/**
+ * A `source` target's closeness list: every admitted source scored by the
+ * best embedding row of the source itself or of any field it holds (its
+ * own fields and record members, of every kind; not a field reached through
+ * a join, which belongs to the source it was reached on). The facet names
+ * the row's node when it is a field's (`dimension:...#derived`).
+ */
+function closeBySource(
+   index: FcjIndex,
+   query: Float32Array,
+   admitted: ReadonlyMap<string, CatalogNode>,
+   allow: (node: CatalogNode) => boolean,
+): Array<{ key: string; cosine: number; facet: string }> {
+   // The admitted sources, by the source key their fields carry.
+   const sourceNode = new Map(
+      [...admitted.values()].map((n) => [n.sourceKey, n.key]),
+   );
+   const best = new Map<string, { cosine: number; facet: string }>();
+   for (const node of index.catalog.nodes.values()) {
+      const key = sourceNode.get(node.sourceKey);
+      if (key === undefined || node.joinPath) continue;
+      if (node.kind !== "source" && !allow(node)) continue;
+      const row = bestFacet(query, index.vectors.get(node.key));
+      if (!row) continue;
+      const prev = best.get(key);
+      if (prev && prev.cosine >= row.score) continue;
+      best.set(key, {
+         cosine: row.score,
+         facet: node.kind === "source" ? row.facet : `${node.id}#${row.facet}`,
+      });
+   }
+   return [...best].map(([key, b]) => ({ key, ...b }));
+}
+
+/**
+ * A `dimension` target's matched values, each naming the example value it
+ * matched (`phrase`): the first example, in the caller's order, that
+ * matches it on this dimension by spelling, else by meaning. Unchanged for
+ * any other target, and when the target has one example.
+ */
+function withPhrases(
+   target: Target,
+   matches: ValueMatch[] | undefined,
+   bySpelling: (phrase: string) => Array<{ matches: ValueMatch[] }>,
+   meaning: ReadonlyArray<{ phrase: string; vec: Float32Array }>,
+   byMeaning: (m: {
+      phrase: string;
+      vec: Float32Array;
+   }) => Array<{ matches: ValueMatch[] }>,
+): Array<ValueMatch & { phrase?: string }> | undefined {
+   const examples = target.type === "dimension" ? target.exampleValues : [];
+   if (!matches || !examples?.length) return matches;
+   if (examples.length === 1)
+      return matches.map((m) => ({ ...m, phrase: examples[0] }));
+   const phraseOf = new Map<string, string>();
+   for (const phrase of examples) {
+      for (const nom of bySpelling(phrase))
+         for (const m of nom.matches)
+            if (!phraseOf.has(m.value)) phraseOf.set(m.value, phrase);
+   }
+   for (const m of meaning) {
+      for (const nom of byMeaning(m))
+         for (const x of nom.matches)
+            if (!phraseOf.has(x.value)) phraseOf.set(x.value, m.phrase);
+   }
+   return matches.map((m) => ({
+      ...m,
+      phrase: phraseOf.get(m.value) ?? examples[0],
+   }));
+}
+
 /** Spelling matches first, then meaning matches of other values; at most 10. */
 function mergeMatches(
    spelling: readonly ValueMatch[] | undefined,
@@ -277,113 +389,81 @@ function round4(x: number): number {
    return Math.round(x * 10_000) / 10_000;
 }
 
-/** Stage 1 over every target: the top `perTarget` candidates of each. */
-export function find(args: {
+/** Hits kept per target: the cut of box 3, and what box 4 groups by source. */
+export const HITS_PER_TARGET = 30;
+
+/**
+ * Box 3, search: each Query's hits over the nodes box 1's scope admits, best
+ * first, at most {@link HITS_PER_TARGET}. The one outside system it reads is
+ * the index. A `dimensional_value` target pinned to one dimension
+ * (`scopes[].entity_name`) is that dimension, whether or not the value index
+ * holds its values (see {@link withPinnedDimensions}).
+ */
+export function search(args: {
    index: FcjIndex;
-   targets: readonly FindTarget[];
-   /** Unit query vector by target index; absent with no embedding provider. */
-   queries: ReadonlyMap<number, Float32Array>;
-   /** Match value phrases by meaning (`valueEmbeddings`). */
-   valueMeaning?: boolean;
-   perTarget: number;
-   keyword: boolean;
-   values: boolean;
-   /** The request's scope. */
+   queries: readonly Query[];
+   /** Box 1's scope: whether a node may be searched. */
    allow: (node: CatalogNode) => boolean;
-   /** `listUnion`: also keep, past perTarget, candidates this high on the close or keyword list alone. */
-   unionTopK?: number;
+   /** Rank by stored values (`retrieval.fcj.values`). */
+   values: boolean;
+   /** Match value phrases by meaning (`valueEmbeddings`). */
+   valueMeaning: boolean;
    /**
     * The partition key the caller's givens name for a dimension's source
     * (callerKeyOf). A value stored under a key matches only that key.
     */
    callerKey?: (dimension: string) => string | undefined;
-}): FindResult[] {
-   const k = args.unionTopK ?? 0;
-   return args.targets.map((target) => {
-      const ranked = rankTarget(
-         args.index,
-         target,
-         args.queries.get(target.index),
-         args.allow,
-         {
-            keyword: args.keyword,
-            values: args.values,
-            depth: LIST_DEPTH,
-            ...(args.valueMeaning ? { valueMeaning: true } : {}),
-            ...(args.callerKey ? { callerKey: args.callerKey } : {}),
-         },
-      );
-      const beyond =
-         k > 0
-            ? ranked.all
-                 .map((c, i) => ({ ...c, fusedRank: i + 1 }))
-                 .slice(args.perTarget)
-                 .filter((c) => inListTop(c, k))
-            : [];
+   /** The pinned dimension of the request's scope, when there is one. */
+   pinned?: boolean;
+}): Hits[] {
+   const hits = args.queries.map(({ target, vector, exampleVectors }) => {
+      const ranked = rankTarget(args.index, target, vector, args.allow, {
+         keyword: true,
+         values: args.values,
+         depth: LIST_DEPTH,
+         ...(args.valueMeaning ? { valueMeaning: true } : {}),
+         ...(args.callerKey ? { callerKey: args.callerKey } : {}),
+         ...(exampleVectors ? { exampleVectors } : {}),
+      });
       return {
          target,
-         candidates: ranked.all.slice(0, args.perTarget),
+         candidates: ranked.all.slice(0, HITS_PER_TARGET),
          lists: ranked.lists,
          valuePhrases: ranked.valuePhrases,
          meaningPhrases: ranked.meaningPhrases,
-         ...(beyond.length > 0 ? { beyond } : {}),
       };
    });
+   return args.pinned
+      ? withPinnedDimensions(args.index, hits, args.allow)
+      : hits;
 }
 
-/** Which of find's own lists rank a candidate within `k`: "close", "keyword", both, or none. */
-export function unionLists(
-   c: Pick<Candidate, "ranks">,
-   k: number,
-): "close" | "keyword" | "close+keyword" | undefined {
-   const close = (c.ranks.close ?? Infinity) <= k;
-   const keyword = (c.ranks.keyword ?? Infinity) <= k;
-   return close && keyword
-      ? "close+keyword"
-      : close
-        ? "close"
-        : keyword
-          ? "keyword"
-          : undefined;
-}
-
-function inListTop(c: Pick<Candidate, "ranks">, k: number): boolean {
-   return unionLists(c, k) !== undefined;
-}
-
-/** Whether a phrase mentions a period, for the connect stage's date extras. */
-export function mentionsPeriod(text: string): boolean {
-   const t = terms(text);
-   return (
-      t.some((w) =>
-         [
-            "year",
-            "yearly",
-            "annual",
-            "quarter",
-            "quarterly",
-            "month",
-            "monthly",
-            "week",
-            "weekly",
-            "day",
-            "daily",
-            "date",
-            "time",
-            "trend",
-            "over",
-            "since",
-            "between",
-            "last",
-            "ytd",
-            "mtd",
-            "recent",
-            "period",
-            "season",
-            "hour",
-            "hourly",
-            "when",
-         ].includes(w),
-      ) || /\b(19|20)\d{2}\b/.test(text)
-   );
+/**
+ * The column-known value search: a `dimensional_value` target on a request
+ * whose scope pins one dimension is that dimension, whether or not the value
+ * index holds its values. A gated source's values are never in the index, so
+ * this is the only way its dimension becomes a hit; box 6 then reads its
+ * values through the query path with the caller's givens.
+ */
+export function withPinnedDimensions(
+   index: FcjIndex,
+   hits: Hits[],
+   allow: (node: CatalogNode) => boolean,
+): Hits[] {
+   return hits.map((r) => {
+      if (r.target.type !== "dimensional_value" || r.candidates.length > 0) {
+         return r;
+      }
+      const pinned = [...index.catalog.nodes.values()].filter(
+         (n) => n.kind === "dimension" && !n.joinPath && allow(n),
+      );
+      return {
+         ...r,
+         candidates: pinned.map((n) => ({
+            key: n.key,
+            score: 1 / 61,
+            ranks: {},
+         })),
+      };
+   });
 }

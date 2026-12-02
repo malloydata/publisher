@@ -1,0 +1,374 @@
+{
+  "case": "pick-call-fails-for-the-only-holder",
+  "about": "The pick call of freight, the only source holding freight cost, fails twice ([replay: fail pick freight]): freight cost is not reported as unresolved; freight is served in the ordering call's place with its top hits for it, unjudged and marked so in matched_targets, and a warning names freight.",
+  "request": {
+    "search_targets": [
+      {
+        "target_type": "measure",
+        "search_text": "order total"
+      },
+      {
+        "target_type": "measure",
+        "search_text": "freight cost"
+      }
+    ],
+    "scopes": [
+      {
+        "environment": "replay",
+        "package": "replay-clusters"
+      }
+    ],
+    "user_prompt": "Order total and freight cost [replay: fail pick freight]"
+  },
+  "response": {
+    "is_error": false,
+    "payload": {
+      "sources": [
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-clusters",
+              "model_path": "clusters.malloy",
+              "source": "orders"
+            },
+            "one_line_summary": "Every order, every channel: the source analysts query.",
+            "docs": "Every order, every channel: the source analysts query.",
+            "joins": [
+              {
+                "name": "customer",
+                "relationship": "one",
+                "doc": "The customer who placed the order."
+              }
+            ]
+          },
+          "entities": [
+            {
+              "name": "avg_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:avg_order_total",
+              "description": "Average order total per order.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "discounted_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:discounted_order_total",
+              "description": "Order total of orders with a discount.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "max_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:max_order_total",
+              "description": "Largest order total.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "min_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:min_order_total",
+              "description": "Smallest order total.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "net_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:net_order_total",
+              "description": "Order total after discounts.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_discount_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:order_discount_total",
+              "description": "Discounts given on orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "store_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:store_order_total",
+              "description": "Order total of store orders only.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "web_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:web_order_total",
+              "description": "Order total of web orders only.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-clusters",
+              "model_path": "clusters.malloy",
+              "source": "freight"
+            },
+            "one_line_summary": "One row per freight shipment from a carrier.",
+            "docs": "One row per freight shipment from a carrier.",
+            "joins": []
+          },
+          "entities": [
+            {
+              "name": "freight_cost",
+              "entity_type": "measure",
+              "entity_id": "measure:freight:freight_cost",
+              "description": "Freight cost paid to carriers.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "freight cost",
+                  "match_reason": "A top search match for \"freight cost\", served without the final ranking step's check."
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "ranking": "relevance",
+      "total_available": 2,
+      "returned": 2,
+      "retrieval": "semantic",
+      "engine": "fcj",
+      "clusters": [
+        {
+          "query_from": {
+            "source": "orders",
+            "model_path": "clusters.malloy"
+          },
+          "sources": [
+            {
+              "source": "orders",
+              "joins": []
+            }
+          ],
+          "covers": [
+            0
+          ],
+          "picks": {
+            "0": [
+              "measure:orders:avg_order_total",
+              "measure:orders:discounted_order_total",
+              "measure:orders:max_order_total",
+              "measure:orders:min_order_total",
+              "measure:orders:net_order_total",
+              "measure:orders:order_discount_total",
+              "measure:orders:store_order_total",
+              "measure:orders:web_order_total"
+            ]
+          }
+        },
+        {
+          "query_from": {
+            "source": "freight",
+            "model_path": "clusters.malloy"
+          },
+          "sources": [
+            {
+              "source": "freight",
+              "joins": []
+            }
+          ],
+          "covers": [
+            1
+          ],
+          "picks": {
+            "1": [
+              "measure:freight:freight_cost"
+            ]
+          }
+        }
+      ],
+      "coverage": [
+        {
+          "target_index": 0,
+          "search_text": "order total",
+          "clusters": [
+            true,
+            false
+          ]
+        },
+        {
+          "target_index": 1,
+          "search_text": "freight cost",
+          "clusters": [
+            false,
+            true
+          ]
+        }
+      ],
+      "unresolved_targets": [],
+      "warnings": [
+        "The final ranking step failed for source freight, so for the targets it was asked about there, each is served its top 2 search matches on that source, not checked (their matched_targets say so). Calling get_context again, or with scopes[].source set to that source, may rank them."
+      ]
+    }
+  },
+  "traffic": {
+    "embedding_calls": 1,
+    "embedded_texts": [
+      "freight cost",
+      "order total"
+    ],
+    "judge_calls": 6,
+    "judge": [
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "00dca01dfe39e2a4947b010a63ff9a83e2a6e82c6174cb4d566dc5715af46f17",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                6,
+                1,
+                8,
+                2,
+                4,
+                9,
+                11,
+                12,
+                10,
+                3,
+                5,
+                7
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "230c74acef57a2fb895ea6cce3881b13dfca78fa11701d50b4acd15e2a573064",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                5,
+                1,
+                8,
+                2,
+                3,
+                9,
+                4,
+                6,
+                7
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "4529ac09bd13f6b518904ef6ce1dc1e2774ff7fcf707f5b0d3668e368111bc64",
+        "reply": {
+          "stand_in_threw": "replay stand-in: the pick call for freight fails, as the case asks"
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "4529ac09bd13f6b518904ef6ce1dc1e2774ff7fcf707f5b0d3668e368111bc64",
+        "reply": {
+          "stand_in_threw": "replay stand-in: the pick call for freight fails, as the case asks"
+        }
+      },
+      {
+        "call": "order",
+        "system_sha256": "9f40894afb1ad7f2fe5efb8eaa1854a21d6f03ac890ad3069e37e040ac666185",
+        "prompt_sha256": "b1e8a0e364afde18872d5752d864148eb2ba2916b70bb467b14c806313f0549a",
+        "reply": {
+          "sources": [
+            1,
+            3,
+            4,
+            2
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "fc3f32e40a2aa8622a10a6d124a5d7956ee1f6c601ec3b56003d5a1638e02215",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                5,
+                1,
+                8,
+                3,
+                6,
+                9,
+                2,
+                4,
+                7
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": []
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

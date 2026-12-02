@@ -21,6 +21,8 @@ import { parseRetrievalConfig } from "../config";
 import { Model } from "../../service/model";
 import { indexValueFetcherFor } from "../index/values_index";
 import { valueFetcherFor } from "./values";
+import { keptValues } from "./judge";
+import { ValueIndex } from "../index/values_index";
 import { RetrievalRegistry } from "../registry";
 import {
    editDistance,
@@ -62,6 +64,31 @@ describe("value matching", () => {
       expect(scoreValue("region 3", "Region 0")).toBe(0);
       expect(scoreValue("home buyers", "Home Gardeners")).toBe(0);
       expect(scoreValue("region 3", "Region 3")).toBe(0.98);
+   });
+
+   it("does not hold a phrase as whole words when a value has only one of its words", () => {
+      // The value index's word match, and the judge's "holds a named value
+      // as whole words" rule, both need every word of a multi-word phrase.
+      const index = new ValueIndex(
+         ["West Denver", "Denver Metro", "Mile High Stadium"].map((value) => ({
+            value,
+            normalized: normalizeText(value),
+            count: 1,
+            dimension: "d",
+            origin: "data" as const,
+         })),
+      );
+      const words = index
+         .nominate(["Denver Metro Area"])
+         .flatMap((n) => n.matches)
+         .filter((m) => m.how === "words" || m.how === "exact");
+      expect(words.map((m) => m.value)).not.toContain("West Denver");
+      expect(
+         keptValues(
+            [{ value: "West Denver" }, { value: "Denver Metro North" }],
+            ["Denver Metro"],
+         ).map((v) => v.value),
+      ).toEqual(["Denver Metro North"]);
    });
 
    it("ranks a closer value above a longer one and breaks ties stably", () => {
@@ -205,6 +232,13 @@ source: scoped_segments is seg_data extend {
   where: tenant = $TENANT
   dimension: segment is segment_name
 }
+
+#(access_filter) tenant in $TENANTS
+#(filter) name=tenant dimension=tenant_name type=equal
+source: filtered_segments is seg_data extend {
+  dimension: segment is segment_name
+  dimension: tenant_name is tenant
+}
 `;
 
 describe("the lookup query over a real model (gates are the query path's)", () => {
@@ -296,6 +330,27 @@ describe("the lookup query over a real model (gates are the query path's)", () =
       expect(nobody.values).toEqual([]);
       // Without the given the filter cannot apply, so nothing is read.
       await expect(read("tenant_segments")).rejects.toThrow();
+   });
+
+   it("reads only the rows filter_params select, beside the givens the row gate reads", async () => {
+      const lookup = (filterParams?: Record<string, string | string[]>) =>
+         valueFetcherFor(new RetrievalRegistry())({
+            environmentStore: store,
+            environmentName: "env",
+            packageName: "pkg",
+            modelPath: "m.malloy",
+            source: "filtered_segments",
+            dimension: "segment",
+            limit: 100,
+            timeoutMs: 10_000,
+            givens: { TENANTS: ["acme", "globex"] },
+            ...(filterParams ? { filterParams } : {}),
+         });
+      expect(sorted(await lookup())).toHaveLength(4);
+      expect(sorted(await lookup({ tenant: "globex" }))).toEqual([
+         "Home Gardeners (Former)",
+         "Travel Seekers",
+      ]);
    });
 
    it("reads only the values containing a stem, when one is given", async () => {

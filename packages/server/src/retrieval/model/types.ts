@@ -189,13 +189,6 @@ export interface ResultEntity {
     * request asks for code.
     */
    code?: string;
-   score?: number;
-   /**
-    * The score before it was rounded to the four places the response publishes.
-    * Ordering uses it, so two rows whose scores differ in the fifth place are
-    * not treated as tied. Never serialized.
-    */
-   rawScore?: number;
    /** Malloy type of a dimension or measure. */
    dataType?: string;
    /** The field's classes, declared or inferred; absent when neither gives one. */
@@ -207,33 +200,29 @@ export interface ResultEntity {
    /** The join traversal reaching this field; absent on a source's own. */
    joinPath?: string;
    /**
-    * Score per search target index that matched this row, for
-    * matched_targets. Semantic only: a lunr score is relative to its own
-    * query and not safe to publish as a relevance.
+    * The search targets (by index) whose pick this row is, for
+    * `matched_targets`. A ranked answer carries no score: its order is the
+    * ranking.
     */
-   targetScores?: Map<number, number>;
+   matchedTargets?: number[];
    /**
-    * The model's one-sentence reason for each target that picked this row,
-    * behind `matched_targets[].match_reason`. Absent when it gave none.
+    * The targets of `matchedTargets` this row was served for unjudged (its
+    * source's pick call failed, or was never sent): each one's
+    * `matched_targets` entry says the ranking step did not check it.
     */
-   targetReasons?: Map<number, string>;
+   uncheckedTargets?: number[];
    /**
-    * The dimension's stored strings that matched a `dimensional_value` target,
-    * best first. Never copied onto a joined copy: a value was read under one
-    * source's access gate and must not appear on another source's card.
+    * The dimension's stored strings that matched a value target, best first.
+    * A field reached through a join carries them only when its own source
+    * has no access gate and no caller key (search/group.ts).
     */
-   values?: Array<{ value: string; score: number; searchText: string }>;
+   values?: Array<{ value: string; searchText: string }>;
    /**
-    * fcj engine, provisional `alsoLikely`: the row is not a judge pick but a
-    * field returned beside them, and this is why. Serialized as
+    * The row is not a judge pick but a field returned beside them (a date
+    * field for a period the question names), and this is why. Serialized as
     * `also_likely: true` and `also_likely_reason`.
     */
    alsoLikely?: string;
-   /**
-    * fcj engine, provisional `joinedCopies: "routes"`: how the answer's other
-    * sources reach this field, each with the id the field has there.
-    */
-   routes?: Array<{ id: string; from: string; path: string }>;
 }
 
 /** A join as reported in source context: enough to write the traversal. */
@@ -317,6 +306,11 @@ export interface ResolvedSearch {
    text: string;
    /** Entity kinds this target may match. */
    kinds: string[];
+   /**
+    * A `dimension` target's `example_values`: values the user named that the
+    * field should hold, searched against stored values. Absent when none.
+    */
+   exampleValues?: string[];
 }
 
 /** A `dimensional_value` target that carries text, kept with its index. */
@@ -366,6 +360,8 @@ export interface ResolvedRequest {
    listingOnly: boolean;
    /** Serialize each entity's Malloy expression as `code`. */
    includeCode: boolean;
+   /** The caller's `user_prompt`: the question, read by the ranking step (box 5). */
+   userPrompt?: string;
    /** Targets naming a type this server cannot search, for a warning. */
    unsupported: SearchTargetType[];
    limit: number;
@@ -430,4 +426,9 @@ export interface PackageIndex {
    sourceContext: Map<string, SourceContextEntry>;
    /** Sources dropped for an unconditional deny-all gate; cardFor refuses these. */
    droppedSources: Set<string>;
+   /**
+    * True when some model could not say which givens it declares (it exposes
+    * no compiled sources), so `sourceContext` may leave givens out.
+    */
+   givensUnknown?: true;
 }

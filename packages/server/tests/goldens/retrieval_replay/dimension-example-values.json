@@ -1,0 +1,150 @@
+{
+  "case": "dimension-example-values",
+  "about": "A dimension target with example_values (synthetic package): each example is searched as a stored value, the pick prompt lists the examples and quotes the values they matched, and the picked dimension returns only those values, each naming its example as search_text.",
+  "request": {
+    "search_targets": [
+      {
+        "target_type": "dimension",
+        "search_text": "what kind of item was bought",
+        "example_values": [
+          "outerwear",
+          "jeans"
+        ]
+      },
+      {
+        "target_type": "measure",
+        "search_text": "number of visits"
+      }
+    ],
+    "scopes": [
+      {
+        "environment": "replay",
+        "package": "replay-values"
+      }
+    ]
+  },
+  "response": {
+    "is_error": false,
+    "payload": {
+      "sources": [
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-values",
+              "model_path": "store_visits.malloy",
+              "source": "store_visits"
+            },
+            "one_line_summary": "One row per visit to a store, synthetic.",
+            "docs": "One row per visit to a store, synthetic.",
+            "joins": []
+          },
+          "entities": [
+            {
+              "name": "item_category",
+              "entity_type": "dimension",
+              "entity_id": "dimension:store_visits:item_category",
+              "description": "Product category of the item bought.",
+              "data_type": "string",
+              "matched_targets": [
+                {
+                  "search_text": "what kind of item was bought"
+                }
+              ],
+              "aliases": [
+                "category"
+              ],
+              "values": [
+                {
+                  "value": "Jeans",
+                  "search_text": "jeans"
+                },
+                {
+                  "value": "Outerwear",
+                  "search_text": "outerwear"
+                }
+              ]
+            },
+            {
+              "name": "visit_count",
+              "entity_type": "measure",
+              "entity_id": "measure:store_visits:visit_count",
+              "description": "Number of visits.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "number of visits"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "ranking": "relevance",
+      "total_available": 1,
+      "returned": 1,
+      "retrieval": "semantic",
+      "engine": "fcj",
+      "clusters": [
+        {
+          "query_from": {
+            "source": "store_visits",
+            "model_path": "store_visits.malloy"
+          },
+          "sources": [
+            {
+              "source": "store_visits",
+              "joins": []
+            }
+          ],
+          "covers": [
+            0,
+            1
+          ],
+          "picks": {
+            "0": [
+              "dimension:store_visits:item_category"
+            ],
+            "1": [
+              "measure:store_visits:visit_count"
+            ]
+          }
+        }
+      ],
+      "unresolved_targets": []
+    }
+  },
+  "traffic": {
+    "embedding_calls": 1,
+    "embedded_texts": [
+      "jeans",
+      "number of visits",
+      "outerwear",
+      "what kind of item was bought"
+    ],
+    "judge_calls": 1,
+    "judge": [
+      {
+        "call": "pick",
+        "system_sha256": "7068f978e7a1b04a88b151b08b9f77f40734f132febab3ddda385e576cc77ab6",
+        "prompt_sha256": "52d513eff0f9a9202bb932f754bbe79d544779098470b5bee228d43eddcdd231",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": [
+                5
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

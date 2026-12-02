@@ -1,0 +1,162 @@
+{
+  "case": "list-source-fields-paged",
+  "about": "A source in scopes and no targets lists its fields (its own, then those reached through its joins, each group alphabetical); limit cuts the page and next_entity_offset points at the next, which entity_offset fetches in the same order.",
+  "steps": [
+    {
+      "request": {
+        "scopes": [
+          {
+            "environment": "replay",
+            "package": "replay-clusters",
+            "source": "customers"
+          }
+        ],
+        "limit": 3
+      },
+      "response": {
+        "is_error": false,
+        "payload": {
+          "sources": [
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "customers"
+                },
+                "one_line_summary": "One row per customer account.",
+                "docs": "One row per customer account.",
+                "joins": [
+                  {
+                    "name": "city_row",
+                    "relationship": "one",
+                    "doc": "The city the customer is billed in."
+                  }
+                ]
+              },
+              "entities": [
+                {
+                  "name": "billing_city",
+                  "entity_type": "dimension",
+                  "entity_id": "dimension:customers:billing_city",
+                  "description": "City the customer is billed in.",
+                  "data_type": "string",
+                  "aliases": [
+                    "city"
+                  ]
+                },
+                {
+                  "name": "city_row",
+                  "entity_type": "join",
+                  "entity_id": "join:customers:city_row",
+                  "description": "The city the customer is billed in.",
+                  "relationship": "one"
+                },
+                {
+                  "name": "customer_id",
+                  "entity_type": "dimension",
+                  "entity_id": "dimension:customers:customer_id",
+                  "data_type": "number"
+                }
+              ]
+            }
+          ],
+          "ranking": "prominence",
+          "total_available": 1,
+          "returned": 1,
+          "next_entity_offset": 3,
+          "warnings": [
+            "Returned 3 of 9 entities in scope. Pass next_entity_offset back as entity_offset, with every other argument unchanged, for the next page, or narrow with search_text or more targeted scopes."
+          ]
+        }
+      },
+      "traffic": {
+        "embedding_calls": 0,
+        "embedded_texts": [],
+        "judge_calls": 0,
+        "judge": []
+      }
+    },
+    {
+      "request": {
+        "scopes": [
+          {
+            "environment": "replay",
+            "package": "replay-clusters",
+            "source": "customers"
+          }
+        ],
+        "limit": 3,
+        "entity_offset": 3
+      },
+      "response": {
+        "is_error": false,
+        "payload": {
+          "sources": [
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "customers"
+                },
+                "one_line_summary": "One row per customer account.",
+                "docs": "One row per customer account.",
+                "joins": [
+                  {
+                    "name": "city_row",
+                    "relationship": "one",
+                    "doc": "The city the customer is billed in."
+                  }
+                ]
+              },
+              "entities": [
+                {
+                  "name": "customer_segment",
+                  "entity_type": "dimension",
+                  "entity_id": "dimension:customers:customer_segment",
+                  "description": "Market segment of the customer: retail or wholesale.",
+                  "data_type": "string",
+                  "aliases": [
+                    "segment"
+                  ]
+                },
+                {
+                  "name": "city_row.city_name",
+                  "entity_type": "dimension",
+                  "entity_id": "dimension:customers:city_row.city_name",
+                  "data_type": "string",
+                  "relationship": "one",
+                  "join_path": "city_row"
+                },
+                {
+                  "name": "city_row.state_code",
+                  "entity_type": "dimension",
+                  "entity_id": "dimension:customers:city_row.state_code",
+                  "data_type": "string",
+                  "relationship": "one",
+                  "join_path": "city_row"
+                }
+              ]
+            }
+          ],
+          "ranking": "prominence",
+          "total_available": 1,
+          "returned": 1,
+          "next_entity_offset": 6,
+          "warnings": [
+            "Returned 3 of 9 entities in scope, after skipping the first 3. Pass next_entity_offset back as entity_offset, with every other argument unchanged, for the next page, or narrow with search_text or more targeted scopes."
+          ]
+        }
+      },
+      "traffic": {
+        "embedding_calls": 0,
+        "embedded_texts": [],
+        "judge_calls": 0,
+        "judge": []
+      }
+    }
+  ]
+}

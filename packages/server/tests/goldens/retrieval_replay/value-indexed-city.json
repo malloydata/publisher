@@ -1,0 +1,134 @@
+{
+  "case": "value-indexed-city",
+  "about": "A stored-value target beside its dimension target, over #(index) values (synthetic package).",
+  "request": {
+    "search_targets": [
+      {
+        "target_type": "dimension",
+        "search_text": "city the store is in"
+      },
+      {
+        "target_type": "dimensional_value",
+        "search_text": "Denver"
+      }
+    ],
+    "scopes": [
+      {
+        "environment": "replay",
+        "package": "replay-values"
+      }
+    ]
+  },
+  "response": {
+    "is_error": false,
+    "payload": {
+      "sources": [
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-values",
+              "model_path": "store_visits.malloy",
+              "source": "store_visits"
+            },
+            "one_line_summary": "One row per visit to a store, synthetic.",
+            "docs": "One row per visit to a store, synthetic.",
+            "joins": []
+          },
+          "entities": [
+            {
+              "name": "store_city",
+              "entity_type": "dimension",
+              "entity_id": "dimension:store_visits:store_city",
+              "description": "City the store is in.",
+              "data_type": "string",
+              "matched_targets": [
+                {
+                  "search_text": "city the store is in"
+                },
+                {
+                  "search_text": "Denver"
+                }
+              ],
+              "aliases": [
+                "city"
+              ],
+              "values": [
+                {
+                  "value": "Denver",
+                  "search_text": "Denver"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "ranking": "relevance",
+      "total_available": 1,
+      "returned": 1,
+      "retrieval": "semantic",
+      "engine": "fcj",
+      "clusters": [
+        {
+          "query_from": {
+            "source": "store_visits",
+            "model_path": "store_visits.malloy"
+          },
+          "sources": [
+            {
+              "source": "store_visits",
+              "joins": []
+            }
+          ],
+          "covers": [
+            0,
+            1
+          ],
+          "picks": {
+            "0": [
+              "dimension:store_visits:store_city"
+            ],
+            "1": [
+              "dimension:store_visits:store_city"
+            ]
+          }
+        }
+      ],
+      "unresolved_targets": []
+    }
+  },
+  "traffic": {
+    "embedding_calls": 1,
+    "embedded_texts": [
+      "Denver",
+      "city the store is in"
+    ],
+    "judge_calls": 1,
+    "judge": [
+      {
+        "call": "pick",
+        "system_sha256": "2a5e3d5911bd1584eb525c6a824018960f4167d5d36e71aa041a25d317828617",
+        "prompt_sha256": "6232fa82e0b5c887d0218ff70ad946fdc8aef68918f130e12fccf542ec9b37d8",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": [
+                1
+              ],
+              "values": [
+                "1a"
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
