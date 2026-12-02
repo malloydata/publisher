@@ -73,6 +73,12 @@ import * as warnings from "./package_warnings";
 import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
+import type {
+   IndexedDimension,
+   IndexUpstreamsEntry,
+   IndexUpstreamsUnknown,
+} from "./domain/index_upstreams";
+import { indexReaches, renderIndexes } from "./plan/index_upstreams";
 import { type DeploymentFacts, ServeVerdicts } from "./serve_verdicts";
 import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
@@ -89,6 +95,9 @@ import type {
 
 type ApiPackage = components["schemas"]["Package"];
 type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
+
+/** A plan that plans nothing, as the build-plan route answers for none. */
+const EMPTY_PLAN: BuildPlan = { graphs: [], sources: {} };
 
 import type { BoundTables } from "./host";
 import {
@@ -206,6 +215,10 @@ export class PackageMaterialization {
 
    /** The binding over its life: bind, commit, lapse, retries, holds. */
    private readonly binding: BindingLifecycle;
+   /** Each indexed dimension's reach (`recordIndexUpstreams`); unset before. */
+   private indexEntries: IndexUpstreamsEntry[] | undefined;
+   /** Each wire plan with its `indexes`, rendered once. */
+   private indexedPlans = new WeakMap<BuildPlan, BuildPlan>();
 
    constructor(private readonly owner: PackageMaterializationOwner) {
       this.plan = new PlanLifecycle(owner, () => this.binding.publish());
@@ -247,6 +260,58 @@ export class PackageMaterialization {
    /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */
    isBuildPlanUnavailable(): boolean {
       return this.plan.failed;
+   }
+
+   /**
+    * Record each fingerprinted `#(index)` dimension's reach against the plan
+    * now in force (`plan/index_upstreams.ts`), by sourceID, so a re-derived
+    * plan renders its own addresses. Returns the cause of each entry the
+    * plan in force lists as `null`. Never throws: a reach that cannot be
+    * computed is unknown.
+    */
+   recordIndexUpstreams(
+      dimensions: readonly IndexedDimension[],
+   ): IndexUpstreamsUnknown[] {
+      const models = this.owner.models();
+      try {
+         this.indexEntries = indexReaches(dimensions, {
+            modelDefOf: (modelPath) => models.get(modelPath)?.getModelDef(),
+            plan: this.plan.buildPlan,
+            compilerKeys: this.plan.compilerKeys,
+            connectionDigests: this.plan.connectionDigests,
+         });
+      } catch {
+         this.indexEntries = dimensions.map(
+            ({ recorded: _, ...dimension }) => ({
+               dimension,
+               reach: { unknown: "threw" },
+            }),
+         );
+      }
+      this.indexedPlans = new WeakMap();
+      return this.renderIndexes(this.plan.buildPlan ?? EMPTY_PLAN).unknown;
+   }
+
+   /**
+    * `plan` with its `indexes` rendered against the plan in force; `plan`
+    * as it is when no load recorded them (a dry run), which a host reads as
+    * every index unknown.
+    */
+   withIndexUpstreams(plan: BuildPlan): BuildPlan {
+      if (!this.indexEntries) return plan;
+      let rendered = this.indexedPlans.get(plan);
+      if (!rendered) {
+         rendered = { ...plan, indexes: this.renderIndexes(plan).indexes };
+         this.indexedPlans.set(plan, rendered);
+      }
+      return rendered;
+   }
+
+   private renderIndexes(plan: BuildPlan): ReturnType<typeof renderIndexes> {
+      return renderIndexes(this.indexEntries ?? [], plan, {
+         resolvedConnections: new Set(Object.keys(this.plan.connectionDigests)),
+         rollupBases: this.plan.rollupBases,
+      });
    }
 
    /** See {@link PlanLifecycle.load}. */

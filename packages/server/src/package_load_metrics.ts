@@ -121,11 +121,12 @@ export type PackageLoadPhase =
    | "lint"
    | "build_plan"
    | "entities"
+   | "index_upstreams"
    | "total";
 
 const phaseDuration = lazyHistogram(
    "publisher_package_load_phase_duration_ms",
-   "Per-load wall-clock time of each stage of a successful package load, main-thread stages included. Label: phase (worker, hydrate, render_validation, discovery, lint, build_plan, entities, total).",
+   "Per-load wall-clock time of each stage of a successful package load, main-thread stages included. Label: phase (worker, hydrate, render_validation, discovery, lint, build_plan, entities, index_upstreams, total). index_upstreams is the build plan's `indexes`: recording each #(index) fingerprint's build IDs, wherever the entities were planned, plus mapping them onto the plan.",
    { buckets: LOAD_DURATION_BUCKETS_MS },
 );
 
@@ -167,6 +168,16 @@ const entitiesDegraded = lazyCounter(
 
 export function recordEntitiesDegraded(kind: EntitiesDegradation): void {
    entitiesDegraded().add(1, { kind });
+}
+
+const indexUpstreamsUnknown = lazyCounter(
+   "publisher_index_upstreams_unknown_total",
+   "#(index) dimensions a load lists in its build plan's `indexes` with `readsSourceEntityIds: null` (re-embed after every run), one per dimension. Label: reason (threw, digest_missing, build_id, composite, unmatched, unresolved_root, depth_limit, not_planned).",
+);
+
+/** Count a load's indexed dimensions whose upstreams are not known, one per reason. */
+export function recordIndexUpstreamsUnknown(reasons: readonly string[]): void {
+   for (const reason of reasons) indexUpstreamsUnknown().add(1, { reason });
 }
 
 /** Test-only: drop cached instruments so a fresh `MeterProvider` captures emissions. */

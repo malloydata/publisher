@@ -118,6 +118,13 @@ interface PlanRecord {
    stringCapabilityReads: Readonly<Record<string, string>>;
    /** See PackagePlan.missingContainers. */
    missingContainers: Readonly<Record<string, TargetContainer>>;
+   /** See PackagePlan.connectionDigests: the connections the plan resolved. */
+   connectionDigests: Readonly<Record<string, string>>;
+   /**
+    * Each planned rollup's base, by the rollup's sourceID; null when the
+    * compiler named none. Read by the plan's `indexes`.
+    */
+   rollupBases: Readonly<Record<string, string | null>>;
 }
 
 /** A record holding nothing: no plan, both eligibilities unknown. */
@@ -141,6 +148,8 @@ const EMPTY_RECORD: PlanRecord = {
    withdrawnUnread: new Set(),
    stringCapabilityReads: {},
    missingContainers: {},
+   connectionDigests: {},
+   rollupBases: {},
 };
 
 /**
@@ -240,6 +249,14 @@ export class PlanLifecycle {
    /** See PackagePlan.compilerKeys. */
    get compilerKeys(): Record<string, string> {
       return this.serving().compilerKeys;
+   }
+   /** See PackagePlan.connectionDigests. */
+   get connectionDigests(): Readonly<Record<string, string>> {
+      return this.serving().connectionDigests;
+   }
+   /** Each planned rollup's base, by its sourceID (see PlanRecord). */
+   get rollupBases(): Readonly<Record<string, string | null>> {
+      return this.serving().rollupBases;
    }
    get annotationFindings(): PackageAnnotationFinding[] {
       return this.serving().annotationFindings;
@@ -527,6 +544,8 @@ export class PlanLifecycle {
          withdrawnUnread: new Set(this.heldWithdrawnUnread),
          stringCapabilityReads: outcome.stringCapabilityReads ?? {},
          missingContainers: outcome.missingContainers ?? {},
+         connectionDigests: outcome.connectionDigests,
+         rollupBases: rollupBasesOf(outcome.tables),
       };
    }
 
@@ -737,6 +756,19 @@ export class PlanLifecycle {
          this.owner.versionId() !== undefined
       );
    }
+}
+
+/** Each rollup table's base, by the rollup's sourceID. */
+function rollupBasesOf(
+   tables: PackagePlan["tables"],
+): Record<string, string | null> {
+   const bases: Record<string, string | null> = {};
+   for (const [sourceID, table] of Object.entries(tables)) {
+      if (table.rollup) {
+         bases[sourceID] = table.rollup.baseSourceID ?? null;
+      }
+   }
+   return bases;
 }
 
 function failedPlan(error: string): LoadPackageOutcome["buildPlan"] {
