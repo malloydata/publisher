@@ -8,7 +8,15 @@
  * destination.
  */
 
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,12 +31,38 @@ import {
    createIsolatedBuildSession,
    type IsolatedSessionConnection,
 } from "./materialization_build_session";
-import { readStoredEntries, type StoredTableSite } from "./stored_table_read";
+import {
+   readStoredEntries,
+   settleAbandonedReadsForTests,
+   type StoredTableSite,
+} from "./stored_table_read";
 
 type ApiConnection = components["schemas"]["Connection"];
 
 const environmentPath = mkdtempSync(join(tmpdir(), "stored-table-read-"));
 afterAll(() => rmSync(environmentPath, { recursive: true, force: true }));
+// A read a spec abandons marks its destination still closing, per process,
+// until its session closes: wait for that before the next spec reads the
+// same destination, however long the close takes on this platform.
+afterEach(() => settleAbandonedReadsForTests(), 60_000);
+
+/**
+ * The bound a spec of a stalled read gives each bind: long enough for the
+ * session to open and reach its stalled statement on every platform (on
+ * the Windows runner opening one can take longer than a short bound, and
+ * the read was then abandoned while it attached, before the stall), so it
+ * is the stall that the bind runs out of time on.
+ */
+const STALL_BUDGET_MS = 5_000;
+
+/** Wait until `ok()`, polling, or fail after `ms`. */
+async function until(ok: () => boolean, ms: number): Promise<void> {
+   const deadline = Date.now() + ms;
+   while (!ok()) {
+      if (Date.now() > deadline) throw new Error(`not settled after ${ms}ms`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+   }
+}
 
 const destinations: Record<string, ApiConnection> = {
    lake: { name: "lake", type: "duckdb" } as ApiConnection,
@@ -499,8 +533,6 @@ describe("a read that outlives its bound", () => {
       );
       expect(read!.get("slow")).toMatchObject({ unread: "timed_out" });
       expect(ms).toBeLessThan(1_500);
-      // The session closes behind it, once the statement ends.
-      await sleep(4_500);
    }, 20_000);
 
    it("a statement that times out and fails later does not fail the reads after it", async () => {
@@ -553,6 +585,7 @@ describe("a destination whose catalog stalls", () => {
          release = resolve;
       });
       let sessions = 0;
+      let stalledReads = 0;
       const original = lockdown.lockDownDuckDBSession;
       const spy = spyOn(lockdown, "lockDownDuckDBSession").mockImplementation(
          async (session, options) => {
@@ -566,7 +599,10 @@ describe("a destination whose catalog stalls", () => {
             let gate: Promise<unknown> = Promise.resolve();
             session.runSQL = ((sql: string) => {
                const turn = gate.then(async () => {
-                  if (/^DESCRIBE/.test(sql)) await stall;
+                  if (/^DESCRIBE/.test(sql)) {
+                     stalledReads++;
+                     await stall;
+                  }
                   return runSQL(sql);
                });
                gate = turn.catch(() => undefined);
@@ -579,10 +615,13 @@ describe("a destination whose catalog stalls", () => {
             const read = await readStoredEntries(
                site,
                { s: entry("stalled", "lake") },
-               { budgetMs: 200 },
+               { budgetMs: STALL_BUDGET_MS },
             );
             expect(read.get("s")).toMatchObject({ unread: "timed_out" });
          }
+         // The first bind's session reached the stalled statement, and no
+         // bind after it opened one.
+         expect(stalledReads).toBe(1);
          expect(sessions).toBe(1);
          // The catalog answers: the stalled read ends, its session closes,
          // and the next bind opens a session and reads.
@@ -639,7 +678,10 @@ describe("a destination still closing after a stalled read", () => {
       const said = (s: { mock: { calls: unknown[][] } }, text: string) =>
          s.mock.calls.filter((c) => String(c[0]).includes(text));
       try {
-         const bounds = { budgetMs: 200, stillClosingWarnMs: 300 };
+         const bounds = {
+            budgetMs: STALL_BUDGET_MS,
+            stillClosingWarnMs: 300,
+         };
          await readStoredEntries(site, { h: entry("held", "lake") }, bounds);
          const abandoned = said(warns, "still running");
          expect(abandoned).toHaveLength(1);
@@ -651,7 +693,7 @@ describe("a destination still closing after a stalled read", () => {
             destinationName: "lake",
             tableCount: 1,
          });
-         await new Promise((resolve) => setTimeout(resolve, 500));
+         await until(() => said(warns, "is still waiting").length > 0, 10_000);
          const still = said(warns, "is still waiting");
          expect(still).toHaveLength(1);
          expect(still[0][1]).toMatchObject({ destinationName: "lake" });
@@ -664,7 +706,6 @@ describe("a destination still closing after a stalled read", () => {
          spy.mockRestore();
          warns.mockRestore();
          infos.mockRestore();
-         await new Promise((resolve) => setTimeout(resolve, 200));
       }
    }, 30_000);
 });
