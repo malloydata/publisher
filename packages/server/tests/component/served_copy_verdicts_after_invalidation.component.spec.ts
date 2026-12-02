@@ -23,7 +23,8 @@
  * is still answered live.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import { Model } from "../../src/service/model";
 import {
    freshLoadPool,
    LAKE,
@@ -186,6 +187,18 @@ describe("serve verdicts after a served copy is dropped", () => {
       await afterInvalidation("reopened", () =>
          loader!.reconfigureLake(undefined),
       );
+   }, 120_000);
+
+   it("recompiles after an invalidation without reading the warehouse's string capabilities again", async () => {
+      const refresh = spyOn(Model.prototype, "refreshStringCapabilities");
+      try {
+         await afterInvalidation("no capability read", () =>
+            mz().invalidateCompiledLegs(),
+         );
+         expect(refresh).not.toHaveBeenCalled();
+      } finally {
+         refresh.mockRestore();
+      }
    }, 120_000);
 
    it("after a rebind of the same tables, whose commit skips the compile", async () => {

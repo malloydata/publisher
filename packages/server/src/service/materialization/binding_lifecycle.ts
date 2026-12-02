@@ -64,6 +64,7 @@ import {
    recordStoredColumnTypeMismatch,
 } from "../../materialization_metrics";
 import { errorCodeOf } from "../../error_code";
+import { withRecompileSlot } from "./recompile_slots";
 import type { MaterializationSummary } from "./materialization_summary";
 import type { Model } from "../model";
 import {
@@ -1279,9 +1280,21 @@ export class BindingLifecycle implements BoundTables {
             model.servedCopyStale(),
          );
          if (stale.length === 0) return;
-         await this.inCapabilityRound((round) =>
-            Promise.all(stale.map((model) => model.prepareServedCopy(round))),
-         );
+         // Within the process-wide limit: one invalidation recompiles every
+         // package and cached version. Only the copy and its scope facts:
+         // an invalidation changes neither the warehouse nor the model's
+         // runtime, so the string capabilities read at the last bind hold,
+         // and the next bind reads them again.
+         await withRecompileSlot(async () => {
+            if (this.disposed) return;
+            const snapshot = this.snapshot();
+            await Promise.all(
+               stale.map(async (model) => {
+                  await model.prepareServedCopyOver(snapshot);
+                  await model.recordScopeFactsOver(snapshot);
+               }),
+            );
+         });
       });
       const settled = run.catch((err: unknown) => {
          logger.warn("Could not compile the served copies again", {
