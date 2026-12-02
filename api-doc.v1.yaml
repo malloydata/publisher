@@ -6317,6 +6317,14 @@ components:
           type: string
           description: "The manifest actually bound, which after a failed rebind differs from the configured one.
             Present exactly when `boundFrom` is `external`."
+        digest:
+          type: string
+          description: "The sha256 (lowercase hex) of the bound manifest's bytes as the object stores them (a leading
+            byte-order mark included; a GCS object stored with Content-Encoding gzip, decompressed). Present exactly
+            when `location` is. A host that rewrites one location in place for every build confirms a bind it sent by
+            `status` `bound` AND this equal to the sha256 of the bytes it wrote: the location alone cannot tell two
+            builds apart. Reported only once queries serve from the binding; a refused bind keeps reporting, and
+            serving, the binding from before it. A manifest that is not UTF-8 is refused."
         entryCount:
           type: integer
           description: The entries of the bound manifest the version serves.

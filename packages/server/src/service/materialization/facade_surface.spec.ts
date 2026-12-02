@@ -62,6 +62,8 @@ const FACADE_SURFACE = [
    "incompatibleTables",
    "holdCarriedToContracts",
    "bindingState",
+   "holdBindingState",
+   "releaseBindingState",
    "boundTables",
    "chainBuildText",
    "databaseTableUnreadWarnings",

@@ -536,6 +536,15 @@ export class Environment {
     */
    private readonly transientRetries = new TransientRetries(redactPgSecrets);
    /**
+    * The manifest each copy last bound, as fetched: what a refused bind's
+    * restore binds again (restoreBinding), since the URI may hold another
+    * build by then.
+    */
+   private readonly boundManifests = new WeakMap<
+      Package,
+      { uri: string; manifest: FetchedManifest }
+   >();
+   /**
     * The version rules for this environment's packages, bound by the
     * EnvironmentStore once the environment has a registry row. Versioned
     * packages never enter `packages`: their loaded versions live in this
@@ -1768,7 +1777,10 @@ export class Environment {
    /**
     * A package's slim `GET /status` entry: what a reconcile reads, without the
     * package's metadata (see PackageStatusEntry). `loaded` is the copy whose
-    * binding it reports, when one is in memory.
+    * binding it reports, when one is in memory. The binding includes
+    * `boundManifestDigest`: with `bound`, what confirms a bind whose
+    * response a host did not get, and what tells a manifest rewritten in
+    * place from the one bound.
     */
    private statusEntry(
       packageName: string,
@@ -1784,6 +1796,7 @@ export class Environment {
          ...(binding && {
             manifestBindingStatus: binding.manifestBindingStatus,
             boundManifestUri: binding.boundManifestUri,
+            boundManifestDigest: binding.boundManifestDigest,
          }),
          ...materializationDigestOf(loaded),
       };
@@ -3953,9 +3966,27 @@ export class Environment {
    private async bindVersionManifest(
       loaded: Package,
       manifestPath: string | null,
-      options: { refuseOnFailure?: boolean } = {},
+      options: { refuseOnFailure?: boolean; withoutFetch?: boolean } = {},
    ): Promise<void> {
       const packageName = loaded.getPackageName();
+      if (options.withoutFetch && manifestPath) {
+         // Recorded, not fetched (see VersionHost.bindVersionManifest).
+         logger.warn(
+            "Not fetching a version's manifest to undo a refused bind; serving the local store or live, reported bind_failed",
+            {
+               environmentName: this.environmentName,
+               packageName,
+               versionId: loaded.getVersionId(),
+               manifestLocation: manifestPath,
+            },
+         );
+         loaded.updateStoredMetadata({ manifestLocation: manifestPath });
+         await this.trackPackageLoad(packageName, () =>
+            this.bindLocalStoreOrLive(loaded, true),
+         );
+         loaded.materialization().markManifestBindFailed();
+         return;
+      }
       const wasBound =
          loaded.materialization().hasBoundTableNameManifest() ||
          loaded.materialization().hasStorageServeBindings();
@@ -3963,14 +3994,37 @@ export class Environment {
       const before = loaded.materialization().bindingState();
       loaded.updateStoredMetadata({ manifestLocation: manifestPath });
       try {
-         if (manifestPath) {
+         if (manifestPath && options.refuseOnFailure) {
+            // A bind that may be refused, and its undo, as one load that
+            // reports the binding from before it until either settles.
+            await this.refusableBind(loaded, async () => {
+               try {
+                  await this.bindManifest(
+                     loaded,
+                     manifestPath,
+                     "if-changed",
+                     undefined,
+                     "refuse",
+                  );
+               } catch (error) {
+                  loaded.updateStoredMetadata({ manifestLocation: previous });
+                  if (
+                     error instanceof ManifestBindFailedError &&
+                     error.applied
+                  ) {
+                     await this.restoreBinding(loaded, before);
+                  }
+                  throw error;
+               }
+            });
+         } else if (manifestPath) {
             await this.trackPackageLoad(packageName, () =>
                this.bindManifest(
                   loaded,
                   manifestPath,
                   "if-changed",
                   undefined,
-                  options.refuseOnFailure ? "refuse" : "serve-live",
+                  "serve-live",
                ),
             );
          } else {
@@ -3984,16 +4038,29 @@ export class Environment {
          }
       } catch (error) {
          // The models still use the previous binding, so the metadata says so.
+         // (A refused bind put it back, and the binding, in refusableBind.)
          loaded.updateStoredMetadata({ manifestLocation: previous });
-         // A refused manifest that got as far as moving the models: put back
-         // what the version served before, after the metadata, which the
-         // local-store rule reads.
-         if (error instanceof ManifestBindFailedError && error.applied) {
-            await this.trackPackageLoad(packageName, () =>
-               this.restoreBinding(loaded, before),
-            );
-         }
          throw error;
+      }
+   }
+
+   /**
+    * Run a bind that may be refused, with its undo (`run` restores what the
+    * package served before when it is refused), as one load: the package
+    * reads `loading` throughout, and reports the binding from before it
+    * until `run` settles, so a refused bind never reads, mid-way, as the
+    * bind landing (a host confirms a bind by `bound` and its digest).
+    */
+   private async refusableBind<T>(
+      pkg: Package,
+      run: () => Promise<T>,
+   ): Promise<T> {
+      const mz = pkg.materialization();
+      mz.holdBindingState(mz.bindingState());
+      try {
+         return await this.trackPackageLoad(pkg.getPackageName(), run);
+      } finally {
+         mz.releaseBindingState();
       }
    }
 
@@ -4012,7 +4079,38 @@ export class Environment {
    ): Promise<void> {
       try {
          if (before.boundManifestUri) {
-            await this.bindManifest(pkg, before.boundManifestUri, "always");
+            // From what it bound, kept in memory, never by fetching the URI
+            // again: a host may have rewritten it in place with the very
+            // build that was refused.
+            const bound = this.boundManifests.get(pkg);
+            if (
+               bound?.uri === before.boundManifestUri &&
+               bound.manifest.digest ===
+                  (before.boundManifestDigest ?? undefined)
+            ) {
+               await this.bindManifest(
+                  pkg,
+                  before.boundManifestUri,
+                  "always",
+                  Promise.resolve(bound.manifest),
+               );
+               return;
+            }
+            // Nothing in memory to restore it from: what this server's own
+            // store holds for it, or live, reported bind_failed (so naming
+            // the manifest again binds it), never a fetch that may return
+            // the refused build.
+            logger.warn(
+               "No record of the manifest a refused bind replaced; serving the local store or live, reported bind_failed",
+               {
+                  environmentName: this.environmentName,
+                  packageName: pkg.getPackageName(),
+                  versionId: pkg.getVersionId(),
+                  manifestLocation: before.boundManifestUri,
+               },
+            );
+            await this.bindLocalStoreOrLive(pkg, true);
+            pkg.materialization().markManifestBindFailed();
             return;
          }
          await this.bindLocalStoreOrLive(pkg, true);
@@ -5264,7 +5362,7 @@ export class Environment {
       let applying = false;
       try {
          // Timed out to live, since binding runs before the package serves.
-         const { tableNameManifest, storageEntries } = await (fetched ??
+         const { tableNameManifest, storageEntries, digest } = await (fetched ??
             this.fetchManifestEntriesWithTimeout(manifestLocation));
          applying = true;
          // A table the host built once a container this plan refused for
@@ -5285,7 +5383,13 @@ export class Environment {
             recompile === "if-changed" &&
             pkg.manifestRebindUnchanged(bindKey)
          ) {
-            pkg.materialization().markManifestBound(manifestLocation);
+            // The entries are unchanged, but the bytes may not be (a new
+            // builtAt, rewritten in place): the digest is the bytes'.
+            pkg.materialization().markManifestBound(manifestLocation, digest);
+            this.boundManifests.set(pkg, {
+               uri: manifestLocation,
+               manifest: { tableNameManifest, storageEntries, digest },
+            });
             recordManifestBind("unchanged");
             logger.info("Build manifest unchanged; rebind skipped", {
                environmentName: this.environmentName,
@@ -5335,7 +5439,7 @@ export class Environment {
          // Unconditionally bound, even for a manifest that binds nothing:
          // reporting `unbound` would be permanent drift to a caller that
          // rebinds on anything but `bound`. Entry counts distinguish empty.
-         pkg.materialization().markManifestBound(manifestLocation);
+         pkg.materialization().markManifestBound(manifestLocation, digest);
          pkg.materialization().recordManifestBound(bindKey);
          this.transientRetries.succeeded(
             transientKey("bind", packageName, pkg.getVersionId()),
@@ -5345,6 +5449,13 @@ export class Environment {
          // Only here, so a manifest that never binds (a mistyped URL) marks
          // nothing.
          await this.markHostOwned(pkg);
+         // What it bound, for a refused bind's restore (restoreBinding).
+         // Last, after every step that can still refuse the bind, so a
+         // refused manifest never stands in for the one before it.
+         this.boundManifests.set(pkg, {
+            uri: manifestLocation,
+            manifest: { tableNameManifest, storageEntries, digest },
+         });
          logger.info("Bound build manifest to package", {
             environmentName: this.environmentName,
             packageName,
@@ -5911,36 +6022,46 @@ export class Environment {
       // what this server's own store holds, else reverts to live.
       const clears =
          body.manifestLocation !== undefined && !body.manifestLocation;
-      if (body.manifestLocation) {
-         try {
-            // May recompile, so reported as loading.
-            await this.trackPackageLoad(packageName, () =>
-               this.bindManifest(
+      if (body.manifestLocation && refusesFailedBind) {
+         // May recompile, so reported as loading; and refused, it is undone
+         // within the same load, reporting the binding from before it.
+         await this.refusableBind(_package, async () => {
+            try {
+               await this.bindManifest(
                   _package,
                   body.manifestLocation as string,
                   "always",
                   undefined,
-                  refusesFailedBind ? "refuse" : "serve-live",
-               ),
-            );
-         } catch (error) {
-            if (!(error instanceof ManifestBindFailedError)) throw error;
-            // Refused: the PATCH is undone, file and metadata first, since
-            // the local-store rule reads the manifest location, then what
-            // the package served if the bind got as far as moving it.
-            _package.setPackageMetadata(existing);
-            _package.setName(nameBefore);
-            await this.restorePackageManifestFile(
-               packageName,
-               manifestFileBefore ?? null,
-            );
-            if (error.applied) {
-               await this.trackPackageLoad(packageName, () =>
-                  this.restoreBinding(_package, bindingBefore),
+                  "refuse",
                );
+            } catch (error) {
+               if (!(error instanceof ManifestBindFailedError)) throw error;
+               // Refused: the PATCH is undone, file and metadata first, since
+               // the local-store rule reads the manifest location, then what
+               // the package served if the bind got as far as moving it.
+               _package.setPackageMetadata(existing);
+               _package.setName(nameBefore);
+               await this.restorePackageManifestFile(
+                  packageName,
+                  manifestFileBefore ?? null,
+               );
+               if (error.applied) {
+                  await this.restoreBinding(_package, bindingBefore);
+               }
+               throw error;
             }
-            throw error;
-         }
+         });
+      } else if (body.manifestLocation) {
+         // May recompile, so reported as loading.
+         await this.trackPackageLoad(packageName, () =>
+            this.bindManifest(
+               _package,
+               body.manifestLocation as string,
+               "always",
+               undefined,
+               "serve-live",
+            ),
+         );
       } else if (clears) {
          const wasBound =
             _package.materialization().hasBoundTableNameManifest() ||

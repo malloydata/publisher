@@ -882,6 +882,7 @@ describe("a version's serving state", () => {
             expect(Object.keys(entry).sort()).toEqual(
                [
                   "archiveStatus",
+                  "boundManifestDigest",
                   "boundManifestUri",
                   "latestVersion",
                   "loaded",

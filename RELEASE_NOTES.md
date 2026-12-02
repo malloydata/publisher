@@ -21,6 +21,26 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — boundManifestDigest says which manifest is bound, and a refused bind never reads as landed
+
+**[feature] `boundManifestDigest`: the sha256 of the bound manifest's bytes.** It is reported next to `boundManifestUri` in these places:
+
+- a package's or version's entry in `GET /api/v0/status`;
+- `GET …/packages/{pkg}/status`;
+- the package resource, while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on;
+- `ManifestBinding.digest` in the v1 spec.
+
+It is null whenever the URI is. It covers the object's bytes as stored, a leading byte-order mark included (for a GCS object stored with `Content-Encoding: gzip`, the decompressed bytes); a manifest that is not UTF-8 is refused with `MANIFEST_INVALID`. An unchanged rebind still moves it to a rewrite's new bytes. Some hosts write every build of a version to one manifest location, rewriting it in place; for them, the URI alone cannot tell two builds apart. **To confirm that a bind it sent landed** (a `PUT …/versions/{v}/manifest` whose response it did not get, say), a host checks that `manifestBindingStatus` is `bound` AND that `boundManifestDigest` equals the sha256 of the bytes it wrote. This is additive: existing fields are unchanged.
+
+**[fix] A refused manifest bind restores the build it served before, and never reads as landing.** A bind that fails after it has moved the models is refused and undone. This applies to a version's `PUT …/manifest` and to a `PATCH` of an unversioned package's `manifestLocation`. Before this release, two things went wrong:
+
+- The undo fetched the previous manifest's location again. When a host had rewritten that location with the refused build, the package ended up serving the refused build.
+- On an unversioned package, `/status` read `loading: false` and `bound`, with the refused build's tables serving, for a moment before the undo began.
+
+Now the undo binds the manifest the package had bound, from memory, recorded only once a bind can no longer be refused. With nothing in memory to restore from (a version that was not loaded when its PUT arrived), the undo serves what this server's own runs built, or live, reported `bind_failed`; it never fetches the location again. The bind and its undo run as one load, and the binding state reported throughout is the one from before the bind. A refused bind ends serving the previous build, with the previous digest. It never reads as `bound` with the new manifest's digest, and while it is not `loading` it reads as it did before.
+
+`manifestBindingStatus` was already reported `bound` only once queries serve from the new binding, since #2177. `boundManifestDigest` follows the same rule.
+
 ## [Unreleased] — binding a manifest over a busy DuckLake catalog is fast, and an identical rebind is a no-op
 
 **[fix] Binding a build manifest's `storage=` entries reads each DuckLake destination once, on one snapshot.** A bind reads each stored table's columns again, to hold it to the contract its build recorded. It sent two statements per table, each its own DuckLake transaction, and one of them read the table's definition through `duckdb_tables()`, which fetches the statistics of every table in the catalog. Each time a build committed anywhere in the catalog between two statements, the next one fetched the catalog again. Over a Postgres catalog that builds commit to, a manifest of 30 `storage=` entries took one to several minutes to bind, longer than a host's rebind request waits, while every replica sent thousands of catalog queries. Now each destination's tables are read inside one read-only transaction, with one `DESCRIBE` per table and one read of the session's collation setting: DuckLake refuses a collation in any table it stores, so no definition is read. The same bind now sends tens of catalog queries and takes about a second. What a bind reads is unchanged: the same columns, types and collations as before, held to the same contracts. A bind's read of its stored tables now ends within 30 seconds in all, besides each statement's own 15 seconds, even when the catalog stops answering. Past either bound the bind stops waiting for the statement and asks DuckDB to interrupt it. A catalog read blocked in Postgres may keep running until the catalog answers, and the read's session closes behind it then. Until it has, a later bind opens no new session on that destination, so a stalled catalog holds one blocked connection per destination per worker, not one per bind, and the worker warns, naming the destination, when that starts and again if it lasts five minutes: that destination's tables answer live and the retry reads them again. A table not read by then answers live and is read again by the bind's retry, as a table whose read fails always has. A statement that fails after its own bound no longer fails the reads queued behind it.
