@@ -678,6 +678,16 @@ export class ServedCopyServe {
    }
 
    /**
+    * Whether the copy has judged before and is no longer the one a query
+    * pinned now reads ({@link isCurrent}): an invalidation dropped it, or
+    * the tables moved since. Its last judgment is still what verdicts read
+    * until it is compiled again.
+    */
+   isStale(pinned: Pinned = this.current()): boolean {
+      return this.lanes.stale(0, this.freshBindings(pinned));
+   }
+
+   /**
     * The bindings the compiled copy re-rooted that are still read at `atMs`
     * (all of them when it is absent). Past a table's freshness edge, and
     * before the commit at that edge replaces the copy, the copy kept still
@@ -697,7 +707,7 @@ export class ServedCopyServe {
     * from storage; undefined before the first compile.
     */
    rerootedSourceIDs(atMs?: number): ReadonlySet<string> | undefined {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       if (!compiled) return undefined;
       return new Set(
          this.rerootedAt(compiled, atMs).flatMap((b) => b.sourceIDs ?? []),
@@ -724,7 +734,7 @@ export class ServedCopyServe {
     * before the first compile.
     */
    rerootedOnDatabaseOnly(atMs?: number): ReadonlySet<string> | undefined {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       if (!compiled) return undefined;
       const rerooted = this.rerootedAt(compiled, atMs);
       const onStorage = new Set(
@@ -748,7 +758,7 @@ export class ServedCopyServe {
     * load-time checks flag: those are declined at query time.
     */
    servedThroughBaseSourceIDs(atMs?: number): ReadonlySet<string> {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       if (!compiled?.throughBase) return new Set();
       const rerooted = this.rerootedAt(compiled, atMs);
       const ids = new Set(rerooted.flatMap((b) => b.sourceIDs ?? []));
@@ -774,7 +784,7 @@ export class ServedCopyServe {
     * ({@link gateCannotGraft}): their queries are declined and answered live.
     */
    gateDeclinedSourceIDs(): ReadonlySet<string> {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       const out = new Set<string>();
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return out;
       const map = SourceMap.of(this.host.modelDef());
@@ -801,7 +811,7 @@ export class ServedCopyServe {
     * compile.
     */
    gateDeclinesSource(name: string): boolean {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return false;
       return this.gateCannotGraft(compiled, name);
    }
@@ -813,7 +823,7 @@ export class ServedCopyServe {
     * classify or carry. Empty before the first compile.
     */
    chainDeclinedSourceIDs(): ReadonlySet<string> {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       return new Set([
          ...(compiled?.optOutIDs ?? []),
          ...(compiled?.unsafeIDs ?? []),
@@ -887,7 +897,7 @@ export class ServedCopyServe {
 
    /** Why the last compile left sources unserved; empty before the first. */
    problems(): readonly ServedCopyProblem[] {
-      return this.lanes.kept(0)?.problems ?? [];
+      return this.lanes.judged(0)?.problems ?? [];
    }
 
    /** The served copy's compiled model, compiling it first; for reading only. */

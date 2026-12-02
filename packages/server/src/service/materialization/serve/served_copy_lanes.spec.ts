@@ -276,6 +276,35 @@ describe("CompiledCopyLanes", () => {
       expect(kept()).toEqual(["fresh"]);
    });
 
+   it("keeps what an invalidated copy judged readable, never reused, until a copy compiled since is kept", async () => {
+      const { serve, calls, compiled, kept } = servedCopy();
+      const a = [binding("a")];
+      const judged = () => serve.judged(0)?.modelDef.tag;
+      expect(judged()).toBeUndefined();
+      // Never judged: nothing to compile again.
+      expect(serve.stale(0, a)).toBe(false);
+      const first = compiled(pinned(a));
+      await ticks();
+      calls[0].finish("before");
+      await first;
+      expect(serve.stale(0, a)).toBe(false);
+      serve.invalidate();
+      // The verdict still reads the copy that judged; a request does not.
+      expect(kept()).toEqual([]);
+      expect(judged()).toBe("before");
+      expect(serve.stale(0, a)).toBe(true);
+      const after = compiled(pinned(a));
+      await ticks();
+      expect(calls).toHaveLength(2);
+      expect(judged()).toBe("before");
+      calls[1].finish("after");
+      expect(await after).toBe("after");
+      expect(judged()).toBe("after");
+      expect(serve.stale(0, a)).toBe(false);
+      // A bind that moved the tables makes the kept copy stale too.
+      expect(serve.stale(0, [...a, binding("b")])).toBe(true);
+   });
+
    it("keeps each lane's copy apart: a pair table's other block compiles once, beside lane 0", async () => {
       const { calls, compiled, kept } = servedCopy();
       const pin = pinned([binding("a")]);

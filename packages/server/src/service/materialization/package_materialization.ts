@@ -657,13 +657,21 @@ export class PackageMaterialization {
       for (const model of this.owner.models().values()) {
          model.setServeDestinationConfig(this.serveDestinationConfig);
       }
+      // A replaced provider drops each compiled copy: compiled again now.
+      void this.binding.recompileServedCopies();
    }
 
-   /** Drop every model's compiled serving legs, when its destinations are replaced. */
+   /**
+    * Drop every model's compiled serving legs, when its destinations are
+    * replaced, and compile each served copy again at once, as a bind's
+    * commit does: until it lands, verdicts read what the dropped copy
+    * judged, never a copy that has not.
+    */
    invalidateCompiledLegs(): void {
       for (const model of this.owner.models().values()) {
          model.invalidateCompiledLegs();
       }
+      void this.binding.recompileServedCopies();
    }
 
    // ---- Verdicts (ServeVerdicts) ------------------------------------------
