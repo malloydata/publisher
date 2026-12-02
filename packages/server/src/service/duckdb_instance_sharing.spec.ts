@@ -55,6 +55,7 @@ import { availableCpus, cgroupCpuLimit } from "../settings/registry/storage";
 import {
    INTERNAL_ERROR,
    INVALIDATED_ERROR,
+   invalidateInstanceOf,
    kill,
 } from "../test_helpers/duckdb_fatal_fake";
 import { installSettings } from "../test_helpers/settings_env";
@@ -1256,6 +1257,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          handle.run = async () => {
             entered();
             await gate;
+            invalidateInstanceOf(handle);
             throw new Error(INTERNAL_ERROR);
          };
          const inFlight = a.runSQL("SELECT 9").catch((e: unknown) => e);
@@ -1731,5 +1733,48 @@ describe("a real DuckDB invalidation, in a child process", () => {
       expect(after ?? "the next statement succeeded").toMatch(
          DUCKDB_INVALIDATED_ERROR,
       );
+   });
+
+   it("DuckDB's invalidation answer is the same inside a transaction", async () => {
+      const { error, after } = await fixtureResult<{
+         error: string | null;
+         after: string | null;
+      }>("invalidated-text", "txn");
+      expectRaised(error);
+      expect(after ?? "the next statement succeeded").toMatch(
+         DUCKDB_INVALIDATED_ERROR,
+      );
+   });
+
+   // The probe rests on this: a fresh connection to an invalidated instance opens and answers the invalidated text, and neither it nor its disconnect takes the process down.
+   for (const extra of [[], ["txn"]]) {
+      it(`a fresh connection to a really invalidated instance answers the invalidated text and does not crash${extra.length ? " inside a transaction" : ""}`, async () => {
+         const { error, connect, select, disconnect } = await fixtureResult<{
+            error: string | null;
+            connect: string | null;
+            select: string | null;
+            disconnect: string | null;
+         }>("probe-connect", ...extra);
+         expectRaised(error);
+         expect(connect ?? select ?? "the fresh connection ran").toMatch(
+            DUCKDB_INVALIDATED_ERROR,
+         );
+         expect(disconnect).toBeNull();
+      });
+   }
+
+   it("a fatal error its instance survives is answered as itself, and the next query runs", async () => {
+      const result = await fixtureResult<{
+         error: string | null;
+         invalidated: boolean;
+         abandoned: number;
+         unrecoverable: "process" | "connection" | null;
+         next: number | string;
+      }>("survives");
+      expectRaised(result.error);
+      expect(result.invalidated).toBe(false);
+      expect(result.abandoned).toBe(0);
+      expect(result.unrecoverable).toBeNull();
+      expect(result.next).toBe(42);
    });
 });

@@ -4,9 +4,11 @@
 // A fatal DuckDB error injected on a real connection's native handle, as the
 // engine raises it: the first failing statement answers its own message, and
 // every later call on the handle answers that the database was invalidated.
-// The state is per handle, not per instance.
+// The statement state is per handle; the instance's own `connect` follows it,
+// so the fresh connection a probe opens answers the invalidated text too.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { expect } from "bun:test";
+import { instanceOfHandle } from "../service/duckdb_hard_close";
 import { rawSQL } from "./ducklake_fake";
 
 export const INTERNAL_ERROR =
@@ -24,11 +26,29 @@ export type FatalFakeHandle = {
 export const handleOf = (connection: DuckDBConnection): FatalFakeHandle =>
    (connection as unknown as { connection: FatalFakeHandle }).connection;
 
+/** A connection to a dead instance, as DuckDB hands one out: it opens, and every statement answers the invalidated text. */
+const deadConnection = () => ({
+   run: () => Promise.reject(new Error(INVALIDATED_ERROR)),
+   stream: () => Promise.reject(new Error(INVALIDATED_ERROR)),
+   disconnectSync() {},
+   interrupt() {},
+});
+
+/** Invalidate the instance `handle` is bound to, as DuckDB does when a statement dies: a fresh connection to it opens and answers the invalidated text. For a spec that fails a handle's statement by hand. */
+export function invalidateInstanceOf(handle: object): void {
+   const instance = instanceOfHandle(handle)?.instance;
+   if (instance) {
+      (instance as unknown as { connect(): unknown }).connect = async () =>
+         deadConnection();
+   }
+}
+
 /**
  * Make the statements `when` accepts fail on `handle` with `message`, as
  * DuckDB does. With `invalidates`, the first of them answers `message` and
  * kills the handle: every later call on it, whatever its text, answers the
- * invalidated text.
+ * invalidated text, and so does a fresh connection to its instance. Without
+ * it the instance survives and a fresh connection runs.
  */
 export function failLikeDuckDB(
    handle: FatalFakeHandle,
@@ -41,6 +61,7 @@ export function failLikeDuckDB(
       if (dead) return Promise.reject(new Error(INVALIDATED_ERROR));
       if (!when(sql)) return call(sql);
       dead = invalidates;
+      if (dead) invalidateInstanceOf(handle);
       return Promise.reject(new Error(message));
    };
    handle.run = fail(handle.run.bind(handle));

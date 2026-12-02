@@ -35,11 +35,15 @@
  * shareable mode that never detaches, a handle nobody captured) falls back to
  * the refcount close. Nothing here throws.
  *
- * An INTERNAL or FATAL error invalidates the whole shared instance, not the
- * statement. This module marks that instance dead on the failing statement,
- * and at the disconnect decides per instance: every handle is disconnected and
- * the instance closed, except on an instance that ran any ATTACH or opened as
- * MotherDuck, which is abandoned, its handles held for good. DuckDB 1.5.5 never
+ * An INTERNAL or FATAL error can invalidate the whole shared instance, not the
+ * statement, and an instance is marked dead when DuckDB says so: its
+ * invalidated text marks at once, and any other fatal text is confirmed by a
+ * `SELECT 1` on a fresh native connection to the same instance, since DuckDB
+ * can survive one (a catalog-side INTERNAL error). This module marks the
+ * instance on the failing statement, and at the disconnect decides per
+ * instance: every handle is disconnected and the instance closed, except on
+ * an instance that ran any ATTACH or opened as MotherDuck, which is
+ * abandoned, its handles held for good. DuckDB 1.5.5 never
  * frees one that died in a statement on a DuckLake, and disconnecting (or
  * collecting) a handle with a transaction open on a DuckLake, or on a Postgres
  * whose backend died, aborts the process. DuckDB's own storage rolls back
@@ -79,6 +83,7 @@ import { logger } from "../logger";
 import { errorCodeOf } from "../error_code";
 import {
    DUCKDB_FATAL_ERROR,
+   DUCKDB_INVALIDATED_ERROR,
    fatalErrorType,
    isKillerMessage,
    markDuckDBKiller,
@@ -513,7 +518,6 @@ function markInstanceDead(
    error: Error,
 ): void {
    const instance = handleInstance.get(handle);
-   // TODO(duckdb-2.0): duckdb#28650 leaves the instance usable after an attached catalog's error; mark only on a default-database or query-time fatal error.
    if (!instance || deadInstances.has(instance) || isInvalidationOff(wrapper)) {
       return;
    }
@@ -628,12 +632,67 @@ function streamedPart(sql: string): string {
    return at < 0 ? sql : sql.slice(at + DUCKDB_STATEMENT_SEPARATOR.length);
 }
 
-/** Kill the instance on a fatal error. Returns what its caller throws: a fatal error that is not DuckDB's invalidation answer keeps itself (a killer, also through a second layer), any other failure on a dead instance is a retryable refusal, else its own error. Never throws. */
-function statementFailed(
+/** `SELECT 1` on a fresh native connection to `instance`, opened and disconnected before it returns: the error DuckDB answered, or undefined. Never throws, and never goes through the wrapped `runDuckDBQuery`, so its own error cannot recurse into {@link statementFailed}. */
+async function probeInstance(instance: DuckDBActiveInstance): Promise<unknown> {
+   // A connect racing a close segfaults; the failing call is still in flight, so nothing can close this instance until the caller returns.
+   let fresh: Awaited<ReturnType<DuckDBActiveInstance["instance"]["connect"]>>;
+   try {
+      fresh = await instance.instance.connect();
+   } catch (connectError) {
+      return connectError;
+   }
+   try {
+      await fresh.run("SELECT 1");
+      return undefined;
+   } catch (selectError) {
+      return selectError;
+   } finally {
+      try {
+         fresh.disconnectSync();
+      } catch {
+         // Nothing runs on it again; a failed disconnect leaves it to the GC.
+      }
+   }
+}
+
+/** Mark the instance dead if DuckDB confirms it: a probe answering the invalidated text is proof, anything else is not and the statement's error stays its own. Decided from `deadInstances` by the caller, since a sibling can mark it meanwhile. Never throws. */
+async function confirmDeath(
+   wrapper: Internals,
+   handle: object,
+   instance: DuckDBActiveInstance,
+   error: Error,
+): Promise<void> {
+   const fields = {
+      instance: instanceIdOf(instance),
+      fatalType: fatalErrorType(error),
+   };
+   logger.warn("A fatal DuckDB error is being confirmed with a probe", {
+      code: "duckdb_fatal_probe",
+      ...fields,
+   });
+   const answer = await probeInstance(instance);
+   if (deadInstances.has(instance)) return;
+   if (
+      answer instanceof Error &&
+      DUCKDB_INVALIDATED_ERROR.test(answer.message)
+   ) {
+      markInstanceDead(wrapper, handle, error);
+      return;
+   }
+   // The code only, never a message, which can quote a value.
+   logger.warn("A fatal DuckDB error did not invalidate its instance", {
+      code: "duckdb_fatal_survived",
+      ...fields,
+      ...(answer === undefined ? {} : { probeErrorCode: errorCodeOf(answer) }),
+   });
+}
+
+/** Kill the instance when DuckDB says it died. Returns what its caller throws: a fatal error that is not DuckDB's invalidation answer keeps itself (a killer when its instance died, also through a second layer), any other failure on a dead instance is a retryable refusal, else its own error. Never rejects. */
+async function statementFailed(
    wrapper: Internals,
    handle: object | null,
    error: unknown,
-): unknown {
+): Promise<unknown> {
    // A statement past setup() when a sibling's death closed the wrapper (a lockdown parse awaited in between) finds no handle; a killer always has one.
    if (!handle) {
       return wrapper.closed &&
@@ -646,7 +705,15 @@ function statementFailed(
       const instance = handleInstance.get(handle);
       const message = error instanceof Error ? error.message : String(error);
       if (error instanceof Error && DUCKDB_FATAL_ERROR.test(message)) {
-         markInstanceDead(wrapper, handle, error);
+         if (DUCKDB_INVALIDATED_ERROR.test(message)) {
+            markInstanceDead(wrapper, handle, error);
+         } else if (
+            instance &&
+            !deadInstances.has(instance) &&
+            !isInvalidationOff(wrapper)
+         ) {
+            await confirmDeath(wrapper, handle, instance, error);
+         }
       }
       if (instance !== undefined && deadInstances.has(instance)) {
          if (error instanceof Error && isKillerMessage(message)) {
@@ -787,7 +854,7 @@ async function* countedStream(
          yield row;
       }
    } catch (error) {
-      throw statementFailed(connection, ranOn(), error);
+      throw await statementFailed(connection, ranOn(), error);
    } finally {
       exit(connection);
    }
@@ -828,7 +895,7 @@ export function installDuckDBHardClose(): void {
       try {
          return await runDuckDBQuery.call(this, sql);
       } catch (error) {
-         throw statementFailed(this, handle, error);
+         throw await statementFailed(this, handle, error);
       } finally {
          exit(this);
       }

@@ -34,6 +34,7 @@ import {
 import {
    INTERNAL_ERROR,
    INVALIDATED_ERROR,
+   invalidateInstanceOf,
    kill,
 } from "../test_helpers/duckdb_fatal_fake";
 import { rawSQL } from "../test_helpers/ducklake_fake";
@@ -500,6 +501,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
          envPath,
          async (wrapper) => {
             await rawSQL(wrapper, "SELECT 1");
+            invalidateInstanceOf(handleOf(wrapper));
             handleOf(wrapper).run = () =>
                Promise.reject(new Error(INTERNAL_ERROR));
             // A step that throws the killer is not retried; one that swallows the death is.
@@ -561,6 +563,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
    it("types the statement that killed its instance as a 400 of its own on the query path, with a fixed message, and logged by type only", async () => {
       const env = environment();
       const first = await opened(env);
+      invalidateInstanceOf(handleOf(first));
       handleOf(first).run = () =>
          Promise.reject(
             new Error(`${INTERNAL_ERROR} reading s3://secret-bucket/t.parquet`),
@@ -664,13 +667,15 @@ describe("an environment's DuckDB connection whose instance died", () => {
          sql: string,
          ...rest: unknown[]
       ) {
-         return /^LOAD httpfs/.test(sql)
-            ? Promise.reject(new Error(INTERNAL_ERROR))
-            : (run as (...args: unknown[]) => ReturnType<typeof run>).call(
-                 this,
-                 sql,
-                 ...rest,
-              );
+         if (/^LOAD httpfs/.test(sql)) {
+            invalidateInstanceOf(this);
+            return Promise.reject(new Error(INTERNAL_ERROR));
+         }
+         return (run as (...args: unknown[]) => ReturnType<typeof run>).call(
+            this,
+            sql,
+            ...rest,
+         );
       } as typeof run);
       try {
          const error = await lookup(env, "attaching").catch(
@@ -864,6 +869,7 @@ describe("a package's DuckDB sandbox whose instance died", () => {
          packageRoots.get(config)!,
          async (sandbox) => {
             await rawSQL(sandbox, "SELECT 1");
+            invalidateInstanceOf(handleOf(sandbox));
             handleOf(sandbox).run = () =>
                Promise.reject(new Error(INTERNAL_ERROR));
             await rawSQL(sandbox, "SELECT 2");
@@ -914,6 +920,7 @@ describe("a package's DuckDB sandbox whose instance died", () => {
          packageRoots.get(config)!,
          async (sandbox) => {
             await rawSQL(sandbox, "SELECT 1");
+            invalidateInstanceOf(handleOf(sandbox));
             handleOf(sandbox).run = () =>
                Promise.reject(new Error(INTERNAL_ERROR));
             await rawSQL(sandbox, "SELECT 2").catch(() => {});
