@@ -27,13 +27,7 @@
  * kept, and the query answers live.
  */
 
-import {
-   Explore,
-   Model as MalloyModel,
-   type ModelDef,
-   PersistSource,
-   type QueryMaterializer,
-} from "@malloydata/malloy";
+import type { ModelDef, QueryMaterializer } from "@malloydata/malloy";
 import {
    readPreparedQuery,
    resolveStructRefSource,
@@ -51,6 +45,7 @@ import type {
    ComparisonWhy,
 } from "../domain/admission";
 import { type ColumnContract, parseContract } from "../domain/column_contract";
+import { buildIdOf, persistentStructs } from "../text/persist_build_ids";
 import { collationReaderOf } from "./collation";
 import { placeTable, TABLE_TYPES } from "./collation/bigquery";
 import { fieldPathsIn } from "../reads/gate_paths";
@@ -514,7 +509,13 @@ function boundUpstreamRefusal(
       (address) => !snapshot?.withdrawn?.has(address),
    );
    if (bound.length === 0) return undefined;
-   const structs = persistentStructs([entry.struct, entry.prepared.pipeline]);
+   const { structs, tooDeep } = persistentStructs([
+      entry.struct,
+      entry.prepared.pipeline,
+   ]);
+   if (tooDeep) {
+      return "a query too deep to read for the persisted sources it reaches, while a database table is bound";
+   }
    if (structs.length === 0) return undefined;
    const keys = snapshot?.compilerKeys ?? {};
    for (const struct of structs) {
@@ -553,89 +554,6 @@ function boundUpstreamRefusal(
       }
    }
    return undefined;
-}
-
-/** Malloy's model over a compiled model, built once per model. */
-const malloyModels = new WeakMap<object, MalloyModel>();
-
-/** Each persistent struct's build ID, by connection digest, once per struct. */
-const buildIds = new WeakMap<object, Map<string, string | undefined>>();
-
-/**
- * The build ID Malloy files `struct`'s table under, computed by Malloy's
- * own `PersistSource` (its relation's SQL, `getCompiledSQL` or the query's
- * compile, hashed with the connection's digest by `mkBuildID`), as
- * `persistedTableFor` computes it; undefined when it cannot be: no digest
- * recorded for its connection, a relation that reads a given (whose ID
- * depends on the values a run supplies), or a compile that fails.
- */
-function buildIdOf(
-   modelDef: ModelDef,
-   struct: object,
-   digest: string | undefined,
-): string | undefined {
-   if (digest === undefined || relationReadsGiven(struct)) return undefined;
-   let byDigest = buildIds.get(struct);
-   if (!byDigest) {
-      byDigest = new Map();
-      buildIds.set(struct, byDigest);
-   }
-   if (byDigest.has(digest)) return byDigest.get(digest);
-   let id: string | undefined;
-   try {
-      let model = malloyModels.get(modelDef);
-      if (!model) {
-         model = new MalloyModel(modelDef, [], []);
-         malloyModels.set(modelDef, model);
-      }
-      const persist = new PersistSource(
-         new Explore(modelDef, struct as never),
-         model,
-      );
-      id = persist.makeBuildId(digest, persist._compileSQL({}));
-   } catch {
-      id = undefined;
-   }
-   byDigest.set(digest, id);
-   return id;
-}
-
-/**
- * Whether a persistable struct's relation (its SQL's segments, or its
- * query) reads a given, so its build ID depends on the values a run
- * supplies.
- */
-function relationReadsGiven(struct: object): boolean {
-   const s = struct as { selectSegments?: unknown; query?: unknown };
-   const walk = (n: unknown, depth: number): boolean => {
-      if (depth > 200) return true;
-      if (Array.isArray(n)) return n.some((x) => walk(x, depth + 1));
-      if (n === null || typeof n !== "object") return false;
-      const r = n as Record<string, unknown>;
-      if (r.node === "given") return true;
-      if (Array.isArray(r.givenUsage) && r.givenUsage.length > 0) return true;
-      return Object.values(r).some((v) => walk(v, depth + 1));
-   };
-   return walk([s.selectSegments, s.query], 0);
-}
-
-/** Every struct marked persistent in `node`, at any depth. */
-function persistentStructs(
-   node: unknown,
-   out: object[] = [],
-   depth = 0,
-): object[] {
-   if (depth > 200) return out;
-   if (Array.isArray(node)) {
-      for (const n of node) persistentStructs(n, out, depth + 1);
-   } else if (node !== null && typeof node === "object") {
-      const record = node as Record<string, unknown>;
-      if (record.persistent === true) out.push(record);
-      for (const v of Object.values(record)) {
-         persistentStructs(v, out, depth + 1);
-      }
-   }
-   return out;
 }
 
 /** The contract `snapshot` holds for the table `t`, when it holds one. */

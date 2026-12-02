@@ -1864,6 +1864,58 @@ So: retire an anchor whose source is absent from `sources` and `refusedSources` 
 
 **A mixed fleet mid-rollout** (some workers on a release where the v1 cutover is the only path, some on a release before 0.13.0, which shipped it) is safe to bind one manifest to: each worker matches a manifest entry only against its own plan, by `sourceEntityId` (a current worker matches a `storage=` entry by source name and `sourceEntityId` together, never by name alone). An entry built on the other side matches nothing and is ignored, so its source answers live until this side builds its own table: it costs a rebuild, never an answer from the other side's table.
 
+### Re-embedding dimensional indexes after a run
+
+An `#(index)` dimension's `indexFingerprint` on `…/entities` names its logical definition, so a
+rebuild of a table beneath it does not change it: an index over `orders_live is orders extend { … }`
+keeps its fingerprint when `orders` is rebuilt with new rows. To re-embed only the indexes a run
+changed, read the build plan's `indexes`, one entry per fingerprinted dimension:
+
+```json
+{
+  "modelPath": "orders.malloy",
+  "sourceName": "orders_live",
+  "fieldName": "region",
+  "sqlHash": "<the field's indexFingerprint.sqlHash>",
+  "requiredFilterDimensions": ["tenant"],
+  "readsSourceEntityIds": ["<sourceEntityId of orders>"]
+}
+```
+
+`readsSourceEntityIds` is every planned source whose table the index's queries may be answered
+from: through extends, joins at any depth (declared ones included, whether the query uses them or
+not), query stages and `%{}` embeds, on every tier (`#@ persist`, `#(materialize)`, `storage=`),
+and every rollup over a source on that reach. It is transitive, so an index over `y` built on `z`
+lists both. It is deliberately an over-approximation: an extra id costs a needless re-embed, never
+a stale index. They are content addresses, the keys of `BuildManifest.entries` and of a run's
+failures, unlike `BuildNode.dependsOn`, which names sourceIDs.
+
+The recipe, per run:
+
+1. Read the plan of the version the run built, at the time you plan the run, and keep each entry's
+   list with the run.
+2. Group the entries by the index id you derive from `sqlHash` and `requiredFilterDimensions` (two
+   sources that extend each other can share one index). Union their lists; `null` in any entry
+   makes the union `null`. Merge only within this one plan, never across versions: another
+   version's entries describe its own sources.
+3. After the run, re-embed an index whose union meets any `sourceEntityId` the run built (its
+   manifest's entries), and every index whose union is `null`. An `[]` index never changes with a
+   run.
+
+`null` means the reach is not known, so the index re-embeds after every run. Today that is a
+`compose()` source on the reach, an upstream whose build the plan refuses or whose relation reads a
+given, a source the plan omitted, and anything else Publisher could not place; each is counted on
+`publisher_index_upstreams_unknown_total` by reason. A plan with no `indexes` at all comes from a
+Publisher that predates the field: treat every index as `null`. The list covers the queries an
+indexer sends over `sourceName` in that model file (a value scan, a count, a probe filtered on the
+value), reading only the indexed dimension, the `requiredFilterDimensions` and `count()`, under
+any givens. A query reading other fields is outside that promise.
+
+A connection edit re-derives the plan and moves every address on that connection; the plan's
+`indexes` follow, so a run planned after the edit joins its own manifest. A source the re-derived
+plan now refuses, or whose connection no longer resolves, is dropped from the list (it has no
+table); one it now omits makes the entry `null`.
+
 ### Supplying the ledger yourself
 
 The boundary lives in the publisher's own store, which is per-process. If you dispatch a package's refreshes across several interchangeable workers, that store is on ONE of them: a refresh landing anywhere else finds no boundary and re-seeds. With N workers picked without affinity, roughly one refresh in N is a full rebuild of a source whose whole purpose is avoiding them, and it lands on the live serving name.
