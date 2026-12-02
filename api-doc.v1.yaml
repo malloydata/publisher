@@ -4234,8 +4234,8 @@ components:
       description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
         `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated is being replaced (`CONNECTION_REPLACING`)
         or cannot be reopened until the server restarts or is redeployed (`CONNECTION_UNRECOVERABLE`, with no
-        `Retry-After`; it clears sooner when the connection recovers on its own, and the server's other connections are
-        unaffected), or the server's own database could not be
+        `Retry-After`; a hold kept only while a dead instance drains clears when the drain ends, and the server's other
+        connections are unaffected), or the server's own database could not be
         reopened and the server is restarting (`STORE_UNRECOVERABLE`). Retry after `Retry-After` seconds where it is
         sent. A router reruns the request on another replica for any of the three.
       content:
@@ -5136,9 +5136,11 @@ components:
                   enum:
                     - CONNECTION_FAILED
                     - CONNECTION_AUTH_FAILED
+                    - CONNECTION_SETUP_CRASHED
                     - GATEWAY_TIMEOUT
                   description: "`CONNECTION_FAILED`: the database could not be reached. `CONNECTION_AUTH_FAILED`: it refused the
-                    credentials. `GATEWAY_TIMEOUT`: it did not answer in time."
+                    credentials. `CONNECTION_SETUP_CRASHED`: the connection's own setup crashed its DuckDB engine. `GATEWAY_TIMEOUT`:
+                    it did not answer in time."
       readOnly: true
 
     ContentChangedDetails:
@@ -6264,8 +6266,8 @@ components:
                   description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
                     the load reads refused its credentials, could not be reached or does not exist;
-                    `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry and a
-                    restart rerun; `INTERNAL`, the stored content could not be read."
+                    `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
+                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -9555,8 +9557,8 @@ components:
                   description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
                     the load reads refused its credentials, could not be reached or does not exist;
-                    `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry and a
-                    restart rerun; `INTERNAL`, the stored content could not be read."
+                    `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
+                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
