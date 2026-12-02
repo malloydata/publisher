@@ -5538,9 +5538,13 @@ export class Environment {
                uri: manifestLocation,
                manifest: fetchedManifest,
             });
-            this.transientRetries.succeeded(
-               transientKey("bind", packageName, pkg.getVersionId()),
+            const retryKey = transientKey(
+               "bind",
+               packageName,
+               pkg.getVersionId(),
             );
+            this.transientRetries.succeeded(retryKey);
+            this.bindRetryAttempts.delete(retryKey);
             recordManifestBind("failure");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",

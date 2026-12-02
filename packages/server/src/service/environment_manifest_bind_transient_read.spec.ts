@@ -140,7 +140,10 @@ describe("a manifest bind whose read of its tables fails", () => {
             ),
          },
       });
-      await fs.writeFile(manifest, bytes);
+      // Written aside and renamed over it, so a fetch never reads half of it.
+      const aside = `${manifest}.${Math.random().toString(36).slice(2)}`;
+      await fs.writeFile(aside, bytes);
+      await fs.rename(aside, manifest);
       return createHash("sha256").update(bytes).digest("hex");
    };
 
