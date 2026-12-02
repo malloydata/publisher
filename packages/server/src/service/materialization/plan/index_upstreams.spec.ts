@@ -222,11 +222,64 @@ describe("indexReaches", () => {
             plan: null,
             compilerKeys: {},
             connectionDigests: {},
+            declaredSource: () => undefined,
          },
       );
       expect(reaches.map((r) => r.reach)).toEqual([
          { unknown: "unresolved_root" },
          { unknown: "threw" },
       ]);
+   });
+
+   it("follows each reached source into the file that declares it, and is unknown when that file does not declare it", () => {
+      const root = {
+         type: "table",
+         name: "x",
+         sourceID: testSourceID("x", "p", "top.malloy"),
+         extends: B,
+         fields: [],
+      };
+      const base = {
+         type: "table",
+         name: "b",
+         sourceID: B,
+         extends: A,
+         fields: [],
+      };
+      const dimension = {
+         modelPath: "top.malloy",
+         sourceName: "x",
+         fieldName: "f",
+         sqlHash: "h",
+         requiredFilterDimensions: [],
+         recorded: { buildIds: [] },
+      };
+      const inputs = (declared: Record<string, object>) => ({
+         modelDefOf: () => ({ contents: { x: root } }) as never,
+         plan: null,
+         compilerKeys: {},
+         connectionDigests: {},
+         declaredSource: (id: string) =>
+            declared[id]
+               ? { struct: declared[id], modelDef: { contents: {} } as never }
+               : undefined,
+      });
+      const [found] = indexReaches(
+         [dimension],
+         inputs({
+            [root.sourceID]: root,
+            [B]: base,
+            [A]: { type: "table", name: "a", sourceID: A, fields: [] },
+         }),
+      );
+      // `a` is reached only through `b`'s own declaration.
+      expect(found.reach).toMatchObject({
+         reachable: expect.arrayContaining([A, B]),
+      });
+      const [lost] = indexReaches(
+         [dimension],
+         inputs({ [root.sourceID]: root, [B]: base }),
+      );
+      expect(lost.reach).toEqual({ unknown: "unresolved_source" });
    });
 });

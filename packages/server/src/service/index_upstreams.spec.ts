@@ -46,8 +46,12 @@ afterEach(async () => {
    loaded = undefined;
 });
 
-async function load(model: string): Promise<BuildPlan> {
-   loaded = await loadTempPackage({ "model.malloy": model });
+async function load(
+   model: string | Record<string, string>,
+): Promise<BuildPlan> {
+   loaded = await loadTempPackage(
+      typeof model === "string" ? { "model.malloy": model } : model,
+   );
    return loaded.pkg.getServedBuildPlan();
 }
 
@@ -330,6 +334,7 @@ source: orders is ${ROWS} extend {
             plan: loaded!.pkg.getBuildPlan(),
             compilerKeys: planState().compilerKeys,
             connectionDigests: planState().connectionDigests,
+            declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
          },
       );
       expect(walked.reach).toMatchObject({
@@ -432,6 +437,7 @@ source: orders_live is orders extend {
          plan,
          compilerKeys: planState().compilerKeys,
          connectionDigests: {},
+         declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
       });
       expect(reach.reach).toEqual({ unknown: "digest_missing" });
    });
@@ -447,6 +453,109 @@ source: orders_live is orders extend {
  * recorded, and every table it could be substituted from must be listed.
  * A host's own check pins its builders to these field sets.
  */
+/**
+ * A `#(materialize)` table reached through an import of an import: the
+ * extension chain runs through files the indexed model only imports, so the
+ * declared reach must follow each source in its own declaring file, and
+ * Malloy's lookups never see a `#(materialize)` table (it is not
+ * `persistent`). The served copy answers these sources' index reads from
+ * `ord_m`'s table, so `ord_m` must be listed, on either tier.
+ */
+describe("BuildPlan.indexes through an import of an import", () => {
+   usePackageLoadPool();
+
+   const files = (ordTier: string, rollup?: string) => ({
+      "orders.csv": "id,region,amount,account_id\n1,east,10,7\n2,west,20,8\n",
+      "accounts.csv": "account_id,account_name,tier_id\n7,acme,1\n8,globex,2\n",
+      "base.malloy": `${FLAG}
+${ordTier}
+source: ord_m is duckdb.table('orders.csv') extend {
+   ${rollup ? `${rollup}\n   measure: total is amount.sum()` : ""}
+}
+#(materialize) storage="lake"
+source: acc_ms is duckdb.table('accounts.csv')
+`,
+      "mid.malloy": `${FLAG}
+import "base.malloy"
+source: mid_j is ord_m extend {
+   join_one: acc_ms on account_id = acc_ms.account_id
+}
+`,
+      "top.malloy": `${FLAG}
+import "mid.malloy"
+source: i_top is mid_j extend {
+   #(index)
+   dimension: region_label is concat('r-', region)
+}
+source: i_top_stage is mid_j -> { group_by: region, account_id } extend {
+   #(index)
+   dimension: region_label is concat('r-', region)
+}
+source: i_join is ${ACCOUNTS} extend {
+   join_one: mid_j on account_id = mid_j.account_id
+   #(index)
+   dimension: account_label is concat('a-', account_name)
+}
+`,
+   });
+
+   for (const [tier, annotation, rollupLine] of [
+      ["database", "#(materialize)", '#(rollup) grain=["region"]'],
+      [
+         "storage=",
+         '#(materialize) storage="lake"',
+         '#(rollup) grain=["region"] storage="lake"',
+      ],
+   ] as const) {
+      it(`lists ord_m (${tier}) for an extension, a query stage and a join in the importing file`, async () => {
+         const plan = await load(files(annotation));
+         const ordM = idOf(plan, "ord_m");
+         for (const [source, field] of [
+            ["i_top", "region_label"],
+            ["i_top_stage", "region_label"],
+            ["i_join", "account_label"],
+         ]) {
+            const e = entry(plan, source, field);
+            expect(e.modelPath).toBe("top.malloy");
+            expect({ source, reads: e.readsSourceEntityIds }).toEqual({
+               source,
+               reads: expect.arrayContaining([ordM]),
+            });
+         }
+         // The served copy's own reach of the importing file (the stored
+         // ancestors it re-roots its index reads on): each planned one
+         // is listed for every index there.
+         const ancestors = [
+            ...loaded!.pkg.getModel("top.malloy")!.declaredAncestors().keys(),
+         ];
+         expect(ancestors.some((id) => id.startsWith("ord_m@"))).toBe(true);
+         for (const sourceID of ancestors) {
+            const planned = plan.sources?.[sourceID];
+            if (!planned) continue;
+            for (const e of plan.indexes ?? []) {
+               expect(e.readsSourceEntityIds).toContain(planned.sourceEntityId);
+            }
+         }
+      });
+
+      it(`lists a rollup over ord_m (${tier}) reached the same way`, async () => {
+         const plan = await load(files(annotation, rollupLine));
+         const rollup = Object.values(plan.sources ?? {}).find(
+            (s) => s.origin === "rollup",
+         );
+         expect(rollup).toBeDefined();
+         expect(
+            entry(plan, "i_top", "region_label").readsSourceEntityIds,
+         ).toEqual(
+            expect.arrayContaining([
+               idOf(plan, "ord_m"),
+               rollup!.sourceEntityId,
+            ]),
+         );
+      });
+   }
+});
+
 describe("the query-shape promise", () => {
    usePackageLoadPool();
 

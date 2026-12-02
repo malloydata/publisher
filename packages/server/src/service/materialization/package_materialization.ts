@@ -37,7 +37,7 @@ import {
    type TargetContainer,
    targetContainerKey,
 } from "./domain/target_containers";
-import type { Connection, MalloyConfig } from "@malloydata/malloy";
+import type { Connection, MalloyConfig, ModelDef } from "@malloydata/malloy";
 import { components } from "../../api";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import { callerVisibleText } from "../../package_relative_text";
@@ -279,6 +279,7 @@ export class PackageMaterialization {
             plan: this.plan.buildPlan,
             compilerKeys: this.plan.compilerKeys,
             connectionDigests: this.plan.connectionDigests,
+            declaredSource: (sourceID) => this.declaredSource(sourceID),
          });
       } catch {
          this.indexEntries = dimensions.map(
@@ -305,6 +306,34 @@ export class PackageMaterialization {
          this.indexedPlans.set(plan, rendered);
       }
       return rendered;
+   }
+
+   /**
+    * A sourceID's declaration in the model file its URL names, by its name
+    * there; undefined when no model of the package declares it.
+    */
+   private declaredSource(
+      sourceID: string,
+   ): { struct: object; modelDef: ModelDef } | undefined {
+      const at = splitSourceID(sourceID);
+      if (!at) return undefined;
+      let modelPath: string;
+      try {
+         modelPath = path
+            .relative(
+               path.resolve(this.owner.packagePath()),
+               fileURLToPath(at.url),
+            )
+            .split(path.sep)
+            .join("/");
+      } catch {
+         return undefined;
+      }
+      const modelDef = this.owner.models().get(modelPath)?.getModelDef();
+      const struct = modelDef?.contents[at.name];
+      return modelDef && struct && typeof struct === "object"
+         ? { struct, modelDef }
+         : undefined;
    }
 
    private renderIndexes(plan: BuildPlan): ReturnType<typeof renderIndexes> {

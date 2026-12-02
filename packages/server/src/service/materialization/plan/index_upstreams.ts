@@ -59,6 +59,13 @@ export interface IndexReachInputs {
    compilerKeys: Readonly<Record<string, string>>;
    /** Each build connection's digest, as the plan addressed by. */
    connectionDigests: Readonly<Record<string, string>>;
+   /**
+    * A sourceID's declaration, read in the file that declares it (the file
+    * its URL names); undefined when no model of the package declares it.
+    */
+   declaredSource(
+      sourceID: string,
+   ): { struct: object; modelDef: ModelDef } | undefined;
 }
 
 type BoundSource = Extract<IndexReach, { bound: unknown }>["bound"][number];
@@ -80,6 +87,7 @@ export function indexReaches(
    inputs: IndexReachInputs,
 ): IndexUpstreamsEntry[] {
    const roots = new Map<string, RootReach>();
+   const declared = new Map<string, StructReach>();
    const match = buildIdMatcher(inputs);
    return dimensions.map((dim) => {
       const { recorded, ...dimension } = dim;
@@ -93,6 +101,7 @@ export function indexReaches(
                inputs.modelDefOf(dim.modelPath),
                root,
                inputs,
+               declared,
             );
             roots.set(key, rootReach);
          }
@@ -115,31 +124,73 @@ function rootReachOf(
    modelDef: ModelDef | undefined,
    rootName: string,
    inputs: IndexReachInputs,
+   declared: Map<string, StructReach>,
 ): RootReach {
    const root = modelDef
       ? resolveStructRefSource<object>(rootName, modelDef)
       : undefined;
    if (!modelDef || !root) return { unknown: "unresolved_root" };
-   const composite = findsComposite(root);
+   const first = structReachOf(root, modelDef, inputs);
+   if ("unknown" in first) return first;
+   const buildIds = new Set(first.buildIds);
+   const reachable = new Set(first.reachable);
+   // Each reached source again, in the file that declares it: a file that
+   // only imports an extension's base (an import of an import) holds no
+   // definition of it, so its own edges are read only there. To a fixpoint.
+   const queue = [...reachable];
+   const expanded = new Set<string>();
+   while (queue.length > 0) {
+      const sourceID = queue.pop()!;
+      if (expanded.has(sourceID)) continue;
+      expanded.add(sourceID);
+      let reach = declared.get(sourceID);
+      if (!reach) {
+         const source = inputs.declaredSource(sourceID);
+         reach = source
+            ? structReachOf(source.struct, source.modelDef, inputs)
+            : { unknown: "unresolved_source" };
+         declared.set(sourceID, reach);
+      }
+      if ("unknown" in reach) return reach;
+      for (const id of reach.buildIds) buildIds.add(id);
+      for (const next of reach.reachable) {
+         if (!reachable.has(next)) {
+            reachable.add(next);
+            queue.push(next);
+         }
+      }
+   }
+   return { buildIds: [...buildIds], reachable: [...reachable].sort() };
+}
+
+/** What one struct reaches in `modelDef`: its persistent structs' build IDs and the sourceIDs it reads. */
+type StructReach = RootReach;
+
+function structReachOf(
+   struct: object,
+   modelDef: ModelDef,
+   inputs: IndexReachInputs,
+): StructReach {
+   const composite = findsComposite(struct);
    if (composite === undefined) return { unknown: "depth_limit" };
    if (composite) return { unknown: "composite" };
-   const { structs, tooDeep } = persistentStructs(root);
+   const { structs, tooDeep } = persistentStructs(struct);
    if (tooDeep) return { unknown: "depth_limit" };
    const buildIds: string[] = [];
-   for (const struct of structs) {
-      const connection = (struct as { connection?: unknown }).connection;
+   for (const persistent of structs) {
+      const connection = (persistent as { connection?: unknown }).connection;
       const digest =
          typeof connection === "string"
             ? inputs.connectionDigests[connection]
             : undefined;
       if (digest === undefined) return { unknown: "digest_missing" };
-      const id = buildIdOf(modelDef, struct, digest);
+      const id = buildIdOf(modelDef, persistent, digest);
       if (id === undefined) return { unknown: "build_id" };
       buildIds.push(id);
    }
    return {
       buildIds,
-      reachable: [...reachableSourceIDs([root], modelDef)].sort(),
+      reachable: [...reachableSourceIDs([struct], modelDef)],
    };
 }
 

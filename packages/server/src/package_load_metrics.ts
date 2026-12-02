@@ -172,7 +172,7 @@ export function recordEntitiesDegraded(kind: EntitiesDegradation): void {
 
 const indexUpstreamsUnknown = lazyCounter(
    "publisher_index_upstreams_unknown_total",
-   "#(index) dimensions a load lists in its build plan's `indexes` with `readsSourceEntityIds: null` (re-embed after every run), one per dimension. Label: reason (threw, digest_missing, build_id, composite, unmatched, unresolved_root, depth_limit, not_planned).",
+   "#(index) dimensions a load lists in its build plan's `indexes` with `readsSourceEntityIds: null` (re-embed after every run), one per dimension. Label: reason (threw, digest_missing, build_id, composite, unmatched, unresolved_root, unresolved_source, depth_limit, not_planned).",
 );
 
 /** Count a load's indexed dimensions whose upstreams are not known, one per reason. */

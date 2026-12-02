@@ -28,6 +28,8 @@
  * - `unmatched`: a build ID no planned source is filed under (a refused
  *   build, a given-reading relation);
  * - `unresolved_root`: the indexed source did not resolve in its model;
+ * - `unresolved_source`: a source on the reach did not resolve in the file
+ *   that declares it, so what it reads in turn is not known;
  * - `depth_limit`: a walk stopped at its depth limit;
  * - `not_planned`: a source the reach names is no longer planned, and not
  *   refused or skipped either (omitted, or gone), or was never addressed.
@@ -39,6 +41,7 @@ export const INDEX_UPSTREAMS_UNKNOWN = [
    "composite",
    "unmatched",
    "unresolved_root",
+   "unresolved_source",
    "depth_limit",
    "not_planned",
 ] as const;
