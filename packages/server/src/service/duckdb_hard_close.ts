@@ -29,7 +29,7 @@
  *   `runSQLStream`, which this module counts per wrapper. The disconnect runs
  *   when the count is zero: at once, or when the last call in flight settles.
  *   A stream its reader abandons (never finished, never returned) never
- *   settles, so that handle is left to the GC, which is today's behaviour.
+ *   settles, so that handle is left to the GC; its instance's death returns it.
  *
  * Anything that cannot be proven (db-duckdb's internals changed shape, the
  * shareable mode that never detaches, a handle nobody captured) falls back to
@@ -283,6 +283,16 @@ export function dbDuckDBBindingFieldsMatch(connection: object): boolean {
       typeof (connection as { shareKey?: unknown }).shareKey === "string"
    );
 }
+
+/** A stream a wrapper is reading, which its instance's death returns. */
+interface LiveStream {
+   rows?: AsyncGenerator<unknown>;
+   /** Set at a death that returned the stream: what its reader's next pull answers. */
+   endedBy?: Error;
+}
+
+/** The streams each wrapper is reading, held while the wrapper is reachable, so a stream dropped on a live instance is still collected with its wrapper. */
+const liveStreams = new WeakMap<object, Set<LiveStream>>();
 
 /** Who hears of each native call a wrapper starts (a session pool's picks). */
 const enterListeners = new WeakMap<object, Set<() => void>>();
@@ -602,6 +612,7 @@ function markInstanceDead(
       }
    }
    interruptInFlight(handle, holders);
+   returnStreams(holders);
    // Last: closing runs the detach and disconnect paths, which must find the instance dead and every handle pinned.
    closeHolders(dead, holders);
 }
@@ -620,6 +631,20 @@ function interruptInFlight(
          (handle as NativeConnection).interrupt();
       } catch {
          // Best effort: the call then ends when it ends, as before.
+      }
+   }
+}
+
+/** Return each paused stream on a dead instance, so it runs its `finally` and drains, and refuse its reader's next pull: an end of rows would read as a complete result. */
+function returnStreams(holders: Array<[object, WeakRef<object>]>): void {
+   for (const [, ref] of holders) {
+      const wrapper = ref.deref();
+      for (const stream of [
+         ...(wrapper ? (liveStreams.get(wrapper) ?? []) : []),
+      ]) {
+         stream.endedBy = new DuckDBInstanceReplacingError();
+         // The inner iterator's return can reject on a dead instance; the reader hears of it through endedBy.
+         void stream.rows?.return(undefined).catch(() => {});
       }
    }
 }
@@ -893,7 +918,8 @@ async function* countedStream(
    connection: Internals,
    inner: AsyncIterableIterator<unknown>,
    sql: string,
-): AsyncIterableIterator<unknown> {
+   stream: LiveStream,
+): AsyncGenerator<unknown> {
    noteAttach(connection, streamedPart(sql));
    // Read before a sibling's death closes the wrapper and nulls it; db-duckdb's setup() opens it on the first read.
    let handle = connection.connection;
@@ -904,6 +930,10 @@ async function* countedStream(
       lastDetachedHandle.get(connection) ??
       null;
    enter(connection);
+   // Registered once started: a stream never pulled has no call in flight and nothing to return.
+   const live = liveStreams.get(connection) ?? new Set<LiveStream>();
+   liveStreams.set(connection, live);
+   live.add(stream);
    try {
       for await (const row of inner) {
          handle ??= connection.connection;
@@ -912,8 +942,30 @@ async function* countedStream(
    } catch (error) {
       throw await statementFailed(connection, ranOn(), error);
    } finally {
+      live.delete(stream);
       exit(connection);
    }
+}
+
+/** What `runSQLStream` hands its reader: a pull once the stream was returned by a death is refused, since the generator's own end would read as a complete result. A pull already in flight keeps its own outcome. */
+function guardStream(
+   rows: AsyncGenerator<unknown>,
+   stream: LiveStream,
+): AsyncIterableIterator<unknown> {
+   stream.rows = rows;
+   return {
+      [Symbol.asyncIterator]() {
+         return this;
+      },
+      async next(...args: [] | [undefined]) {
+         if (stream.endedBy) throw stream.endedBy;
+         const result = await rows.next(...args);
+         if (result.done && stream.endedBy) throw stream.endedBy;
+         return result;
+      },
+      return: (value?: unknown) => rows.return(value),
+      throw: (error?: unknown) => rows.throw(error),
+   };
 }
 
 /**
@@ -964,7 +1016,16 @@ export function installDuckDBHardClose(): void {
       sql: string,
       options?: unknown,
    ): AsyncIterableIterator<unknown> {
-      return countedStream(this, runSQLStream.call(this, sql, options), sql);
+      const stream: LiveStream = {};
+      return guardStream(
+         countedStream(
+            this,
+            runSQLStream.call(this, sql, options),
+            sql,
+            stream,
+         ),
+         stream,
+      );
    };
 
    // `close()` nulls the handle right after detaching, so this is the last

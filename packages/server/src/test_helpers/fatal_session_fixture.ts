@@ -25,7 +25,12 @@
  *   config is refused at open, and another catalog opens fresh.
  * - `sibling`: the same on a plain file while a sibling wrapper on its instance
  *   runs a statement that would take minutes, which the death interrupts
- *   before it disconnects the sibling's handle.
+ *   before it disconnects the sibling's handle; a third wrapper leaves a stream
+ *   on a row, which the death returns so the instance still closes.
+ * - `catalog-sibling`: the same on an in-memory instance that attached a
+ *   DuckLake (abandoned, never freed), with a second wrapper leaving a stream on
+ *   a row: the death returns it, its next pull is refused, and a full GC after
+ *   the wrappers close must not abort the process.
  * - `store [txn]`: the same invalidation on the publisher.db store; `txn` fires it
  *   inside `transaction()`, after an uncommitted write.
  * - `invalidated-text [txn]`: the trigger on a bare instance (with `txn`,
@@ -472,6 +477,63 @@ async function memoryLake() {
    return { open, first };
 }
 
+/** A stream on `connection` read to its first row, so it sits paused at a `yield` that nobody resumes. */
+async function pausedRead(
+   connection: MalloyDuckDBConnection,
+): Promise<AsyncIterator<unknown>> {
+   const stream = connection
+      .runSQLStream("SELECT i FROM range(10000) t(i)", { rowLimit: 10000 })
+      [Symbol.asyncIterator]();
+   await stream.next();
+   return stream;
+}
+
+/** What a paused stream's next pull answers: the error's name, or `row`. */
+const pullOutcome = (stream: AsyncIterator<unknown>): Promise<string> =>
+   stream.next().then(
+      () => "row",
+      (e: unknown) => (e as Error).name,
+   );
+
+/** A real invalidation of an in-memory instance that attached a DuckLake while a second wrapper on it has a stream paused: the death returns the stream, and collecting the held handles afterwards must not abort the process. */
+async function catalogSibling() {
+   const dir = scratchDir("catsib-");
+   const data = join(dir, "data");
+   mkdirSync(data);
+   // Plain wrappers with equal options share one instance, which the lake's setup SQL, run by hand, then attaches.
+   const open = () =>
+      new MalloyDuckDBConnection({
+         name: "c",
+         databasePath: ":memory:",
+         workingDirectory: dir,
+      });
+   const failing = open();
+   for (const statement of (await lakeSetupSQL(dir, data)).split("; ")) {
+      await failing.runSQL(statement);
+   }
+   await failing.runSQL("CREATE TABLE lake.t(id INTEGER)");
+   await failing.runSQL("INSERT INTO lake.t VALUES (1), (2), (3)");
+   backdate(data);
+   const reader = open();
+   await reader.runSQL("SELECT 1");
+   const paused = await pausedRead(reader);
+   const error = await fire(failing, triggerSQL("lake", ""), false, "");
+   const pausedNext = await pullOutcome(paused);
+   const result = {
+      error: error && message(error),
+      invalidated: isInvalidatedDuckDBConnection(reader),
+      pausedNext,
+      abandoned: abandonedDuckDBInstanceCount(),
+   };
+   await failing.close();
+   await reader.close();
+   // The abandoned handles are held for good; a collection that touched one would abort here.
+   Bun.gc(true);
+   await new Promise((resolve) => setTimeout(resolve, 100));
+   Bun.gc(true);
+   return result;
+}
+
 /** Five real deaths of in-memory catalog instances, each abandoned; the fifth passes the cap and holds its config down. */
 async function memoryLakes() {
    const rounds: Record<string, unknown>[] = [];
@@ -528,6 +590,9 @@ async function sibling() {
    ).activeDBs[(failing as unknown as { shareKey: string }).shareKey];
    const running = open();
    await running.runSQL("SELECT 1");
+   const reader = open();
+   await reader.runSQL("SELECT 1");
+   const paused = await pausedRead(reader);
    const long = running
       .runSQL("SELECT sum(i * 2) AS n FROM range(1000000000000) t(i)")
       .then(
@@ -542,6 +607,7 @@ async function sibling() {
    const error = await fire(failing, triggerSQL("duckdb", parquet), false, "");
    const siblingResult = await long;
    const closed = await deadInstanceClosed(activeDB);
+   const pausedNext = await pullOutcome(paused);
    const fresh = open();
    const rows = await committedIds(fresh, "duckdb").catch(
       (e: unknown) => (e as Error).name,
@@ -551,6 +617,7 @@ async function sibling() {
       error: error && message(error),
       siblingInvalidated: isInvalidatedDuckDBConnection(running),
       sibling: siblingResult,
+      pausedNext,
       closed,
       rows,
       abandoned: abandonedDuckDBInstanceCount(),
@@ -725,20 +792,22 @@ const result =
               )
             : mode === "memlake"
               ? await memoryLakes()
-              : mode === "sibling"
-                ? await sibling()
-                : mode === "store"
-                  ? await store(scenarioName === "txn")
-                  : mode === "invalidated-text"
-                    ? await invalidatedText(scenarioName === "txn")
-                    : mode === "probe-connect"
-                      ? await probeConnect(scenarioName === "txn")
-                      : mode === "survives"
-                        ? await survives()
-                        : (() => {
-                             throw new Error(
-                                `Unknown fixture scenario: ${mode} ${scenarioName}`,
-                             );
-                          })();
+              : mode === "catalog-sibling"
+                ? await catalogSibling()
+                : mode === "sibling"
+                  ? await sibling()
+                  : mode === "store"
+                    ? await store(scenarioName === "txn")
+                    : mode === "invalidated-text"
+                      ? await invalidatedText(scenarioName === "txn")
+                      : mode === "probe-connect"
+                        ? await probeConnect(scenarioName === "txn")
+                        : mode === "survives"
+                          ? await survives()
+                          : (() => {
+                               throw new Error(
+                                  `Unknown fixture scenario: ${mode} ${scenarioName}`,
+                               );
+                            })();
 console.log(`RESULT ${JSON.stringify(result)}`);
 process.exit(0);

@@ -27,6 +27,7 @@ import {
    dbDuckDBBindingFieldsMatch,
    dbDuckDBConnectionMembersMatch,
    deadInstanceClosed,
+   duckDBCallsInFlight,
    hardCloseOwnedDuckDBConnections,
    hardCloseOutcome,
    hardCloseWhenIdle,
@@ -1096,7 +1097,7 @@ describe("DuckDB instance death", () => {
       }
    });
 
-   it("a stream on a wrapper that had no handle when it started, and that ends without a row after a sibling's death closes it, is held with the instance", async () => {
+   it("a stream on a wrapper that had no handle when it started, and that ends without a row after a sibling's death closes it, is refused as retryable and held with the instance", async () => {
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await inTempDir(async (dir) => {
@@ -1152,7 +1153,10 @@ describe("DuckDB instance death", () => {
             ).toBeNull();
 
             finish();
-            await reading;
+            // An end of rows after the death is not a complete result.
+            await expect(reading).rejects.toBeInstanceOf(
+               DuckDBInstanceReplacingError,
+            );
             expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
             expect(hardCloseOutcome(streaming)).toBe("abandoned");
             expect(abandonLogs(error)).toEqual([
@@ -2281,7 +2285,9 @@ describe("a death is DuckDB's verdict", () => {
                   release();
                   const failure = (await failing) as Error;
                   expect(failure.message).toMatch(/^INTERNAL Error:/);
-                  expect(duckDBKillerOf(failure)).toBe(failure);
+                  expect(duckDBKillerOf(failure as Error)).toBe(
+                     failure as Error,
+                  );
                   expect(dead).toEqual([activeDB]);
                   expect(await deaths()).toBe(1);
                   // The killer's type, not the sibling's FATAL answer that marked it.
@@ -2425,7 +2431,7 @@ describe("a death is DuckDB's verdict", () => {
 
          release();
          const failure = (await failing) as Error;
-         expect(duckDBKillerOf(failure)).toBe(failure);
+         expect(duckDBKillerOf(failure as Error)).toBe(failure as Error);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
          expect(closes.calls).toBeGreaterThan(0);
@@ -2516,7 +2522,7 @@ describe("a death is DuckDB's verdict", () => {
 
          call.release();
          const failure = await call.failing;
-         expect(duckDBKillerOf(failure)).toBe(failure);
+         expect(duckDBKillerOf(failure as Error)).toBe(failure as Error);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
          expect(closes.calls).toBeGreaterThan(0);
@@ -2553,7 +2559,7 @@ describe("a death is DuckDB's verdict", () => {
 
          call.release();
          const failure = await call.failing;
-         expect(duckDBKillerOf(failure)).toBe(failure);
+         expect(duckDBKillerOf(failure as Error)).toBe(failure as Error);
          expect(isDeadDuckDBInstance(activeDB)).toBe(true);
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
       });
@@ -2581,6 +2587,181 @@ describe("a death is DuckDB's verdict", () => {
          }
          expect(dropped.wrapper.deref()).toBeUndefined();
          expect(closes.calls).toBe(1);
+      });
+   });
+});
+
+describe("a death returns the streams its holders left paused", () => {
+   const ROWS = "SELECT i FROM range(10000) t(i)";
+
+   /** A stream on `connection` read to its first row, so it is paused at a `yield`. */
+   async function pausedStream(connection: DuckDBConnection) {
+      const stream = connection
+         .runSQLStream(ROWS, { rowLimit: 10000 })
+         [Symbol.asyncIterator]();
+      await stream.next();
+      return stream;
+   }
+
+   /** Whether `promise` settles within a few turns of the loop: a hang fails the assertion instead of timing the suite out. */
+   async function settlesSoon(promise: Promise<unknown>): Promise<boolean> {
+      let done = false;
+      void promise.then(
+         () => (done = true),
+         () => (done = true),
+      );
+      for (let turn = 0; turn < 5 && !done; turn++) await settle();
+      return done;
+   }
+
+   /** Kill the instance of `dir` from a wrapper of its own. */
+   async function killFrom(dir: string) {
+      const killer = await openIn(dir);
+      failOn(killer, INTERNAL_ERROR);
+      await expect(killer.runSQL("SELECT 2")).rejects.toThrow(
+         /^INTERNAL Error:/,
+      );
+   }
+
+   it("a stream its reader left on a row drains when its instance dies", async () => {
+      await inTempDir(async (dir) => {
+         const holder = await openIn(dir);
+         const activeDB = activeDBOf(holder);
+         const probe = failOn(holder, "", () => false);
+         const stream = await pausedStream(holder);
+         expect(duckDBCallsInFlight(holder)).toBe(1);
+
+         await killFrom(dir);
+
+         expect(await settlesSoon(deadInstanceClosed(activeDB))).toBe(true);
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(probe.disconnects).toBe(1);
+         expect(duckDBCallsInFlight(holder)).toBe(0);
+         await expect(stream.next()).rejects.toBeInstanceOf(
+            DuckDBInstanceReplacingError,
+         );
+      });
+   });
+
+   it("a stream its reader dropped drains when its instance dies, while its wrapper is still held", async () => {
+      await inTempDir(async (dir) => {
+         const holder = await openIn(dir);
+         const activeDB = activeDBOf(holder);
+         const probe = failOn(holder, "", () => false);
+         await (async () => {
+            await pausedStream(holder);
+         })();
+         Bun.gc(true);
+         await settle();
+
+         await killFrom(dir);
+
+         expect(await settlesSoon(deadInstanceClosed(activeDB))).toBe(true);
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(probe.disconnects).toBe(1);
+         expect(duckDBCallsInFlight(holder)).toBe(0);
+      });
+   });
+
+   it("a reader resuming a returned stream gets the refusal, not the end of its rows", async () => {
+      await inTempDir(async (dir) => {
+         const holder = await openIn(dir);
+         let resume!: () => void;
+         const parked = new Promise<void>((resolve) => (resume = resolve));
+         let first!: () => void;
+         const started = new Promise<void>((resolve) => (first = resolve));
+         const reading = (async () => {
+            for await (const row of holder.runSQLStream(ROWS, {
+               rowLimit: 10000,
+            })) {
+               void row;
+               first();
+               await parked;
+            }
+            return "completed";
+         })().catch((error: unknown) => error);
+         await started;
+
+         await killFrom(dir);
+         resume();
+
+         expect(await settlesSoon(reading)).toBe(true);
+         expect(await reading).toBeInstanceOf(DuckDBInstanceReplacingError);
+      });
+   });
+
+   it("a pull in flight settles first, and the next pull is refused", async () => {
+      await inTempDir(async (dir) => {
+         const holder = await openIn(dir);
+         const activeDB = activeDBOf(holder);
+         let release!: () => void;
+         const gate = new Promise<void>((resolve) => (release = resolve));
+         handleOf(holder).stream = async () => ({
+            async *yieldRowObjectJson() {
+               yield [{ a: 1 }];
+               await gate;
+               yield [{ a: 2 }];
+            },
+         });
+         const stream = holder.runSQLStream("SELECT 1")[Symbol.asyncIterator]();
+         await stream.next();
+         const pull = stream.next();
+         await settle();
+
+         await killFrom(dir);
+         release();
+
+         expect(await pull).toEqual({ value: { a: 2 }, done: false });
+         await expect(stream.next()).rejects.toBeInstanceOf(
+            DuckDBInstanceReplacingError,
+         );
+         expect(await settlesSoon(deadInstanceClosed(activeDB))).toBe(true);
+         expect(duckDBCallsInFlight(holder)).toBe(0);
+      });
+   });
+
+   it("the killer's own stream answers the killer, not the refusal, while a sibling's paused stream is returned", async () => {
+      await inTempDir(async (dir) => {
+         const killer = await openIn(dir);
+         const sibling = await openIn(dir);
+         const activeDB = activeDBOf(killer);
+         const paused = await pausedStream(sibling);
+         failLikeDuckDB(handleOf(killer), INTERNAL_ERROR, (sql) =>
+            sql.includes("BOOM"),
+         );
+
+         const failure = await (async () => {
+            for await (const row of killer.runSQLStream("SELECT 'BOOM'")) {
+               void row;
+            }
+         })().catch((error: unknown) => error);
+
+         expect(failure).not.toBeInstanceOf(DuckDBInstanceReplacingError);
+         expect((failure as Error).message).toMatch(/^INTERNAL Error:/);
+         expect(duckDBKillerOf(failure as Error)).toBe(failure as Error);
+         await expect(paused.next()).rejects.toBeInstanceOf(
+            DuckDBInstanceReplacingError,
+         );
+         expect(await settlesSoon(deadInstanceClosed(activeDB))).toBe(true);
+         expect(duckDBCallsInFlight(killer)).toBe(0);
+         expect(duckDBCallsInFlight(sibling)).toBe(0);
+      });
+   });
+
+   it("a stream nobody pulled is not counted, and its first pull on the dead instance is the refusal", async () => {
+      await inTempDir(async (dir) => {
+         const holder = await openIn(dir);
+         const activeDB = activeDBOf(holder);
+         const stream = holder.runSQLStream(ROWS)[Symbol.asyncIterator]();
+
+         await killFrom(dir);
+
+         expect(duckDBCallsInFlight(holder)).toBe(0);
+         expect(await settlesSoon(deadInstanceClosed(activeDB))).toBe(true);
+         await expect(stream.next()).rejects.toBeInstanceOf(
+            DuckDBInstanceReplacingError,
+         );
+         expect(duckDBCallsInFlight(holder)).toBe(0);
       });
    });
 });

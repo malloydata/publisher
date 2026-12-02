@@ -17,7 +17,8 @@
  * first so the hard close counts a queued statement as in flight too (not one
  * waiting in withStatementGate; after close() that fails before native code).
  *
- * Known holds: a stream nobody finishes or returns holds the gate, and so does
+ * Known holds: a stream nobody finishes or returns holds the gate until its
+ * instance dies (duckdb_hard_close.ts returns it then), and so does
  * a consumer that runs another statement on the same connection inside its
  * `for await` (its only consumer, stream_helpers.ts, drains with `for await`).
  * `idle()` deadlocks only if another caller starts setup outside the gate after

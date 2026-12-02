@@ -1512,6 +1512,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
          error: string | null;
          siblingInvalidated: boolean;
          sibling: { outcome: string; cause: string | null };
+         pausedNext: string;
          closed: string;
          rows: number[] | string;
          abandoned: number;
@@ -1525,10 +1526,27 @@ describe("a real DuckDB invalidation, in a child process", () => {
             outcome: "DuckDBInstanceReplacingError",
             cause: "INTERRUPT Error",
          },
+         // A third wrapper's paused stream is returned by the death, so the instance still closes, and its reader is refused rather than ended.
+         pausedNext: "DuckDBInstanceReplacingError",
          closed: "closed",
          rows: [1, 2, 3],
          abandoned: 0,
          unrecoverable: null,
+      });
+   });
+
+   it("returns a stream paused on an abandoned catalog instance, refusing its reader, and a full GC afterwards does not abort the process", async () => {
+      const result = await fixtureResult<{
+         error: string | null;
+         invalidated: boolean;
+         pausedNext: string;
+         abandoned: number;
+      }>("catalog-sibling");
+      expectRaised(result.error);
+      expect(result).toMatchObject({
+         invalidated: true,
+         pausedNext: "DuckDBInstanceReplacingError",
+         abandoned: 1,
       });
    });
 
