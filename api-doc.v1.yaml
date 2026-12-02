@@ -178,7 +178,8 @@ info:
     connection, not a source, and run no `#(authorize)` or `#(access_filter)` gate, so a deployment that gates a
     package keeps them from that package's callers at its gateway.
 
-    - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds. `/status`
+    - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds, except a
+    503 `CONNECTION_UNRECOVERABLE`, which has none. `/status`
     is never rate-limited and never answers 503, because it is the orchestrator's heartbeat: it reports `initializing`
     and `draining` in its body.
 
@@ -9632,7 +9633,8 @@ components:
           description: "True while this connection or destination answers 503 `CONNECTION_UNRECOVERABLE` and this server
             will not reopen it until it restarts or is redeployed: a DuckDB instance a fatal error invalidated could not
             be closed safely. Absent otherwise, as `LoadError.stale` is. An edit clears it only when it opens the handle
-            under a new file or new settings; the same file stays refused. `GET /health/liveness?strict=true` fails
+            under a new file or new settings; the same file stays refused, unless it was held only for a dead instance
+            still draining, which frees it when it closes. `GET /health/liveness?strict=true` fails
             exactly while a handle, or a version, is unrecoverable (or the server's own database is lost), and a
             scope no live environment or package owns is neither."
       readOnly: true
