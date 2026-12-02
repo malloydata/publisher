@@ -2336,7 +2336,9 @@ and a dialect does not tell DuckDB from DuckLake. Under simulation, an unversion
 `storage=` source on a proxy as that type: a Postgres, BigQuery or Snowflake source is admitted, a
 DuckLake source is refused for author SQL as on the host, and any other type is refused with a message
 that says the host would refuse it too. A proxy whose host named no type is refused as a proxy. Its
-simulated stats are the host's (`method: "host"`). When the destination `storage=` names is not
+simulated stats are the host's (`method: "host"`), except for a table named without a schema on a
+host other than DuckLake: the host would read a bare name in a schema this server does not know, so
+that table's catalog is read through the proxy instead. When the destination `storage=` names is not
 declared on this server, the table is still simulated, its queries are answered live, and a
 `destination` fact says so. A `publisher` destination entry's type is not
 recorded yet: no destination connection is built for it, so the coming simulation reads the lake's

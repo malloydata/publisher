@@ -28,8 +28,8 @@ import { pollFor } from "./polling";
  * Two real servers: a host serving a Postgres connection, and an authoring
  * server under simulation whose only connection is a proxy to it. The source
  * is planned as the host plans it (as a Postgres source), simulated with the
- * host's stats, and served from its simulated table. Before, it was refused
- * as a proxy (`storage_source_unsupported`) and nothing after that check ran.
+ * host's stats, and served from its simulated table, so every check after
+ * the connection's runs on it.
  *
  * A second source names a destination the authoring server does not declare
  * (the host's own): it is still simulated, and says why it cannot serve here.

@@ -173,9 +173,10 @@ export function assertMaterializationEligible(
  *
  * Decided from the connection's configured type, resolved through the package
  * (the sandbox is the package's, every other connection the environment's),
- * never from its name. A connection with no recorded type, or not resolved, is
- * left to the build, which refuses that source alone
- * (storage_build_strategy.ts).
+ * never from its name; a proxy the plan plans as the host
+ * (`hostConnectionTypes`) is decided from the type of the host connection it
+ * stands for. A connection with no recorded type, or not resolved, is left to
+ * the build, which refuses that source alone (storage_build_strategy.ts).
  */
 function assertStorageBuildReadsConnection(
    persistSource: PersistSource,

@@ -36,6 +36,7 @@ import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
 import { forwardedTableStats } from "../db_utils";
+import { DUCKLAKE } from "../dialects/ducklake";
 import { PUBLISHER } from "../dialects/publisher";
 import { quoteIdentifier, tablePathParts } from "../quoting";
 import {
@@ -464,10 +465,12 @@ export async function predictKeys(
 
 /**
  * One upstream table's stats. A `publisher` proxy's are the host's, through
- * its stats forward (`method: "host"`), as the host would read them; a table
- * named by one part leaves the host no schema to read it in, so it is read
- * here, as the host's connection type reads it, never counted on a DuckLake
- * catalog. A direct connection's are read here.
+ * its stats forward (`method: "host"`), as the host would read them. A table
+ * named by one part is forwarded only to a DuckLake host, which reads it in
+ * its catalog's default schema; any other host would qualify the bare name by
+ * the schema the route names, which this side does not know, so it is read
+ * here, through the proxy, as the host's connection type reads it. A direct
+ * connection's are read here.
  */
 async function upstreamTableStats(
    connection: MalloyConnection,
@@ -477,12 +480,20 @@ async function upstreamTableStats(
    const config = connectionConfigOf(connection) as ApiConnection | undefined;
    if (config?.type === PUBLISHER.type) {
       const parts = tablePathParts(tablePath, connection.dialectName);
-      if (parts && parts.length > 1) {
-         // The host reads a path of several parts as given, whatever schema
-         // the route names (connection.controller.ts, metadataTablePath).
+      // The route's schema is the part before the table, or, for a bare
+      // name, the path itself: a DuckLake host reads a schema equal to the
+      // path as its catalog's default schema (connection.controller.ts,
+      // catalogTablePath).
+      const schemaName =
+         parts && parts.length > 1
+            ? parts[parts.length - 2]
+            : parts && remoteConnectionTypeOf(connection) === DUCKLAKE.type
+              ? tablePath
+              : undefined;
+      if (schemaName !== undefined) {
          const forwarded = await forwardedTableStats(
             config,
-            parts[parts.length - 2],
+            schemaName,
             tablePath,
          );
          if (forwarded) return forwarded;

@@ -169,10 +169,11 @@ and Malloy-typed bindings move into this mode, and it closes.
 
 ### 1. Load and plan, predicting the host
 
-Only a proxy connection plans differently. Today a `storage=` source on one fails the first
-eligibility check (`assertStorageBuildReadsConnection`, `mat/plan/materialization_eligibility.ts`)
+Only a proxy connection plans differently. Before the source side shipped, a `storage=` source on
+one failed the first eligibility check (`assertStorageBuildReadsConnection`, `mat/plan/materialization_eligibility.ts`)
 with `storage_source_unsupported`, so the later checks (parameters, givens, merge keys, gates, the
-served copy) never run and every reason the host would refuse is hidden.
+served copy) never ran and every reason the host would refuse was hidden. A published version, or a
+server not simulating, still does.
 
 Under simulation it is planned as the host would plan it: from the remote connection **type**, which
 `connection_type.ts` records for every proxy from `getConnection`, never from the dialect, and from the
@@ -188,7 +189,8 @@ or none matching the destination `storage=` names, the verdicts that need the de
 when its caller asks it to plan proxies as the host: under simulation, for an unversioned package,
 decided on the main thread and sent to the load worker, since `plan/` reads no setting. The `storage=`
 gate reads it in place of `publisher`. A proxy's simulated stats go through its stats forward
-(`method: "host"`). A destination `storage=` names that this server does not declare is reported in a
+(`method: "host"`), except a bare table name on a host other than DuckLake, which the host would
+qualify by a schema this side does not know, so its catalog is read through the proxy. A destination `storage=` names that this server does not declare is reported in a
 `destination` fact, and the table's queries are answered live. Reading the lake proxy is still to come.
 
 **Same-catalog and managed verdicts** (`sameCatalogTablesReadable`, `managedTablePathRefusal`,

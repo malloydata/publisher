@@ -25,7 +25,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **A `storage=` source on a `publisher` proxy is now simulated.** Under `--materialize-simulate`, a source whose connection is a proxy to a host Publisher was refused with `storage_source_unsupported` before any other check ran. That is the normal case for an author whose connections all proxy to the host. Now, in an unversioned package, the source is planned as the type of the host connection the proxy stands for. A Postgres, BigQuery or Snowflake source is admitted. A DuckLake source keeps the host's rule against author SQL. Any other type is refused, and the message says the host would refuse it too. The rest of the checks (parameters, givens, merge keys, gates, the served copy) now run, and the source gets a simulated table.
 
-- Its row count, bytes and build cost come from the host's stats route (`method: "host"`).
+- Its row count, bytes and build cost come from the host's stats route (`method: "host"`). A table named without a schema on a host other than DuckLake is the exception: its catalog is read through the proxy.
 - A query is served from the simulated table when the destination `storage=` names is declared on this server and its catalog exists.
 - When the destination is not declared here (it is the host's), the table is still simulated, its queries are answered live, and a `destination` fact says why.
 
