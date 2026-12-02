@@ -1389,6 +1389,40 @@ describe("bind", () => {
          },
       ]);
       expect(plain(page.Publisher.givens)).toEqual({});
+      expect(page.postedOfType("givens.changed")).toEqual([]);
+   });
+
+   it("reports nothing back for the givens a page's own handler took, until the handler sets its store, once", async () => {
+      const page = boot();
+      page.Publisher.on("givens.set", async (p: Json) => {
+         await flush();
+         page.Publisher.setGivens({ ...p.givens, extra: 1 });
+      });
+      await page.bind(page.hello(), { givens: { a: 1 } });
+      expect(page.postedOfType("givens.changed")).toEqual([]);
+      await flush();
+      expect(
+         page.postedOfType("givens.changed").map((p) => p.msg.payload),
+      ).toEqual([{ givens: { a: 1, extra: 1 } }]);
+   });
+
+   it("still tells the host what its own handler's page set earlier when the bind carried no givens", async () => {
+      const page = boot();
+      page.Publisher.on("givens.set", () => {});
+      page.Publisher.setGivens({ region: "EMEA" });
+      await page.bind(page.hello(), {});
+      expect(
+         page.postedOfType("givens.changed").map((p) => p.msg.payload),
+      ).toEqual([{ givens: { region: "EMEA" } }]);
+   });
+
+   it("never reports a store nothing has set, at a bind or after one", async () => {
+      const page = boot();
+      page.Publisher.onGivensChange(() => {});
+      await page.bind(page.hello(), {});
+      await page.bind(page.hello({ hostId: "h2" }), {});
+      await flush();
+      expect(page.postedOfType("givens.changed")).toEqual([]);
    });
 
    it("drops the bind's givens when nothing handles givens.set", async () => {
@@ -1396,6 +1430,7 @@ describe("bind", () => {
       const h = page.hello();
       await page.bind(h, { givens: { a: 1 } });
       expect(plain(page.Publisher.givens)).toEqual({});
+      expect(page.postedOfType("givens.changed")).toEqual([]);
    });
 
    it("sets the token before the waiting query goes, and ignores an unusable one", async () => {
@@ -2228,6 +2263,35 @@ describe("auth over the bus", () => {
       expect(page.postedOfType("auth.token.request")).toHaveLength(1);
    });
 
+   it("asks the host of a link that replaced the one it asked, with the same request id, when that bind brings no token", async () => {
+      const page = boot();
+      await page.bind(page.hello(), { token: "tok-1" });
+      page.replies.push(unauthorized, rowsResult(1));
+      const pending = page.Publisher.query("m.malloy", "run: x");
+      await flush();
+      const id = askedId(page);
+      const second = page.hello({ hostId: "h2" });
+      await page.bind(second, {});
+      expect(
+         page.postedOfType("auth.token.request").map((p) => [p.port, p.msg.id]),
+      ).toEqual([
+         [1, id],
+         [2, id],
+      ]);
+      await page.toPage(
+         envelope("auth.token.request", {
+            id,
+            reply: true,
+            payload: { token: "tok-2" },
+         }),
+         second,
+      );
+      expect(await pending).toEqual([{ i: 0 }]);
+      expect(page.fetched.at(-1)!.init.headers.Authorization).toBe(
+         "Bearer tok-2",
+      );
+   });
+
    it("gives up with the original 401 after 10 s", async () => {
       const page = await boundPage();
       page.replies.push(unauthorized);
@@ -3020,6 +3084,36 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             ]);
             host.destroy();
          });
+
+         it("hands what the host sent to each reload's own givens.set handler, which keeps it itself, and hears no report back", async () => {
+            const hostPage = bootHost();
+            const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
+            const host = mountHost(hostPage, link, { getToken: () => "tok" });
+            const heard: unknown[] = [];
+            host.on("givens.changed", (p) => heard.push(plain(p)));
+            const got: unknown[] = [];
+            const document = async () => {
+               const page = pageIn(link, host.src);
+               page.Publisher.on("givens.set", (p: unknown) => {
+                  got.push(plain(p));
+               });
+               await settleTasks();
+               host.load();
+               await settleTasks();
+            };
+            await document();
+            await host.send("givens.set", { givens: { region: "EMEA" } });
+            await settleTasks();
+            await document();
+            await document(); // the third still has region: the second reported nothing that wiped the host's hold
+            expect(got).toEqual([
+               { givens: { region: "EMEA" } },
+               { givens: { region: "EMEA" } },
+               { givens: { region: "EMEA" } },
+            ]);
+            expect(heard).toEqual([]);
+            host.destroy();
+         });
       });
    }
 
@@ -3072,8 +3166,9 @@ describe("the page runtime wired to each host, through the fake channel", () => 
          jest.useRealTimers();
       });
 
-      // A page bound to a first host with tok-1, whose frame a new bridge takes over with a getToken that settles when told.
-      async function remounted() {
+      // A page bound to a first host with tok-1, whose frame a new bridge takes over with a getToken that settles when told;
+      // `later` is what its calls after the first return at once.
+      async function remounted(later?: string) {
          const hostPage = bootHost();
          const link = frameLink(hostPage.win, HOST, APP_ORIGIN);
          const old = sdk(hostPage, link, { getToken: () => "tok-1" });
@@ -3091,7 +3186,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             {
                getToken: () => {
                   calls.n++;
-                  return token.promise;
+                  return calls.n > 1 && later ? later : token.promise;
                },
             },
             old,
@@ -3135,7 +3230,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             rowsResult(1),
          );
          const query = page.Publisher.query("m.malloy", "run: x");
-         await settleTasks(); // the 401: it waits for the new host's bind
+         await settleTasks(); // the 401: its token request waits behind the unanswered proof
          expect(page.fetched).toHaveLength(2);
          await advanceBoth(page, 9000);
          token.resolve("tok-2");
@@ -3149,7 +3244,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
          fresh.destroy();
       });
 
-      it("fails a query that got a 401 with that 401 when the new host's getToken hangs and its bind misses the 10 s the 401 waits", async () => {
+      it("fails a query that got a 401 with that 401 when the new host's getToken hangs for the bind and again for the request", async () => {
          const { page, fresh } = await remounted();
          page.replies.push({ status: 401, body: { message: "expired" } });
          let done = false;
@@ -3160,11 +3255,29 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             },
          );
          await settleTasks();
-         await advanceBoth(page, 9000);
+         await advanceBoth(page, 10000); // the bind goes without a token, and releases the held request
          expect(done).toBe(false);
-         await advanceBoth(page, 1000);
+         await advanceBoth(page, 10000); // the host's answer to the request is an error
          expect(done).toBe(true);
          expect((await query).status).toBe(401);
+         fresh.destroy();
+      });
+
+      it("runs a query that got a 401 with the token the new host answers the request with, when its bind came without one", async () => {
+         const { page, fresh, calls } = await remounted("tok-3");
+         page.replies.push(
+            { status: 401, body: { message: "expired" } },
+            rowsResult(1),
+         );
+         const query = page.Publisher.query("m.malloy", "run: x");
+         await settleTasks();
+         await advanceBoth(page, 10000); // the bind goes without a token, and the request is asked of the host
+         await query;
+         expect(page.fetched).toHaveLength(3);
+         expect(page.fetched[2].init.headers.Authorization).toBe(
+            "Bearer tok-3",
+         );
+         expect(calls.n).toBe(2);
          fresh.destroy();
       });
    });

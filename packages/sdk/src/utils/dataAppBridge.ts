@@ -142,8 +142,8 @@ export interface DataAppBridge {
    nonce: string;
    /**
     * A request to the page, taking `app.*` and `givens.set`; any other type throws a
-    * TypeError before a request exists. Waits for a document that has proved the nonce;
-    * rejects after 5 s.
+    * TypeError before a request exists. Queued until a proved page has seen the latest
+    * hello; rejected after 5 s.
     */
    send<T extends "givens.set" | `app.${string}`>(
       type: T,

@@ -65,7 +65,8 @@
 // its first query. The one reply is the bind { kind: "bind", token?, givens }; the page binds on nothing else.
 // The host sends nothing on a port until the nonce checks out, so a document that navigated into the frame
 // gets nothing. Events (app.*, query.ran, version.unavailable) queue, up to 100, until the link binds, and
-// are dropped if no host has said hello in 5 s from start or no bind comes in 15 s from the proof; the page
+// are dropped if no host has said hello in 5 s from start or no bind comes in 15 s from the proof, after which
+// the same host's next hello is proved afresh, as if from a new host; the page
 // tells a bound link its handles and givens, as snapshots, whenever they differ from what it has heard. A
 // query waits up to 5 s from start for the bind; on a 401 it retries once, at once if a newer token arrived,
 // else after auth.token.request (10 s from its post), which is only posted on a bound link. Page → host:
@@ -306,7 +307,8 @@
       !!pageNonce &&
       typeof window.addEventListener === "function";
    // The host the page is linked to, or null: { host, n (its newest hello), port, origin, proofId, bound, lost (no bind within
-   // LINK_WAIT_MS of the proof), told: { handles, givens } (what that host has heard), timer, settled, settle }.
+   // LINK_WAIT_MS of the proof), told: { handles, givens } (what that host has heard), timer, settled (true at the bind or when the
+   // link is replaced, false when it is lost), settle }.
    var link = null;
    var outbox = []; // { type, payload } events held, in order, until a link binds
    var proofReleased = false;
@@ -318,6 +320,7 @@
    var bindExpiryTimer = null;
    var handlers = new Map();
    var givensStore = {};
+   var givensSet = false; // setGivens has changed the store: only then is the store the page's to report
    var givensListeners = [];
    var handlesScheduled = false;
    var unscopedWarned = false;
@@ -488,7 +491,7 @@
       }
    }
    // An event for the host: posted on a bound link, else held, in order, for the bind. false when it can go nowhere (the bus
-   // is off, no host answered in time, the hold is full) or its payload cannot be cloned.
+   // is off, no host answered in time, the queue is full) or its payload cannot be cloned.
    function sendEvent(type, payload) {
       if (link && link.bound) return portPost(link.port, type, payload);
       if (link ? link.lost : !bindExpiry || bindExpired) return false;
@@ -522,7 +525,12 @@
       portPost(link.port, "handles.changed", { handles: handles });
    }
    function tellGivens() {
-      if (!link || !link.bound || sameValue(link.told.givens, givensStore)) {
+      if (
+         !givensSet ||
+         !link ||
+         !link.bound ||
+         sameValue(link.told.givens, givensStore)
+      ) {
          return;
       }
       link.told.givens = cloneGivens(givensStore);
@@ -604,6 +612,7 @@
       });
       if (sameValue(next, givensStore)) return;
       givensStore = next;
+      givensSet = true;
       if (!unscopedWarned && !(ctx.environment && ctx.package)) {
          unscopedWarned = true;
          console.warn(
@@ -657,12 +666,20 @@
       link.bound = true;
       link.lost = false;
       clearTimeout(link.timer);
-      link.settle();
+      link.settle(true);
+      // A request asked of a link that has since been replaced goes to this one, unless the bind brought the token.
+      if (tokenRequestId !== null) {
+         portPost(link.port, "auth.token.request", undefined, {
+            id: tokenRequestId,
+         });
+      }
       flushOutbox();
       tellHandles();
       var carried = isPlainObject(state.givens) ? state.givens : {};
       // Set before they apply, so applying them is not reported back to the host that sent them.
       link.told.givens = cloneGivens(carried);
+      var own =
+         handlers.has("givens.set") && handlers.get("givens.set").length > 0;
       if (Object.keys(carried).length > 0) {
          dispatchMessage(
             handlersFor("givens.set"),
@@ -671,7 +688,8 @@
             function () {},
          );
       }
-      tellGivens();
+      // A page's own handler reports through setGivens, when it has set what it took from the host.
+      if (!own || Object.keys(carried).length === 0) tellGivens();
       if (!bound) {
          bound = true;
          clearTimeout(bindExpiryTimer);
@@ -710,18 +728,6 @@
       releaseProof();
       return Promise.race([boundPromise, bindExpiry]);
    }
-   // true when `promise` settles within `ms`, else false.
-   function within(promise, ms) {
-      return new Promise(function (resolve) {
-         var timer = setTimeout(function () {
-            resolve(false);
-         }, ms);
-         promise.then(function () {
-            clearTimeout(timer);
-            resolve(true);
-         });
-      });
-   }
    // Resolves true when a token arrives (as the reply), false on an error reply or TOKEN_WAIT_MS after the request is posted.
    // Concurrent callers share one wait. Only a bound link can be asked.
    function awaitToken() {
@@ -759,9 +765,9 @@
          });
       }
       if (!link || link.proofId === null) return Promise.resolve(false);
-      // A proof is out: its bind may bring a token, and a link that binds with none is asked.
-      return within(link.settled, TOKEN_WAIT_MS).then(function (settled) {
-         return settled && refreshToken(sent);
+      // A proof is out: its bind may bring a token, and a link that binds with none is asked. A link that is lost gives up.
+      return link.settled.then(function (ok) {
+         return ok && refreshToken(sent);
       });
    }
    // fetch carrying the bearer token. A 401 earns one retry once a token is to be had; a retry is never retried.
@@ -815,6 +821,7 @@
       proved.timer = setTimeout(function () {
          proved.lost = true;
          outbox.length = 0;
+         proved.settle(false);
       }, LINK_WAIT_MS);
    }
 
@@ -858,7 +865,7 @@
       if (link) {
          link.port.close();
          clearTimeout(link.timer);
-         link.settle();
+         link.settle(true);
       }
       var settle;
       link = {

@@ -149,6 +149,8 @@ export interface BusFrame {
    transcript: Json[];
    // The page's end of each channel the host opened, in order.
    ends: FakePort[];
+   // The labels of channels the host posted on after closing its end: a host only ever speaks on its link's port.
+   postedOnClosed: string[];
    pageEnd(label?: string): FakePort;
    ofType(type: string): Json[];
    // The page proving itself on a port (by default the latest hello's), naming the newest hello it has seen (by default the latest's).
@@ -159,6 +161,7 @@ export interface BusFrame {
 export function fakeFrame(nonceOf: () => string): BusFrame {
    const transcript: Json[] = [];
    const ends: FakePort[] = [];
+   const postedOnClosed: string[] = [];
    const child = {
       postMessage(msg: Json, targetOrigin: string, transfer: FakePort[] = []) {
          transcript.push({
@@ -172,6 +175,11 @@ export function fakeFrame(nonceOf: () => string): BusFrame {
             ends.push(end);
             const via = `p${ends.length}`;
             end.onmessage = (e) => transcript.push({ via, ...e.data });
+            const hostEnd = end.peer!;
+            // FakePort calls onSent before its closed check, so a post that is dropped is still seen here.
+            hostEnd.onSent = () => {
+               if (hostEnd.closed) postedOnClosed.push(via);
+            };
          }
       },
    };
@@ -181,6 +189,7 @@ export function fakeFrame(nonceOf: () => string): BusFrame {
       child,
       transcript,
       ends,
+      postedOnClosed,
       pageEnd,
       ofType: (type) => transcript.filter((t) => t.type === type),
       proof: (o = {}) => {
@@ -459,6 +468,7 @@ export function describeBusFixture(fixture: Json, newEnv: () => BusFixtureEnv) {
                deferred.splice(0).forEach((d) => d.reject(new Error("no")));
             } else if (step.forget) mark = m.transcript.length;
             await env.settle();
+            expect(m.postedOnClosed).toEqual([]);
 
             if (step.expect) {
                const got = m.transcript.slice(mark).map(shape);
