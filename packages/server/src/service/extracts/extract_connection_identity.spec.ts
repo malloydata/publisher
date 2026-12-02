@@ -3,7 +3,11 @@
 
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../api";
-import { extractConnectionIdentity } from "./extract_connection_identity";
+import {
+   connectionIdentityOf,
+   extractConnectionIdentity,
+   setupSqlDatasets,
+} from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -124,11 +128,6 @@ const CONFIGS: Record<string, ApiConnection> = {
          clientSecret: SECRET,
          tenantId: `tenant-${SECRET}`,
       },
-   },
-   motherduck: {
-      name: "origin",
-      type: "motherduck",
-      motherduckConnection: { database: "sales", accessToken: SECRET },
    },
    duckdb: {
       name: "origin",
@@ -337,5 +336,96 @@ describe("an extract's connection identity", () => {
       expect(identity).not.toContain(SECRET);
       expect(identity).toContain("db.internal");
       expect(identity).toContain("sales");
+   });
+
+   it("refuses an identity that would not tell datasets apart, naming what to set", () => {
+      const missing = (config: unknown) => {
+         const found = connectionIdentityOf("origin", config as ApiConnection);
+         return "missing" in found ? found.missing : undefined;
+      };
+      // Application default credentials: no project of the connection's own.
+      expect(
+         missing({ name: "origin", type: "bigquery", bigqueryConnection: {} }),
+      ).toContain("defaultProjectId");
+      // A key alone names its project: not refused.
+      expect(
+         missing({
+            name: "origin",
+            type: "bigquery",
+            bigqueryConnection: {
+               serviceAccountKeyJson: JSON.stringify({ project_id: "p" }),
+            },
+         }),
+      ).toBeUndefined();
+      expect(
+         missing({
+            name: "origin",
+            type: "motherduck",
+            motherduckConnection: { database: "sales", accessToken: SECRET },
+         }),
+      ).toContain("organization");
+      expect(
+         missing({
+            name: "origin",
+            type: "ducklake",
+            ducklakeConnection: {
+               catalog: { duckdbConnection: {} },
+               storage: { bucketUrl: "s3://b/" },
+            },
+         }),
+      ).toContain("Postgres");
+      expect(
+         missing({
+            name: "origin",
+            type: "postgres",
+            postgresConnection: { host: "h" },
+         }),
+      ).toContain("database");
+      expect(
+         missing({
+            name: "origin",
+            type: "snowflake",
+            snowflakeConnection: { account: "a" },
+         }),
+      ).toContain("database");
+   });
+
+   it("tells DuckDB connections apart by what their setupSQL attaches and uses, never its secrets", () => {
+      const duck = (setupSQL: string) =>
+         extractConnectionIdentity("origin", {
+            name: "origin",
+            type: "duckdb",
+            duckdbConnection: { setupSQL },
+         } as ApiConnection);
+      const a = duck(
+         `CREATE SECRET s (TYPE s3, KEY_ID '${SECRET}', SECRET '${SECRET}'); ATTACH 's3://bucket/a.duckdb' AS lake; USE lake`,
+      );
+      const b = duck(
+         "CREATE SECRET s (TYPE s3, KEY_ID 'k2', SECRET 's2'); ATTACH 's3://bucket/b.duckdb' AS lake; USE lake",
+      );
+      expect(a).not.toContain(SECRET);
+      expect(a).not.toBe(b);
+      expect(duck("ATTACH 'x.duckdb' AS one; USE one")).not.toBe(
+         duck("ATTACH 'x.duckdb' AS one"),
+      );
+      expect(
+         setupSqlDatasets(
+            `ATTACH 'postgres://u:${SECRET}@h:5432/db?sslmode=require' AS pg (TYPE postgres)`,
+         ),
+      ).toEqual(["attach postgres://h:5432/db as pg"]);
+   });
+
+   it("strips the credentials from a publisher connection's URI", () => {
+      const uri = (token: string) =>
+         extractConnectionIdentity("origin", {
+            name: "origin",
+            type: "publisher",
+            publisherConnection: {
+               connectionUri: `https://user:${token}@pub.example.com/api/v0/projects/p/connections/c?access_token=${token}`,
+               accessToken: token,
+            },
+         } as ApiConnection);
+      expect(uri(SECRET)).not.toContain(SECRET);
+      expect(uri(SECRET)).toBe(uri("rotated"));
    });
 });

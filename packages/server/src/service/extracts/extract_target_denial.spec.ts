@@ -157,6 +157,31 @@ describe("the same-catalog move in a package that declares extracts", () => {
       ).toBe(true);
    });
 
+   it("refuses a declared target at the move itself, whatever the host's own check says", async () => {
+      const { wrapped } = ports(config);
+      for (const spelled of [
+         "orders",
+         "main.orders",
+         "credible.orders",
+         "credible.main.orders",
+      ]) {
+         expect(
+            await wrapped.managedTablePathRefusal(
+               spelled,
+               "credible",
+               new Set(["main"]),
+            ),
+         ).toContain("declared extract target credible.orders");
+      }
+      expect(
+         await wrapped.managedTablePathRefusal(
+            "customers",
+            "credible",
+            new Set(["main"]),
+         ),
+      ).toBeUndefined();
+   });
+
    it("leaves a package with no binder as it was", async () => {
       const bare = new MalloyConfig({ connections: {} });
       const { wrapped } = ports(bare);

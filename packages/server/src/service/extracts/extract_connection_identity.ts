@@ -22,10 +22,10 @@
  * | databricks | host, defaultCatalog, defaultSchema                             |
  * | mysql      | host, port, database                                            |
  * | sqlserver  | server and port, or instance; database                          |
- * | motherduck | database                                                        |
  * | ducklake   | the data path (bucketUrl), metadataSchema, the catalog database's host, port and name |
- * | duckdb     | its name, and each attachment's identity (an Azure one: host, container, path, its SAS dropped) |
- * | other      | the whole configuration, every secret field dropped (logged once) |
+ * | duckdb     | its name; each attachment's target, from its config and from every `ATTACH` in its `setupSQL` (credentials dropped); and the database a `USE` selects |
+ * | publisher  | the remote connection's URI, credentials dropped                |
+ * | other      | the whole configuration, every secret field and URL credential dropped (logged once) |
  *
  * Never a credential: no password, key, token, SAS, client secret or access
  * token. A connection's Malloy digest would not do: Postgres's hashes its
@@ -36,13 +36,27 @@
  * account or auth client. An extract holds what the principal that built it
  * could see; row visibility by principal is the reader's gates' business, at
  * query time. Changing the principal is how credentials rotate, and the next
- * build writes what the new one sees, under the same name.
+ * build writes what the new one sees, under the same name. What the principal
+ * changes about name resolution (a Postgres `$user` schema, a `search_path`
+ * in a connection's options or `setupSQL`) cannot reach an extract: its
+ * query must name every table in full (`extract-table-unqualified`,
+ * extract_scan.ts), so only these fields decide what it reads.
  *
  * Left out too: compute and billing (a Snowflake warehouse, a Databricks
  * HTTP path, a BigQuery billing project and location, limits), which decide
- * what a query costs, never which rows it reads; and `setupSQL`, which can
- * carry a secret (`CREATE SECRET … KEY_ID …`) and sets session state, not
- * which dataset is read. An extract query names its tables in full.
+ * what a query costs, never which rows it reads; and, but for DuckDB's
+ * `ATTACH` and `USE`, `setupSQL`, which can carry a secret
+ * (`CREATE SECRET … KEY_ID …`) and sets session state, not which dataset a
+ * fully named table is.
+ *
+ * Refused, with the field to set, rather than guessed: a connection whose
+ * identity would not tell one dataset from another (BigQuery with neither a
+ * default project nor a key naming one, as with application default
+ * credentials; a Postgres connection with no host or database; a DuckLake
+ * catalog that is not a Postgres database). And MotherDuck: its database
+ * name is chosen per organization, and the organization is known only to its
+ * token, so no field this server can read without a credential tells two
+ * organizations' `sales` apart.
  */
 
 import type { components } from "../../api";
@@ -51,13 +65,19 @@ import { toPublicConnection } from "../connection_public_view";
 
 type ApiConnection = components["schemas"]["Connection"];
 
+/** A connection's identity, or what it lacks to have one. */
+export type ConnectionIdentity = { identity: string } | { missing: string };
+
 /** `url` with no userinfo, query or fragment: where it points, never how it signs in. */
-function withoutCredentials(url: string): string {
+export function withoutCredentials(url: string): string {
    try {
       const u = new URL(url);
+      if (u.protocol === "file:") return `file://${u.pathname}`;
       return `${u.protocol}//${u.hostname}${u.port ? `:${u.port}` : ""}${u.pathname}`;
    } catch {
-      return url.replace(/\?.*$/, "").replace(/\/\/[^/@]*@/, "//");
+      return url
+         .replace(/[?#].*$/, "")
+         .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
    }
 }
 
@@ -89,7 +109,11 @@ function postgresTarget(
 
 type PostgresConfig = components["schemas"]["PostgresConnection"];
 
-function postgresIdentity(p: PostgresConfig | undefined): unknown {
+function postgresIdentity(p: PostgresConfig | undefined): {
+   host?: string;
+   port: string;
+   database?: string;
+} {
    const fromString = p?.connectionString
       ? postgresTarget(p.connectionString)
       : {};
@@ -106,7 +130,9 @@ function keyProject(keyJson: string | undefined): string | undefined {
    try {
       const project = (JSON.parse(keyJson) as { project_id?: unknown })
          .project_id;
-      return typeof project === "string" ? project : undefined;
+      return typeof project === "string" && project !== ""
+         ? project
+         : undefined;
    } catch {
       return undefined;
    }
@@ -146,6 +172,69 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
    };
 }
 
+/**
+ * The statements of DuckDB `setupSQL` that decide which database a fully
+ * named table is: each `ATTACH` (its target, credentials dropped, and the
+ * alias it attaches under) and each `USE`, in order. Read by statement, not
+ * by value: a `CREATE SECRET` and its key never enter it.
+ */
+export function setupSqlDatasets(setupSQL: string | undefined): string[] {
+   if (!setupSQL) return [];
+   const out: string[] = [];
+   for (const raw of splitStatements(setupSQL)) {
+      const statement = raw.trim();
+      const attach =
+         /^attach\s+(?:database\s+)?(?:if\s+not\s+exists\s+)?(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)"|(\S+))(?:\s+as\s+("?[\w$]+"?))?/i.exec(
+            statement,
+         );
+      if (attach) {
+         const target = (attach[1] ?? attach[2] ?? attach[3] ?? "").replace(
+            /''/g,
+            "'",
+         );
+         out.push(
+            `attach ${withoutCredentials(target)} as ${(attach[4] ?? "").toLowerCase()}`,
+         );
+         continue;
+      }
+      const use = /^use\s+([\w$."]+)/i.exec(statement);
+      if (use) out.push(`use ${use[1].toLowerCase()}`);
+   }
+   return out;
+}
+
+/** `sql` split on `;` outside quotes and comments. */
+function splitStatements(sql: string): string[] {
+   const out: string[] = [];
+   let current = "";
+   let quote: string | undefined;
+   for (let i = 0; i < sql.length; i++) {
+      const ch = sql[i];
+      if (quote) {
+         current += ch;
+         if (ch === quote) quote = undefined;
+         continue;
+      }
+      if (ch === "'" || ch === '"') {
+         quote = ch;
+         current += ch;
+         continue;
+      }
+      if (ch === "-" && sql[i + 1] === "-") {
+         while (i < sql.length && sql[i] !== "\n") i++;
+         continue;
+      }
+      if (ch === ";") {
+         out.push(current);
+         current = "";
+         continue;
+      }
+      current += ch;
+   }
+   if (current.trim() !== "") out.push(current);
+   return out;
+}
+
 /** Top-level fields that change on any edit, a rotation included, or that say nothing of the data. */
 const NOT_IDENTITY = new Set([
    "withheldFields",
@@ -157,86 +246,195 @@ const NOT_IDENTITY = new Set([
    "queryMetadataEnforced",
 ]);
 
+/** `value` with every string that reads as a URL stripped of its credentials. */
+function urlsWithoutCredentials(value: unknown): unknown {
+   if (typeof value === "string") {
+      return /^[a-z][a-z0-9+.-]*:\/\//i.test(value)
+         ? withoutCredentials(value)
+         : value;
+   }
+   if (Array.isArray(value)) return value.map(urlsWithoutCredentials);
+   if (value && typeof value === "object") {
+      return Object.fromEntries(
+         Object.entries(value).map(([k, v]) => [k, urlsWithoutCredentials(v)]),
+      );
+   }
+   return value;
+}
+
 /** The types already warned about, so an unknown one logs once. */
 const warned = new Set<string>();
 
-/** The dataset-locating fields of `config`, by connection type. */
-function locatingFields(config: ApiConnection): unknown {
+/** Missing when any of `fields` is empty. */
+function requires(
+   fields: Record<string, unknown>,
+   type: string,
+   advice: string,
+): { missing: string } | undefined {
+   const empty = Object.entries(fields)
+      .filter(([, v]) => v === undefined || v === null || v === "")
+      .map(([k]) => k);
+   return empty.length > 0
+      ? {
+           missing: `a ${type} connection with no ${empty.join(" or ")} does not tell one dataset from another: ${advice}`,
+        }
+      : undefined;
+}
+
+/** The dataset-locating fields of `config`, by connection type, or what it lacks. */
+function locatingFields(
+   config: ApiConnection,
+): { fields: unknown } | { missing: string } {
    switch (config.type) {
-      case "postgres":
-         return postgresIdentity(config.postgresConnection);
+      case "postgres": {
+         const fields = postgresIdentity(config.postgresConnection);
+         return (
+            requires(
+               { host: fields.host, database: fields.database },
+               "postgres",
+               "set its host and databaseName",
+            ) ?? { fields }
+         );
+      }
       case "bigquery": {
          const b = config.bigqueryConnection;
-         return {
-            project:
-               b?.defaultProjectId ?? keyProject(b?.serviceAccountKeyJson),
-         };
+         // The data project; never the billing project or location, as
+         // Credible's fingerprinter.
+         const project =
+            b?.defaultProjectId ?? keyProject(b?.serviceAccountKeyJson);
+         return (
+            requires(
+               { defaultProjectId: project },
+               "bigquery",
+               "set defaultProjectId (application default credentials name no project of their own)",
+            ) ?? { fields: { project } }
+         );
       }
       case "snowflake": {
          const s = config.snowflakeConnection;
-         return {
+         const fields = {
             account: s?.account,
             database: s?.database,
             schema: s?.schema,
          };
+         return (
+            requires(
+               { account: s?.account, database: s?.database },
+               "snowflake",
+               "set its account and database (a schema-qualified name resolves its database there, else in the user's default)",
+            ) ?? { fields }
+         );
       }
       case "trino": {
          const t = config.trinoConnection;
-         return {
+         const fields = {
             server: t?.server,
             port: t?.port,
             catalog: t?.catalog,
             schema: t?.schema,
          };
+         return (
+            requires(
+               { server: t?.server, catalog: t?.catalog },
+               "trino",
+               "set its server and catalog",
+            ) ?? {
+               fields,
+            }
+         );
       }
       case "mysql": {
          const m = config.mysqlConnection;
-         return { host: m?.host, port: m?.port, database: m?.database };
+         const fields = { host: m?.host, port: m?.port, database: m?.database };
+         return (
+            requires({ host: m?.host }, "mysql", "set its host") ?? { fields }
+         );
       }
       case "databricks": {
          const d = config.databricksConnection;
-         return {
+         const fields = {
             host: d?.host,
             catalog: d?.defaultCatalog,
             schema: d?.defaultSchema,
          };
+         return (
+            requires({ host: d?.host }, "databricks", "set its host") ?? {
+               fields,
+            }
+         );
       }
       case "sqlserver": {
          const s = config.sqlserverConnection;
-         return {
+         const fields = {
             server: s?.server,
             ...(s?.instanceName
                ? { instance: s.instanceName }
                : { port: s?.port }),
             database: s?.database,
          };
+         return (
+            requires(
+               { server: s?.server, database: s?.database },
+               "sqlserver",
+               "set its server and database",
+            ) ?? {
+               fields,
+            }
+         );
       }
       case "motherduck":
-         return { database: config.motherduckConnection?.database };
+         return {
+            missing:
+               "a motherduck connection's database is named per organization, and its organization is known only to its token, so an extract cannot tell one organization's database from another's: extract from the data's own warehouse, or attach the MotherDuck database to a duckdb connection by its md: URL",
+         };
       case "ducklake": {
          const d = config.ducklakeConnection;
          const catalog = d?.catalog?.postgresConnection;
-         return {
+         if (!catalog) {
+            return {
+               missing:
+                  "a ducklake connection whose catalog is not a Postgres database has no catalog identity this server can read: configure its catalog as a postgresConnection",
+            };
+         }
+         const fields = {
             dataPath: (d?.storage as { bucketUrl?: string } | undefined)
                ?.bucketUrl,
             metadataSchema: d?.catalog?.metadataSchema,
-            catalog: {
-               host: catalog?.host,
-               port: String(catalog?.port ?? 5432),
-               database: catalog?.databaseName,
-            },
+            catalog: postgresIdentity(catalog),
          };
+         return (
+            requires(
+               {
+                  "catalog host": catalog.host,
+                  "catalog databaseName": catalog.databaseName,
+               },
+               "ducklake",
+               "set its catalog's host and databaseName",
+            ) ?? { fields }
+         );
       }
       case "duckdb":
          return {
-            name: config.name,
-            attached: (config.duckdbConnection?.attachedDatabases ?? []).map(
-               attachmentIdentity,
-            ),
+            fields: {
+               name: config.name,
+               attached: (config.duckdbConnection?.attachedDatabases ?? []).map(
+                  attachmentIdentity,
+               ),
+               setup: setupSqlDatasets(config.duckdbConnection?.setupSQL),
+            },
+         };
+      case "publisher":
+         return {
+            fields: {
+               uri: config.publisherConnection?.connectionUri
+                  ? withoutCredentials(config.publisherConnection.connectionUri)
+                  : undefined,
+            },
          };
       default: {
          // A type this map does not know: its whole configuration, as the
-         // API would show it (no secret field), less what changes on any edit.
+         // API would show it (no secret field), less what changes on any
+         // edit, every URL stripped of its credentials.
          const type = String(config.type);
          if (!warned.has(type)) {
             warned.add(type);
@@ -245,24 +443,44 @@ function locatingFields(config: ApiConnection): unknown {
                { code: "M_UNKNOWN_BACKEND", connectionType: type },
             );
          }
-         return Object.fromEntries(
-            Object.entries(toPublicConnection(config)).filter(
-               ([key]) => !NOT_IDENTITY.has(key),
+         return {
+            fields: urlsWithoutCredentials(
+               Object.fromEntries(
+                  Object.entries(toPublicConnection(config)).filter(
+                     ([key]) => !NOT_IDENTITY.has(key),
+                  ),
+               ),
             ),
-         );
+         };
       }
    }
 }
 
 /**
  * The identity of connection `name` (configured as `config`) for an
- * extract's physical name: its type and its dataset-locating fields. Holds
- * no credential and no principal.
+ * extract's physical name: its type and its dataset-locating fields, or what
+ * it lacks to have one. Holds no credential and no principal.
  */
+export function connectionIdentityOf(
+   name: string,
+   config: ApiConnection | undefined,
+): ConnectionIdentity {
+   if (!config) return { identity: JSON.stringify(["unconfigured", name]) };
+   const located = locatingFields(config);
+   if ("missing" in located) {
+      return { missing: `connection ${name}: ${located.missing}` };
+   }
+   return {
+      identity: JSON.stringify([config.type ?? "unknown", located.fields]),
+   };
+}
+
+/** {@link connectionIdentityOf}'s identity; throws when the connection has none. */
 export function extractConnectionIdentity(
    name: string,
    config: ApiConnection | undefined,
 ): string {
-   if (!config) return JSON.stringify(["unconfigured", name]);
-   return JSON.stringify([config.type ?? "unknown", locatingFields(config)]);
+   const found = connectionIdentityOf(name, config);
+   if ("missing" in found) throw new Error(found.missing);
+   return found.identity;
 }

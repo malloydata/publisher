@@ -40,11 +40,14 @@ import {
    managedScopeOf,
    recordManagedScope,
 } from "../dialects/ducklake_catalog";
+import { boundCatalogReadsInParse } from "../managed_catalog_scope";
+import { serializeSQL } from "../single_select";
 import {
    ExtractBinder,
    ExtractBoundConnection,
    ExtractDeclarationError,
    extractBinderOf,
+   extractManifestFactsOf,
    type ExtractEnvironment,
 } from "./extract_binding";
 
@@ -76,7 +79,7 @@ const destinationConfig = {
 };
 
 const SALES = `#(extract) into="credible.orders" freshness.window="1h"
-query: orders_extract is pg.table('src_orders') -> { select: id, name }
+query: orders_extract is pg.table('main.src_orders') -> { select: id, name }
 
 source: orders is credible.table('orders') extend { measure: n is count() }
 source: customers is credible.table('customers') extend { measure: n is count() }
@@ -445,9 +448,9 @@ describe("an extract's typed refusals", () => {
    it("fails EXTRACT_EXPIRED past freshness.max, and serves the last good table with no freshness.max", async () => {
       const dir = writePackage("fresh", {
          "f.malloy": `#(extract) into="credible.fresh" freshness.window="1s" freshness.max="1s"
-query: fresh_extract is pg.table('src_orders') -> { select: id }
+query: fresh_extract is pg.table('main.src_orders') -> { select: id }
 #(extract) into="credible.stale_ok" freshness.window="1s"
-query: stale_extract is pg.table('src_orders') -> { select: id }
+query: stale_extract is pg.table('main.src_orders') -> { select: id }
 `,
       });
       const bound = (await binderFor("fresh", dir).lookup(
@@ -482,7 +485,7 @@ query: stale_extract is pg.table('src_orders') -> { select: id }
       );
       const dir = writePackage("refused", {
          "r.malloy": `#(extract) into="credible.tagged" freshness.window="1h"
-query: tagged_extract is pg.table('src_tags') -> { select: id, tags }
+query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
 `,
       });
       const bound = (await binderFor("refused", dir).lookup(
@@ -526,6 +529,217 @@ query: tagged_extract is pg.table('src_tags') -> { select: id, tags }
    });
 });
 
+describe("an extract table's age, read durably", () => {
+   const dirOf = (name: string, max: string) =>
+      writePackage(name, {
+         "a.malloy": `#(extract) into="credible.${name}" freshness.window="1s" freshness.max="${max}"
+query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+
+   it("serves within freshness.max after the catalog expires the snapshot that created the table, reading its build's comment", async () => {
+      const bound = (await binderFor("aged", dirOf("aged", "1h")).lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      const t = [...bound.boundTables][0];
+      await lakeSQL(`CREATE TABLE credible.extracts.${t} AS SELECT 1 AS id`);
+      await lakeSQL(
+         `COMMENT ON TABLE credible.extracts.${t} IS '{"publisherExtract":{"builtAt":"${new Date().toISOString()}"}}'`,
+      );
+      await lakeSQL(
+         "CREATE OR REPLACE TABLE credible.main.later_write AS SELECT 1 AS x",
+      );
+      await lakeSQL(
+         "CALL ducklake_expire_snapshots('credible', older_than => now())",
+      );
+      // A fresh binding, as after a restart: nothing remembered.
+      const again = (await binderFor("aged", dirOf("aged", "1h")).lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      expect(
+         (await again.runSQL(`SELECT id FROM credible.extracts.${t}`)).rows,
+      ).toEqual([{ id: 1 }]);
+   });
+
+   it("fails EXTRACT_EXPIRED, closed, when the age cannot be read at all", async () => {
+      const bound = (await binderFor("ageless", dirOf("ageless", "1h")).lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      const t = [...bound.boundTables][0];
+      await lakeSQL(`CREATE TABLE credible.extracts.${t} AS SELECT 1 AS id`);
+      await lakeSQL(
+         "CREATE OR REPLACE TABLE credible.main.later_write AS SELECT 1 AS x",
+      );
+      await lakeSQL(
+         "CALL ducklake_expire_snapshots('credible', older_than => now())",
+      );
+      const fresh = (await binderFor("ageless", dirOf("ageless", "1h")).lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      const error = await fresh
+         .runSQL(`SELECT id FROM credible.extracts.${t}`)
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      expect(errorReason(error)).toBe("EXTRACT_EXPIRED");
+      expect(String((error as Error).message)).toContain("cannot be read");
+   });
+
+   it("reads the age and freshness.max a host's manifest entry carries, over the annotation's", async () => {
+      const binder = binderFor("manifested", dirOf("manifested", "1h"));
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const t = [...bound.boundTables][0];
+      await lakeSQL(`CREATE TABLE credible.extracts.${t} AS SELECT 1 AS id`);
+      binder.setManifestFacts((qualified) =>
+         extractManifestFactsOf(
+            {
+               e1: {
+                  tableName: `extracts.${t}`,
+                  dataAsOf: new Date(Date.now() - 10_000).toISOString(),
+                  freshnessMaxSeconds: 5,
+               },
+            },
+            qualified,
+         ),
+      );
+      const error = await bound
+         .runSQL(`SELECT id FROM credible.extracts.${t}`)
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      expect(errorReason(error)).toBe("EXTRACT_EXPIRED");
+   });
+});
+
+describe("a table swapped while a statement runs", () => {
+   it("refuses the answer when the catalog moved and a table it read is no longer a base table", async () => {
+      const dir = writePackage("swap", {
+         "s.malloy": `#(extract) into="credible.swapped" freshness.window="1h"
+query: swapped_extract is pg.table('main.src_orders') -> { select: id }
+`,
+      });
+      const bound = (await binderFor("swap", dir).lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      await lakeSQL(
+         "CREATE OR REPLACE TABLE credible.main.swap_me AS SELECT 1 AS id",
+      );
+      const previous = destinations;
+      let swapped = false;
+      const swapping = new MalloyConfig({ connections: {} });
+      swapping.wrapConnections(() => ({
+         lookupConnection: async () =>
+            ({
+               ...destination,
+               // The writer swaps the table for a view as the statement runs.
+               runSQL: async (sql: string, options?: unknown) => {
+                  if (
+                     !swapped &&
+                     sql === "SELECT id FROM credible.main.swap_me"
+                  ) {
+                     swapped = true;
+                     await lakeSQL("DROP TABLE credible.main.swap_me");
+                     await lakeSQL(
+                        "CREATE VIEW credible.main.swap_me AS SELECT 2 AS id",
+                     );
+                  }
+                  return destination.runSQL(sql, options as never);
+               },
+               fetchSchemaForTables:
+                  destination.fetchSchemaForTables.bind(destination),
+            }) as unknown as Connection,
+      }));
+      destinations = swapping;
+      try {
+         const error = await bound
+            .runSQL("SELECT id FROM credible.main.swap_me")
+            .then(
+               () => undefined,
+               (e: unknown) => e,
+            );
+         expect(error).toBeInstanceOf(BadRequestError);
+      } finally {
+         destinations = previous;
+         await lakeSQL("DROP VIEW IF EXISTS credible.main.swap_me");
+      }
+   });
+});
+
+describe("a connection an extract reads that gives it no address", () => {
+   it("fails its readers to compile, and never hashes the missing identity", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "noaddr",
+            packagePath: writePackage("noaddr", {
+               "n.malloy": `#(extract) into="credible.n" freshness.window="1h"
+query: n_extract is gone.table('main.t') -> { select: * }
+`,
+            }),
+         },
+         env,
+         async (n) => {
+            if (n === "credible") return managed;
+            throw new Error(`no connection ${n}`);
+         },
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { errors } = await bound.fetchSchemaForTables({ t: "n" }, {});
+      expect(errors.t).toContain("extract-origin-identity");
+      expect(errors.t).toContain("connection gone does not resolve");
+   });
+});
+
+describe("what an extract-bound connection's statement check refuses", () => {
+   const scope = {
+      catalog: "credible",
+      schemas: new Set(["main"]),
+      extractSchema: "extracts",
+      extracts: new Set(["orders__xaaaa"]),
+   };
+   const read = async (sql: string) =>
+      boundCatalogReadsInParse((await serializeSQL(sql)).statements, scope);
+
+   it("refuses a function that discloses the session", async () => {
+      for (const sql of [
+         "SELECT current_setting('memory_limit') AS v",
+         "SELECT getvariable('x') AS v",
+         "SELECT current_database() AS v",
+         "SELECT current_schema() AS v",
+         "SELECT current_user AS v",
+         "SELECT version() AS v",
+         "SELECT duckdb_api() AS v",
+      ]) {
+         expect([sql, "refused" in (await read(sql))]).toEqual([sql, true]);
+      }
+      expect("refused" in (await read("SELECT current_date AS d"))).toBe(false);
+   });
+
+   it("admits an unqualified name only as a CTE in scope where it is named", async () => {
+      expect(
+         "refused" in
+            (await read(
+               "WITH x AS (SELECT * FROM credible.extracts.orders__xaaaa) SELECT * FROM x",
+            )),
+      ).toBe(false);
+      // A CTE declared inside a subquery is not in scope outside it.
+      expect(
+         "refused" in
+            (await read(
+               "SELECT * FROM x, (WITH x AS (SELECT 1 AS a) SELECT * FROM x) AS s",
+            )),
+      ).toBe(true);
+      // Nor is a CTE of a sibling union branch.
+      expect(
+         "refused" in
+            (await read(
+               "(WITH y AS (SELECT 1 AS a) SELECT * FROM y) UNION ALL (SELECT * FROM y)",
+            )),
+      ).toBe(true);
+   });
+});
+
 describe("an extract binder's scans", () => {
    it("binds a compile to the targets its own scan declares, and a what-if never moves the served one", async () => {
       const dir = writePackage("scans", { "s.malloy": SALES });
@@ -547,7 +761,7 @@ describe("an extract binder's scans", () => {
          new Map([
             [
                "s.malloy",
-               `${SALES}\n#(extract) into="credible.customers" freshness.window="1h"\nquery: c_extract is pg.table('src_orders') -> { select: id }\n`,
+               `${SALES}\n#(extract) into="credible.customers" freshness.window="1h"\nquery: c_extract is pg.table('main.src_orders') -> { select: id }\n`,
             ],
          ]),
       );

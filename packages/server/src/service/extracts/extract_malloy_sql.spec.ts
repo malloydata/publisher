@@ -28,7 +28,7 @@ const catalog = {
 };
 
 const MODEL = `#(extract) into="credible.orders" freshness.window="1h"
-query: orders_extract is pg.table('src_orders') -> { select: id, account_id, name, amount, tags }
+query: orders_extract is pg.table('main.src_orders') -> { select: id, account_id, name, amount, tags }
 
 source: customers is credible.table('customers') extend {
   primary_key: id
