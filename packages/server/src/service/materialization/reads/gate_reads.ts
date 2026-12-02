@@ -730,6 +730,11 @@ class GateReadWalk {
          return true;
       }
       if (s?.query === undefined) return false;
+      // An extension of a stored query-shaped source carries its query: the
+      // only way to know it when this compile holds no definition of that
+      // source by name (an import of an import).
+      const base = (s as { extends?: unknown }).extends;
+      if (typeof base === "string" && this.stored.has(base)) return true;
       const query = JSON.stringify(s.query);
       return (querySourceIDs(this.modelDef).get(query) ?? []).some((id) =>
          this.stored.has(id),

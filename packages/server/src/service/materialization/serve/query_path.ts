@@ -400,6 +400,24 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
                undefined,
                declinedOf(storageDecision),
             );
+         } else if (
+            !gateNamed &&
+            storageDecision?.code === "served_copy_not_served" &&
+            storageDecision.outcome !== "used" &&
+            storageDecision.tableIds === undefined
+         ) {
+            // The served copy declined the query whole (a row-level gate it
+            // cannot graft, or no table it re-roots on the query's chain):
+            // the nearest table on the chain is the one it did not read,
+            // named as the storage tier names its own.
+            skip(
+               t,
+               skipReasonOf(storageDecision),
+               storageDecision.callerDetail,
+               declineOfCode(storageDecision.code)?.code,
+               declinedOf(storageDecision),
+            );
+            gateNamed = true;
          }
       }
    }
