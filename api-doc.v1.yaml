@@ -6087,9 +6087,10 @@ components:
         already exists is never overwritten, and that source's build fails
         (reported in `failures`). A failed extract build changes nothing that
         serves: the previous generation keeps serving. A standalone run in
-        `auto` mode chooses 1 plus the highest generation of the address it
-        knows, from its manifest store, else from a listing of the
-        destination schema.
+        `auto` mode chooses 1 plus the highest generation of the address
+        found in either its manifest store or a listing of the destination
+        schema, whichever is higher, so a generation a crashed run wrote but
+        never recorded is skipped rather than written again.
       required: [generation]
       properties:
         generation:
@@ -6110,7 +6111,9 @@ components:
         the bare `<address>__g<generation>`; `destinationName`, the storage
         destination over the target connection's catalog; and `dataAsOf`,
         which an extract's entry always carries and from which its age is
-        measured. The entry carries no fallback and no `neverLive` (Publisher
+        measured. A host echoes `dataAsOf` with `extract`, unchanged, on
+        every manifest it binds, an external one included: it is required on
+        an extract's entry. The entry carries no fallback and no `neverLive` (Publisher
         derives it from the compiled model), and no freshness values:
         Publisher enforces only the declaration's
         (`ExtractPlan.freshnessMaxSeconds`).
@@ -6121,7 +6124,8 @@ components:
         has the same `address`, with no build. An entry Publisher cannot
         accept (an `address` that is not this version's plan's, a name that
         is not `<address>__g<generation>`, a destination that is not over the
-        target's catalog, two entries for one target) binds nothing for its
+        target's catalog, two entries for one target, an extract entry with
+        no `dataAsOf`) binds nothing for its
         target, which reports `not_built` on `/status` with `problem` saying
         why; the rest of the manifest binds as usual.
 
@@ -6274,7 +6278,13 @@ components:
           extract's readers fail `EXTRACT_REFUSED`; the rest of the package
           serves.
         * notice (`info`): `extract-collation-order`. Refuses nothing, and
-          is never a refusal's `finding`.
+          is never a refusal's `finding`. It reaches the wire only as a
+          package load warning, the same line form as a declaration finding:
+          `<file>:<line>: [extract-collation-order] <message>`, 1-based line,
+          with `code` `extract-collation-order`, its file and the extract
+          query as subject (v0 a `Package.warnings` entry, v1 a
+          `VersionStatus.warnings` problem of severity `info`). It is never
+          an `ExtractFinding` object on any response.
 
         A declaration finding (`extract-not-query` and the rest
         docs/extracts.md lists) is not an `ExtractFinding`: it fails the
@@ -6854,9 +6864,11 @@ components:
       description: "One source a run built, and the table it landed in. An external manifest, the file
         `manifestLocation` names, is a JSON array of these with the read-only fields left out: each entry carries the
         table's address (`tableName`, and `connectionName` or `destinationName`), `sourceEntityId`, `sourceName` and
-        `realization`, and may carry `modelPath`, `kind`, `columns`, `rowCount` and `callerTableId`, so the file
-        validates against this schema. The server sets the rest, `tableId` when it binds the file; a run's manifest
-        carries `tableId` on every entry."
+        `realization`, and may carry `modelPath`, `kind`, `columns`, `rowCount`, `callerTableId`, `dataAsOf` and
+        `extract`, so the file validates against this schema. An extract's entry (one with `extract`) must carry
+        `dataAsOf`, echoed unchanged from the run's manifest that built it; one without binds nothing for its target,
+        which reports `not_built` with `problem`. The server sets the rest, `tableId` when it binds the file; a run's
+        manifest carries `tableId` on every entry."
       allOf:
         - $ref: "#/components/schemas/TableAddress"
         - type: object
@@ -6924,9 +6936,9 @@ components:
             dataAsOf:
               type: string
               format: date-time
-              readOnly: true
               description: "The moment the table's rows reflect: when the build read the warehouse (`copy`), or the moment the clone
-                or snapshot was taken (`snapshot`)."
+                or snapshot was taken (`snapshot`). A run sets it. An external manifest may carry it, as the run's manifest
+                reported it, and must on an extract's entry, whose age is measured from it (`ExtractManifestFields`)."
             freshness:
               $ref: "#/components/schemas/Freshness"
               readOnly: true

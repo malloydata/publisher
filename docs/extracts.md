@@ -115,8 +115,9 @@ destination over the target connection's catalog; otherwise the request answers 
 Tables are write-once: a generation whose table already exists is never overwritten, and that
 source's build fails. A failed extract build is reported in the manifest's `failures` and changes
 nothing that serves: the previous generation keeps serving. A standalone run in `auto` mode
-chooses 1 plus the highest generation of the address it knows, from its manifest store, else from
-a listing of the destination schema.
+chooses 1 plus the highest generation of the address found in either its manifest store or a
+listing of the destination schema, whichever is higher, so a generation a crashed run wrote but
+never recorded is skipped rather than written again.
 
 ### Manifest entries
 
@@ -130,7 +131,7 @@ version's included, as it does `ledger`.
 | `sourceEntityId` | required | the extract query's plan entry's |
 | `physicalTableName` (v0), `tableName` (v1) | required | the bare `<address>__g<generation>` |
 | `storageDestinationName` (v0), `destinationName` (v1) | required | the storage destination over the target connection's catalog |
-| `dataAsOf` | always, for an extract | the extract's age is now minus `dataAsOf`, and `freshness.max` is measured from it |
+| `dataAsOf` | required, for an extract | the extract's age is now minus `dataAsOf`, and `freshness.max` is measured from it. The host echoes it with `extract`, unchanged, an external manifest included (v1's `manifestLocation` file carries both) |
 | `extract.target` | required | as `ExtractPlan.target` |
 | `extract.address` | required | as `ExtractPlan.address` |
 | `extract.generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
@@ -140,7 +141,7 @@ The entry carries no freshness values (Publisher enforces only the declaration's
 A manifest names at most one generation per target, and a version's manifest may name a generation
 built for another version with the same `address`. An entry Publisher cannot accept (an `address`
 that is not this version's, a name that is not `<address>__g<generation>`, a destination not over
-the target's catalog, two entries for one target) binds nothing for its target, which reports
+the target's catalog, two entries for one target, an extract entry with no `dataAsOf`) binds nothing for its target, which reports
 `not_built` with `problem`; the rest of the manifest binds as usual.
 
 **Garbage collection.** A host may drop `<address>__g<n>` only when no stored manifest bound to a
@@ -195,7 +196,7 @@ edit the message names. `<q>` is the extract query's name and `<target>` the `in
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, bytewise=, freshness.window= and freshness.max=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"` |
 | `extract-freshness-window-missing` | declaration | `#(extract) on <q>: freshness.window= is required: the age past which the extract is stale, as freshness.window="1h"` |
-| `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target` |
+| `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
 | `extract-refined` | declaration | `<name> refines <q>, an extract query, and would extract into its target again: write <name> as its own query, or read the extract through its target's .table()` |
 | `extract-query-referenced` | declaration | `<name> reads <q>, an extract query, whose rows exist only in its build: read the extract through its target's .table() instead` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
@@ -221,13 +222,17 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | `extract-table-unqualified` | refusal | `<q> reads <table> on <conn> without naming its <part>: an extract's table name hashes the dataset <conn> reaches, never a default schema or search path, so name the table in full, as <conn>.table('<qualified>')` (`<part>` is `schema` on Postgres, `project` on BigQuery, `database and schema` on Snowflake) | `an extract that read whatever a session default points at could change its rows with no change to its name` | none |
 | `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` | `two different datasets would share one extract's table` | none |
 | `extract-type-unmapped` | refusal | `<path> is <origin type> on <conn>; no DuckDB type holds it exactly` | `an extract must hold every value exactly` | a cast of the column, `requiresConfirmation` when it changes values; none when no cast is known |
-| `extract-numeric-unconstrained` | refusal | `<path> is <reason> on <conn>; no DECIMAL of a fixed scale is sure to hold it` | `an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column` | a cast to a fixed DECIMAL, `requiresConfirmation: true`, note `rounds to 9 decimal places at the origin; pick the scale the values need` |
+| `extract-numeric-unconstrained` | refusal | `<path> is <reason> on <conn>; no DECIMAL of a fixed scale is sure to hold it` | `an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column` | a cast to a fixed DECIMAL, `requiresConfirmation: true`, its note varying with the cast: by default `::"numeric(p,9)"`-style, note `rounds to 9 decimal places at the origin; pick the scale the values need`; for a wide sum, `::"numeric(38,s)"`, note `keeps the column's scale; a sum past 38 digits cannot be held` |
 | `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'`; when unknown, `could not determine how <path> compares on <conn> (<reason>); confirm it is safe to compare exactly` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a byte-comparing type when one is known, then `add_bytewise` (always `requiresConfirmation`) |
 | `extract-collation-order` | notice (`info`) | `<path> orders by <collation> on <conn>, by bytes extracted` | `equality is unchanged; order_by, min, max and range filters over it can differ` | none |
 | `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
 | `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection; an extract reads from Postgres or BigQuery` | `an extract's columns are described from its origin, which this dialect cannot do yet` | none |
 
-A notice refuses nothing and is never a refusal's `finding`.
+A notice refuses nothing and is never a refusal's `finding`, nor an `ExtractFinding` object on any
+response. It is reported only as a package load warning, in the same line form as a declaration
+finding, `<file>:<line>: [extract-collation-order] <message>` with a 1-based line, carrying `code`
+`extract-collation-order`, its file and the extract query as subject: a `Package.warnings` entry in
+v0, a `VersionStatus.warnings` problem of severity `info` in v1.
 
 Postgres `sum`, `min` and `max` over `numeric(p,s)` keep scale `s` with no cast; any other
 unconstrained numeric (a bare `numeric`, `avg`, column arithmetic) is
@@ -270,7 +275,8 @@ never on the message.
 
 This contract is chosen here, and the phase PRs match it:
 
-- phase 1 (#2197): `extract-table-unqualified`, `extract-connection-identity-incomplete` and
+- phase 1 (#2197): `extract-target-duplicate` comparing targets case-insensitively;
+  `extract-table-unqualified`, `extract-connection-identity-incomplete` and
   `extract-destination-unconfigured` (renamed from `extract-destination-unreachable`) as worded
   above; `extract-into-invalid` limiting names to letters, digits and underscores;
   `extract-raw-sql` in the `<file>:<line>: [<code>] <message>` form; `extract-invalid` for
@@ -279,8 +285,10 @@ This contract is chosen here, and the phase PRs match it:
   expiry measured from the entry's `dataAsOf`, with the `EXTRACT_EXPIRED` detail above and no
   "age cannot be read" case; `freshness.max` from the declaration only; the `extract` details on
   the 409 body; and `EXTRACT_*` on MCP as the 409 it is, not an internal error.
-- phase 2 (#2195): `requiresConfirmation` for `requires_confirmation`, and the `add_bytewise` edit
-  (carrying `value`) for `set_key`.
-- phase 3: `BuildInstruction.extract`, the write-once rule, the manifest entry's `extract`, the
-  `/status` extracts, the path-report kind.
+- phase 2 (#2195): `requiresConfirmation` for `requires_confirmation`, the `add_bytewise` edit
+  (carrying `value`) for `set_key`, the `extract-numeric-unconstrained` note that varies with its
+  cast, and `extract-collation-order` as a package load warning line.
+- phase 3: `BuildInstruction.extract`, the write-once rule, `auto` mode's generation above both
+  the manifest store and the destination listing, the manifest entry's `extract` with its required
+  `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind.
 - phase 4: `extract-reader-stored` as worded above.

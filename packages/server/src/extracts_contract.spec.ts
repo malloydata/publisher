@@ -23,6 +23,7 @@ type Schema = {
    required?: string[];
    enum?: string[];
    pattern?: string;
+   readOnly?: boolean;
    $ref?: string;
    items?: Schema;
    allOf?: Schema[];
@@ -164,6 +165,8 @@ describe("the extracts contract", () => {
          );
          expect(instruction.description).toContain("never overwritten");
          expect(instruction.description).toContain(`\`${table}\``);
+         // auto mode never wedges on a generation written but not recorded.
+         expect(instruction.description).toContain("whichever is higher");
       });
 
       it(`${name}: a manifest entry carries what the build reports and the host echoes`, () => {
@@ -180,6 +183,19 @@ describe("the extracts contract", () => {
          expect(fields.description).toContain("`dataAsOf`");
          expect(fields.description).toContain("no `neverLive`");
          expect(fields.description).toContain("may drop");
+         // dataAsOf travels with extract, and an extract entry without it binds nothing.
+         expect(fields.description).toContain("required on an extract's entry");
+         expect(fields.description).toContain("no `dataAsOf`");
+         expect(
+            propertyOf(schemas.ManifestEntry, "dataAsOf")?.readOnly,
+         ).not.toBe(true);
+      });
+
+      it(`${name}: the collation-order notice is a package load warning line`, () => {
+         const text = schemas.ExtractFindingCode.description ?? "";
+         expect(text).toContain("[extract-collation-order] <message>");
+         expect(text).toContain("`Package.warnings`");
+         expect(text).toContain("`VersionStatus.warnings`");
       });
 
       it(`${name}: /status lists this replica's extracts per version`, () => {
@@ -301,6 +317,23 @@ describe("the extracts contract", () => {
          expect(details.description).toContain("not retried");
       });
    }
+
+   it("v1: an external manifest may carry an extract entry's dataAsOf and extract", () => {
+      const text = v1.ManifestEntry.description ?? "";
+      expect(text).toContain("`callerTableId`, `dataAsOf` and `extract`");
+      expect(text).toContain("must carry `dataAsOf`");
+   });
+
+   it("docs/extracts.md states the target collision rule and both numeric notes", () => {
+      expect(docs).toContain("Targets compare case-insensitively");
+      expect(docs).toContain(
+         "rounds to 9 decimal places at the origin; pick the scale the values need",
+      );
+      expect(docs).toContain(
+         "keeps the column's scale; a sum past 38 digits cannot be held",
+      );
+      expect(docs).toContain("[extract-collation-order] <message>");
+   });
 
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
