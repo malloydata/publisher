@@ -9,6 +9,7 @@ import {
 import type { BoundTables } from "./materialization";
 import {
    ExtractBinder,
+   extractBinderOf,
    type ExtractEnvironment,
 } from "./extracts/extract_binding";
 import type {
@@ -3323,6 +3324,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       connectionName: string,
    ): Promise<Connection> {
       return this.malloyConfig.connections.lookupConnection(connectionName);
+   }
+
+   /**
+    * The extract targets this package binds into `connectionName`, lower
+    * case, as its served models were compiled; empty when it binds none
+    * there (extracts/extract_binding.ts).
+    */
+   public async extractTargetsOf(
+      connectionName: string,
+   ): Promise<ReadonlySet<string>> {
+      return (
+         (await extractBinderOf(this.malloyConfig)?.targetsOf(
+            connectionName,
+         )) ?? new Set()
+      );
    }
 
    /**

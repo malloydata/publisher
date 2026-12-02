@@ -1,0 +1,79 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A `storage=` build never reads a connection its package binds extracts
+ * into: the passthrough reads the source's connection as the environment
+ * configures it, not through the binding, so it would read the database's
+ * own `main.<target>` with none of the binding's checks. The build refuses
+ * such a source alone (a run records the refusal and goes on), before any
+ * connection is resolved; a run's environment carries the package's targets.
+ */
+
+import { describe, expect, it } from "bun:test";
+import { MaterializationEligibilityError } from "../../errors";
+import {
+   withChainBuildText,
+   type BuildEnvironment,
+} from "../materialization/run/build_upstreams";
+import { refuseStorageOverExtractBinding } from "../materialization/run/storage_build_strategy";
+
+const SOURCE = { connectionName: "credible", name: "orders_daily" };
+
+describe("a storage= build over an extract binding", () => {
+   it("is refused on a connection the package binds extracts into", async () => {
+      const refusal = await refuseStorageOverExtractBinding(
+         { extractTargetsOf: async () => new Set(["orders"]) },
+         SOURCE,
+      ).catch((e: unknown) => e);
+      expect(refusal).toBeInstanceOf(MaterializationEligibilityError);
+      expect((refusal as MaterializationEligibilityError).reason).toBe(
+         "storage_source_unsupported",
+      );
+      expect(String((refusal as Error).message)).toContain(
+         "binds extracts into (credible.orders)",
+      );
+   });
+
+   it("builds on any other connection, and where the environment carries no targets", async () => {
+      await refuseStorageOverExtractBinding(
+         { extractTargetsOf: async () => new Set() },
+         SOURCE,
+      );
+      await refuseStorageOverExtractBinding({}, SOURCE);
+   });
+
+   it("is told the package's targets by the run's environment", async () => {
+      const asked: string[] = [];
+      const scoped: BuildEnvironment = withChainBuildText<BuildEnvironment>(
+         {
+            getApiConnection: () => {
+               throw new Error("unused");
+            },
+            getStorageDestination: () => {
+               throw new Error("unused");
+            },
+            getEnvironmentPath: () => "/",
+            getEnvironmentName: () => "e",
+         },
+         {
+            chainBuildText: () => ({ declined: "unused", code: "unused" }),
+            getPackagePath: () => "/pkg",
+            extractTargetsOf: async (name: string) => {
+               asked.push(name);
+               return new Set(name === "credible" ? ["orders"] : []);
+            },
+         } as unknown as Parameters<typeof withChainBuildText>[1],
+      );
+      expect(
+         await refuseStorageOverExtractBinding(scoped, SOURCE).catch(
+            (e: unknown) => e,
+         ),
+      ).toBeInstanceOf(MaterializationEligibilityError);
+      await refuseStorageOverExtractBinding(scoped, {
+         connectionName: "pg",
+         name: "x",
+      });
+      expect(asked).toEqual(["credible", "pg"]);
+   });
+});

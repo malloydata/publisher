@@ -194,6 +194,11 @@ interface MaterializationPackage extends BuildPlanPackage {
     * them (Reclaimer.dropConnectionTable).
     */
    boundTableNames?(): string[];
+   /**
+    * The extract targets this package binds into `connectionName`, lower
+    * case; empty when it binds none there (extracts/extract_binding.ts).
+    */
+   extractTargetsOf?(connectionName: string): Promise<ReadonlySet<string>>;
 }
 
 /** The part of an environment's version registry a run consults. */

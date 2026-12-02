@@ -38,6 +38,10 @@ origin or from the managed database's own table of the target's name:
   target is not one of that connection's tables there: a listing leaves it out, and a read of its
   columns, collations or stats is refused with `extract-target-introspection`. The environment's
   own routes (`/connections/{conn}/…`) read the database as it is, under no package's name.
+- **`storage=` builds.** A `storage=` build reads its source through the environment's
+  connection, not the package's binding, so a source on a connection its package extracts into
+  is never built there (refused alone, `storage_source_unsupported`); it answers from the
+  package's model.
 
 ## The table's name
 

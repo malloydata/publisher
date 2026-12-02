@@ -696,6 +696,14 @@ export interface BuildEnvironment {
     * tables and derives its plan again. Absent in test doubles.
     */
    reportIncompatible?(handles: readonly string[]): void;
+   /**
+    * The extract targets the package being built binds into connection
+    * `connectionName`, lower case (extracts/extract_binding.ts): a
+    * `storage=` build reads its source's connection through the
+    * environment, never the package's binding, so it is refused on such a
+    * connection. Absent in test doubles and outside a package's run.
+    */
+   extractTargetsOf?(connectionName: string): Promise<ReadonlySet<string>>;
 }
 
 /**
@@ -709,6 +717,7 @@ export function withChainBuildText<E extends BuildEnvironment>(
       bigqueryBuildCompareBinary?: BuildEnvironment["bigqueryBuildCompareBinary"];
       getPackagePath(): string;
       reportIncompatible?(handles: readonly string[]): void;
+      extractTargetsOf?(connectionName: string): Promise<ReadonlySet<string>>;
    },
    /**
     * Whether the package serves a model older than its files (a reload that
@@ -735,6 +744,10 @@ export function withChainBuildText<E extends BuildEnvironment>(
    }
    if (pkg.reportIncompatible) {
       scoped.reportIncompatible = (handles) => pkg.reportIncompatible!(handles);
+   }
+   if (pkg.extractTargetsOf) {
+      scoped.extractTargetsOf = (connectionName) =>
+         pkg.extractTargetsOf!(connectionName);
    }
    return scoped;
 }
