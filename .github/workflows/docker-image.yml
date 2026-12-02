@@ -113,9 +113,12 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          # The version the image reports (/status, the MCP handshake); the
+          # Dockerfile writes it in after the cached install and SDK and app builds.
           build-args: |
             DUCKDB_VERSION=${{ steps.duckdb.outputs.version }}
             APT_REFRESH=${{ steps.day.outputs.value }}
+            PUBLISHER_VERSION=${{ inputs.current_version }}
           tags: ${{ env.REGISTRY_IMAGE }}
           outputs: type=image,push-by-digest=true,name-canonical=true,push=true
           # Attach an SPDX SBOM and SLSA provenance to each platform image as
