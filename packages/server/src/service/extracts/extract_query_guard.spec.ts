@@ -102,6 +102,16 @@ describe("a query rooted at an extract query", () => {
          { query: "run: s -> { aggregate: n }" },
          { query: "run: s -> { select: id, name }" },
          { sourceName: "s", queryName: "orders_extract" },
+         // A name in a string or a comment is no reference.
+         {
+            query: "run: s -> { aggregate: n; where: name = 'orders_extract' }",
+         },
+         {
+            query: 'run: s -> { aggregate: n; where: name = "orders_extract" }',
+         },
+         { query: "// orders_extract\nrun: s -> { aggregate: n }" },
+         { query: "-- orders_extract\nrun: s -> { aggregate: n }" },
+         { query: "/* run: orders_extract */ run: s -> { aggregate: n }" },
       ]) {
          expect(rootedExtractQuery(request, names)).toBeUndefined();
       }

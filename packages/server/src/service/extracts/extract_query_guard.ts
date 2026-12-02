@@ -12,7 +12,8 @@
  * A caller reaches a named query only by naming it, and a model's own
  * definition built on an extract query already fails the load
  * (`extract-refined`, `extract-query-referenced`), so the caller's names are
- * what is checked: `queryName`, and every identifier of its query text. The
+ * what is checked: `queryName`, and every identifier of its query text (a
+ * name in a string or a comment is none). The
  * names an extract query goes by in one model are its own and those of every
  * query that compiles to the same definition (a selective import's rename).
  * A field or source that shares an extract query's name is refused too,
@@ -80,13 +81,23 @@ export function extractQueryNames(
    return names;
 }
 
+/**
+ * Malloy text's lexemes that are not names: a string ('…', "…", """…"""),
+ * a comment (`//`, `--` or `/* … *\/`). A name inside one is not a reference.
+ */
+const NOT_A_NAME =
+   /"""[\s\S]*?"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\/\*[\s\S]*?\*\/|(?:\/\/|--)[^\n]*/;
+
 /** Each identifier of Malloy text, a backquoted one unquoted. */
 function identifiersOf(text: string): string[] {
    const out: string[] = [];
-   for (const m of text.matchAll(
-      /`((?:[^`\\]|\\.)*)`|[A-Za-z_][A-Za-z0-9_]*/g,
-   )) {
-      out.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, "$1") : m[0]);
+   const lexemes = new RegExp(
+      `(${NOT_A_NAME.source})|\`((?:[^\`\\\\]|\\\\.)*)\`|[A-Za-z_][A-Za-z0-9_]*`,
+      "g",
+   );
+   for (const m of text.matchAll(lexemes)) {
+      if (m[1] !== undefined) continue;
+      out.push(m[2] !== undefined ? m[2].replace(/\\(.)/g, "$1") : m[0]);
    }
    return out;
 }
