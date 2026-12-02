@@ -166,14 +166,16 @@ export function compareVersions(a, b) {
  * The prerelease version of a commit: the version the next release would have,
  * then the channel, the commit's merge time and its short hash. Prerelease
  * identifiers compare left to right and numerically, so builds sort in merge
- * order and below the release they lead to.
+ * order and below the release they lead to. The hash carries a `g` (as `git
+ * describe` writes it): a hash of digits alone starting with 0 would be a
+ * numeric identifier with a leading zero, which semver forbids.
  */
 export function prereleaseVersion(nextVersion, channel, committedAt, sha) {
   const stamp = new Date(committedAt)
     .toISOString()
     .replace(/[-:T]/g, "")
     .slice(0, 14);
-  return `${nextVersion}-${channel}.${stamp}.${sha.slice(0, 7)}`;
+  return `${nextVersion}-${channel}.${stamp}.g${sha.slice(0, 7)}`;
 }
 
 function entryTitle(entry) {
