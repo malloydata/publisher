@@ -652,7 +652,7 @@ for a Postgres restart or a managed database's failover.
 - A **manifest bind**: the package serves as it did (`bind_failed`). That includes a bind whose
   read of the columns of a table it serves from a stored table now fails on a transient error:
   the bind applies nothing, so the tables bound before keep serving rather than answering live,
-  and the whole bind is tried again (a different manifest starts a window of its own). A
+  and the whole bind is tried again (a new bind of a different manifest, not a retry, starts a window of its own). A
   refusable bind (`PUT …/versions/{version}/manifest`, or a `PATCH` naming a `manifestLocation`)
   answers 503 `MANIFEST_BIND_FAILED` with `Retry-After` instead, with nothing applied, and is the
   caller's to send again. A table served live now binds as before, answering live until a read

@@ -988,8 +988,8 @@ database error for a table at an address the package serves from a stored table 
 stops before it applies anything: the tables bound before keep serving, `manifestBindingStatus`
 reads `bind_failed`, and `boundManifestUri` and `boundManifestDigest` still name the manifest bound
 before, so a host that checks the digest sees the new build has not landed. The bind is tried again
-in the background with the same backoff and window as other transient work (a different manifest
-starts a window of its own), and once the window passes `/status` reports it with `stale: true`,
+in the background with the same backoff and window as other transient work (a new bind of a
+different manifest, not a retry, starts a window of its own), and once the window passes `/status` reports it with `stale: true`,
 `transient: true`, `attempts` and `lastError`; the previous binding serves until a bind succeeds. A
 refusable bind (a version's `PUT …/manifest`, or a `PATCH` naming a `manifestLocation`) answers 503
 `MANIFEST_BIND_FAILED` with `Retry-After`, and applies nothing. The manifest bound now, named again,

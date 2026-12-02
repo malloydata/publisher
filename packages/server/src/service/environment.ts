@@ -5363,14 +5363,16 @@ export class Environment {
        * it, which never holds back on a transient read (what serves while
        * it runs is the refused bind's state, not a binding to keep).
        */
-      options: { restoring?: boolean } = {},
+      options: { restoring?: boolean; fromRetry?: boolean } = {},
    ): Promise<void> {
       const packageName = pkg.getPackageName();
       // What this attempt binds, for its transient retry: the location until
       // the manifest is read, then its bind key.
       let attemptKey = manifestLocation;
-      // Rebinding the very manifest bound now (its key, and still bound).
+      // Rebinding the very manifest bound now (its key, and still bound),
+      // and what was fetched, which such a rebind records as bound.
       let rebindingBound = false;
+      let fetchedManifest: FetchedManifest | undefined;
       // Simulation binds no host manifest and never fetches one: the package
       // serves live, and its warning says why.
       if (simulationActive()) {
@@ -5386,8 +5388,9 @@ export class Environment {
       let applying = false;
       try {
          // Timed out to live, since binding runs before the package serves.
-         const { tableNameManifest, storageEntries, digest } = await (fetched ??
+         fetchedManifest = await (fetched ??
             this.fetchManifestEntriesWithTimeout(manifestLocation));
+         const { tableNameManifest, storageEntries, digest } = fetchedManifest;
          applying = true;
          // A table the host built once a container this plan refused for
          // was created: the plan must plan it before the bind can admit it.
@@ -5520,12 +5523,25 @@ export class Environment {
          // serve on, and a refused bind has nothing to restore.
          const unapplied = err instanceof TransientTableReadError;
          const transient = isTransientDatabaseError(err);
-         if (unapplied && rebindingBound) {
+         if (unapplied && rebindingBound && fetchedManifest) {
             // The manifest it names is the one bound now, and its tables
             // serve as they were read: nothing failed to land, so it stays
-            // `bound` (a host confirming by digest sees it landed), and the
-            // tables are read again at the next bind that reads them.
-            recordManifestBind("unchanged");
+            // `bound`, and the tables are read again at the next bind that
+            // reads them. Its bytes may be new (a builtAt rewritten in
+            // place), so the digest is recorded as an unchanged rebind's is:
+            // a host confirming by digest sees it landed.
+            pkg.materialization().markManifestBound(
+               manifestLocation,
+               fetchedManifest.digest,
+            );
+            this.boundManifests.set(pkg, {
+               uri: manifestLocation,
+               manifest: fetchedManifest,
+            });
+            this.transientRetries.succeeded(
+               transientKey("bind", packageName, pkg.getVersionId()),
+            );
+            recordManifestBind("failure");
             logger.warn(
                "Could not read the tables of the build manifest bound now again; it stays bound, serving them as last read",
                {
@@ -5575,6 +5591,7 @@ export class Environment {
             err,
             attemptKey,
             recompile,
+            options.fromRetry === true,
          );
       }
    }
@@ -5595,6 +5612,8 @@ export class Environment {
       attemptKey: string,
       /** The failed attempt's recompile mode, which its retries keep. */
       recompile: "always" | "if-changed",
+      /** The failed attempt was this retry's own. */
+      fromRetry: boolean,
    ): void {
       const packageName = pkg.getPackageName();
       const versionId = pkg.getVersionId();
@@ -5604,10 +5623,13 @@ export class Environment {
          this.bindRetryAttempts.delete(key);
          return;
       }
-      // Another manifest than the one the record's failures were for starts
-      // a window of its own: an exhausted record must not leave a later
-      // manifest unretried.
-      if (this.bindRetryAttempts.get(key) !== attemptKey) {
+      // A bind someone started for another manifest than the one the
+      // record's failures were for starts a window of its own: an exhausted
+      // record must not leave a later manifest unretried. A retry's own
+      // failure never does (its key may move between a failed fetch and a
+      // failed read, or a host rewriting the manifest), so the window
+      // always runs out.
+      if (!fromRetry && this.bindRetryAttempts.get(key) !== attemptKey) {
          this.transientRetries.forget(key);
          this.bindRetryAttempts.set(key, attemptKey);
       }
@@ -5620,9 +5642,17 @@ export class Environment {
          const bind = async (p: Package) => {
             if (!current(p)) {
                this.transientRetries.forget(key);
+               this.bindRetryAttempts.delete(key);
                return;
             }
-            await this.bindManifest(pkg, manifestLocation, recompile);
+            await this.bindManifest(
+               pkg,
+               manifestLocation,
+               recompile,
+               undefined,
+               "serve-live",
+               { fromRetry: true },
+            );
          };
          const run =
             versionId !== undefined
@@ -6567,6 +6597,7 @@ export class Environment {
                : !this.packages.has(packageName));
          if (gone) {
             this.transientRetries.forget(key);
+            this.bindRetryAttempts.delete(key);
             continue;
          }
          out.push({
@@ -6920,6 +6951,7 @@ export class Environment {
    public cancelPlanRefreshes(): void {
       this.planRefreshesClosed = true;
       this.transientRetries.close();
+      this.bindRetryAttempts.clear();
       // Nothing publishes a refused configured package after this: remove
       // the remote copies kept for it.
       for (const [packageName, entry] of this.configuredPublishRetries) {

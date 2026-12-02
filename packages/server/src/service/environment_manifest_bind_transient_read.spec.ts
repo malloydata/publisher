@@ -389,8 +389,12 @@ describe("a manifest bind whose read of its tables fails", () => {
             expect(attempts).toBe(1);
             expect(fields().manifestBindingStatus).toBe("bound");
             expect(fields().boundManifestDigest).toBe(boundDigest);
+            // Rewritten in place with the same entries (a new builtAt): the
+            // digest it reports is the new bytes', as a host confirms by.
+            const rewritten = await writeManifest("summary_a");
             await bindManifest("if-changed", "refuse");
             expect(fields().manifestBindingStatus).toBe("bound");
+            expect(fields().boundManifestDigest).toBe(rewritten);
             expect(await total(pkg)).toBe(42);
             // Nothing to retry.
             await new Promise((resolve) => setTimeout(resolve, 300));
@@ -400,6 +404,30 @@ describe("a manifest bind whose read of its tables fails", () => {
             moved.mockRestore();
             unchanged.mockRestore();
          }
+      });
+
+      it("runs out its retry window while the manifest is rewritten between retries", async () => {
+         fault.tables = ["summary_b", "summary_c"];
+         fault.error = tooManyClients;
+         await writeManifest("summary_b");
+         await bindManifest();
+         // A host rewriting the manifest while every read fails: each retry
+         // binds other entries, and the window still runs out.
+         let flip = false;
+         const rewriting = setInterval(() => {
+            flip = !flip;
+            void writeManifest(flip ? "summary_c" : "summary_b");
+         }, 40);
+         try {
+            await eventually(
+               "the retry window passes",
+               async () => problems().length > 0,
+            );
+         } finally {
+            clearInterval(rewriting);
+         }
+         expect(problems()[0]).toMatchObject({ transient: true });
+         expect(await total(pkg)).toBe(42);
       });
 
       it("gives another manifest a retry window of its own after one ran out", async () => {
