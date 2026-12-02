@@ -217,6 +217,7 @@ import { QueryPrivileges, type QueryRequest } from "./model_query_request";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import { managedTablePathRefusal } from "./managed_catalog_scope";
 import { sameCatalogTablesReadable } from "./same_catalog_tables";
+import { withExtractTargetsDenied } from "./extracts/extract_target_denial";
 import {
    type ColumnContract,
    parseContract,
@@ -2918,11 +2919,21 @@ export class Model {
       return this.getNotebookModel();
    }
 
+   /**
+    * The served copy's same-catalog checks, held to the package's extract
+    * targets: a declared target is never moved to the destination's `main`.
+    */
+   private sameCatalogPorts() {
+      return withExtractTargetsDenied(
+         { managedTablePathRefusal, sameCatalogTablesReadable },
+         () => this.servedCopyContext?.[1],
+      );
+   }
+
    /** The served copy reading this model's state. */
    private newServedCopy(): ServedCopyServe {
       return new ServedCopyServe({
-         managedTablePathRefusal,
-         sameCatalogTablesReadable,
+         ...this.sameCatalogPorts(),
          // The author's compile of a query, reading no table: what a query
          // over a table with a column left out is checked against.
          authorResultShape: async (queryString, givens) => {
@@ -3504,8 +3515,7 @@ export class Model {
       const destinations = this.serveDestinationConfig;
       const pinned = pinDeclared(makeSnapshot(bindings));
       const copy = new ServedCopyServe({
-         managedTablePathRefusal,
-         sameCatalogTablesReadable,
+         ...this.sameCatalogPorts(),
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
          // Compile-only, as the view preview: a destination's catalog need
@@ -3554,8 +3564,7 @@ export class Model {
       // first build a DuckLake destination's catalog does not exist yet, and
       // the dialect must not depend on reaching it.
       const copy = new ServedCopyServe({
-         managedTablePathRefusal,
-         sameCatalogTablesReadable,
+         ...this.sameCatalogPorts(),
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
          quiet: true,
