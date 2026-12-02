@@ -7364,6 +7364,15 @@ components:
             table (an inlined `join_many`) whose `refresh="incremental"`
             is not honoured: it is rebuilt in full on every refresh, and
             served (`subject` the source; `warn`).
+            `materialize-inline-column-live`: a `#(materialize)` source
+            whose inlined `join_one` stores a column live types as
+            warehouse-native or JSON (a `GEOGRAPHY`, a `UUID`): the
+            served copy leaves it out of the join's record, so a query
+            that reads it is answered live and every other query is
+            answered from the table, unless one of the source's own
+            fields reads it, when the whole source is answered live
+            (`subject` the source; `warn`; the message names each such
+            column).
             `materialize-extension-full-refresh`: an incremental
             `#(materialize)` extension whose watermark is not the same
             stored column as its incremental parent's: it is rebuilt in
@@ -9177,7 +9186,10 @@ components:
         loads that compile the dimension's canonical index query to the same
         SQL report the same fingerprint, so a host can reuse one index across
         versions and across sources that extend each other. Absent when that
-        query did not compile.
+        query did not compile. It names the dimension's logical definition,
+        never the tables that serve it: which planned tables a run may change
+        under the index is the build plan's `indexes`
+        (`GET …/build-plan`).
       required:
         - sqlHash
         - requiredFilterDimensions
@@ -12621,6 +12633,91 @@ components:
             absent on a plan from a Publisher that predates it.
           items:
             $ref: "#/components/schemas/OmittedFile"
+        indexes:
+          type: array
+          description: >-
+            Every `#(index)` dimension `…/entities` reports an
+            `indexFingerprint` for, each with the planned sources whose tables
+            its value queries may be answered from, sorted by `modelPath`,
+            `sourceName`, `fieldName`. Read it to decide which dimensional
+            indexes a run made stale: re-embed an index when the run built any
+            source its entry lists, and after every run when the entry says
+            `null`. Several entries can share one index (their `sqlHash` and
+            `requiredFilterDimensions` are equal, as for sources that extend
+            each other): union their `readsSourceEntityIds`, with `null` in any
+            of them making the union `null`, and only within the plan of the
+            version the run built, never across versions. Always present on a
+            plan from a Publisher that reports it (`[]` when nothing is
+            indexed); absent on one from an older Publisher, which must be read
+            as `null` for every index.
+          items:
+            $ref: "#/components/schemas/IndexUpstreams"
+
+    IndexUpstreams:
+      type: object
+      description: >-
+        One `#(index)` dimension, and the planned sources a run may change its
+        values through. Keyed like its `…/entities` field (`modelPath`,
+        `sourceName`, `fieldName`), and carrying the two inputs a host derives
+        an index's own id from (`sqlHash`, `requiredFilterDimensions`).
+
+
+        What it covers: every query over `sourceName` in this `modelPath` (that
+        model file's own compile, not the same name reached through another
+        file, which has its own entry) that reads only the indexed dimension,
+        the `requiredFilterDimensions` (the required filters and the
+        `#(access_filter)` gate columns) and `count()`, under any givens, read
+        through any serving tier. A query that reads other fields is outside
+        this promise.
+      required:
+        - modelPath
+        - sourceName
+        - fieldName
+        - sqlHash
+        - requiredFilterDimensions
+        - readsSourceEntityIds
+      properties:
+        modelPath:
+          type: string
+          description: The model file, as on `…/entities`.
+        sourceName:
+          type: string
+          description: >-
+            The runnable source the index queries, as the field's `source` on
+            `…/entities`.
+        fieldName:
+          type: string
+          description: >-
+            The dimension, as the field's `name` on `…/entities`: its path
+            from `sourceName` (`customer.region`) when it is reached through
+            a join.
+        sqlHash:
+          type: string
+          description: The dimension's `indexFingerprint.sqlHash`.
+        requiredFilterDimensions:
+          type: array
+          items:
+            type: string
+          description: The dimension's `indexFingerprint.requiredFilterDimensions`.
+        readsSourceEntityIds:
+          type: ["array", "null"]
+          items:
+            type: string
+          description: >-
+            The `sourceEntityId` of every planned source whose table a run may
+            answer these queries from, transitively: through extends, joins at
+            any depth (declared ones included, used or not), query stages and
+            `%{}` embeds, on every tier (`#@ persist`, `#(materialize)`,
+            `storage=`), plus every rollup over a source on that reach.
+            Sorted. An over-approximation: an extra entry costs a needless
+            re-embed, never a stale index. `[]`: no run changes this index.
+            `null`: not known, so re-embed it after every run; today that is a
+            `compose()` source on the reach, an upstream whose build is
+            refused or reads a given, and anything the plan could not place.
+            Content addresses, unlike `BuildNode.dependsOn`'s sourceIDs,
+            because a host joins this list against a run's
+            `BuildManifest.entries` and failures, which are keyed by them; each
+            is the `sourceEntityId` of a `sources` entry of this plan.
 
     OmittedSource:
       type: object

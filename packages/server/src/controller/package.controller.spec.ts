@@ -1252,6 +1252,7 @@ describe("PackageController.getPackageBuildPlan", () => {
    function controllerServing(
       pkg: {
          getBuildPlan: () => unknown;
+         getServedBuildPlan?: () => unknown;
          isBuildPlanUnavailable: () => boolean;
          whenBuildPlanCurrent?: () => Promise<void>;
       },
@@ -1264,6 +1265,8 @@ describe("PackageController.getPackageBuildPlan", () => {
          getEnvironment: sinon.stub().resolves({
             getPackage: sinon.stub().resolves({
                whenBuildPlanCurrent: () => Promise.resolve(),
+               // The package renders its served plan from the plan in force.
+               getServedBuildPlan: () => pkg.getBuildPlan(),
                ...pkg,
             }),
             replanIfContainersAppeared,
@@ -1375,19 +1378,25 @@ describe("PackageController.getPackageBuildPlan", () => {
       expect(answer.json.reason).toBe("BUILD_PLAN_REFRESHING");
    });
 
-   it("is an empty plan when the package declares no persist source", async () => {
-      const controller = controllerServing({
-         getBuildPlan: () => null,
-         isBuildPlanUnavailable: () => false,
-      });
-      expect(await controller.getPackageBuildPlan("env", "pkg")).toEqual({
+   it("hands out the package's served plan, its indexes included", async () => {
+      // The empty plan of a package that declares no persist source is the
+      // package's to render (index_upstreams.spec.ts).
+      const served = {
          graphs: [],
          sources: {},
          refusedSources: {},
-         // A plan with nothing in it is complete: nothing was left out.
          omittedSources: [],
          omittedFiles: [],
+         indexes: [],
+      };
+      const controller = controllerServing({
+         getBuildPlan: () => null,
+         getServedBuildPlan: () => served,
+         isBuildPlanUnavailable: () => false,
       });
+      expect(await controller.getPackageBuildPlan("env", "pkg")).toBe(
+         served as never,
+      );
    });
 
    it("hands out the plan's omittedSources as the package derived them", async () => {
@@ -1545,6 +1554,7 @@ describe("PackageController.dryRunPackage", () => {
                   return summary;
                }),
                getBuildPlan: () => buildPlan,
+               getServedBuildPlan: () => buildPlan,
             },
             undefined,
          ),
