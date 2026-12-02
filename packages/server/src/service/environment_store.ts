@@ -56,9 +56,11 @@ import {
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
 import {
+   storageDestinationRoot,
    validateConnectionSqlFields,
    validateReservedAttachNames,
 } from "./connection_config";
+import { heldDownConnections } from "./duckdb_instance_sharing";
 import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
 import {
@@ -107,6 +109,10 @@ function codesField(message: string): { codes?: string[] } {
 
 type LoadError = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
+>[number];
+
+type UnrecoverableEntry = NonNullable<
+   components["schemas"]["ServerStatus"]["unrecoverable"]
 >[number];
 
 /**
@@ -2123,6 +2129,10 @@ export class EnvironmentStore
       if (loadErrors.length > 0) {
          status.loadErrors = loadErrors;
       }
+      const unrecoverable = this.getUnrecoverableConnections();
+      if (unrecoverable.length > 0) {
+         status.unrecoverable = unrecoverable;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2159,6 +2169,36 @@ export class EnvironmentStore
             ? { message: redactStorageUrls(e.message) }
             : {}),
       }));
+   }
+
+   /**
+    * What `/status` reports under `unrecoverable`, read from memory alone: the
+    * connections and storage destinations of a live environment that no
+    * lookup reopens until a restart, by name (the roots the sharing module
+    * records are mapped here, and never leave it). A package's sandbox, and a
+    * root no environment owns any more, are left out; the log names them.
+    */
+   public getUnrecoverableConnections(): UnrecoverableEntry[] {
+      const listed = new Map<string, UnrecoverableEntry>();
+      for (const held of heldDownConnections()) {
+         if (held.owner !== "environment" && held.owner !== "destination") {
+            continue;
+         }
+         const kind: UnrecoverableEntry["kind"] =
+            held.owner === "environment" ? "connection" : "destination";
+         for (const [environment, loaded] of this.environments) {
+            const environmentPath = loaded.getEnvironmentPath();
+            const root =
+               kind === "connection"
+                  ? environmentPath
+                  : storageDestinationRoot(environmentPath);
+            if (root !== held.root) continue;
+            const entry = { environment, kind, name: held.connection };
+            listed.set(JSON.stringify(entry), entry);
+            break;
+         }
+      }
+      return [...listed.values()];
    }
 
    /**

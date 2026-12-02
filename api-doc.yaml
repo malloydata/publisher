@@ -5262,6 +5262,41 @@ components:
                 description:
                   The last attempt's error, as the database or its driver
                   reported it. Only present alongside transient = true.
+        unrecoverable:
+          type: array
+          readOnly: true
+          description: >-
+            The connections and storage destinations that answer 503
+            `CONNECTION_UNRECOVERABLE` until this server restarts: a DuckDB
+            instance a fatal error invalidated could not be closed safely, so
+            nothing reopens it in this process. Their other connections and
+            destinations are unaffected, and each entry is cleared if the
+            connection is brought back by an edit that reopens it. Names only,
+            never paths. Present only when something is down, so a healthy
+            server omits the field. `GET /health/liveness?strict=true` answers
+            503 exactly while this is non-empty (or the server's own database is
+            lost), so an orchestrator that restarts on it recovers the pod. A
+            package's private DuckDB sandbox is never listed; the server log
+            names it (`duckdb_connection_unrecoverable`).
+          items:
+            type: object
+            required:
+              - environment
+              - kind
+              - name
+            properties:
+              environment:
+                type: string
+                description: Name of the environment the connection or destination belongs to.
+              kind:
+                type: string
+                enum: ["connection", "destination"]
+                description: >-
+                  Whether it is one of the environment's connections or one of
+                  its storage destinations.
+              name:
+                type: string
+                description: The connection's or destination's configured name.
         frozenConfig:
           type: boolean
           description:

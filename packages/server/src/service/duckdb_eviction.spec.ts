@@ -19,7 +19,10 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { resetLivenessForTests, unrecoverableScope } from "../liveness";
+import {
+   resetStrictLivenessForTests,
+   strictLivenessScope,
+} from "../test_helpers/strict_liveness";
 import { logger } from "../logger";
 import {
    DuckDBInstanceReplacingError,
@@ -37,6 +40,8 @@ import {
    kill,
 } from "../test_helpers/duckdb_fatal_fake";
 import { rawSQL } from "../test_helpers/ducklake_fake";
+import { startMetricsHarness } from "../test_helpers/metrics_harness";
+import { resetInstrumentsForTesting } from "../telemetry";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { isDuckLakeCatalogUnavailable } from "./ducklake_catalog_unavailable";
@@ -263,7 +268,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
    afterEach(async () => {
       for (const release of releases.splice(0)) await release();
       resetDuckDBDeathForTests();
-      resetLivenessForTests();
+      resetStrictLivenessForTests();
       setDuckDBLockedReopenWaitMsForTesting(undefined);
       restoreSettings();
       fs.rmSync(envPath, { recursive: true, force: true });
@@ -313,6 +318,37 @@ describe("an environment's DuckDB connection whose instance died", () => {
       expect(await lookup(env)).toBe(fresh);
       // The nameless lookup answers with the same replacement.
       expect(await env.malloyConfig.connections.lookupConnection()).toBe(fresh);
+   });
+
+   it("counts the death and the replacement once each", async () => {
+      const harness = await startMetricsHarness();
+      resetInstrumentsForTesting();
+      try {
+         const env = environment();
+         const first = await opened(env);
+         await kill(first);
+         await lookup(env);
+
+         expect(
+            await harness.collectCounter(
+               "publisher_duckdb_instance_deaths_total",
+            ),
+         ).toBe(1);
+         expect(
+            await harness.collectCounter(
+               "publisher_duckdb_instance_replacements_total",
+            ),
+         ).toBe(1);
+         // A recovered instance is closed, not abandoned.
+         expect(
+            await harness.collectCounter(
+               "publisher_duckdb_instance_abandons_total",
+            ),
+         ).toBe(0);
+      } finally {
+         await harness.shutdown();
+         resetInstrumentsForTesting();
+      }
    });
 
    it("names the instance in the death log and the eviction log alike", async () => {
@@ -503,7 +539,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       const refused = await opened(env).catch((error: unknown) => error);
       expect(refused).toBeInstanceOf(DuckDBInstanceReplacingError);
       expect(answerOf(refused).status).toBe(503);
-      expect(unrecoverableScope()).toBeUndefined();
+      expect(strictLivenessScope()).toBeUndefined();
 
       await release();
       expect(await deadInstanceClosed(dead)).toBe("closed");
@@ -675,7 +711,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
          expect(answerOf(refused).status).toBe(503);
          // Only the dead wrapper was evicted; the refused one stays cached.
          expect(reopened).toEqual(["plain"]);
-         expect(unrecoverableScope()).toBe("connection");
+         expect(strictLivenessScope()).toBe("connection");
       } finally {
          // No real invalidation happened, so the handle can go.
          handle.run = run;

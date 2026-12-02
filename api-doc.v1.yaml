@@ -9621,6 +9621,13 @@ components:
         configStamp:
           type: string
           description: The `configStamp` last pushed with the configuration, exactly as sent. Absent when the last write sent none.
+        unrecoverable:
+          type: boolean
+          description: "True while this connection or destination answers 503 `CONNECTION_UNRECOVERABLE` and this server
+            will not reopen it until it restarts or is redeployed: a DuckDB instance a fatal error invalidated could not
+            be closed safely. Absent otherwise, as `LoadError.stale` is. Cleared when an edit reopens the handle under a
+            new configuration. `GET /health/liveness?strict=true` fails exactly while a handle is unrecoverable (or the
+            server's own database is lost)."
       readOnly: true
 
     WithheldFields:

@@ -69,7 +69,12 @@ import {
    DuckDBInstanceReplacingError,
    ServiceUnavailableError,
 } from "../errors";
-import { markUnrecoverable } from "../liveness";
+import {
+   type DuckDBAbandonCause,
+   recordDuckDBInstanceAbandon,
+   recordDuckDBInstanceDeath,
+   recordDuckDBReplacement,
+} from "../duckdb_instance_metrics";
 import { logger } from "../logger";
 import { errorCodeOf } from "../error_code";
 import {
@@ -525,6 +530,7 @@ function markInstanceDead(
       instance: duckDBInstanceId(undefined, instance.instance),
       fatalType: fatalErrorType(error),
    });
+   recordDuckDBInstanceDeath();
    // Decided now, before the listeners: a catalog instance is never freed, so its file is refused and, past the cap, its connection held down at once.
    if (carriesCatalog.has(instance)) abandon(dead, "catalog");
    for (const listener of [...deathListeners]) {
@@ -693,11 +699,8 @@ function deadInstanceOf(handle: object): DeadInstance | undefined {
    return dead;
 }
 
-/** Why a dead instance is kept for good. */
-type AbandonCause = "catalog" | "failed_disconnect" | "failed_close";
-
-/** Keep `dead` and its handles for good, once; the instance past the cap fails liveness. */
-function abandon(dead: DeadInstance, cause: AbandonCause): void {
+/** Keep `dead` and its handles for good, once; past the cap its connection is held down (duckdb_instance_sharing.ts lists it). */
+function abandon(dead: DeadInstance, cause: DuckDBAbandonCause): void {
    if (dead.abandoned) return;
    dead.abandoned = true;
    dead.resolveClosed("abandoned");
@@ -710,9 +713,9 @@ function abandon(dead: DeadInstance, cause: AbandonCause): void {
          cause,
       },
    );
+   recordDuckDBInstanceAbandon(cause);
    if (abandonedDuckDBInstanceCount() > MAX_ABANDONED_INSTANCES) {
       dead.keptDown = true;
-      markUnrecoverable("abandoned_cap", instance);
    }
 }
 
@@ -918,6 +921,7 @@ export function retireEvictedDuckDBConnection(
          "Replacing a DuckDB connection whose instance died, or whose open was refused while the dead instance drained",
          logged,
       );
+      recordDuckDBReplacement();
    }
    disownDuckDBConnection(owner, connection);
    return close()

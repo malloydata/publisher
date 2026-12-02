@@ -14,6 +14,7 @@ import type { ErrorReason } from "./errors";
 import { unrecoverableScope } from "./liveness";
 import { logger } from "./logger";
 import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
+import { heldDownConnections } from "./service/duckdb_instance_sharing";
 export type OperationalState =
    components["schemas"]["ServerStatus"]["operationalState"];
 
@@ -277,12 +278,11 @@ export function registerHealthEndpoints(
          });
          return;
       }
-      const scope = unrecoverableScope();
-      if (scope === "process" || (scope && strict.value)) {
-         const reason: ErrorReason =
-            scope === "process"
-               ? "STORE_UNRECOVERABLE"
-               : "CONNECTION_UNRECOVERABLE";
+      const storeLost = unrecoverableScope() === "process";
+      if (storeLost || (strict.value && heldDownConnections().length > 0)) {
+         const reason: ErrorReason = storeLost
+            ? "STORE_UNRECOVERABLE"
+            : "CONNECTION_UNRECOVERABLE";
          res.status(503).json({ status: "DOWN", reason });
          return;
       }

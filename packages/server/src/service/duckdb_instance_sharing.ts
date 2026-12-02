@@ -51,7 +51,6 @@ import {
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
-import { markUnrecoverable, type UnrecoverableSource } from "../liveness";
 import { logger } from "../logger";
 import {
    bindDuckDBHandle,
@@ -160,8 +159,10 @@ const registeredOn = new WeakMap<object, DuckDBActiveInstance>();
 const deadFiles = new Map<string, OpenFile>();
 /** The share key each no-file instance was opened under: its connection's identity once the instance is gone. */
 const instanceShareKeys = new WeakMap<DuckDBActiveInstance, string>();
-/** No-file share keys whose instance was abandoned past the cap: refused at open, as an abandoned file is, until the process restarts. */
-const downShareKeys = new Set<string>();
+/** No-file share keys whose instance was abandoned past the cap, each with the scope it holds down: refused at open, as an abandoned file is, until the process restarts. */
+const downShareKeys = new Map<string, string>();
+/** The scope keys of the connections held down for good: what `/status` lists and strict liveness fails on. A fresh open of the scope clears it; the refused key stays refused. */
+const heldDownScopes = new Set<string>();
 /** Dead instances whose lost connection is already logged. */
 const lostLogged = new WeakSet<DuckDBActiveInstance>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
@@ -374,16 +375,12 @@ export function installDuckDBInstanceSharing(): void {
          const [file, last] = held;
          const current = openFiles.get(file);
          const open = current?.activeDB === dead ? current : last;
-         // A fresh instance that opened the file after a last close mid-call keeps it; liveness still fails below.
+         // A fresh instance that opened the file after a last close mid-call keeps it; it is still listed below.
          if (!current || current === open) deadFiles.set(file, open);
          void deadInstanceClosed(dead).then((outcome) => {
-            // The file stays refused for good, so liveness fails now rather than when a lookup next hits it.
+            // The file stays refused for good, so it is listed now rather than when a lookup next hits it.
             if (outcome === "abandoned") {
-               markUnrecoverable(
-                  "file_instance",
-                  duckDBInstanceId(undefined, dead.instance),
-               );
-               logConnectionLost(dead, open.scope, "file_instance");
+               holdDown(dead, open.scope, "file_instance");
             } else if (deadFiles.get(file) === open) {
                deadFiles.delete(file);
             }
@@ -392,8 +389,9 @@ export function installDuckDBInstanceSharing(): void {
          // Synchronous, before any lookup can open a replacement under the same key.
          const key = instanceShareKeys.get(dead);
          if (key !== undefined) {
-            downShareKeys.add(key);
-            logConnectionLost(dead, instanceScopes.get(dead), "abandoned_cap");
+            const scope = instanceScopes.get(dead) ?? UNSCOPED;
+            downShareKeys.set(key, scope);
+            holdDown(dead, scope, "abandoned_cap");
          }
       }
       dropAliases(dead);
@@ -561,9 +559,11 @@ export function installDuckDBInstanceSharing(): void {
          // No file (in-memory, MotherDuck): db-duckdb still shares one
          // instance between connections with the same share key, so a joining
          // connection needs the same pin as a file's.
-         if (downShareKeys.has(this.shareKey)) {
+         const heldBy = downShareKeys.get(this.shareKey);
+         if (heldBy !== undefined) {
             // Set synchronously, so the lookup that built this wrapper already sees it.
             this.setupError = new DuckDBInstanceUnrecoverableError();
+            heldDownScopes.add(heldBy);
             return Promise.resolve();
          }
          let cached: DuckDBActiveInstance | undefined =
@@ -616,13 +616,10 @@ export function installDuckDBInstanceSharing(): void {
             }
             if (outcome === "abandoned") {
                this.setupError = new DuckDBInstanceUnrecoverableError();
+               heldDownScopes.add(draining.scope);
             } else if (wasOverdue) {
                // A call that ignores the interrupt holds it: no restart signal otherwise, only a refusal that never ends.
-               markUnrecoverable(
-                  "drain_overdue",
-                  duckDBInstanceId(undefined, dead.instance),
-               );
-               logConnectionLost(dead, draining.scope, "drain_overdue");
+               holdDown(dead, draining.scope, "drain_overdue");
                this.setupError = new DuckDBInstanceUnrecoverableError();
             } else {
                overdue.add(dead);
@@ -855,9 +852,10 @@ function recordScope(
    scope: string,
 ): void {
    const activeDB = DuckDBConnection.activeDBs[connection.shareKey];
-   if (activeDB && !connection.setupError && !instanceScopes.has(activeDB)) {
-      instanceScopes.set(activeDB, scope);
-   }
+   if (!activeDB || connection.setupError) return;
+   // A fresh open under another key or file brings the connection back, whatever an old key still refuses.
+   heldDownScopes.delete(scope);
+   if (!instanceScopes.has(activeDB)) instanceScopes.set(activeDB, scope);
 }
 
 /**
@@ -883,25 +881,54 @@ function attachmentOwner(connection: unknown, connectionName: string): string {
       : scope;
 }
 
-/** Log, once per dead instance, which connection it took down for good: the scope names it, where liveness's one line per source cannot. */
-function logConnectionLost(
+/** Why a connection is held down for good. */
+type HeldDownSource = "abandoned_cap" | "file_instance" | "drain_overdue";
+
+/** A connection held down until the server restarts, as its isolation scope names it. */
+export interface HeldDownConnection {
+   owner: DuckDBIsolationScope["owner"] | typeof UNSCOPED;
+   root: string;
+   connection: string;
+   kind: string;
+}
+
+/** The scope a scope key names. */
+function describeScope(scope: string): HeldDownConnection {
+   if (scope === UNSCOPED) {
+      return { owner: UNSCOPED, root: "", connection: "", kind: "" };
+   }
+   const [owner, root, connection, kind] = JSON.parse(scope) as [
+      HeldDownConnection["owner"],
+      string,
+      string,
+      string,
+   ];
+   return { owner, root, connection, kind };
+}
+
+/** The connections no lookup reopens until the server restarts, each once: the one record `/status` and strict liveness read. */
+export function heldDownConnections(): HeldDownConnection[] {
+   return [...heldDownScopes].map(describeScope);
+}
+
+/** Test seam: forget every listed connection (the refused keys and files stay refused). */
+export function resetHeldDownConnectionsForTests(): void {
+   heldDownScopes.clear();
+}
+
+/** List the connection `dead` took down for good, and log it once per dead instance: the scope names it, where a bare count cannot. */
+function holdDown(
    dead: DuckDBActiveInstance,
-   scope: string | undefined,
-   source: UnrecoverableSource,
+   scope: string,
+   source: HeldDownSource,
 ): void {
+   heldDownScopes.add(scope);
    if (lostLogged.has(dead)) return;
    lostLogged.add(dead);
-   const [owner, root, connection, kind] =
-      scope === undefined || scope === UNSCOPED
-         ? []
-         : (JSON.parse(scope) as string[]);
    logger.error("A DuckDB connection is down until the server restarts", {
       code: "duckdb_connection_unrecoverable",
       source,
-      owner,
-      root,
-      connection,
-      kind,
+      ...describeScope(scope),
       instance: duckDBInstanceId(undefined, dead.instance),
    });
 }

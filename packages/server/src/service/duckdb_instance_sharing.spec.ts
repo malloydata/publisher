@@ -36,7 +36,10 @@ import {
    DuckDBInstanceUnrecoverableError,
    ServiceUnavailableError,
 } from "../errors";
-import { resetLivenessForTests, unrecoverableScope } from "../liveness";
+import {
+   resetStrictLivenessForTests,
+   strictLivenessScope,
+} from "../test_helpers/strict_liveness";
 import { logger } from "../logger";
 import { DUCKDB_INVALIDATED_ERROR } from "./duckdb_fatal";
 import { duckDBInstanceId } from "./duckdb_lockdown";
@@ -903,7 +906,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
 
    afterEach(() => {
       resetDuckDBDeathForTests();
-      resetLivenessForTests();
+      resetStrictLivenessForTests();
       setDuckDBLockedReopenWaitMsForTesting(undefined);
    });
 
@@ -1097,7 +1100,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
             .catch((e: unknown) => e);
          expect(error).toBeInstanceOf(DuckDBInstanceReplacingError);
          expect(error).toBeInstanceOf(ServiceUnavailableError);
-         expect(unrecoverableScope()).toBeUndefined();
+         expect(strictLivenessScope()).toBeUndefined();
          expect(deadDuckDBFilesForTesting()).toContain(
             canonicalDuckDBFile(file)!,
          );
@@ -1136,7 +1139,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
       for (const error of burst) {
          expect(error).toBeInstanceOf(DuckDBInstanceReplacingError);
       }
-      expect(unrecoverableScope()).toBeUndefined();
+      expect(strictLivenessScope()).toBeUndefined();
 
       // The next one starts after a full window has passed with no drain.
       const error = spyOn(logger, "error").mockImplementation(() => logger);
@@ -1146,12 +1149,6 @@ describe("a DuckDB instance that died of a fatal error", () => {
          // A later generation's lookup refuses again, but names the lost connection once.
          await lookup();
          const logs = (error.mock.calls as unknown[][]).map(([, meta]) => meta);
-         expect(logs).toContainEqual({
-            code: "duckdb_instance_unrecoverable",
-            source: "drain_overdue",
-            scope: "connection",
-            instance: duckDBInstanceId(undefined, dead.instance),
-         });
          expect(
             logs.filter(
                (meta) =>
@@ -1168,7 +1165,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          error.mockRestore();
       }
       expect(later).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
-      expect(unrecoverableScope()).toBe("connection");
+      expect(strictLivenessScope()).toBe("connection");
 
       held.release();
       await pending;
@@ -1188,13 +1185,13 @@ describe("a DuckDB instance that died of a fatal error", () => {
       try {
          expect(await deadInstanceClosed(dead)).toBe("abandoned");
          // Liveness fails at the abandon, before any lookup.
-         expect(unrecoverableScope()).toBe("connection");
+         expect(strictLivenessScope()).toBe("connection");
 
          const refused = open({ databasePath: file });
          await expect(refused.runSQL("SELECT 1")).rejects.toBeInstanceOf(
             DuckDBInstanceUnrecoverableError,
          );
-         expect(unrecoverableScope()).toBe("connection");
+         expect(strictLivenessScope()).toBe("connection");
       } finally {
          // No real invalidation happened, so the handle can go.
          handle.run = run;
@@ -1206,7 +1203,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
    // A release closes the last wrapper with its call in flight, so db-duckdb's detach drops the file before the call kills the instance.
    it("a file whose last wrapper closed mid-call, then died, stays registered: refused and failing liveness when abandoned, reopened once closed", async () => {
       for (const attach of [true, false]) {
-         resetLivenessForTests();
+         resetStrictLivenessForTests();
          const file = path.join(dir, `retired-${attach}.duckdb`);
          const a = open({ databasePath: file });
          await a.runSQL("SELECT 1");
@@ -1234,7 +1231,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
          const reopened = open({ databasePath: file });
          if (attach) {
             expect(outcome).toBe("abandoned");
-            expect(unrecoverableScope()).toBe("connection");
+            expect(strictLivenessScope()).toBe("connection");
             expect(deadDuckDBFilesForTesting()).toContain(
                canonicalDuckDBFile(file)!,
             );
@@ -1246,7 +1243,7 @@ describe("a DuckDB instance that died of a fatal error", () => {
             dead.instance.closeSync();
          } else {
             expect(outcome).toBe("closed");
-            expect(unrecoverableScope()).toBeUndefined();
+            expect(strictLivenessScope()).toBeUndefined();
             expect((await reopened.runSQL("SELECT 1 AS n")).rows).toEqual([
                { n: 1 },
             ]);
@@ -1277,12 +1274,6 @@ describe("a DuckDB instance that died of a fatal error", () => {
             code: "duckdb_instance_abandoned",
             instance,
             cause: "catalog",
-         });
-         expect(logs).toContainEqual({
-            code: "duckdb_instance_unrecoverable",
-            source: "file_instance",
-            scope: "connection",
-            instance,
          });
          expect(logs).toContainEqual(
             expect.objectContaining({
@@ -1501,11 +1492,13 @@ describe("a real DuckDB invalidation, in a child process", () => {
             invalidated: boolean;
             abandoned: number;
             unrecoverable: string | null;
+            heldDown: unknown[];
          }[];
          refusal: string | null;
          rows: number[];
          abandoned: number;
          unrecoverable: string | null;
+         heldDown: unknown[];
       }>("memlake");
       for (const round of result.rounds) {
          expectRaised(round.error);
@@ -1522,6 +1515,22 @@ describe("a real DuckDB invalidation, in a child process", () => {
          null,
          "connection",
       ]);
+      // The list holds exactly the connection the fifth death held down, from that round on; the first four lost only their own instance.
+      const held = [
+         expect.objectContaining({
+            owner: "environment",
+            connection: "c",
+            kind: "ducklake",
+         }),
+      ];
+      expect(result.rounds.map((round) => round.heldDown)).toEqual([
+         [],
+         [],
+         [],
+         [],
+         held,
+      ]);
+      expect(result.heldDown).toEqual(held);
       expect(result.refusal).toBe("DuckDBInstanceUnrecoverableError");
       expect(result.rows).toEqual([1, 2, 3]);
       expect(result.abandoned).toBe(5);

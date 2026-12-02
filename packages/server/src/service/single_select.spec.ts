@@ -5,7 +5,10 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { describe, expect, it, spyOn } from "bun:test";
 import path from "path";
 import { BadRequestError } from "../errors";
-import { resetLivenessForTests, unrecoverableScope } from "../liveness";
+import {
+   resetStrictLivenessForTests,
+   strictLivenessScope,
+} from "../test_helpers/strict_liveness";
 import { logger } from "../logger";
 import {
    assertSingleSelect,
@@ -190,7 +193,7 @@ describe("the SQL parser's cached instance", () => {
    });
 
    it("a fatal parser error resets the parser, and the next parse succeeds", async () => {
-      resetLivenessForTests();
+      resetStrictLivenessForTests();
       await classifySelect("SELECT 1");
       const create = spyOn(DuckDBInstance, "create");
       const connect = spyOn(DuckDBInstance.prototype, "connect");
@@ -214,7 +217,7 @@ describe("the SQL parser's cached instance", () => {
                { code: "duckdb_parser_invalidated", fatalType: "INTERNAL" },
             ],
          ]);
-         expect(unrecoverableScope()).toBeUndefined();
+         expect(strictLivenessScope()).toBeUndefined();
       } finally {
          create.mockRestore();
          connect.mockRestore();

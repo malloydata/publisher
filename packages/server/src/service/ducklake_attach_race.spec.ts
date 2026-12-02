@@ -22,7 +22,10 @@ import {
 } from "../test_helpers/ducklake_fake";
 import { kill } from "../test_helpers/duckdb_fatal_fake";
 import { DuckDBInstanceUnrecoverableError } from "../errors";
-import { resetLivenessForTests, unrecoverableScope } from "../liveness";
+import {
+   resetStrictLivenessForTests,
+   strictLivenessScope,
+} from "../test_helpers/strict_liveness";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
 import {
@@ -234,7 +237,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
             await killer(await lookup(env))();
          }
          expect(abandonedDuckDBInstanceCount()).toBe(4);
-         expect(unrecoverableScope()).toBeUndefined();
+         expect(strictLivenessScope()).toBeUndefined();
 
          // The fifth dies inside the lookup's own catalog check: that lookup is refused, not retried onto a fresh instance.
          dying = killer(await lookup(env));
@@ -242,7 +245,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
             DuckDBInstanceUnrecoverableError,
          );
          expect(abandonedDuckDBInstanceCount()).toBe(5);
-         expect(unrecoverableScope()).toBe("connection");
+         expect(strictLivenessScope()).toBe("connection");
 
          // Refused by every later lookup, its own type, and no further instance opens.
          for (let i = 0; i < 2; i++) {
@@ -286,7 +289,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          error.mockRestore();
          for (const env of envs) await env.releaseConnections().catch(() => {});
          resetDuckDBDeathForTests();
-         resetLivenessForTests();
+         resetStrictLivenessForTests();
       }
    });
 

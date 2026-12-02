@@ -66,6 +66,8 @@ import {
    resolveClientHost,
 } from "./mcp_config";
 import { observePackageStates } from "./package_state_metrics";
+import { observeDuckDBAbandonedInstances } from "./duckdb_instance_metrics";
+import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
@@ -333,6 +335,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
    observePackageStates(environmentStore);
+   observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    // The one query-slot pool: every gated REST route, the MCP tools that take a
    // slot, the query use case and retrieval's value lookups share it, so the
    // cap bounds the process's aggregate query load.

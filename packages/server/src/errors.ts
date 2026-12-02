@@ -3,6 +3,7 @@
 
 import { MalloyError, type LogMessage } from "@malloydata/malloy";
 import { PUBLISHER_CONFIG_NAME } from "./constants";
+import { recordDuckDBRefusal } from "./duckdb_instance_metrics";
 import { logger } from "./logger";
 import type { EligibilityRefusalReason } from "./materialization_metrics";
 import type { InheritedFilterReason } from "./service/inherited_filter_reasons";
@@ -517,6 +518,7 @@ export function internalErrorToHttpError(
       logInternalFailure(...args);
       onLogged?.();
    };
+   if (log) countDuckDBRefusal(error);
    const access = filesystemAccessFailure(error);
    if (access) {
       // Must precede the table: a PackageNotFoundError wrapping an EACCES
@@ -2061,6 +2063,11 @@ export function isDuckDBRefusal(
       error instanceof DuckDBInstanceUnrecoverableError ||
       error instanceof DuckLakeCatalogUnavailableError
    );
+}
+
+/** Count `error` once as an answer refused by a DuckDB instance's loss or replacement; anything else is not counted. */
+export function countDuckDBRefusal(error: unknown): void {
+   if (isDuckDBRefusal(error)) recordDuckDBRefusal(error.kind);
 }
 
 /**
