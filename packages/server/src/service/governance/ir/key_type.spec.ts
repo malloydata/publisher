@@ -200,7 +200,8 @@ describe("nativeBigintCast: the native bigint a key's cast records a width with"
       expect(nativeBigintCast("duckdb")).toBe("BIGINT");
       expect(nativeBigintCast("snowflake")).toBe("BIGINT");
       // MySQL's CAST names no integer type (`SIGNED` records none); an exact
-      // decimal of 19 digits is read as a bigint.
-      expect(nativeBigintCast("mysql")).toBe("DECIMAL(19,0)");
+      // decimal of 20 digits is read as a bigint, and holds every BIGINT
+      // UNSIGNED, which a SELECT-time cast would otherwise clamp.
+      expect(nativeBigintCast("mysql")).toBe("DECIMAL(20,0)");
    });
 });

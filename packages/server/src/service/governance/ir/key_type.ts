@@ -202,7 +202,9 @@ export function describeKeyType(t: KeyType): string {
  * whatever the other side's integer width: an integer against a bigint
  * compares exactly, and a narrower cast could overflow a bigint-valued key.
  * MySQL's `CAST` names no integer type (`SIGNED` records none), so an exact
- * decimal of 19 digits, which its compiler reads as a bigint.
+ * decimal of 20 digits, which its compiler reads as a bigint and which holds
+ * every `BIGINT UNSIGNED` (a narrower one would clamp the largest, with only
+ * a warning, so two keys could become one).
  */
 export function nativeBigintCast(dialect: unknown): string {
    switch (dialect) {
@@ -213,7 +215,7 @@ export function nativeBigintCast(dialect: unknown): string {
       case "presto":
          return "bigint";
       case "mysql":
-         return "DECIMAL(19,0)";
+         return "DECIMAL(20,0)";
       default:
          return "BIGINT";
    }
