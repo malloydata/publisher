@@ -74,6 +74,7 @@ import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
 import type { StoredSubject } from "../extracts/extract_reader_stored";
+
 import type {
    IndexedDimension,
    IndexUpstreamsEntry,
@@ -1334,9 +1335,10 @@ export class PackageMaterialization {
    }
 
    /**
-    * Every table the plan holds or refused, with the model-level
-    * definitions it is built over, for a check that reads what each stores
-    * (extracts/extract_reader_stored.ts). Empty with no plan.
+    * Every table the plan holds or refused, named as its author wrote it,
+    * with the model-level definitions it is built over and, for a view or a
+    * named query, the text whose SQL is its own: what a check of what each
+    * stores reads (extracts/extract_reader_stored.ts). Empty with no plan.
     */
    storedSubjects(): StoredSubject[] {
       const plan = this.plan.buildPlan;
@@ -1344,39 +1346,106 @@ export class PackageMaterialization {
       const views = this.plan.persistedViews;
       const rollups = this.plan.refusedRollups;
       const bases = this.plan.rollupBases;
-      // A rollup refused before it was planned (`upstream_unread`) has no
-      // record of its base but its generated name, `<base>__rollup__…`
-      // (plan/rollup_plan.ts `rollupName`).
-      const namedBase = (name: string) => {
-         const at = name.lastIndexOf("__rollup__");
-         return at > 0 ? name.slice(0, at) : undefined;
+      const models = this.owner.models();
+      const contentsOf = (modelPath: string) =>
+         (models.get(modelPath)?.getModelDef()?.contents ?? {}) as Record<
+            string,
+            unknown
+         >;
+      const lineOf = (def: unknown): number | undefined => {
+         const line = (
+            def as { location?: { range?: { start?: { line?: unknown } } } }
+         )?.location?.range?.start?.line;
+         return typeof line === "number" ? line : undefined;
       };
-      const over = (sourceID: string, name: string, base?: string | null) =>
-         [
-            name,
-            base ?? undefined,
-            rollups[sourceID]?.baseSourceName,
-            bases[sourceID] ?? undefined,
-            views[sourceID]?.sourceName,
-            namedBase(name),
-         ].filter((n): n is string => !!n);
+      const subject = (
+         sourceID: string,
+         entry: {
+            name: string;
+            modelPath?: string | null;
+            origin?: string | null;
+            sql?: string | null;
+         },
+         record: unknown,
+         base?: string | null,
+      ): StoredSubject => {
+         const modelPath = entry.modelPath ?? "";
+         const contents = contentsOf(modelPath);
+         const origin = entry.origin ?? undefined;
+         if (origin === "view") {
+            // Its build source, `<source>__<view>__view` (plan/persisted_view.ts).
+            const named = views[sourceID] ?? {
+               sourceName: entry.name.replace(/__[^_].*$/, ""),
+               viewName: entry.name.replace(/^.*?__(.*)__view$/, "$1"),
+            };
+            const fields = (
+               contents[named.sourceName] as {
+                  fields?: { name?: string; as?: string }[];
+               }
+            )?.fields;
+            const view = fields?.find(
+               (f) => (f.as ?? f.name) === named.viewName,
+            );
+            return {
+               name: named.viewName,
+               modelPath,
+               line: lineOf(view) ?? lineOf(contents[named.sourceName]),
+               origin,
+               definitions: [named.sourceName],
+               ...(entry.sql ? { ownSql: entry.sql } : {}),
+               ownQuery: `run: ${quoted(named.sourceName)} -> ${quoted(named.viewName)}`,
+               record,
+            };
+         }
+         if (origin === "query") {
+            // Its build source, `<query>__query`.
+            const query = entry.name.replace(/__query$/, "");
+            return {
+               name: query,
+               modelPath,
+               line: lineOf(contents[query]),
+               origin,
+               definitions: [query],
+               ...(entry.sql ? { ownSql: entry.sql } : {}),
+               ownQuery: `run: ${quoted(query)}`,
+               record,
+            };
+         }
+         if (origin === "rollup" || origin === "preaggregate") {
+            // A rollup refused before it was planned (`upstream_unread`) has
+            // no record of its base but its generated name,
+            // `<base>__rollup__…` (plan/rollup_plan.ts `rollupName`).
+            const at = entry.name.lastIndexOf("__rollup__");
+            const baseName =
+               base ??
+               rollups[sourceID]?.baseSourceName ??
+               bases[sourceID] ??
+               (at > 0 ? entry.name.slice(0, at) : undefined);
+            return {
+               name: baseName ?? entry.name,
+               modelPath,
+               line: lineOf(contents[baseName ?? ""]),
+               origin,
+               definitions: baseName ? [baseName] : [],
+               record,
+            };
+         }
+         return {
+            name: entry.name,
+            modelPath,
+            line: lineOf(contents[entry.name]),
+            origin,
+            definitions: [entry.name],
+            record,
+         };
+      };
       return [
-         ...Object.entries(plan.sources ?? {}).map(([sourceID, s]) => ({
-            name: s.name,
-            modelPath: s.modelPath ?? "",
-            origin: s.origin ?? undefined,
-            storage: !!s.annotationFields?.storage,
-            definitions: over(sourceID, s.name, s.preaggregate?.baseSourceName),
-            record: s,
-         })),
-         ...Object.entries(plan.refusedSources ?? {}).map(([sourceID, r]) => ({
-            name: r.name,
-            modelPath: r.modelPath ?? "",
-            origin: r.origin ?? undefined,
-            storage: r.tier === "storage",
-            definitions: over(sourceID, r.name),
-            record: r,
-         })),
+         ...Object.entries(plan.sources ?? {}).map(([sourceID, s]) =>
+            subject(sourceID, s, s, s.preaggregate?.baseSourceName),
+         ),
+         ...Object.entries(plan.refusedSources ?? {}).map(([sourceID, r]) =>
+            subject(sourceID, r, r),
+         ),
       ];
    }
 
@@ -1406,3 +1475,6 @@ export class PackageMaterialization {
       );
    }
 }
+/** A name as Malloy text, backquoted. */
+const quoted = (name: string) =>
+   `\`${name.replace(/\\/g, "\\\\").replace(/`/g, "\\`")}\``;

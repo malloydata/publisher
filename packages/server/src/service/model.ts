@@ -3666,6 +3666,16 @@ export class Model {
       );
    }
 
+   /**
+    * The SQL author text `queryText` compiles to against this model, or
+    * undefined when the model has not compiled. Compiles only; runs nothing.
+    */
+   public async compiledSqlOf(queryText: string): Promise<string | undefined> {
+      const materializer = this.modelMaterializer;
+      if (!materializer) return undefined;
+      return (await materializer.loadQuery(queryText).getPreparedResult()).sql;
+   }
+
    /** This model's query pipeline (model_serving.ts), made on first use. */
    private get serving(): ModelServing {
       this.servingMemo ??= new ModelServing(this.servingPort());

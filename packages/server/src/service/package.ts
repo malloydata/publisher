@@ -7,7 +7,8 @@ import {
    planChainBuildText,
 } from "./materialization";
 import type { BoundTables } from "./materialization";
-import { extractReaderStoredLines } from "./extracts/extract_reader_stored";
+import { extractReaderStoredFindings } from "./extracts/extract_reader_stored";
+import type { ExtractFinding } from "./extracts/extract_scan";
 import {
    ExtractBinder,
    extractBinderOf,
@@ -3029,23 +3030,39 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * Every stored source over a reader of this package's extracts, one line
-    * each with its code (`extract-reader-stored`), or "": an extract's table
-    * is the only answer its readers get, so none is stored again
-    * (extracts/extract_reader_stored.ts). Fails the load.
+    * Every stored source over a reader of this package's extracts, as a
+    * declaration finding (`extract-reader-stored`): an extract's table is
+    * the only answer its readers get, so none is stored again
+    * (extracts/extract_reader_stored.ts). Fails the load. A view's or named
+    * query's own SQL is compiled here; one that does not compile is read
+    * whole, failing closed. Rejects when the package's declarations cannot
+    * be read.
     */
-   public async formatExtractReaderStored(): Promise<string> {
+   public async extractReaderStoredFindings(): Promise<ExtractFinding[]> {
       const binder = extractBinderOf(this.malloyConfig);
-      if (!binder) return "";
+      if (!binder) return [];
       const bound = await binder.boundPhysicals();
-      return extractReaderStoredLines(
-         this.mz.storedSubjects(),
+      if (bound.size === 0) return [];
+      const subjects = await Promise.all(
+         this.mz.storedSubjects().map(async (subject) => {
+            if (subject.ownSql !== undefined || !subject.ownQuery) {
+               return subject;
+            }
+            const ownSql = await this.models
+               .get(subject.modelPath)
+               ?.compiledSqlOf(subject.ownQuery)
+               .catch(() => undefined);
+            return ownSql === undefined ? subject : { ...subject, ownSql };
+         }),
+      );
+      return extractReaderStoredFindings(
+         subjects,
          (modelPath) =>
             this.models.get(modelPath)?.getModelDef()?.contents as
                | Record<string, unknown>
                | undefined,
          bound,
-      ).join("\n");
+      );
    }
 
    /** The async input of {@link formatCarriesCeilingLeaks}, prepared before a listing is judged. */

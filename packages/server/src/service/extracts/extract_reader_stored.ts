@@ -3,96 +3,129 @@
 
 /**
  * A stored source over an extract's reader fails the load
- * (`extract-reader-stored`).
+ * (`extract-reader-stored`), a declaration finding of the extracts contract
+ * (docs/extracts.md): `<file>:<line>: [extract-reader-stored] <name> stores
+ * a table over <reader>, which reads the extract into <target>: …`.
  *
- * An extract's table is the only answer its readers get. A stored source
- * over one of them (`#(materialize)`, with or without `storage=`, a v1
- * `#@ persist` source, a `#(rollup)` or `#@ preaggregate` of a reader, a
- * persisted view or named query that reads one) would be a second, older
- * copy of the extract's rows, built and served by machinery that answers
- * live whenever its table is missing or stale: the never-live promise would
- * hold only while that copy happened to be fresh. Before this finding the
- * plan refused such a source as `upstream_unread` and called it "served
- * live", which was also untrue (it is served from the binding). It is a
- * modelling mistake on every deployment, not an environment limit, so it
- * fails the load like the other `extract-*` findings, naming each one.
+ * An extract's table is the only answer its readers get. A stored table
+ * over one of them would be a second, older copy of the extract's rows,
+ * which an extract's refresh would not rebuild.
  *
- * A source reads an extract when its compiled definition names the
- * extract's physical table anywhere: its own table, a join at any depth, or
- * the source a query-derived source or a rollup or view is built over
- * (Malloy inlines each of these in the compiled definition). The plan's own
- * record of the entry (its build SQL, or its refusal's message) is read too.
+ * What counts as reading the extract depends on what is stored:
+ *
+ * - `#(materialize)` (with or without `storage=`), a v1 `#@ persist`
+ *   source, and a `#(rollup)` or `#@ preaggregate` store a source, whose
+ *   whole compiled definition is read: its own table, every join at any
+ *   depth (a rollup's join basis included), and the source a query-derived
+ *   source is built over, all of which Malloy inlines.
+ * - a persisted view or named query stores what its own query reads, so only
+ *   its build SQL is read: a view of a source that joins a reader, whose
+ *   query never uses the join, stores none of the extract's rows. When its
+ *   SQL cannot be had, the whole definition is read, failing closed.
+ *
+ * A source reads an extract when that text names a bound physical table.
  *
  * Pure.
  */
 
-import { codedLine } from "../annotation_reader";
+import type { ExtractFinding } from "./extract_scan";
 
 /** The finding a stored source over an extract's reader fails the load with. */
 export const EXTRACT_READER_STORED = "extract-reader-stored";
 
 /** One table the plan holds or refused, as the finding reads it. */
 export interface StoredSubject {
-   /** The entry's name in the plan. */
+   /** The name its author wrote: the source, view or query. */
    name: string;
    modelPath: string;
-   /** The plan's origin for it (`materialize`, `persist`, `rollup`, `view`, …). */
+   /** Its declaration's line, 0-based, when known. */
+   line?: number;
+   /** The plan's origin for it (`materialize`, `persist`, `rollup`, `view`, `query`, …). */
    origin?: string;
-   /** Whether it builds into a `storage=` destination. */
-   storage?: boolean;
    /** The model-level definitions it is built over, by name. */
    definitions: readonly string[];
-   /** The plan's own record of it, read for the physical names it holds. */
+   /** A view's or named query's own build SQL; read alone when present. */
+   ownSql?: string;
+   /** For a view or a named query, the Malloy text whose SQL is its own (`run: s -> v`). */
+   ownQuery?: string;
+   /** The plan's own record of it. */
    record: unknown;
 }
 
-const ROUTE_OF: Record<string, string> = {
-   materialize: "#(materialize)",
-   persist: "#@ persist",
-   rollup: "#(rollup)",
-   view: "#@ persist (a persisted view)",
-   query: "#@ persist (a persisted named query)",
-};
+/** One bound extract table: the target it binds (`credible.orders`). */
+export type BoundExtracts = ReadonlyMap<string, string>;
+
+const OWN_QUERY_ORIGINS = new Set(["view", "query"]);
 
 /**
- * One load-failure line per subject that reads an extract: `bound` maps each
- * bound physical table (lower case) to the target it binds
- * (`credible.orders`), `contentsOf` a model's compiled definitions.
+ * The reader `physical` is read through in `contents`: a source whose own
+ * table it is, else the target's `.table()`.
  */
-export function extractReaderStoredLines(
+function readerOf(
+   contents: Readonly<Record<string, unknown>>,
+   physical: string,
+   target: string,
+): string {
+   const own = Object.entries(contents)
+      .filter(([, def]) => {
+         const tablePath = (def as { tablePath?: unknown } | null)?.tablePath;
+         return (
+            typeof tablePath === "string" &&
+            tablePath.toLowerCase().includes(physical)
+         );
+      })
+      .map(([name]) => name)
+      .sort();
+   if (own.length > 0) return own[0];
+   const [connection, ...name] = target.split(".");
+   return `${connection}.table('${name.join(".")}')`;
+}
+
+/**
+ * One finding per subject that stores a reader: `bound` maps each bound
+ * physical table (lower case) to the target it binds, `contentsOf` a
+ * model's compiled definitions.
+ */
+export function extractReaderStoredFindings(
    subjects: readonly StoredSubject[],
    contentsOf: (modelPath: string) => Record<string, unknown> | undefined,
-   bound: ReadonlyMap<string, string>,
-): string[] {
+   bound: BoundExtracts,
+): ExtractFinding[] {
    if (bound.size === 0) return [];
-   const lines: string[] = [];
+   const findings: ExtractFinding[] = [];
    const seen = new Set<string>();
    for (const subject of subjects) {
       const contents = contentsOf(subject.modelPath) ?? {};
-      const text = [
-         JSON.stringify(subject.record ?? null),
-         ...subject.definitions.map((n) => JSON.stringify(contents[n] ?? null)),
-      ]
-         .join("\n")
-         .toLowerCase();
+      const ownOnly =
+         OWN_QUERY_ORIGINS.has(subject.origin ?? "") &&
+         subject.ownSql !== undefined;
+      const text = (
+         ownOnly
+            ? subject.ownSql!
+            : [
+                 JSON.stringify(subject.record ?? null),
+                 ...subject.definitions.map((n) =>
+                    JSON.stringify(contents[n] ?? null),
+                 ),
+              ].join("\n")
+      ).toLowerCase();
       const read = [...bound.entries()]
          .filter(([physical]) => text.includes(physical))
-         .map(([, target]) => target);
+         .sort(([, a], [, b]) => (a < b ? -1 : a > b ? 1 : 0));
       if (read.length === 0) continue;
       const key = `${subject.modelPath}\u0000${subject.name}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const route = ROUTE_OF[subject.origin ?? ""] ?? "A stored source";
-      const targets = [...new Set(read)].sort().join(", ");
-      lines.push(
-         codedLine(
-            `${subject.modelPath}: ${route}${subject.storage ? " storage=" : ""} on "${subject.name}" ` +
-               `stores a reader of the extract ${targets}, whose table is the only answer its readers get: ` +
-               `a stored copy of it would be served past the extract's own freshness. ` +
-               `Remove the annotation; the reader is answered from the extract`,
-            EXTRACT_READER_STORED,
-         ),
-      );
+      const [physical, target] = read[0];
+      const reader = readerOf(contents, physical, target);
+      findings.push({
+         code: EXTRACT_READER_STORED,
+         modelPath: subject.modelPath,
+         ...(subject.line !== undefined ? { line: subject.line } : {}),
+         message:
+            `${subject.name} stores a table over ${reader}, which reads the extract into ${target}: ` +
+            `an extract's refresh would not rebuild it. Read ${reader} live, or store over the extract query's own source`,
+      });
    }
-   return lines;
+   return findings;
 }

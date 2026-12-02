@@ -14,6 +14,8 @@ import { logger } from "../logger";
 import type { LoadPackageOutcome } from "../package_load/package_load_pool";
 import { PackageLoadProtocolError } from "../package_load/protocol_decode";
 import type { PreparedCeilingQueries } from "./classification_report";
+import { ExtractDeclarationError } from "./extracts/extract_binding";
+import type { ExtractFinding } from "./extracts/extract_scan";
 import type { components } from "../api";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
@@ -36,7 +38,7 @@ export interface LoadGatedPackage {
    formatArrayQueryJoins(): string;
    formatCarriesCeilingLeaks(prepared: PreparedCeilingQueries): string;
    formatAuthorSqlRefusals(): Promise<string>;
-   formatExtractReaderStored(): Promise<string>;
+   extractReaderStoredFindings(): Promise<ExtractFinding[]>;
 }
 
 /**
@@ -148,14 +150,16 @@ export async function applyLoadGates(
    }
    // An extract's reader is never stored again: its table is the only
    // answer its readers get (extracts/extract_reader_stored.ts).
-   const readerStored = await pkg.formatExtractReaderStored();
-   if (readerStored) {
+   // A declaration finding, as the binder's own are (extracts contract).
+   const readerStored = await pkg.extractReaderStoredFindings();
+   if (readerStored.length > 0) {
       const packageName = pkg.getPackageName();
+      const error = new ExtractDeclarationError(readerStored);
       logger.error(`Package ${packageName} stores a reader of an extract`, {
          packageName,
-         detail: readerStored,
+         detail: error.message,
       });
-      throw new BadRequestError(readerStored);
+      throw error;
    }
    // The only await ahead of the listing, so no request is served under one the gates have not judged.
    const prepared = await pkg.prepareCeilingQueries();

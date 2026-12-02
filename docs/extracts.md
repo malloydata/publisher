@@ -73,12 +73,14 @@ origin or from the managed database's own table of the target's name:
   connection, not the package's binding, so a source on a connection its package extracts into
   is never built there (refused alone, `storage_source_unsupported`); it answers from the
   package's model.
-- **Stored readers.** A stored source over a reader fails the publish and the load with
-  `extract-reader-stored`, naming each: `#(materialize)` (with or without `storage=`), a v1
-  `#@ persist` source, a `#(rollup)` or `#@ preaggregate` of a reader, and a persisted view or
-  named query that reads one, whether it reads the reader directly, through a join or as the
-  source it is built over. An extract's table is the only answer its readers get; a second stored
-  copy would answer past the extract's own freshness, and answer live when it is missing.
+- **Stored readers.** A stored table over a reader fails the publish and the load, a declaration
+  finding: `<file>:<line>: [extract-reader-stored] <name> stores a table over <reader>, which
+  reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live,
+  or store over the extract query's own source`, `<name>` as its author wrote it. A stored source
+  (`#(materialize)` with or without `storage=`, a v1 `#@ persist` source, a `#(rollup)` or
+  `#@ preaggregate`) is read whole: its own table, every join, the source it is built over, a
+  rollup's join basis. A persisted view or named query is read by its own build SQL alone, so one
+  whose source joins a reader it never uses loads.
 - **The served copy.** A served copy rewrites a managed connection's `.table()` paths to the
   storage destination's name for them; a declared target's name is never rewritten (the copy
   leaves out what reads it, which answers from the package's model instead), so a stored source
