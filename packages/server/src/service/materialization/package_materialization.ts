@@ -1344,6 +1344,13 @@ export class PackageMaterialization {
       const views = this.plan.persistedViews;
       const rollups = this.plan.refusedRollups;
       const bases = this.plan.rollupBases;
+      // A rollup refused before it was planned (`upstream_unread`) has no
+      // record of its base but its generated name, `<base>__rollup__…`
+      // (plan/rollup_plan.ts `rollupName`).
+      const namedBase = (name: string) => {
+         const at = name.lastIndexOf("__rollup__");
+         return at > 0 ? name.slice(0, at) : undefined;
+      };
       const over = (sourceID: string, name: string, base?: string | null) =>
          [
             name,
@@ -1351,6 +1358,7 @@ export class PackageMaterialization {
             rollups[sourceID]?.baseSourceName,
             bases[sourceID] ?? undefined,
             views[sourceID]?.sourceName,
+            namedBase(name),
          ].filter((n): n is string => !!n);
       return [
          ...Object.entries(plan.sources ?? {}).map(([sourceID, s]) => ({
