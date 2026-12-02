@@ -437,7 +437,7 @@ function reference(steps: readonly Step[]): Expectation {
                doc!.seed = {};
                if (isBound()) {
                   host!.held = { ...doc!.store };
-                  // The host hears the new handles on a bound link and answers with its send.
+                  // The host answers the handles it hears at this registration; scenarios arm the reaction only with the page bound.
                   if (reaction) {
                      host!.held = apply(host!.held, reaction);
                      sends.push(reaction);
@@ -469,8 +469,11 @@ function reference(steps: readonly Step[]): Expectation {
                returns[i] = false;
             } else {
                waiting.set(i, isBound());
-               // A hello with no proof after 5 s: the contract says nothing of what emit returns.
-               if (d.helloAt === undefined || host?.proofAt !== undefined) {
+               // Before 5 s the event is queued, so it returns true; a hello with no proof after 5 s leaves the contract silent.
+               if (
+                  time < d.startAt + BIND_WAIT_MS ||
+                  host?.proofAt !== undefined
+               ) {
                   returns[i] = true;
                }
             }
@@ -739,7 +742,7 @@ function check(w: World, want: Expectation): Violation[] {
          out.push({
             invariant: "I1 host",
             expected: want.store,
-            seen: `nothing heard since the bind; the model's bind givens ${canon(want.bindGivens)}`,
+            seen: `nothing heard from this document; the model's bind givens ${canon(want.bindGivens)}`,
          });
       }
    }
@@ -995,6 +998,8 @@ const SCENARIOS: Scenario[] = [
          s.page(),
          s.register(),
          s.set({ region: "APAC" }),
+         s.settle,
+         s.load,
          s.settle,
          s.page(),
          s.load,
