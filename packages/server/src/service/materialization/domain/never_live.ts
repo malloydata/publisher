@@ -7,14 +7,15 @@
  * get (an extract's), so a host never plans or serves it with a live
  * fallback. Absent means false.
  *
- * Emitted. A host that reads `neverLive` relies on every serving surface
- * failing an extract's readers closed, which each now does: readers are
- * bound at load; the served copy's same-catalog move refuses a declared
- * target's name; the raw-SQL and introspection routes refuse a package's
- * bound connection and its targets; a `storage=` build refuses a bound
+ * Marked. A host that reads `neverLive` relies on every serving surface
+ * failing an extract's readers closed, which each does: readers are bound at
+ * load; the served copy's same-catalog move refuses a declared target's
+ * name; the raw-SQL and introspection routes refuse a package's bound
+ * connection and its targets; a `storage=` build refuses a bound
  * connection; and a stored source over a reader fails the load
- * (docs/extracts.md). The control plane gates its fleet on the release that
- * turned this on; it is set here, in one place.
+ * (docs/extracts.md). No plan entry is an extract's until Publisher builds
+ * extracts, so no response carries it; the control plane gates its fleet on
+ * the release whose responses first do. It is set here, in one place.
  *
  * Pure.
  */

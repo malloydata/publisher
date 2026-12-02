@@ -102,8 +102,9 @@ origin or from the managed database's own table of the target's name:
 
 `neverLive: true` on a build plan's `PersistSourcePlan` or `refusedSources[]` entry tells a host
 that the entry's table is an extract's, the only answer its readers get, so it never plans or
-serves it with a live fallback. Publisher emits it: every surface above fails an extract's
-readers closed. Absent means false. No plan entry is an extract's until Publisher builds them.
+serves it with a live fallback. Absent means false. Every surface above fails an extract's
+readers closed, so Publisher marks an extract's entry; but no plan entry is an extract's until
+phase 3 builds extracts, so no release emits it yet.
 
 ## The table's name
 
