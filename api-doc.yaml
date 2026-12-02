@@ -12624,7 +12624,9 @@ components:
             the source's build: an unbound parameter or a given with no
             value); `eligibility_check_failed` (an eligibility gate failed
             with an error rather than a refusal); `projection_failed` (the
-            plan entry could not otherwise be computed);
+            plan entry could not otherwise be computed, among others because a
+            source on another connection compiles to the same content address,
+            or the source's connection did not resolve);
             `rollup_companion_failed` (the generated `#(rollup)` rollup
             companion, which also plans v1 `#@ preaggregate` rollups, did not
             plan or compile); `rollup_companion_blanking_failed` (that companion was

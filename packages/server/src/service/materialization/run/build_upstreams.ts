@@ -22,6 +22,9 @@ import {
    declaredStorage,
    generatedNameOwner,
    plannedAddressOf,
+   type PlanAddresses,
+   withheldKeysOf,
+   withoutWithheldKeys,
 } from "./run_plan";
 import { type MaterializePlan } from "../domain/table_plans";
 import type { ChainBuildRequest, ChainBuildText } from "../domain/chain_build";
@@ -86,6 +89,19 @@ export interface ChainedPlanFacts {
    /** The plan's source names at each content address, for messages. */
    namesByAddress?: Record<string, readonly string[]>;
    /**
+    * The connections the plan's sources at each content address are on. An
+    * entry built on another connection is not their table
+    * ({@link upstreamEntryIsCurrent}). Absent without a plan.
+    */
+   connectionsByAddress?: Record<string, readonly string[]>;
+   /**
+    * The keys the plan withheld because sources on two connections share
+    * them (`withheldKeysOf`): no manifest handed to the compiler holds one
+    * ({@link manifestForCompiler}), since Malloy substitutes a table by its
+    * key alone.
+    */
+   withheldKeys?: ReadonlySet<string>;
+   /**
     * Whether the host instructed this run (orchestrated), supplying its
     * manifest and references. A host-supplied upstream entry at the wrong tier
     * is then refused by name ({@link HostSuppliedWrongTierError}): a host
@@ -125,13 +141,18 @@ export const NO_PLAN_FACTS: ChainedPlanFacts = {
  * tier or of another age. Absent, the first source with an entry fills it.
  */
 export function manifestForCompiler(
-   full: Manifest["buildManifest"],
+   given: Manifest["buildManifest"],
    planFacts: Pick<
       ChainedPlanFacts,
-      "addressBySourceId" | "compilerKeyBySourceId"
+      "addressBySourceId" | "compilerKeyBySourceId" | "withheldKeys"
    >,
    reached?: ReadonlySet<string>,
 ): Manifest["buildManifest"] {
+   // A key sources on two connections share is never handed to the
+   // compiler: it would substitute one connection's table for the other's.
+   const withheld = planFacts.withheldKeys ?? new Set<string>();
+   const kept = withoutWithheldKeys(given.entries, withheld);
+   const full = kept === given.entries ? given : { ...given, entries: kept };
    const entries = { ...full.entries };
    let changed = false;
    // A reached source's key holds a reached source's own table, or nothing:
@@ -449,6 +470,7 @@ export function chainedPlanFacts(
    const compilerKeyBySourceId: Record<string, string | undefined> = {};
    const declaredTiersByAddress: Record<string, (string | null)[]> = {};
    const namesByAddress: Record<string, string[]> = {};
+   const connectionsByAddress: Record<string, string[]> = {};
    const { tables } = plan;
    for (const [sourceID, { source }] of Object.entries(tables)) {
       let sourceEntityId: string | undefined;
@@ -488,6 +510,10 @@ export function chainedPlanFacts(
          const tiers = (declaredTiersByAddress[sourceEntityId] ??= []);
          if (!tiers.includes(tier)) tiers.push(tier);
          (namesByAddress[sourceEntityId] ??= []).push(source.name);
+         const connections = (connectionsByAddress[sourceEntityId] ??= []);
+         if (!connections.includes(source.connectionName)) {
+            connections.push(source.connectionName);
+         }
       }
    }
    return {
@@ -499,6 +525,10 @@ export function chainedPlanFacts(
       sourceIDsFor: planSourceIds(planSourcesById),
       declaredTiersByAddress,
       namesByAddress,
+      connectionsByAddress,
+      withheldKeys: withheldKeysOf(
+         (plan as { addresses?: PlanAddresses }).addresses,
+      ),
    };
 }
 
@@ -516,8 +546,21 @@ export function chainedPlanFacts(
 export function upstreamEntryIsCurrent(
    address: string,
    entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
-   planFacts: Pick<ChainedPlanFacts, "declaredTiersByAddress">,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      "declaredTiersByAddress" | "connectionsByAddress"
+   >,
 ): boolean {
+   // Built on a connection none of the address's sources is on: another
+   // connection's table, whatever its tier.
+   const connections = planFacts.connectionsByAddress?.[address];
+   if (
+      connections &&
+      entry.connectionName !== undefined &&
+      !connections.includes(entry.connectionName)
+   ) {
+      return false;
+   }
    const tiers = planFacts.declaredTiersByAddress?.[address];
    if (!tiers || tiers.length === 0) return true;
    return tiers.includes(entryTier(entry));

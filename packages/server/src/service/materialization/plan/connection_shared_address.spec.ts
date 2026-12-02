@@ -1,0 +1,153 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A content address names one connection's table. Two connections a host
+ * gives one fingerprint (their digest) address identical SQL alike, and
+ * Malloy substitutes a stored table by its key alone, so a key sources on two
+ * connections share is withheld from all of them: none has an address, none
+ * is built or served, and no manifest handed to the compiler holds the key.
+ * A source whose connection has no digest has no address either, rather than
+ * one hashed from `undefined` that every such connection would share.
+ */
+
+import type { BuildTarget } from "@malloydata/malloy";
+import { describe, expect, it } from "bun:test";
+import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
+import { errorCodeOf } from "../../../error_code";
+import {
+   computeSourceEntityId,
+   planAddresses,
+   planAddressOf,
+   plannedAddressOf,
+   plannedTargetOf,
+   withheldKeysOf,
+} from "./addressing";
+import { manifestForCompiler } from "../run/build_upstreams";
+
+function table(source: ReturnType<typeof fakeSource>) {
+   return { source, target: plannedTargetOf(source)! };
+}
+
+describe("an address sources on two connections share", () => {
+   const a = fakeSource({
+      name: "orders_a",
+      sourceEntityId: "shared",
+      connectionName: "tenant_a",
+   });
+   const b = fakeSource({
+      name: "orders_b",
+      sourceEntityId: "shared",
+      connectionName: "tenant_b",
+   });
+   const own = fakeSource({
+      name: "orders_own",
+      sourceEntityId: "own",
+      connectionName: "tenant_a",
+   });
+   const plan = {
+      tables: { a: table(a), b: table(b), own: table(own) },
+      connectionDigests: { tenant_a: "fp", tenant_b: "fp" },
+   };
+   const addresses = planAddresses(plan);
+
+   it("is withheld from every source it keys, and no other", () => {
+      expect(addresses.own).toBe("own");
+      for (const id of ["a", "b"]) {
+         expect(() => planAddressOf({ addresses }, id)).toThrow(
+            /a source on another connection/,
+         );
+         let thrown: unknown;
+         try {
+            planAddressOf({ addresses }, id);
+         } catch (err) {
+            thrown = err;
+         }
+         expect(errorCodeOf(thrown)).toBe("address_shared_across_connections");
+      }
+      expect([...withheldKeysOf(addresses)]).toEqual(["shared"]);
+   });
+
+   it("is never recomputed for a source the plan withheld it from", () => {
+      const planned = { ...plan, addresses };
+      expect(() => plannedAddressOf(planned, "a", a)).toThrow(
+         /another connection/,
+      );
+      // Not the table planned there: computed, and still refused.
+      expect(() => plannedAddressOf(planned, "own", b)).toThrow(
+         /another connection/,
+      );
+      expect(plannedAddressOf(planned, "own", own)).toBe("own");
+   });
+
+   it("is left out of every manifest handed to the compiler", () => {
+      const manifest = manifestForCompiler(
+         {
+            entries: {
+               shared: { tableName: "tenant_a.orders_built" },
+               own: { tableName: "tenant_a.orders_own" },
+            },
+            strict: false,
+         },
+         {
+            addressBySourceId: { own: "own" },
+            compilerKeyBySourceId: { own: "own" },
+            withheldKeys: withheldKeysOf(addresses),
+         },
+      );
+      expect(Object.keys(manifest.entries)).toEqual(["own"]);
+   });
+
+   it("is not withheld when every source at it is on one connection", () => {
+      const again = fakeSource({
+         name: "orders_again",
+         sourceEntityId: "shared",
+         connectionName: "tenant_a",
+      });
+      const one = planAddresses({
+         tables: { a: table(a), again: table(again) },
+         connectionDigests: { tenant_a: "fp" },
+      });
+      expect(one).toEqual({ a: "shared", again: "shared" });
+      expect(withheldKeysOf(one).size).toBe(0);
+   });
+});
+
+describe("a source whose connection has no digest", () => {
+   const source = fakeSource({
+      name: "orders",
+      sourceEntityId: "unused",
+      connectionName: "unresolved",
+   });
+   // A target with no chosen address: hashed from its SQL and the digest.
+   const target = {
+      sql: "SELECT 1",
+      buildId: "id",
+      sources: [],
+   } as unknown as BuildTarget;
+
+   it("has no address, never one hashed from an undefined digest", () => {
+      let thrown: unknown;
+      try {
+         computeSourceEntityId(source, {}, target);
+      } catch (err) {
+         thrown = err;
+      }
+      expect(errorCodeOf(thrown)).toBe("connection_unresolved");
+      // With a digest it has one.
+      expect(
+         computeSourceEntityId(source, { unresolved: "fp" }, target),
+      ).toMatch(/^[0-9a-f]{64}$/);
+   });
+
+   it("is unaddressable in its plan", () => {
+      const addresses = planAddresses({
+         tables: { s: { source, target } },
+         connectionDigests: {},
+      });
+      expect(typeof addresses.s).toBe("object");
+      expect(() => planAddressOf({ addresses }, "s")).toThrow(
+         /did not resolve/,
+      );
+   });
+});

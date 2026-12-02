@@ -200,7 +200,11 @@ export interface PackagePlan<Finding = unknown> {
     */
    upstreamSchemas: UpstreamSchemaReadings;
    /** Each planned source's content address, or why it has none, by sourceID. */
-   addresses: Record<string, string | { unaddressable: string }>;
+   addresses: Record<
+      string,
+      | string
+      | { unaddressable: string; code?: string; withheld?: readonly string[] }
+   >;
    /**
     * The key Malloy files each table under (its target's `buildId`), by
     * content address, where the two differ.

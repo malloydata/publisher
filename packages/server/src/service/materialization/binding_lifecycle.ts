@@ -91,6 +91,7 @@ import {
    applyObservedColumns,
    type DriftDeclaration,
    bindDatabaseEntries,
+   connectionsByAddress,
    bindStorageEntries,
    deriveDatabaseServeBindings,
    holdStorageToContracts,
@@ -2026,12 +2027,18 @@ export class BindingLifecycle implements BoundTables {
    private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
       const eligibility = this.plan.databaseSourceEligibility;
       const dialects = new Map<string, string>();
-      for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
+      const planned = Object.values(this.plan.buildPlan?.sources ?? {});
+      for (const source of planned) {
          if (source.sourceEntityId && source.dialect) {
             dialects.set(source.sourceEntityId, source.dialect);
          }
       }
-      const admitted = bindDatabaseEntries({ entries, eligibility, dialects });
+      const admitted = bindDatabaseEntries({
+         entries,
+         eligibility,
+         dialects,
+         connections: connectionsByAddress(planned),
+      });
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();
       for (const decline of admitted.declined) {
          recordSourceDeclined(decline.reason);

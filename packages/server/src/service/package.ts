@@ -27,6 +27,8 @@ import {
    readUpstreamSchemas,
    type UpstreamReadFailure,
    withNameProblems,
+   withheldKeysOf,
+   withoutWithheldKeys,
 } from "./materialization";
 import {
    type UpstreamSchemaReadings,
@@ -1855,9 +1857,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          };
       }
       // As Malloy reads it: each entry also under its compiler key.
+      // Never a key sources on two connections share: Malloy would
+      // substitute it for both.
       const buildManifest = compiledFor
          ? underCompilerKeys(
-              { entries: toTableNameManifest(compiledFor.quoted) },
+              {
+                 entries: withoutWithheldKeys(
+                    toTableNameManifest(compiledFor.quoted),
+                    withheldKeysOf(
+                       outcome.buildPlan?.ok
+                          ? outcome.buildPlan.packagePlan.addresses
+                          : undefined,
+                    ),
+                 ),
+              },
               outcome.buildPlan?.ok
                  ? outcome.buildPlan.packagePlan.compilerKeys
                  : undefined,
@@ -3972,7 +3985,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const observed = await this.mz.readDatabaseColumns(entries);
       // As Malloy reads it: each entry also under its compiler key.
       const buildManifest = underCompilerKeys(
-         { entries: toTableNameManifest(entries) },
+         {
+            entries: withoutWithheldKeys(
+               toTableNameManifest(entries),
+               this.mz.plan.withheldKeys,
+            ),
+         },
          this.mz.plan.compilerKeys,
       ).entries;
       const modelPaths = Array.from(this.models.keys());

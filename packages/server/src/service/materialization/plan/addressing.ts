@@ -17,6 +17,7 @@ import type {
    UnbuildableSource,
 } from "@malloydata/malloy";
 import { makeDigest } from "@malloydata/malloy";
+import { errorCodeOf } from "../../../error_code";
 import { getPersistAddressIncludesDestination } from "../../../config";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { tableNamesMeet } from "../domain/table_name";
@@ -371,10 +372,65 @@ export function computeSourceEntityId(
       const layout = addressText(source, "", fold, upstream);
       return layout === "" ? chosen : makeDigest(chosen, layout);
    }
-   return makeDigest(
-      connectionDigests[source.connectionName],
-      addressText(source, resolved.sql, fold, upstream),
-   );
+   const digest = connectionDigests[source.connectionName];
+   // A connection that did not resolve has no digest. Hashed as undefined,
+   // every such connection's sources with one SQL would share one address,
+   // so the source has none: not built, answered live.
+   if (digest === undefined) throw new ConnectionUnresolvedError(source);
+   return makeDigest(digest, addressText(source, resolved.sql, fold, upstream));
+}
+
+/** `err`'s code, when it names more than its class (`errorCodeOf`). */
+function codeOf(err: unknown): { code?: string } {
+   const code = errorCodeOf(err);
+   return code === "Error" ? {} : { code };
+}
+
+/** {@link AddressSharedAcrossConnectionsError}'s code. */
+const ADDRESS_SHARED_ACROSS_CONNECTIONS = "address_shared_across_connections";
+
+/** A planned source's recorded {@link UnaddressableSource}, thrown again. */
+class UnaddressableError extends Error {
+   readonly code?: string;
+   constructor(recorded: { unaddressable: string; code?: string }) {
+      super(recorded.unaddressable);
+      if (recorded.code !== undefined) this.code = recorded.code;
+   }
+}
+
+/**
+ * A source whose connection has no digest (it did not resolve), so it has no
+ * content address: it is not built and is answered live.
+ */
+export class ConnectionUnresolvedError extends Error {
+   readonly code = "connection_unresolved";
+   constructor(source: PersistSource) {
+      super(
+         `'${source.name}' has no content address: its connection ` +
+            `'${source.connectionName}' did not resolve, so it is not built ` +
+            `and is answered live`,
+      );
+   }
+}
+
+/**
+ * A source whose content address, or the key the compiler files its table
+ * under, a source on another connection shares: one host fingerprint for
+ * several connections makes identical SQL on each one address. A table at
+ * that address holds one connection's rows, and Malloy substitutes a table
+ * by its key alone, never by connection, so neither source is given an
+ * address: neither is built or served, and both are answered live.
+ */
+export class AddressSharedAcrossConnectionsError extends Error {
+   readonly code = ADDRESS_SHARED_ACROSS_CONNECTIONS;
+   constructor(source: PersistSource, connections: readonly string[]) {
+      super(
+         `'${source.name}' has no content address: a source on another ` +
+            `connection (${connections.map((c) => `'${c}'`).join(", ")}) ` +
+            `compiles to the same address, so no stored table is told apart ` +
+            `by connection; it is not built and is answered live`,
+      );
+   }
 }
 
 /**
@@ -573,8 +629,22 @@ export type TableFolds = Readonly<Record<string, string>>;
  * (`CompiledBuildPlan.addresses`).
  */
 export type PlanAddresses = Readonly<
-   Record<string, string | { unaddressable: string }>
+   Record<string, string | UnaddressableSource>
 >;
+
+/** Why a planned source has no address ({@link PlanAddresses}). */
+export interface UnaddressableSource {
+   unaddressable: string;
+   /** Why, as a code a log may carry (`errorCodeOf`). */
+   code?: string;
+   /**
+    * The keys it would have had (its address and its compiler key), when it
+    * lost them to a source on another connection sharing one
+    * ({@link AddressSharedAcrossConnectionsError}). No manifest handed to
+    * the compiler holds an entry under one ({@link withheldKeysOf}).
+    */
+   withheld?: readonly string[];
+}
 
 /** {@link PlanAddresses} for `plan`. */
 export function planAddresses(plan: {
@@ -585,23 +655,101 @@ export function planAddresses(plan: {
    tableFolds?: TableFolds;
    upstreamSchemas?: UpstreamSchemaReadings;
 }): PlanAddresses {
-   const addresses: Record<string, string | { unaddressable: string }> = {};
+   const addresses: Record<string, string | UnaddressableSource> = {};
+   // Each key (an address, a compiler key) with the connections whose
+   // sources it keys.
+   const keyed = new Map<string, Set<string>>();
+   const keysOf: Record<string, string[]> = {};
    for (const [sourceID, { source, target }] of Object.entries(plan.tables)) {
       try {
-         addresses[sourceID] = computeSourceEntityId(
+         const address = computeSourceEntityId(
             source,
             plan.connectionDigests,
             target,
             plan.tableFolds,
             plan.upstreamSchemas,
          );
+         addresses[sourceID] = address;
+         const keys = [address];
+         try {
+            const key = compilerBuildId(source, target);
+            if (key !== address) keys.push(key);
+         } catch {
+            // No compiler key: Malloy files no table for it.
+         }
+         keysOf[sourceID] = keys;
+         for (const key of keys) {
+            const connections = keyed.get(key) ?? new Set<string>();
+            connections.add(source.connectionName);
+            keyed.set(key, connections);
+         }
       } catch (err) {
          addresses[sourceID] = {
             unaddressable: err instanceof Error ? err.message : String(err),
+            ...codeOf(err),
          };
       }
    }
+   // A key two connections' sources share names neither one's table: every
+   // source keyed by it loses its address.
+   for (const [sourceID, keys] of Object.entries(keysOf)) {
+      const shared = keys.filter((k) => keyed.get(k)!.size > 1);
+      if (shared.length === 0) continue;
+      const { source } = plan.tables[sourceID];
+      const others = new Set<string>();
+      for (const k of shared) {
+         for (const c of keyed.get(k)!) {
+            if (c !== source.connectionName) others.add(c);
+         }
+      }
+      addresses[sourceID] = {
+         unaddressable: new AddressSharedAcrossConnectionsError(
+            source,
+            [...others].sort(),
+         ).message,
+         code: ADDRESS_SHARED_ACROSS_CONNECTIONS,
+         withheld: keys,
+      };
+   }
    return addresses;
+}
+
+const withheldByPlan = new WeakMap<object, ReadonlySet<string>>();
+
+/**
+ * Every key a plan withheld from a source because a source on another
+ * connection shares it ({@link UnaddressableSource.withheld}): no manifest
+ * handed to the compiler, a build's or a serve's, may hold an entry under
+ * one, since Malloy would substitute it for every source it keys.
+ */
+export function withheldKeysOf(
+   addresses: PlanAddresses | undefined,
+): ReadonlySet<string> {
+   if (!addresses) return new Set();
+   let known = withheldByPlan.get(addresses);
+   if (!known) {
+      const keys = new Set<string>();
+      for (const address of Object.values(addresses)) {
+         if (typeof address !== "string") {
+            for (const k of address.withheld ?? []) keys.add(k);
+         }
+      }
+      known = keys;
+      withheldByPlan.set(addresses, known);
+   }
+   return known;
+}
+
+/** `entries` less every key in `withheld`; unchanged when it holds none. */
+export function withoutWithheldKeys<T>(
+   entries: Readonly<Record<string, T>>,
+   withheld: ReadonlySet<string>,
+): Readonly<Record<string, T>> {
+   if (withheld.size === 0) return entries;
+   if (!Object.keys(entries).some((k) => withheld.has(k))) return entries;
+   return Object.fromEntries(
+      Object.entries(entries).filter(([k]) => !withheld.has(k)),
+   );
 }
 
 /**
@@ -637,13 +785,20 @@ export function plannedAddressOf(
          ? plan.addresses?.[sourceID]
          : undefined;
    if (typeof planned === "string") return planned;
-   return computeSourceEntityId(
+   // Withheld for a connection that shares it: recomputed, it would be the
+   // shared address again.
+   if (planned?.withheld) throw new UnaddressableError(planned);
+   const address = computeSourceEntityId(
       source,
       plan.connectionDigests,
       target,
       plan.tableFolds,
       plan.upstreamSchemas,
    );
+   if (withheldKeysOf(plan.addresses).has(address)) {
+      throw new AddressSharedAcrossConnectionsError(source, []);
+   }
+   return address;
 }
 
 /**
@@ -656,9 +811,8 @@ export function planAddressOf(
 ): string {
    const address = plan.addresses[sourceID];
    if (typeof address === "string") return address;
-   throw new Error(
-      address?.unaddressable ?? `'${sourceID}' has no planned address`,
-   );
+   if (address) throw new UnaddressableError(address);
+   throw new Error(`'${sourceID}' has no planned address`);
 }
 
 /**

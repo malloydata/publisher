@@ -146,11 +146,32 @@ export function bindStorageEntries(args: {
       (id) => plan?.sources?.[id]?.sourceEntityId,
    );
    const declined: StorageBindDecline[] = [];
+   // The connection each table was built from (its source's warehouse), and
+   // the connections of the planned sources at each address.
+   const builtOn = new Map(
+      Object.values(own).map((e) => [e.sourceEntityId, e.connectionName]),
+   );
+   const connectionsAt = connectionsByAddress(
+      Object.values(plan?.sources ?? {}),
+   );
    const admittedBindings = derived.flatMap((derivedBinding) => {
       const binding = { ...derivedBinding, kind: args.kindOf(derivedBinding) };
       const ids = binding.sourceIDs ?? [];
       const admitted = ids.filter((id) => eligible.has(id));
       if (admitted.length > 0) {
+         const mismatch = connectionMismatch(
+            builtOn.get(binding.virtualHandle),
+            connectionsAt.get(binding.virtualHandle),
+         );
+         if (mismatch !== undefined) {
+            declined.push({
+               reason: "connection_mismatch",
+               sourceName: binding.sourceName,
+               rollup: binding.kind === "rollup",
+               detail: mismatch,
+            });
+            return [];
+         }
          return [
             admitted.length === ids.length
                ? binding
@@ -273,12 +294,39 @@ interface DatabaseBindDecline {
 }
 
 /**
+ * Why an entry built on `connectionName` is not the table of the sources
+ * planned at its address, which are on `planned`; undefined when it is.
+ * Malloy substitutes a table by its key alone, so an address names one
+ * connection's table only when exactly one connection's sources are planned
+ * at it, and an entry that names its connection names that one. An entry
+ * that names none is that connection's: the address was computed with that
+ * connection's digest, and no other connection's source has it.
+ */
+export function connectionMismatch(
+   connectionName: string | undefined,
+   planned: ReadonlySet<string> | undefined,
+): string | undefined {
+   if (!planned || planned.size === 0) {
+      return "no planned source names the connection its table was built on";
+   }
+   if (planned.size > 1) {
+      return "sources on more than one connection share its content address";
+   }
+   if (connectionName !== undefined && !planned.has(connectionName)) {
+      return "it was built on another connection than its source reads";
+   }
+   return undefined;
+}
+
+/**
  * The database entries a manifest binds, filtered POSITIVELY against the
  * database eligibility (a miss is declined, not fatal), each table name
  * quoted for its plan's dialect: a table named by a reserved word or needing
  * its case kept reaches the warehouse only quoted, as the builder created it.
  * A name written as SQL is parsed and re-quoted; one its dialect cannot read
- * or quote is declined (`unquotable_name`), and the rest still bind.
+ * or quote is declined (`unquotable_name`), and the rest still bind. An
+ * entry built on another connection than its address's sources are on is
+ * declined (`connection_mismatch`, {@link connectionMismatch}).
  */
 export function bindDatabaseEntries(args: {
    entries: FreshnessManifest;
@@ -290,12 +338,26 @@ export function bindDatabaseEntries(args: {
       | undefined;
    /** Each planned source's dialect, by its content address. */
    dialects: ReadonlyMap<string, string>;
+   /** The connections of the planned sources at each content address. */
+   connections: ReadonlyMap<string, ReadonlySet<string>>;
 }): { entries: FreshnessManifest; declined: DatabaseBindDecline[] } {
    const { eligibility } = args;
    const entries: FreshnessManifest = {};
    const declined: DatabaseBindDecline[] = [];
    for (const [sourceEntityId, entry] of Object.entries(args.entries)) {
       if (eligibility?.eligibleEntityIds.has(sourceEntityId)) {
+         const mismatch = connectionMismatch(
+            entry.connectionName,
+            args.connections.get(sourceEntityId),
+         );
+         if (mismatch !== undefined) {
+            declined.push({
+               reason: "connection_mismatch",
+               sourceEntityId,
+               detail: mismatch,
+            });
+            continue;
+         }
          const dialect = args.dialects.get(sourceEntityId);
          if (!dialect) {
             // Never inlined as given: with no dialect to quote it in, the
@@ -361,6 +423,20 @@ export function kindFromPlan(
    return "persist";
 }
 
+/** The connections of `sources` at each content address. */
+export function connectionsByAddress(
+   sources: Iterable<{ sourceEntityId?: string; connectionName?: string }>,
+): Map<string, Set<string>> {
+   const out = new Map<string, Set<string>>();
+   for (const { sourceEntityId, connectionName } of sources) {
+      if (!sourceEntityId || connectionName === undefined) continue;
+      const set = out.get(sourceEntityId) ?? new Set<string>();
+      set.add(connectionName);
+      out.set(sourceEntityId, set);
+   }
+   return out;
+}
+
 /** What a binding reads of a build-plan source. */
 interface DatabasePlanSource {
    name: string;
@@ -407,6 +483,7 @@ export function deriveDatabaseServeBindings(args: {
 }): Binding[] {
    const { entries, planSources, materializePlans } = args;
    if (!entries) return [];
+   const connectionsAt = connectionsByAddress(Object.values(planSources));
    const bindings: Binding[] = [];
    for (const [sourceID, source] of Object.entries(planSources)) {
       const plan = materializePlans[sourceID];
@@ -436,10 +513,13 @@ export function deriveDatabaseServeBindings(args: {
            : args.persistSchema?.(sourceID);
       if (!schema?.length) continue;
       // Built on another connection than the plan names (a manifest from
-      // another configuration): not this source's table.
+      // another configuration), or at an address sources on two connections
+      // share: not this source's table.
       if (
-         entry.connectionName !== undefined &&
-         entry.connectionName !== source.connectionName
+         connectionMismatch(
+            entry.connectionName,
+            connectionsAt.get(source.sourceEntityId),
+         ) !== undefined
       ) {
          continue;
       }
