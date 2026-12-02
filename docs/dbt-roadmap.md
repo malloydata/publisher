@@ -138,7 +138,7 @@ so, a hosted control plane.
 | SCD2 snapshots                                                                      | The incremental machinery (watermark ledger, stable physical naming, transactional in-place advance, retry discipline) is most of the write path. But the shipped modes can't hold history (`merge` overwrites the prior value; a no-key refresh replaces the range it re-reads), and the cache lifecycle discards accumulated observations. The lifecycle footing exists: stored tables keyed by content address, an ownership mark on every database table a build writes, and a reclaim that never drops a table at an author's `name=` (outside `scope: "version"`) and lists every table it keeps                                                                                                                                                                        | Open · a write path and lifecycle exemptions        |
 | Staging query shapes (`UNION ALL`, correlated date explosion, non-linear pipelines) | `connection.sql()` sources are already persistable, so staging SQL can be lifted verbatim                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Open · bridged; closed only by language work        |
 | Feature-flag DAG pruning, dispatch hooks, templating                                | Givens cover value substitution; per-tenant variance requires an external build step today                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Open · package variants                             |
-| Macros and packages (reuse across projects and tenants)                             | npm-style package dependencies for Malloy packages are being scoped; override sources (a package declares a typed default, a [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests), and a consumer rebinds it) follow; expression-level macros are language work                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Open · package dependencies and override sources    |
+| Macros and packages (reuse across projects and tenants)                             | npm-style package dependencies for Malloy packages are being scoped; override sources (a package declares a typed default (a [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests)), and a consumer rebinds it) follow; expression-level macros are language work                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Open · package dependencies and override sources    |
 
 The remaining gap is four things: governance (tests, contracts, seeds), state (SCD2), staging
 expressiveness, and variance. That is why the decomposition guide keeps staging, snapshots and tests
@@ -279,7 +279,7 @@ CI: dbt build → malloy-pub dbt check → publisher --check → reconcile (mf q
 | 5. Rebuild | `dbt build` changes a mart, and Publisher picks it up                                    | an explicit reload or publish refetches table schemas; the scoped materialize endpoint takes `sourceNames` | `malloy-pub dbt refresh` over `table-changes` (S6): refetch + scoped materialize for the sources reading the changed models |
 | 6. CI      | One PR check covers dbt and Malloy                                                       | `compile_model` at package scope; `publisher --check` is open as a draft (#1934)                           | `malloy-pub dbt check`, and `publisher --check` landed with the shared result format, plus the reconcile step               |
 | 7. Lineage | Malloy sources and reports show in dbt's DAG                                             | —                                                                                                          | `malloy-pub dbt exposures` (S8)                                                                                             |
-| 8. Drift   | A renamed or dropped dbt column is caught before it breaks a query                       | the column contract on materialized tables                                                                 | `malloy-pub dbt check` (`dbt-column-removed` and the other drift codes); column pins (the declared shape) in P4             |
+| 8. Drift   | A renamed or dropped dbt column is caught before it breaks a query                       | the column contract on materialized tables                                                                 | `malloy-pub dbt check` (`dbt-column-removed` and the other drift codes); column pins in P4                                  |
 
 ### The shared check result format
 
@@ -329,7 +329,7 @@ it happens, signals Publisher.
 | #   | Capability                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | What it enables                                                                                                                                                         | Status                                                                                                                                                                                                                                              |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | S1  | **A dbt project inside a package.** A `dbt/` directory beside the Malloy files, and a `dbt` block in `publisher.json` (keys under [the names](#the-names)). The key set is closed, like `persist`'s: an unknown key warns `dbt-unknown-key`, and keys a managed offering uses are reserved by name. Publisher ignores the dbt sources when loading models.                                                                                                                                                                                                                                                   | One repo, one package                                                                                                                                                   | design                                                                                                                                                                                                                                              |
-| S2  | **Committed code generation, checked for currency.** One generator, `malloy-pub dbt import`, writes `bindings/` (per dbt node, a [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) and one source over it) and `generated/` (the semantics), which hand-written files import and extend. The one check, `malloy-pub dbt check`, writes nothing and fails with `dbt-generated-stale` when they are stale against the current manifests.                                                                                                                                                | A dbt metric change can't merge without its Malloy counterpart                                                                                                          | with P2                                                                                                                                                                                                                                             |
+| S2  | **Committed code generation, checked for currency.** One generator, `malloy-pub dbt import`, writes `bindings/` (one relation per dbt node; P4 proposes a [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) for each) and `generated/` (the semantics), which hand-written files import and extend. The one check, `malloy-pub dbt check`, writes nothing and fails with `dbt-generated-stale` when they are stale against the current manifests.                                                                                                                                     | A dbt metric change can't merge without its Malloy counterpart                                                                                                          | with P2                                                                                                                                                                                                                                             |
 | S3  | **Manifest-pinned versions.** At publish, Publisher records `Package.dbt { manifestHash, dbtVersion }` on the package version, and the package's `/status` entry shows `dbt.manifestHash`. The project's git ref is already covered by `contentHash`, `gitRef` and `gitCommitSha`; `dbt.gitCommitSha` is added only when `dbt.project` lies outside the package.                                                                                                                                                                                                                                             | A version pins both halves, rollback restores both, and a mismatch between what dbt built and what Malloy expects is visible. One branch, one pin, with no hand pairing | design                                                                                                                                                                                                                                              |
 | S4  | **Manifest-at-publish validation.** A publish, or a `dryRun` publish, given a dbt manifest checks that every dbt relation the model reads exists with compatible columns, and refuses or warns with stable codes (`dbt-relation-missing`, `dbt-column-removed`, `dbt-column-retyped`, …).                                                                                                                                                                                                                                                                                                                    | No publish that serves against tables dbt hasn't built, or has changed                                                                                                  | design; uses the shared check format                                                                                                                                                                                                                |
 | S5  | **dbt-relation lineage.** The build plan answers which Malloy sources and stored tables read each dbt relation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `table-changes` knows exactly what to rebuild, and lineage spans the dbt DAG and Malloy sources                                                                         | **Mostly shipped.** `PersistSourcePlan.reads` and `upstreamSchemas` are on the build plan ([`api-doc.yaml`](../api-doc.yaml)). What remains is mapping dbt `unique_id`s to those table paths, which the CLI does from `bindings/`. No new API name. |
@@ -390,7 +390,7 @@ Public names for the dbt integration, fixed ahead of the code so nothing ships u
   which already means the package's semver), and `dbt.schemaMode` (S10). An unknown key warns
   `dbt-unknown-key`.
 - **In the model:** `#(dbt) unique_id="…"` ties a source to its dbt node as a logical reference;
-  `#(dbt) type="…"` records a column's type, on a declared shape's field; dbt `meta.malloy.access`
+  `#(dbt) type="…"` records a column's type; dbt `meta.malloy.access`
   carries access from dbt.
 - **API:** `Package.dbt { manifestHash, dbtVersion }`, `/status`'s `dbt.manifestHash`,
   `POST …/packages/{pkg}/table-changes`, and the serve-verdict reason `upstream_rebuilding`.
@@ -435,9 +435,7 @@ The dbt `semantic_manifest.json` front end ships first, because it is lossless.
 | saved queries                 | views                                                     |
 | conversion metrics            | a generated view, or flagged as unsupported with a reason |
 
-**Output:** `bindings/` (per selected dbt node, a
-[declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) and a source over it, with a logical
-`#(dbt) unique_id`) and `generated/` (the semantics), committed, which the developer's own files
+**Output:** `bindings/` (one relation per selected dbt node, with a logical `#(dbt) unique_id`) and `generated/` (the semantics), committed, which the developer's own files
 import and extend (S2), plus the coverage report (`dbt-metric-approximated`, `dbt-metric-skipped`).
 **Acceptance:** P1's reconciliation harness, run on the generated model.
 
@@ -473,8 +471,8 @@ It follows P2, behind the same mapping.
 **A proposal; nothing in this section ships.** Malloy's `type:` statement and `::` operator exist,
 behind `##! experimental.virtual_source`. Every annotation, directory, command and code this section
 introduces is a sketch, and none of them is in [the names](#the-names) yet. The section refines three
-parts of this plan: the shape of the binding files the importer writes (S2, P4 and the binding-shape
-open question), unit tests ([governance](#governance-tests-contracts-seeds)), and the typed default
+parts of this plan: the column pins P4 adds to the binding files the importer writes (and the
+binding-shape open question), unit tests ([governance](#governance-tests-contracts-seeds)), and the typed default
 behind override sources ([variance](#variance-per-tenant-compilation)).
 
 ### One declaration, three uses
@@ -490,7 +488,8 @@ node, the shape does three jobs:
 3. **Hermetic tests.** A test binds each shape to fixture rows instead of a relation and runs on the
    package's duckdb sandbox.
 
-The binding file the importer writes holds the shape and one source over it. The source keeps the
+Under the proposal, P4's binding file holds the shape and one source over it; P2's is the plain
+source alone. The source keeps the
 logical `#(dbt) unique_id`, and each column's dbt type rides on the shape's field as
 `#(dbt) type="…"`; both names are already in [the names](#the-names). The compiler carries a shape
 field's annotations onto the source's column.
@@ -516,8 +515,9 @@ shape.
 ### The `virtual_source` assumption
 
 **This is an assumption about Malloy that has to hold, and part of it does not hold today.** The
-offline compile and the tests both rest on it. What the compiler does, read from Malloy 0.0.436's
-`TypedSource` and probed on DuckDB with the example above:
+offline compile and the tests both rest on it. What the compiler does, read from Malloy's `TypedSource`
+(checked against 0.0.436–0.0.441, where `typed-source.js` is identical) and probed on DuckDB with
+the example above:
 
 - **`conn.table('x')::T` is a check, not a substitute.** The compiler still reads `x`'s columns
   from the warehouse: a table that does not exist fails the compile with the database's catalog
@@ -537,14 +537,20 @@ offline compile and the tests both rest on it. What the compiler does, read from
 So the hermetic form of a binding is `shop.virtual('model.jaffle_shop.orders')::orders_shape`. The
 dbt `unique_id` is the handle, and Publisher resolves it: to the environment's relation when
 serving (a candidate mechanism for S10, whose design is still open) and to a fixture table when
-testing. That form needs three more things, none verified yet:
+testing. That form needs four more things, none built yet:
 
-- **The flag.** `virtual_source` leaves experiment, or Publisher accepts the flag in generated
-  files. A flag does not cross an import (probed for materialization v2), so each binding file sets
-  its own.
+- **A policy for the flag.** Package files already accept `##!` flags (the bundled examples use
+  `##! experimental.givens`), and a flag does not cross an import (probed for materialization v2),
+  so each binding file sets its own. What is open is the policy of shipping generated files behind
+  an experimental flag (see [risks](#risks)).
+- **One virtual map per compile, merged.** Publisher already builds its own `virtualMap` for each
+  compile that reads a stored table: the served copy, the storage builds and the materialization
+  compile (`serve/served_copy*.ts`, `run/storage_build_strategy.ts`, `plan/materialize_compile.ts`
+  under `packages/server/src/service/materialization/`). The dbt handles must be merged into every
+  compile path that passes a map, or a compile over a binding fails with "No virtual-map entry".
 - **A load check Publisher owns.** Malloy never checks a virtual source against its real table: the
-  compiler takes the shape on trust. Publisher must compare the bound relation's columns with the
-  shape at load (the load row below), or a drifted relation fails at query time instead.
+  compiler takes the shape on trust. Publisher must compare the columns of the relation it reads
+  with the shape at load (the load row below), or a drifted relation fails at query time instead.
 - **A connection swap in tests.** Fixtures live on the duckdb sandbox, while `shop` is a warehouse
   connection, so a test compiles the model with `shop` mapped to a DuckDB connection, and Malloy
   writes DuckDB SQL. Whether a model compiles unchanged under that swap is the dialect-fidelity
@@ -552,8 +558,9 @@ testing. That form needs three more things, none verified yet:
 
 Binding by `unique_id` is Publisher's mapping, from handle to relation, not Malloy's; Malloy only
 needs the handle to be an opaque string, which it is (the probe used `model.jaffle_shop.orders`).
-The order follows from all this: P2 writes the `conn.table()` form, which works today, and the
-virtual form, the offline compile and the tests come once the three hold.
+The order follows from all this: P2 writes plain `conn.table()` bindings; P4's pins add the
+`conn.table()::shape` form, which compiles today behind the flag; and the virtual form, the offline
+compile and the tests come once the four hold.
 
 ### Who fills a shape
 
@@ -562,13 +569,12 @@ virtual form, the offline compile and the tests come once the three hold.
 | A dbt node               | `#(dbt) unique_id="…"` on the source                                                      | the dbt relation, in place; the schema resolves per environment (S10) | yes         |
 | A plain relation         | no tag: `conn.table('schema.orders')::orders_shape`, or a virtual handle mapped in config | in place                                                              | yes         |
 | A fixture, in tests only | a CSV per shape under `fixtures/`                                                         | the package's duckdb sandbox                                          | yes         |
-| Managed ingestion        | the managed offering's own tag (its draft calls it `#(ingest)`)                           | the managed offering's storage                                        | no          |
+| Managed ingestion        | the managed offering's own tag                                                            | the managed offering's storage                                        | no          |
 
-An earlier draft named the plain relation `#(bind) table="…"`. It is dropped: "binding" and "bound
-table" already mean a stored table serving a materialized source in
-[materialization](materialization.md), and `conn.table()` already says which relation it is. The
-`bindings/` directory keeps its name from [the names](#the-names); it holds dbt bindings, never
-stored tables.
+A plain relation needs no tag of its own: `conn.table()` already says which relation it is, and a
+tag named for binding would clash with [materialization](materialization.md), where "binding" and
+"bound table" mean a stored table serving a materialized source. The `bindings/` directory keeps its
+name from [the names](#the-names); it holds dbt bindings, never stored tables.
 
 A column's physical type has one name, `#(dbt) type="…"`, with one mapping per dialect (numeric
 scale, collation, unconstrained numerics) that should be shared with the rules for
@@ -577,15 +583,25 @@ managed offering's physical-type tag should reuse it rather than add a second na
 
 ### The binding checks
 
-| Check                  | Compares                                                                                                                                                                                        | Runs                                    | Codes                                                                                                                                                                                                           |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `malloy-pub dbt check` | the shape against dbt's declaration: `manifest.json` contract columns and `data_type`; `catalog.json` where no contract is enforced, with a warning that those types are observed, not declared | CI, no warehouse                        | the `dbt-column-*` drift codes in [the names](#the-names); `dbt-contract-not-enforced` (warn, proposed)                                                                                                         |
-| load                   | the shape against the bound relation's real columns                                                                                                                                             | Publisher load, and `publisher --check` | table form: Malloy's own `user-type-field-missing` and `user-type-type-mismatch`, which fail the binding file and every file that imports it; virtual form: proposed `shape-*` codes refusing that source alone |
-| test                   | the shape against each fixture                                                                                                                                                                  | CI, no warehouse                        | proposed `fixture-*`                                                                                                                                                                                            |
+| Check                  | Compares                                                                                                                                                                                        | Runs                                    | Codes                                                                                                                                                                                                                                                                                                                                               |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `malloy-pub dbt check` | the shape against dbt's declaration: `manifest.json` contract columns and `data_type`; `catalog.json` where no contract is enforced, with a warning that those types are observed, not declared | CI, no warehouse                        | the `dbt-column-*` drift codes in [the names](#the-names); `dbt-contract-not-enforced` (warn, proposed)                                                                                                                                                                                                                                             |
+| load                   | the shape against the real columns of the relation it reads                                                                                                                                     | Publisher load, and `publisher --check` | `dbt-column-removed` for a missing column and `dbt-column-retyped` for a changed one, in both forms. Table form: Publisher maps Malloy's `user-type-field-missing` and `user-type-type-mismatch` onto them (the compile error fails the binding file and every file that imports it); virtual form: Publisher's own check refuses that source alone |
+| test                   | the shape against each fixture                                                                                                                                                                  | CI, no warehouse                        | proposed `fixture-*`                                                                                                                                                                                                                                                                                                                                |
 
-S4's manifest-at-publish validation and P4's drift gate both compare against the shape, so this
-table is where they meet. A mismatch is a finding with a code, never a query that answers something
-unexpected.
+Each mismatch has one code family: a dbt binding always reports `dbt-column-*`, whichever check
+found it, and the Malloy codes appear only in the finding's `detail`. A shape no dbt node fills (a
+plain relation) would need codes of its own, proposed as `shape-*`. S4's manifest-at-publish
+validation and P4's drift gate both compare against the shape, so this table is where they meet. A
+mismatch is a finding with a code, never a query that answers something unexpected.
+
+**Pin mode and the shape.** Read as this proposal reads it, `dbt.columns` chooses which columns a
+binding pins, and `dbt-pin-mode-changed` reports a change of that choice. With a shape, the choice
+is which columns the shape lists. A column the shape omits is not dropped: the compiler marks it
+`internal`, so it stays usable inside the source's own definitions and drops out of the published
+surface. Changing the pin mode therefore changes what callers can query, which is why it is a drift
+finding and not a silent regenerate. Proposed: every column in the dbt contract (or `catalog.json`)
+by default, and a narrower mode that lists only the columns the model reads.
 
 ### Tests (sketch)
 
@@ -616,7 +632,7 @@ query: emea_sees_only_emea is orders -> { group_by: region }
   report. Join fan-out gets a check of its own: a measure over a joined source must equal the same
   measure on the base.
 - **Running.** `malloy-pub test` reports in [the shared format](#the-shared-check-result-format),
-  with `test-*` codes. `--warehouse` reruns the same tests through the bound connection, with
+  with `test-*` codes. `--warehouse` reruns the same tests through the warehouse connection, with
   fixture rows injected as literal CTEs (dbt's mechanism), for the expressions DuckDB cannot stand
   in for.
 - **Package layout.** The loader serves every `.malloy` file in a package, and the duckdb sandbox
@@ -649,7 +665,7 @@ connection, except an experimental local mode on two platforms.
 |                    | dbt                                                      | Malloy and Publisher (proposed)                                                                  |
 | ------------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | Compile in CI      | needs the warehouse for column types, or skips them      | offline against declared shapes, every file and query (the virtual form)                         |
-| Where tests run    | the warehouse; local mode experimental, on two platforms | DuckDB in-process; `--warehouse` reruns the same test on the bound connection                    |
+| Where tests run    | the warehouse; local mode experimental, on two platforms | DuckDB in-process; `--warehouse` reruns the same test on the warehouse connection                |
 | Fixture schema     | read from the live upstream relation                     | the declared shape; a fixture that does not match is a finding                                   |
 | What can be tested | SQL models                                               | sources, joins, measures and views, access rules, materialization routing                        |
 | Join fan-out       | not tested                                               | each measure over a join checked against the base                                                |
@@ -722,10 +738,8 @@ P4 follows. The Snowflake track follows P2b.
 - **Exit criteria:** a clean clone, `setup.sh` and `npm start` give a served package, with zero
   reconciliation diffs, or each one explained.
 
-**P2, the importer** (`malloy-pub dbt import`, and as an MCP and skill path), with S1–S3. It writes
-each binding as a [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) in the
-`conn.table()` form, which compiles today behind `virtual_source`. **Acceptance:** the P1 harness on
-the generated model.
+**P2, the importer** (`malloy-pub dbt import`, and as an MCP and skill path), with S1–S3.
+**Acceptance:** the P1 harness on the generated model.
 
 **P2b, Ossie import and export,** behind the same mapping. **SV1 and SV2** join here.
 
@@ -747,11 +761,13 @@ the generated model.
   token, and a freshness verdict never treats a replica read as proof that a table is current; the
   docs state the lag.
 
-**P4, drift with column pins.** `malloy-pub dbt import` already writes `bindings/`, one declared
-shape and one source per selected model; the shape is the column pin. P4 makes `malloy-pub dbt
-check` a full regenerate-and-diff drift gate that compares each shape with the manifest offline (the
-[binding checks](#the-binding-checks)), so schema drift stays a reviewable file diff, reported with
-the `dbt-*` drift codes. dbt tests as signals (S9) land with it. Production teams need it; the
+**P4, drift with column pins.** `malloy-pub dbt import` already writes `bindings/`, one binding
+source per selected model; P4 adds column pins to them, and `malloy-pub dbt check` becomes a full
+regenerate-and-diff drift gate, so schema drift stays a reviewable file diff, reported with the
+`dbt-*` drift codes. The proposed form of a pin, for sign-off, is a
+[declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) per binding in the `conn.table()` form, which
+`dbt check` compares with the manifest offline (the [binding checks](#the-binding-checks)); it needs
+the experimental `virtual_source` flag in generated files (see [risks](#risks)). dbt tests as signals (S9) land with it. Production teams need it; the
 example does not.
 
 **P5, the launch.** Drafted after P1, published once P2 ships, so "one command" is true.
@@ -848,15 +864,21 @@ Publisher does it from declarations.
   release.
 - **Interchange fidelity.** Ossie 0.3 is still breaking, and dbt's Ossie converter loses semantics.
   Read `semantic_manifest.json` for dbt, and treat Ossie as P2b.
+- **Generated files behind an experimental Malloy flag.** Declared shapes need
+  `##! experimental.virtual_source` in every binding file the importer writes, and an experimental
+  feature can change or be withdrawn between Malloy releases. Mitigated by keeping P2's bindings
+  plain `conn.table()` sources, so only P4's pins and the hermetic form depend on the flag, and by
+  pinning Malloy in the example.
 
 ## Open questions
 
 Input welcome, especially from teams running dbt below Malloy in production.
 
-- **Binding shape.** The lean is now a
-  [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) per node, which is the column pin.
-  Still open: whether a binding also carries an access-modifier default, and how long the
-  `conn.table()` form serves before the virtual form replaces it.
+- **Binding shape.** Should generated bindings be bare `table()` sources, or carry more (column
+  pins, an access-modifier default) so hand-authored tiers can assume less? The current lean is
+  column pins, falling back to bare sources. Proposed for sign-off: a
+  [declared shape](#declared-shapes-the-binding-to-dbt-and-hermetic-tests) per node as the column pin, and later its
+  virtual form.
 - **Selector surface.** Which subset of dbt's node-selection syntax matters in practice for choosing
   marts: tags, paths, groups?
 - **Knowledge injection.** Does per-tenant documentation and synonym injection deserve a first-class
