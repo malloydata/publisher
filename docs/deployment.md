@@ -207,7 +207,7 @@ the container unhealthy: plain Docker and `restart: unless-stopped` do not resta
 do an autoheal sidecar and Swarm. A local or `npx` server has no orchestrator: once it logs
 `duckdb_connection_unrecoverable`, restart it by hand to bring that connection back.
 
-The log codes, each at `error`, name the instance by a number that two lines share when they are one instance,
+The log codes, each at `error` unless a row says `warn`, name the instance by a number that two lines share when they are one instance,
 and never carry a DuckDB message:
 
 | Code | Meaning |
@@ -216,6 +216,10 @@ and never carry a DuckDB message:
 | `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog` (it attached a catalog or opened as one), `failed_disconnect` or `failed_close`. |
 | `duckdb_instance_unrecoverable` | Both probes now fail, once: `publisher.db` could not be reopened or closed (`source: store`, `scope: process`). A connection that is down is `duckdb_connection_unrecoverable` instead. |
 | `duckdb_connection_unrecoverable` | A connection is down until a restart, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name when a live environment, destination or package owns it; any other scope appears only here. |
+| `duckdb_fatal_probe` | A fatal error that is not DuckDB's own invalidation answer is being confirmed with a `SELECT 1` on a fresh connection to the instance (`instance`, `fatalType`). At `warn`. |
+| `duckdb_fatal_survived` | The probe found the instance alive, so the statement's error stays its own and nothing is replaced (`instance`, `fatalType`, and `probeErrorCode` when the probe failed). At `warn`. |
+| `destination_session_join_killed_instance` | A storage destination session's join statement killed the pool's DuckDB instance, once per destination (`connection`, `instance`, `fatalType`); no session of that destination joins again. |
+| `duckdb_parser_invalidated` | The SQL parser's DuckDB instance was invalidated by a fatal error (`fatalType`) and is being reset. At `warn`. |
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 | `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). A cleanup that failed while reopening is not retried: the store is already unrecoverable. |
 
