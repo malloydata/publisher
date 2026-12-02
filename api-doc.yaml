@@ -6488,9 +6488,8 @@ components:
           description: >-
             In development; not yet emitted by any release. One entry per extract target the version declares, as THIS
             server serves it: its state (`bound`, `not_built`, `refused`,
-            `expired`), the generation bound and its `builtAt`, why it is
-            refused, and whether this server has found and bound the
-            generation the manifest names. Publisher is one replica; a
+            `expired`), the generation bound and its `dataAsOf`, why it is
+            refused, and the generation the bound manifest names. Publisher is one replica; a
             control plane aggregates the entries of every serving replica
             (`ExtractStatus` says how its activation gate reads them). Present
             on a loaded version that declares extracts; absent otherwise, and
@@ -10126,8 +10125,8 @@ components:
           minItems: 1
           description: >-
             In development; not yet emitted by any release. With `kind: extract`, each extract the query read: its
-            target, the physical table and generation, and when that
-            generation was built. Absent otherwise.
+            target, the table and generation, and that generation's
+            `dataAsOf`. Absent otherwise.
           items:
             $ref: "#/components/schemas/QueryPathExtract"
         origin:
@@ -11540,7 +11539,7 @@ components:
             In development; not yet emitted by any release. With `reason` EXTRACT_NOT_BUILT, EXTRACT_REFUSED or
             EXTRACT_EXPIRED (each a 409): the extract that refused the query,
             and, by reason, its refusing finding's code or its generation,
-            `builtAt` and `freshness.max`. Absent otherwise.
+            `dataAsOf` and `freshness.max`. Absent otherwise.
         reason:
           type: string
           description: |
@@ -13138,7 +13137,7 @@ components:
           description: >-
             In development; not yet emitted by any release. Present exactly when this entry is an extract's (a named
             query annotated `#(extract) into=`): its target, content address
-            and freshness. Such an entry is never answered live, and carries
+            and `freshness.max`. Such an entry is never answered live, and carries
             `neverLive: true` once Publisher emits it.
         sourceID:
           type: string
@@ -13843,6 +13842,13 @@ components:
             The name resolves generically against registered connections; any
             managed-tier alias is resolved by the host upstream and never
             reaches the publisher.
+        extract:
+          $ref: "#/components/schemas/ExtractInstruction"
+          description: >-
+            In development; not yet emitted by any release. The generation an
+            extract's build writes. Required on an extract's instruction and
+            refused (400) on any other; see `ExtractInstruction` for the
+            table name it requires and the write-once rule.
         reseed:
           type: boolean
           default: false
@@ -14477,9 +14483,9 @@ components:
           $ref: "#/components/schemas/ExtractManifestFields"
           description: >-
             In development; not yet emitted by any release. Present exactly when the entry is one generation of an
-            extract's table, which the host writes; see
-            `ExtractManifestFields` for what the rest of such an entry must
-            carry.
+            extract's table: written by the build, stored and echoed unchanged
+            by the host. See `ExtractManifestFields` for what the rest of
+            such an entry carries.
         error:
           type: [string, "null"]
           deprecated: true
@@ -14858,8 +14864,12 @@ components:
         (`origin` in v0, `kind` in v1) is `query`, since an extract annotates a
         named query; what makes it an extract is this block, and what makes it
         never live is `neverLive`, which a host must not infer from either.
-        docs/extracts.md is the reference.
-      required: [target, address, queryName, modelPath, freshnessWindowSeconds]
+        The freshness window is the plan entry's own `freshness` window, a
+        signal that a refresh is due and never a refusal; a
+        `freshness.fallback` is ignored for an extract, which never answers
+        live. docs/extracts.md is the reference, and the source of truth for
+        these shapes and their wording.
+      required: [target, address, queryName, modelPath]
       properties:
         target:
           type: string
@@ -14867,44 +14877,41 @@ components:
             The logical name readers write, `<connection>.<name>` as `into=`
             names it (`credible.orders`): `credible.table('orders')` in this
             package reads the extract. One extract per target per package.
+            `<name>` is letters, digits and underscores.
         address:
           type: string
           pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
           description: >-
-            The extract's content address, `<name>__x<16 lowercase hex>`: a
-            hash of the extract query's text and the text of every definition
-            it reads, its `into=` target, the dataset identity of each
-            connection it reads (never a credential or a principal), and the
-            environment and package. Not the package version and not the SQL
-            Malloy emits, so a new version whose extract is unchanged has the
-            same address, and a host builds an address once and binds its
-            tables to every version of the package that plans it; an edited
-            query, or an edited definition it reads, has a new one. Each build
-            writes a new generation of the address, the table
-            `<address>__g<generation>` (`ExtractManifestFields`).
+            The extract's content address, `<name>__x<16 lowercase hex>`,
+            `<name>` lower-cased. The hash covers the extract query's text and
+            the text of every definition it reads (its upstream sources and
+            queries, transitively), its `into=` target, the dataset identity
+            of each connection it reads (never a credential or a principal),
+            and the environment and package. It does not cover the package
+            version or the SQL Malloy emits, so a new version whose extract is
+            unchanged has the same address, and a host builds an address once
+            and binds its tables to every version of the package that plans
+            it; an edited query, or an edited definition it reads, has a new
+            one. Tables are reused only within one package. Each build writes
+            a new generation of the address, the table
+            `<address>__g<generation>` (`ExtractInstruction`).
         queryName:
           type: string
           description: The extract query's name, as the model declares it.
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` file that declares it.
-        freshnessWindowSeconds:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            `freshness.window=`, required on the declaration: the age past
-            which the extract is stale and a refresh is due. It is a signal,
-            never a refusal: a stale extract still answers.
         freshnessMaxSeconds:
           type: integer
           format: int64
           minimum: 1
           description: >-
-            `freshness.max=`: the age past which readers fail
-            `EXTRACT_EXPIRED`. Optional, with no default: absent, the last
-            good generation answers however old it is, while refreshes fail.
-            Never shorter than `freshnessWindowSeconds`.
+            The declaration's `freshness.max=`: the age past which readers
+            fail `EXTRACT_EXPIRED`, measured from the bound generation's
+            manifest entry's `dataAsOf`. Publisher enforces this value and no
+            other, per query. Optional, and never defaulted by Publisher or a
+            platform: absent, the last good generation answers however old it
+            is, while refreshes fail.
         bytewise:
           type: array
           description: >-
@@ -14914,76 +14921,81 @@ components:
           items:
             type: string
 
+    ExtractInstruction:
+      type: object
+      description: >-
+        In development; not yet emitted by any release. What a host adds to
+        the build instruction of an extract (`BuildInstruction.extract`): the
+        generation it chooses for this build. Required on an instruction
+        whose `sourceEntityId` is an extract's plan entry, and refused (400)
+        on any other. The instruction's `physicalTableName` must be exactly
+        `<address>__g<generation>`, bare (the table is written in the
+        destination's `destinationSchema`, as every storage build's is), for
+        the plan's `ExtractPlan.address`, and its `storageDestinationName` the storage
+        destination over the target connection's catalog; otherwise the
+        request answers 400. Tables are write-once: a generation whose table
+        already exists is never overwritten, and that source's build fails
+        (reported in `failures`). A failed extract build changes nothing that
+        serves: the previous generation keeps serving. A standalone run in
+        `auto` mode chooses 1 plus the highest generation of the address it
+        knows, from its manifest store, else from a listing of the
+        destination schema.
+      required: [generation]
+      properties:
+        generation:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The generation this build writes, the suffix of its table's name.
+
     ExtractManifestFields:
       type: object
       description: >-
-        In development; not yet emitted by any release. What a host writes on
-        the manifest entry of one generation of an extract, as `extract`, so
-        Publisher can bind it and enforce its freshness. The rest of the entry
-        is the ordinary one: `sourceEntityId` from the extract query's plan
-        entry; the table's name (`physicalTableName` in v0, `tableName` in
-        v1), which must be `<address>__g<generation>` for this version's
-        `ExtractPlan.address` and this block's `generation`; and the storage
-        destination it lives in (`storageDestinationName` in v0,
-        `destinationName` in v1), the one over the target connection's
-        catalog, in its `destinationSchema`. The entry carries no fallback
-        (`freshnessFallback` is ignored on it: an extract never answers live)
-        and no `neverLive`, which Publisher derives from the compiled model.
+        In development; not yet emitted by any release. What a build reports
+        on the manifest entry of one generation of an extract, as `extract`
+        (`BuildManifest.entries`), and what a host stores and echoes unchanged on every
+        manifest it binds that names this generation, a later version's
+        included (as it does `ledger`). The rest of the entry is the ordinary
+        one: `sourceEntityId` from the extract query's plan entry; `physicalTableName`,
+        the bare `<address>__g<generation>`; `storageDestinationName`, the storage
+        destination over the target connection's catalog; and `dataAsOf`,
+        which an extract's entry always carries and from which its age is
+        measured. The entry carries no fallback and no `neverLive` (Publisher
+        derives it from the compiled model), and no freshness values:
+        Publisher enforces only the declaration's
+        (`ExtractPlan.freshnessMaxSeconds`).
 
 
-        A manifest names at most one generation per target. A generation
-        built for one version may be named by another version's manifest
-        whose plan has the same `address`, with no build. An entry Publisher
-        cannot accept (a name that is not this version's address with this
-        generation, a destination that is not over the target's catalog, two
-        entries for one target) binds nothing for its target, which reports
-        `not_built` on `/status` with `problem` saying why; the rest of the
-        manifest binds as usual.
-      required: [target, generation, builtAt]
+        A manifest names at most one generation per target. A version's
+        manifest may name a generation built for another version whose plan
+        has the same `address`, with no build. An entry Publisher cannot
+        accept (an `address` that is not this version's plan's, a name that
+        is not `<address>__g<generation>`, a destination that is not over the
+        target's catalog, two entries for one target) binds nothing for its
+        target, which reports `not_built` on `/status` with `problem` saying
+        why; the rest of the manifest binds as usual.
+
+
+        A host may drop the table `<address>__g<n>` only when no stored
+        manifest bound to a loaded version names it AND no serving replica's
+        `/status` reports it as an extract's `generation`.
+      required: [target, address, generation]
       properties:
         target:
           type: string
           description: The target, as `ExtractPlan.target` names it (`credible.orders`).
+        address:
+          type: string
+          pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
+          description: The content address this generation was built for, as `ExtractPlan.address`.
         generation:
           type: integer
           format: int64
           minimum: 1
           description: >-
-            Which build of the address this table is, assigned by the host
-            that built it, and the suffix of the table's name. Publisher
-            reports it, compares it with what it serves, and orders nothing
-            by it: a host may bind an older generation again (a rollback to
-            the last good table) by naming it.
-        builtAt:
-          type: string
-          format: date-time
-          description: >-
-            When the build that wrote this generation committed. Durable: the
-            host stores it as written and repeats it on every manifest that
-            names this generation, a later version's that reuses it included;
-            never the time of a bind or of a copy. An extract is built in
-            full, so its age is now minus `builtAt`, and `freshnessMaxSeconds`
-            and the freshness window are measured from it (`dataAsOf`, if the
-            entry carries one, is not read for an extract).
-        freshnessWindowSeconds:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The freshness window the host holds this generation to, normally
-            the plan's `ExtractPlan.freshnessWindowSeconds`. Absent, the
-            plan's applies. Staleness is reported, never refused.
-        freshnessMaxSeconds:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The age past which this generation's readers fail
-            `EXTRACT_EXPIRED`. Optional, with no default. Publisher enforces
-            the smaller of this and the declaration's `freshness.max=`
-            (`ExtractPlan.freshnessMaxSeconds`), per query; absent from both,
-            the generation answers however old it is, so the last good table
-            serves while refreshes fail.
+            The generation, as the build instruction chose it. Publisher orders
+            nothing by it: a host may bind an older generation again (a
+            rollback to the last good table) by echoing its entry.
 
     ExtractStatus:
       type: object
@@ -14996,8 +15008,8 @@ components:
         until each serving replica's `/status` reports, for each of the
         version's targets, `state: bound` with `generation` equal to the
         generation the host built (so `manifestGeneration` equal to
-        `generation`, and `built: true`), beside a `manifestBinding` whose
-        digest confirms the manifest the host wrote.
+        `generation`), beside a `manifestBinding` whose digest confirms the
+        manifest the host wrote.
       required: [target, queryName, modelPath, address, state]
       properties:
         target:
@@ -15020,24 +15032,24 @@ components:
           description: |
             What a reader of the target gets here now.
 
-            * `bound`: readers compile to `physicalTableName` (generation
-              `generation`) and answer from it. A replica that has not yet
-              found a newer generation the manifest names keeps serving the
-              one it has, with `manifestGeneration` ahead of `generation`.
+            * `bound`: readers compile to `physicalTableName` (generation `generation`)
+              and answer from it. A replica that has not yet found a newer
+              generation the manifest names keeps serving the one it has,
+              with `manifestGeneration` ahead of `generation` and `problem`
+              saying so.
             * `not_built`: no table is bound here: the bound manifest names
               no generation for the target, or names one this replica did not
-              find in the destination (`built: false`) with none bound before,
-              or its entry was not accepted (`problem`). Readers fail 409
+              find in the destination with none bound before, or its entry
+              was not accepted (`problem`). Readers fail 409
               `EXTRACT_NOT_BUILT`.
             * `refused`: the extract was refused when this version loaded,
               by a load finding (`finding`), most often an origin that
               changed underneath a published package. Readers fail 409
               `EXTRACT_REFUSED`; the file's other sources still serve, and a
               bound generation is not read.
-            * `expired`: the bound generation is older than the
-              `freshnessMaxSeconds` in force, or its age could not be read
-              while one is. Readers fail 409 `EXTRACT_EXPIRED` until a newer
-              generation binds.
+            * `expired`: the bound generation's `dataAsOf` is older than
+              `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
+              a newer generation binds.
 
             An open set: read a value you do not know as "not serving".
         physicalTableName:
@@ -15045,45 +15057,34 @@ components:
           description: >-
             The table readers compile to here, `<address>__g<generation>`.
             Present while a generation is bound (`bound`, `expired`).
-        destinationName:
+        storageDestinationName:
           type: string
           description: The storage destination that table lives in. Present with `physicalTableName`.
         generation:
           type: integer
           format: int64
           description: The generation bound here. Present with `physicalTableName`.
-        builtAt:
-          type: string
-          format: date-time
-          description: The bound generation's `builtAt`, as its manifest entry carries it. Present with `physicalTableName`.
-        boundAt:
+        dataAsOf:
           type: string
           format: date-time
           description: >-
-            When this server's served model began reading `generation`. Present
-            with `physicalTableName`.
+            The bound generation's `dataAsOf`, as its manifest entry carries
+            it; its age is measured from it. Present with `physicalTableName`.
         manifestGeneration:
           type: integer
           format: int64
           description: >-
             The generation the bound manifest names for this target. Absent
             when no bound manifest names one.
-        built:
-          type: boolean
-          description: >-
-            Whether this server found `manifestGeneration`'s table in the
-            destination and read its columns. Present with
-            `manifestGeneration`. `false` with a `generation` bound is a
-            lagging replica, still serving the older table.
         freshnessMaxSeconds:
           type: integer
           format: int64
-          description: The `freshness.max` in force here, in seconds. Absent when none is.
+          description: The declaration's `freshness.max`, in seconds. Absent when it declares none.
         expiresAt:
           type: string
           format: date-time
           description: >-
-            `builtAt` plus `freshnessMaxSeconds`: when the bound generation
+            `dataAsOf` plus `freshnessMaxSeconds`: when the bound generation
             starts failing `EXTRACT_EXPIRED`. Present when both are.
         finding:
           $ref: "#/components/schemas/ExtractFinding"
@@ -15091,23 +15092,14 @@ components:
         problem:
           type: string
           description: >-
-            Why the bound manifest's entry for this target was not accepted,
-            for a person. Present only then.
+            For a person: why the bound manifest's entry for this target was
+            not accepted, or that the generation it names
+            (`manifestGeneration`) was not found in the destination. Present
+            only then.
 
     ExtractFindingCode:
       type: string
       enum:
-        - extract-not-query
-        - extract-invalid
-        - extract-unknown-key
-        - extract-into-invalid
-        - extract-freshness-window-missing
-        - extract-target-duplicate
-        - extract-refined
-        - extract-query-referenced
-        - extract-in-notebook
-        - extract-raw-sql
-        - extract-destination-unreachable
         - extract-table-unqualified
         - extract-connection-identity-incomplete
         - extract-type-unmapped
@@ -15116,20 +15108,27 @@ components:
         - extract-collation-order
         - extract-origin-unreachable
         - extract-origin-unsupported
-        - extract-reader-stored
-      description: >-
-        In development; not yet emitted by any release. Every extract
-        finding's code. docs/extracts.md gives each one's exact wording and
-        fix. A declaration finding (`extract-not-query` through
-        `extract-destination-unreachable`, and `extract-reader-stored`) fails
-        the load of the package, reported as the line `<file>:<line>:
-        [<code>] <message>` under "The package's #(extract) declarations
-        cannot be bound:". A refusal (`extract-table-unqualified` through
-        `extract-origin-unsupported`, except the `info` finding
-        `extract-collation-order`) refuses that extract alone: its readers
-        fail `EXTRACT_REFUSED` and the rest of the package serves; a publish
-        carrying one is rejected. An open set: a host treats a code it does
-        not know by its `severity`.
+      description: |
+        In development; not yet emitted by any release. The code of a
+        finding that refuses one extract alone (or, for an `info` one,
+        refuses nothing), as an `ExtractFinding` carries it. Each code's
+        class:
+
+        * refusal (`error`): `extract-table-unqualified`,
+          `extract-connection-identity-incomplete`, `extract-type-unmapped`,
+          `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
+          `extract-origin-unreachable`, `extract-origin-unsupported`. The
+          extract's readers fail `EXTRACT_REFUSED`; the rest of the package
+          serves.
+        * notice (`info`): `extract-collation-order`. Refuses nothing, and
+          is never a refusal's `finding`.
+
+        A declaration finding (`extract-not-query` and the rest
+        docs/extracts.md lists) is not an `ExtractFinding`: it fails the
+        package's load, reported only as the line `<file>:<line>: [<code>]
+        <message>`, 1-based line, under "The package's #(extract)
+        declarations cannot be bound:". An open set: a host treats a code it
+        does not know by the finding's `severity`.
 
     ExtractFinding:
       type: object
@@ -15138,16 +15137,19 @@ components:
         extract, in model names, never a physical table. `fix` lists
         alternatives, first preferred, each an ordered list of edits; an
         alternative that changes answers (a `bytewise` entry, a rounding
-        cast) has `requires_confirmation`, and an agent applies only the
-        unflagged ones and asks about the rest.
-      required: [code, severity, location, message, fix]
+        cast) has `requiresConfirmation`, and an agent applies only the
+        unflagged ones and asks about the rest. A host rule, not Publisher's:
+        a publish carrying a refusal whose `fix` is empty is rejected, and a
+        refusal that comes with a fix leaves that extract refused alone until
+        the fix is applied.
+      required: [code, severity, location, message, why, fix]
       properties:
         code:
           $ref: "#/components/schemas/ExtractFindingCode"
         severity:
           type: string
           enum: [error, info]
-          description: "`error` refuses the extract (or fails the load, for a declaration finding); `info` refuses nothing."
+          description: "`error` refuses the extract; `info` refuses nothing."
         location:
           type: object
           description: Where the finding is, in model names.
@@ -15157,7 +15159,7 @@ components:
               description: Version-relative path of the file.
             line:
               type: integer
-              description: 0-based line of the declaration, when known.
+              description: 0-based line of the extract query's declaration, when known.
             query:
               type: string
               description: The extract query.
@@ -15169,7 +15171,7 @@ components:
           description: What is wrong, for a person; the wording docs/extracts.md gives for the code.
         why:
           type: string
-          description: Why it matters. Present on every refusal; absent on a declaration finding.
+          description: Why it matters.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state.
@@ -15179,9 +15181,9 @@ components:
     ExtractFix:
       type: object
       description: One alternative fix to an extract finding, its edits applied in order.
-      required: [requires_confirmation, edits]
+      required: [requiresConfirmation, edits]
       properties:
-        requires_confirmation:
+        requiresConfirmation:
           type: boolean
           description: True when applying it changes answers, so only the author may choose it.
         note:
@@ -15199,32 +15201,25 @@ components:
 
         * `set_query_column`: sets output `column` of extract query `query` to
           `expression`, adding it if absent.
-        * `set_key`: appends `value` to the `#(extract)` annotation's `key`
-          (only `bytewise`) with `mode: append`, without duplicates.
+        * `add_bytewise`: adds each path in `value` to the `bytewise=` list
+          of extract query `query`'s `#(extract)`, without duplicates.
       required: [kind]
       properties:
         kind:
           type: string
-          enum: [set_query_column, set_key]
+          enum: [set_query_column, add_bytewise]
         query:
           type: string
+          description: The extract query the edit applies to.
         column:
           type: string
           description: With `set_query_column`.
         expression:
           type: string
           description: With `set_query_column`, Malloy text.
-        key:
-          type: string
-          enum: [bytewise]
-          description: With `set_key`.
-        mode:
-          type: string
-          enum: [append]
-          description: With `set_key`.
         value:
           type: array
-          description: With `set_key`.
+          description: With `add_bytewise`, the paths to add.
           items:
             type: string
 
@@ -15235,16 +15230,18 @@ components:
         `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`
         says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
-        writes it and the extract query, never a physical table. The body's
-        `message` reads: `<reason>: the extract into <target> (query
-        <queryName> in <modelPath>) cannot answer: <phrase>[ (<detail>)]. Its
-        readers are answered only from its own table, never from its origin
-        or from another table of <connection>.`, where `<phrase>` is "it has
-        no built table here yet", "it was refused when the package loaded" or
-        "its table is older than its freshness.max=", and `<detail>` is, for
+        writes it and the extract query, never a physical table. A router
+        retries `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` once on another
+        replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
+        version's own and is not retried. The body's `message` reads:
+        `<reason>: the extract into <target> (query <queryName> in
+        <modelPath>) cannot answer: <phrase>[ (<detail>)]. Its readers are
+        answered only from its own table, never from its origin or from
+        another table of <connection>.`, where `<phrase>` is "it has no built
+        table here yet", "it was refused when the package loaded" or "its
+        table is older than its freshness.max=", and `<detail>` is, for
         `EXTRACT_REFUSED`, `<code>: <the finding's message>`, and for
-        `EXTRACT_EXPIRED`, `built <n>s ago; freshness.max="<max>"` or `its
-        table's age cannot be read, and freshness.max="<max>" holds`.
+        `EXTRACT_EXPIRED`, `its rows are <n>s old; freshness.max="<max>"`.
       required: [target, queryName, modelPath]
       properties:
         target:
@@ -15256,31 +15253,28 @@ components:
         modelPath:
           type: string
           description: Version-relative path of the file that declares it.
-        refusalReason:
+        findingCode:
           $ref: "#/components/schemas/ExtractFindingCode"
           description: With `EXTRACT_REFUSED`, the refusing finding's code. Absent otherwise.
         generation:
           type: integer
           format: int64
           description: With `EXTRACT_EXPIRED`, the expired generation. Absent otherwise.
-        builtAt:
+        dataAsOf:
           type: string
           format: date-time
-          description: >-
-            With `EXTRACT_EXPIRED`, when the expired generation was built.
-            Absent otherwise, and when its age could not be read (the query
-            fails closed).
+          description: With `EXTRACT_EXPIRED`, the expired generation's `dataAsOf`. Absent otherwise.
         freshnessMaxSeconds:
           type: integer
           format: int64
-          description: With `EXTRACT_EXPIRED`, the `freshness.max` in force, in seconds. Absent otherwise.
+          description: With `EXTRACT_EXPIRED`, the declaration's `freshness.max`, in seconds. Absent otherwise.
 
     QueryPathExtract:
       type: object
       description: >-
         In development; not yet emitted by any release. One extract a query
         read, on a path report whose `servedBy.kind` is `extract`.
-      required: [target, physicalTableName, generation, builtAt]
+      required: [target, physicalTableName, generation, dataAsOf]
       properties:
         target:
           type: string
@@ -15292,10 +15286,10 @@ components:
           type: integer
           format: int64
           description: Its generation.
-        builtAt:
+        dataAsOf:
           type: string
           format: date-time
-          description: When that generation was built; the answer's age is measured from it.
+          description: The generation's `dataAsOf`; the answer's age is measured from it.
 
   parameters:
     includeHiddenFilesAndSources:
