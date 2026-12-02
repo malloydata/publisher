@@ -48,6 +48,13 @@ origin or from the managed database's own table of the target's name:
   named query that reads one, whether it reads the reader directly, through a join or as the
   source it is built over. An extract's table is the only answer its readers get; a second stored
   copy would answer past the extract's own freshness, and answer live when it is missing.
+- **The served copy.** A served copy rewrites a managed connection's `.table()` paths to the
+  storage destination's name for them; a declared target's name is never rewritten (the copy
+  leaves out what reads it, which answers from the package's model instead), so a stored source
+  in the same file as a reader never reads `main.<target>`. Binding the copy to the extract's
+  table instead was not chosen: it would read the table without the bound connection's
+  per-statement check, which is what fails a missing, refused or expired table. The same holds
+  for a rollup's join basis, and with stored readers refused at load neither can reach a reader.
 
 ## The table's name
 
