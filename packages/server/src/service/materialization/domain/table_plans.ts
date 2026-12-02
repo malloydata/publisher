@@ -728,8 +728,10 @@ export interface RollupPathColumn {
    /** The timeframe the joined dimension truncates to, restored on the record. */
    timeframe?: string;
    /**
-    * The joined dimension carries annotations, which a record's field cannot:
-    * a query that returns it as a column is answered live.
+    * The joined dimension carries annotations. The variant gives the
+    * record's field the same ones before a query compiles; a query that
+    * still returns it as a column without them (a view the variant compiled
+    * before) is answered live.
     */
    annotated?: true;
 }
