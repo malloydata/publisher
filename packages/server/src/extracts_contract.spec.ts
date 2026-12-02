@@ -490,10 +490,16 @@ describe("the extracts contract", () => {
       );
    });
 
+   it("phase 3 owes a guarded v0 storage drop", () => {
+      expect(docs.replace(/\s+/g, " ")).toContain(
+         "a guarded v0 storage drop, by extending `drop-materialized-table` or adding a route, that reaches storage-destination tables with `drop-table`'s guards, loaded copies' storage bindings included",
+      );
+   });
+
    it("the host's questions: empty bind, activation gate, one address, dataAsOf, reclaim", () => {
       // C5: what Publisher drops itself; everything else is the host's.
       const GC =
-         "Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in `auto` mode, an archived or deleted version's own tables that no other run names. Deleting a run is record-only. Every other generation, including one a host instructed and never bound, is the host's to drop, under the rule above. Drop it with `drop-table` (v0 `drop-materialized-table`), which refuses `TABLE_IN_USE` while a run or a loaded copy still names it.";
+         "Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in `auto` mode, an archived or deleted version's own tables that no other run names. Deleting a run is record-only. Every other generation, including one a host instructed and never bound, is the host's to drop, under the rule above. In v1, drop it with `drop-table`, which refuses `TABLE_IN_USE` while a run or a loaded copy still names it. In v0 no guarded route drops a storage-destination table: a v0 host applies the rule above itself (no stored manifest bound to a loaded version names the generation, and no serving replica reports it), then drops it through the admin API's catalog route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`), which checks nothing.";
       const flat = (text: string | undefined) =>
          (text ?? "").replace(/\s+/g, " ");
       for (const schemas of [v0, v1]) {
@@ -512,6 +518,8 @@ describe("the extracts contract", () => {
          // C5: Publisher reclaims only what its runs record.
          expect(fields).toContain(GC);
          expect(fields).not.toContain("a deleted run's");
+         // drop-materialized-table is database-tier only; it never reaches an extract.
+         expect(fields).not.toContain("drop-materialized-table");
          // C2: the digest is required, the URI is not enough.
          const status = flat(schemas.ExtractStatus.description);
          expect(status).toContain(

@@ -186,8 +186,12 @@ loaded version names it AND no serving replica's `/status` reports it as an extr
 Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in
 `auto` mode, an archived or deleted version's own tables that no other run names. Deleting a run is
 record-only. Every other generation, including one a host instructed and never bound, is the
-host's to drop, under the rule above. Drop it with `drop-table` (v0 `drop-materialized-table`),
-which refuses `TABLE_IN_USE` while a run or a loaded copy still names it.
+host's to drop, under the rule above. In v1, drop it with `drop-table`, which refuses
+`TABLE_IN_USE` while a run or a loaded copy still names it. In v0 no guarded route drops a
+storage-destination table: a v0 host applies the rule above itself (no stored manifest bound to a
+loaded version names the generation, and no serving replica reports it), then drops it through the
+admin API's catalog route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`), which
+checks nothing.
 
 ### `/status`: extracts per version
 
@@ -345,7 +349,9 @@ This contract is chosen here, and the phase PRs match it:
   cast, and `extract-collation-order` as a package load warning line.
 - phase 3: `BuildInstruction.extract`, the write-once rule, `auto` mode's generation above both
   the manifest store and the destination listing, the manifest entry's `extract` with its required
-  `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind.
+  `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind; and
+  a guarded v0 storage drop, by extending `drop-materialized-table` or adding a route, that reaches
+  storage-destination tables with `drop-table`'s guards, loaded copies' storage bindings included.
 - phase 4 (#2199): `extract-reader-stored` as worded above; the `EXTRACT_SQL_REFUSED` reason on
   its package-scoped raw-SQL refusal (it answers a 400 with no `reason` today);
   `EXTRACT_TARGET_REFUSED` on its `extract-target-introspection` refusal (likewise); `EXTRACT_QUERY_NOT_RUNNABLE` for

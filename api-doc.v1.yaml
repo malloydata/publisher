@@ -6165,9 +6165,14 @@ components:
         and (b) in `auto` mode, an archived or deleted version's own tables
         that no other run names. Deleting a run is record-only. Every other
         generation, including one a host instructed and never bound, is the
-        host's to drop, under the rule above. Drop it with `drop-table` (v0
-        `drop-materialized-table`), which refuses `TABLE_IN_USE` while a run
-        or a loaded copy still names it.
+        host's to drop, under the rule above. In v1, drop it with
+        `drop-table`, which refuses `TABLE_IN_USE` while a run or a loaded
+        copy still names it. In v0 no guarded route drops a
+        storage-destination table: a v0 host applies the rule above itself (no
+        stored manifest bound to a loaded version names the generation, and
+        no serving replica reports it), then drops it through the admin API's
+        catalog route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
+        which checks nothing.
       required: [target, address, generation]
       properties:
         target:
