@@ -157,6 +157,35 @@ describe("a package load whose connection cannot be opened", () => {
       expect(problems[0].message).toContain("500");
    });
 
+   it("names an unreachable remote by the driver's reason, with the token masked", async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unresolved-table-"));
+      dirs.push(dir);
+      fs.writeFileSync(
+         path.join(dir, "publisher.json"),
+         JSON.stringify({ name: "pkg", description: "test package" }),
+      );
+      fs.writeFileSync(path.join(dir, "orders.malloy"), ORDERS);
+      // Port 1 refuses every connection.
+      const config = buildEnvironmentMalloyConfig([proxy(1)], dir);
+      try {
+         const outcome = await pool.loadPackage({
+            packagePath: dir,
+            packageName: "pkg",
+            environmentName: "env",
+            malloyConfig: config.malloyConfig,
+            defaultConnectionName: "bq_demo",
+         });
+         const error = outcome.models[0].compilationError!;
+         const problems = (error.malloyProblems ?? []) as Problem[];
+         expect(problems[0].code).toBe("failed-to-fetch-table-schema");
+         expect(problems[0].message).toContain("ECONNREFUSED");
+         expect(error.message).not.toContain(BARE);
+         expect(error.message).not.toContain("not-a-real-token");
+      } finally {
+         await config.releaseConnections().catch(() => {});
+      }
+   });
+
    it("names a connection the environment does not have, and the ones it does", async () => {
       const { problems } = await loadProblems(UNKNOWN, 200);
       expect(problems).toHaveLength(1);
@@ -268,6 +297,47 @@ describe("the lookup's error, as the caller reads it", () => {
          },
       ]);
    const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJlLXZhbHVl";
+
+   it("puts the explanation on the table's own line when another problem carries the same fallback text", async () => {
+      const at = (line: number) => ({
+         url,
+         range: {
+            start: { line, character: 18 },
+            end: { line, character: 36 },
+         },
+      });
+      const twoLines =
+         "source: imported is other_model\nsource: orders is bq_demo.table('t')\n";
+      const error = new MalloyError(
+         `Error(s) compiling model:\nline 1: ${BARE}\nline 2: ${BARE}`,
+         [
+            {
+               message: BARE,
+               code: "import-error",
+               severity: "error",
+               at: at(0),
+            },
+            {
+               message: BARE,
+               code: "failed-to-fetch-table-schema",
+               severity: "error",
+               at: at(1),
+            },
+         ],
+      );
+      const explained = (await explainUnresolvedTables(
+         error,
+         async () => {
+            throw new Error("the remote is down");
+         },
+         (u) => (u === url ? twoLines : undefined),
+      )) as MalloyError;
+      expect(explained.message).toBe(
+         `Error(s) compiling model:\nline 1: ${BARE}\nline 2: the remote is down`,
+      );
+      expect(explained.problems[0].message).toBe(BARE);
+      expect(explained.problems[1].message).toBe("the remote is down");
+   });
 
    for (const [what, quoted] of [
       ["a bearer header", `Authorization: Bearer ${jwt}`],

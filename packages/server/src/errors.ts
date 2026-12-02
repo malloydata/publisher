@@ -950,11 +950,20 @@ export class UnconfiguredConnectionError extends Error {
       return "unconfigured_connection";
    }
 
+   /**
+    * The message without the list of configured connections: what a query
+    * caller is told (the 424 `CONNECTION_NOT_FOUND`), since a caller behind a
+    * gateway need not learn every connection in the environment. The full
+    * message, with the list, is what an author reads at the model line.
+    */
+   readonly callerMessage: string;
+
    /** `known`, when given, is the names the environment does have. */
    constructor(name: string, options?: { cause?: unknown; known?: string[] }) {
       const known = options?.known;
+      const callerMessage = `No connection named "${name}" found in config`;
       super(
-         `No connection named "${name}" found in config` +
+         callerMessage +
             (known === undefined
                ? ""
                : known.length === 0
@@ -962,6 +971,7 @@ export class UnconfiguredConnectionError extends Error {
                  : `; the connections configured here are ${known.map((k) => `"${k}"`).join(", ")}, and each package's own "duckdb"`),
          options,
       );
+      this.callerMessage = callerMessage;
    }
 }
 
@@ -2783,10 +2793,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    unconfigured_connection: {
       status: 424,
       reason: "CONNECTION_NOT_FOUND",
+      message: (error) => error.callerMessage,
       mcp: {
          advice: "fixed",
          message: (error, { identifier }) =>
-            `${error.message}. The model for ${identifier} uses a connection this environment does not have, so the query never ran.`,
+            `${error.callerMessage}. The model for ${identifier} uses a connection this environment does not have, so the query never ran.`,
          suggestions: [
             "The query is fine. Do not rewrite it, and do not retry: it fails the same way until the connection exists.",
             "Report that the environment is missing this connection; it was likely deleted or renamed.",

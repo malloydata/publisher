@@ -65,6 +65,11 @@ export async function explainUnresolvedTables(
    const problems: LogMessage[] = [];
    for (const problem of error.problems) {
       if (!isUnresolvedTable(problem)) {
+         // Another problem with the same fallback text holds its place in
+         // the message's count, unexplained (`replaceInOrder`).
+         if (problem.message === UNRESOLVED_TABLE_MESSAGE) {
+            replaced.push(undefined);
+         }
          problems.push(problem);
          continue;
       }
@@ -122,7 +127,8 @@ async function connectionAt(
 
 /**
  * Malloy's message lists every problem in order, so the k-th occurrence of the
- * bare text is the k-th unresolved table; each one with a replacement takes it.
+ * bare text is the k-th problem carrying it, whatever its code; each one with
+ * a replacement takes it.
  */
 function replaceInOrder(
    message: string,

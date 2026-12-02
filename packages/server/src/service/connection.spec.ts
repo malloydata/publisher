@@ -27,6 +27,7 @@ import {
    createEnvironmentConnections,
    EnvironmentPooledPostgresConnection,
    isExpiredCredentialError,
+   redactLookupFailure,
    redactTestFailure,
    resolveProxiedTls,
    testConnectionConfig,
@@ -4102,6 +4103,35 @@ describe("redactTestFailure", () => {
    it("leaves a failure carrying no credential untouched", () => {
       const msg = "getaddrinfo ENOTFOUND db.internal";
       expect(redactTestFailure(msg, config)).toBe(msg);
+   });
+});
+
+describe("redactLookupFailure", () => {
+   it("masks the credential values the connection is configured with, as the connection test does, and keeps the error", () => {
+      const config: ApiConnection = {
+         name: "pg",
+         type: "postgres",
+         postgresConnection: {
+            host: "db.internal",
+            userName: "u",
+            password: "hunter2-not-a-shape",
+         },
+      };
+      const error = new TypeError(
+         "could not connect to db.internal: auth hunter2-not-a-shape refused",
+      );
+      const redacted = redactLookupFailure(error, config);
+      expect(redacted).toBe(error);
+      expect((redacted as Error).message).toBe(
+         "could not connect to db.internal: auth *** refused",
+      );
+   });
+
+   it("leaves an error with no configured connection as it is", () => {
+      const error = new Error("hunter2-not-a-shape");
+      expect((redactLookupFailure(error, undefined) as Error).message).toBe(
+         "hunter2-not-a-shape",
+      );
    });
 });
 
