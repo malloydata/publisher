@@ -46,6 +46,15 @@ afterAll(() => rmSync(environmentPath, { recursive: true, force: true }));
 // same destination, however long the close takes on this platform.
 afterEach(() => settleAbandonedReadsForTests(), 60_000);
 
+/**
+ * The bound a spec of a stalled read gives each bind: long enough for the
+ * session to open and reach its stalled statement on every platform (on
+ * the Windows runner opening one can take longer than a short bound, and
+ * the read was then abandoned while it attached, before the stall), so it
+ * is the stall that the bind runs out of time on.
+ */
+const STALL_BUDGET_MS = 5_000;
+
 /** Wait until `ok()`, polling, or fail after `ms`. */
 async function until(ok: () => boolean, ms: number): Promise<void> {
    const deadline = Date.now() + ms;
@@ -576,6 +585,7 @@ describe("a destination whose catalog stalls", () => {
          release = resolve;
       });
       let sessions = 0;
+      let stalledReads = 0;
       const original = lockdown.lockDownDuckDBSession;
       const spy = spyOn(lockdown, "lockDownDuckDBSession").mockImplementation(
          async (session, options) => {
@@ -589,7 +599,10 @@ describe("a destination whose catalog stalls", () => {
             let gate: Promise<unknown> = Promise.resolve();
             session.runSQL = ((sql: string) => {
                const turn = gate.then(async () => {
-                  if (/^DESCRIBE/.test(sql)) await stall;
+                  if (/^DESCRIBE/.test(sql)) {
+                     stalledReads++;
+                     await stall;
+                  }
                   return runSQL(sql);
                });
                gate = turn.catch(() => undefined);
@@ -602,10 +615,13 @@ describe("a destination whose catalog stalls", () => {
             const read = await readStoredEntries(
                site,
                { s: entry("stalled", "lake") },
-               { budgetMs: 200 },
+               { budgetMs: STALL_BUDGET_MS },
             );
             expect(read.get("s")).toMatchObject({ unread: "timed_out" });
          }
+         // The first bind's session reached the stalled statement, and no
+         // bind after it opened one.
+         expect(stalledReads).toBe(1);
          expect(sessions).toBe(1);
          // The catalog answers: the stalled read ends, its session closes,
          // and the next bind opens a session and reads.
@@ -662,7 +678,10 @@ describe("a destination still closing after a stalled read", () => {
       const said = (s: { mock: { calls: unknown[][] } }, text: string) =>
          s.mock.calls.filter((c) => String(c[0]).includes(text));
       try {
-         const bounds = { budgetMs: 200, stillClosingWarnMs: 300 };
+         const bounds = {
+            budgetMs: STALL_BUDGET_MS,
+            stillClosingWarnMs: 300,
+         };
          await readStoredEntries(site, { h: entry("held", "lake") }, bounds);
          const abandoned = said(warns, "still running");
          expect(abandoned).toHaveLength(1);
