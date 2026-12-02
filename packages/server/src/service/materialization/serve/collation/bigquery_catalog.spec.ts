@@ -19,12 +19,19 @@ import { BigQueryConnection } from "@malloydata/db-bigquery";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { type Connection, SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { lookupSourceRefusal } from "../admission_lookup";
+import { lookupSourceDecline } from "../admission_lookup";
 import {
    readStringCapabilities,
    recordStringCapabilities,
 } from "../source_capability";
-import type { GateReads } from "../gate_reads_types";
+import type { GateReads } from "../../reads/gate_reads_types";
+
+/** The source side's refusal, as text (`lookupSourceDecline`'s). */
+async function lookupSourceRefusal(
+   args: Parameters<typeof lookupSourceDecline>[0],
+): Promise<string | undefined> {
+   return (await lookupSourceDecline(args))?.refusal;
+}
 
 const duckdb = new DuckDBConnection("bq-catalog-spec", ":memory:");
 

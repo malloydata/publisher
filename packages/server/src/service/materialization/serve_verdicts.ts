@@ -64,7 +64,7 @@ import {
    entryPointGateExprs,
    gateColumnsExactOf,
    gateReads,
-} from "./serve/gate_reads";
+} from "./reads/gate_reads";
 import { ownLevelNotes, type AnnotationsDef } from "../annotations";
 import { routeOfNote } from "../annotation_reader";
 
@@ -1098,9 +1098,10 @@ interface CompiledServedCopy {
  * not read that table. Every model that holds it (its compiled model
  * declares or imports it, or a warning names it) and does not read it is
  * listed, with every `served-copy-not-served` reason it gives for the source
- * (its own, and its whole copy's), most actionable first; with none,
- * `inherited_gate` (re-rooted, or read through a re-rooted base, but the
- * copy cannot graft its row-level gate, so its queries are answered live), `through_base` (a refinement left as written
+ * (its own, and its whole copy's), most actionable first, then
+ * `inherited_gate` whenever the copy re-roots it, or reads it through a
+ * re-rooted base, but cannot graft its row-level gate (its queries are
+ * answered live); with none of those, `through_base` (a refinement left as written
  * by design, read through a re-rooted base that does not share its table)
  * or `not_rerooted` (no reason at all: a Publisher defect). When no model
  * holds it and none reads it, the declaring model is listed, `not_rerooted`.
@@ -1141,16 +1142,17 @@ export function servedCopyOutcomeOf(
       const reasons = byActionability([...own, ...whole].map((p) => p.reason));
       notServedIn.push({
          model: copy.modelPath,
-         // Left as written by design, reading a re-rooted base by name
+         // A gate the copy cannot graft declines every query here, whatever
+         // else the copy reports, so it is always named (last). Left as
+         // written by design, reading a re-rooted base by name
          // (`through_base`): its own table is unread, and that is no defect.
-         reasons:
-            reasons.length > 0
-               ? reasons
-               : gateDeclined
-                 ? ["inherited_gate"]
-                 : copy.throughBase.has(sourceID)
-                   ? ["through_base"]
-                   : ["not_rerooted"],
+         reasons: gateDeclined
+            ? [...reasons, "inherited_gate"]
+            : reasons.length > 0
+              ? reasons
+              : copy.throughBase.has(sourceID)
+                ? ["through_base"]
+                : ["not_rerooted"],
       });
    }
    if (!serves && notServedIn.length === 0 && declaredIn !== undefined) {

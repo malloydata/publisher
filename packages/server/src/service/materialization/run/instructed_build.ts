@@ -28,7 +28,7 @@ import {
 } from "../domain/column_contract";
 import { packageRelativeSourceID } from "../text/read_text";
 import { assertPairLeafKeysPassed } from "./pair_leaf_gate";
-import { instructionTier } from "../domain/placement";
+import { entryStorageTier, instructionTier } from "../domain/placement";
 import {
    instructedTable,
    placedLeafKey,
@@ -40,6 +40,7 @@ import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
    tableIdentityKey,
+   keyCollationReader,
    type StoredJoin,
    type UniquenessLedger,
 } from "./inline_uniqueness";
@@ -59,7 +60,7 @@ import {
    assertPlacementNamed,
    assertTierEligible,
    buildSQLOf,
-   computeSourceEntityId,
+   plannedAddressOf,
    upstreamSchemasOfSource,
    type RunPlan,
    tierGateInputs,
@@ -99,6 +100,7 @@ import {
    storedColumnTypeMismatches,
 } from "../stored_column_types";
 import {
+   edgesBySourceID,
    materializePlansOf,
    sourcesInDependencyOrder,
 } from "../domain/compiled_build_plan";
@@ -121,7 +123,7 @@ import {
    type PendingRefusal,
    type ResolvedInstruction,
 } from "./materialization_instructed_run";
-import { freshnessOf } from "../domain/freshness";
+import { pastDeclaredWindow } from "./freshness_stamp";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    allSourcesRefusedError,
@@ -282,17 +284,6 @@ interface GatedSource {
    sourceEntityId: string;
    /** The physical table it writes ({@link tableKey}). */
    target: string;
-}
-
-/** sourceID -> the sourceIDs it reads, merged across every connection's build. */
-function upstreamsBySourceID(builds: RunPlan["builds"]): Map<string, string[]> {
-   const out = new Map<string, string[]>();
-   for (const build of builds) {
-      for (const [sourceID, reads] of Object.entries(build.dependsOn ?? {})) {
-         out.set(sourceID, [...(out.get(sourceID) ?? []), ...reads]);
-      }
-   }
-   return out;
 }
 
 /**
@@ -507,7 +498,7 @@ export class InstructedBuild {
          uniqueness,
          packageRuns,
       } = options;
-      const { builds, tables, connectionDigests, connections } = compiled;
+      const { builds, tables, connections } = compiled;
       const index = indexInstructions(instructions, tables);
       const run: InstructedRun = {
          compiled,
@@ -527,10 +518,7 @@ export class InstructedBuild {
          // Once per run: it depends only on the plan.
          planFacts: {
             ...chainedPlanFacts(
-               tables,
-               connectionDigests,
-               compiled.tableFolds,
-               compiled.upstreamSchemas,
+               compiled,
                // A host can imply a destination the annotation does not declare,
                // so the instruction decides a source's current tier.
                (sourceID, sourceEntityId) =>
@@ -546,7 +534,7 @@ export class InstructedBuild {
          failures: {},
          resolvedInstructions: new Set(),
          failedBySourceID: new Map(),
-         upstreamsBySourceID: upstreamsBySourceID(builds),
+         upstreamsBySourceID: edgesBySourceID(builds),
          failedReasons: [],
          refusals: [],
          pendingRefusals: [],
@@ -559,14 +547,7 @@ export class InstructedBuild {
          ...(packageRuns ? { packageRuns } : {}),
          signal,
       };
-      assertNoTableCollisions(
-         builds,
-         tables,
-         connectionDigests,
-         index,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
-      );
+      assertNoTableCollisions(builds, compiled, index);
 
       let settled: ReturnType<typeof settleRefusals> = {
          refusalsInFailures: 0,
@@ -915,7 +896,7 @@ export class InstructedBuild {
       reportSourceBuilt(
          {
             kind: buildKindOf(compiled, persistSource.sourceID),
-            tier: entry.storageDestinationName ? "storage" : "database",
+            tier: entryStorageTier(entry),
             sourceEntityId,
             sourceName: persistSource.name,
             physicalTableName: instruction.physicalTableName,
@@ -948,13 +929,7 @@ export class InstructedBuild {
       graphConnectionName: string,
    ): GatedSource | undefined {
       const { compiled } = run;
-      const resolved = resolveInstruction(
-         run.index,
-         persistSource,
-         compiled.connectionDigests,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
-      );
+      const resolved = resolveInstruction(run.index, persistSource, compiled);
       if (!resolved) return undefined;
       const { instruction, orchestrated } = resolved;
       run.resolvedInstructions.add(instruction);
@@ -968,12 +943,11 @@ export class InstructedBuild {
       // identity. A sourceID match has not computed it yet.
       const sourceEntityId =
          resolved.sourceEntityId ??
-         computeSourceEntityId(
+         plannedAddressOf(
+            compiled,
+            persistSource.sourceID,
             persistSource,
-            compiled.connectionDigests,
             compiled.tables[persistSource.sourceID]?.target,
-            compiled.tableFolds,
-            compiled.upstreamSchemas,
          );
 
       // A host-supplied name its dialect cannot quote (it does not parse, or
@@ -1141,6 +1115,7 @@ export class InstructedBuild {
                        graphConnectionName,
                        check,
                     ),
+            keyCollationReader(graphConnectionName, connection),
          );
 
          // From here this source's table may change: no pass recorded
@@ -1355,9 +1330,7 @@ function authorNamedInstructions(
          const instruction = resolveInstruction(
             run.index,
             source,
-            run.compiled.connectionDigests,
-            run.compiled.tableFolds,
-            run.compiled.upstreamSchemas,
+            run.compiled,
          )?.instruction;
          if (
             instruction?.physicalTableName === selfAssignTableName(source) &&
@@ -1767,7 +1740,7 @@ function recordPendingRefusal(
       refused: refusalRecord(
          persistSource,
          err,
-         instruction.destination ? "storage" : "database",
+         instructionTier(instruction),
          run.compiled.tables[persistSource.sourceID]?.modelPath,
          run.compiled.tables[persistSource.sourceID]?.kind,
       ),
@@ -1795,13 +1768,7 @@ function databaseRefusalOn(
       for (const [id, { source, target }] of Object.entries(compiled.tables)) {
          let sourceAddress: string;
          try {
-            sourceAddress = computeSourceEntityId(
-               source,
-               compiled.connectionDigests,
-               target,
-               compiled.tableFolds,
-               compiled.upstreamSchemas,
-            );
+            sourceAddress = plannedAddressOf(compiled, id, source, target);
          } catch {
             // No address, so no table it could share.
             continue;
@@ -1887,12 +1854,11 @@ async function storedJoinOf(
       const joined = compiled.tables[check.joinedSourceID];
       if (!compile || !joined || !check.sql) return undefined;
       if (run.incremental?.declarations[check.joinedSourceID]) return undefined;
-      const address = computeSourceEntityId(
+      const address = plannedAddressOf(
+         compiled,
+         check.joinedSourceID,
          joined.source,
-         compiled.connectionDigests,
          joined.target,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
       );
       const entry = run.entries[address];
       if (
@@ -1948,6 +1914,7 @@ async function storedJoinOf(
             connectionName,
             entry.physicalTableName,
          ),
+         physicalTable: entry.physicalTableName,
       };
    } catch (err) {
       logger.debug(
@@ -2318,15 +2285,14 @@ function baseFreshEnough(
    baseAddress: string,
    baseEntry: ManifestEntry,
 ): boolean {
-   const window = run.freshness?.windowSecondsAt(rollupAddress);
-   if (window === undefined) return true;
-   if (run.builtAddresses.has(baseAddress)) return true;
-   if (baseEntry.dataAsOf === undefined) return false;
-   return (
-      freshnessOf(
-         { dataAsOf: baseEntry.dataAsOf, freshnessWindowSeconds: window },
-         run.freshness!.at,
-      ) === "fresh"
+   const freshness = run.freshness;
+   if (freshness === undefined || run.builtAddresses.has(baseAddress)) {
+      return true;
+   }
+   return !pastDeclaredWindow(
+      baseEntry,
+      { freshnessWindowSeconds: freshness.windowSecondsAt(rollupAddress) },
+      freshness.at,
    );
 }
 
@@ -2456,12 +2422,11 @@ function assertPairLeafKeysOfUpstream(
       try {
          entry =
             run.entries[
-               computeSourceEntityId(
+               plannedAddressOf(
+                  compiled,
+                  rerootedSourceID!,
                   upstream.source,
-                  compiled.connectionDigests,
                   upstream.target,
-                  compiled.tableFolds,
-                  compiled.upstreamSchemas,
                )
             ];
       } catch {
@@ -2501,12 +2466,11 @@ function assertPairLeafKeysOfParent(
       try {
          entry =
             run.entries[
-               computeSourceEntityId(
+               plannedAddressOf(
+                  compiled,
+                  over.sourceID,
                   parent.source,
-                  compiled.connectionDigests,
                   parent.target,
-                  compiled.tableFolds,
-                  compiled.upstreamSchemas,
                )
             ];
       } catch {
@@ -2581,12 +2545,11 @@ async function overStoredBaseSource(
    }
    let baseAddress: string;
    try {
-      baseAddress = computeSourceEntityId(
+      baseAddress = plannedAddressOf(
+         compiled,
+         baseID!,
          base.source,
-         compiled.connectionDigests,
          base.target,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
       );
    } catch {
       return undefined;
@@ -2677,12 +2640,11 @@ async function storedRollupBase(
    }
    let address: string;
    try {
-      address = computeSourceEntityId(
+      address = plannedAddressOf(
+         compiled,
+         table.storedBase.tableSourceID ?? table.storedBase.baseSourceID,
          base.source,
-         compiled.connectionDigests,
          base.target,
-         compiled.tableFolds,
-         compiled.upstreamSchemas,
       );
    } catch {
       return undefined;

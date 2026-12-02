@@ -28,7 +28,7 @@ import type { ServedCopyDeclineCode } from "../domain/leg_decline";
 import { lexAll } from "../../malloy_lexer_core";
 import { SourceMap } from "../text/source_map";
 import { boundTablePath, sqlReadsTable } from "./bindings";
-import { entryPointGateExprs, gateReadNames } from "./gate_reads";
+import { entryPointGateExprs, gateReadNames } from "../reads/gate_reads";
 import type {
    AnswerAttempt,
    Compiled,
@@ -41,7 +41,7 @@ const JOIN_GRAIN_DETAIL =
 
 /** The caller's detail for a query that returns an annotated field of an inlined join. */
 const JOINED_ANNOTATIONS_DETAIL =
-   "The query returns a field of a join whose fields this table stores inline, and the field carries annotations (a #(doc), a #(classification), a render tag) that the stored copy cannot attach to it, so it is answered live.";
+   "The query returns a field of a join whose fields this table stores inline through a view the stored copy compiled before it attached the field's annotations (a #(doc), a #(classification), a render tag), so it is answered live. The same group_by: written in the query, or in a nest:, is served from the table with them.";
 
 /** Why a query reading a timestamp truncation in a zone it was not built in is declined. */
 export const ZONED_TRUNCATION_REASON =
@@ -410,7 +410,7 @@ export function optOutDeclineOf(
  * inlined join_one, or a pair table's join_many read flat), on one query
  * compiled over the copy: an aggregate at such a join's grain is declined
  * (`count_semantics`), and so is a query that returns one of its annotated
- * fields as a column (`joined_annotations`). `inlined` are the inlined
+ * fields as a column without its notes (`joined_annotations`). `inlined` are the inlined
  * join_ones the query's tables answer from records, `annotated` each record
  * join's annotated fields; `modelDef` resolves the query's source.
  */
@@ -441,11 +441,12 @@ export async function checkRecordJoins(args: {
          );
       }
    }
-   // A record literal's field carries no annotation onto a result, so a
-   // query that returns an annotated joined field as a column (its
-   // `#(doc)`, `#(classification)`, render tags) is answered live, and
-   // every other query keeps the table: one check for both legs, before
-   // the pair table's own.
+   // The compiled copy gives each record's fields the joined fields' notes
+   // before any query compiles, so a query that returns an annotated joined
+   // field as a column returns live's. One that still returns it without
+   // them (a view the copy compiled before) is answered live, and every
+   // other query keeps the table: one check for both legs, before the pair
+   // table's own.
    if ([...annotated.values()].some((f) => f.size > 0)) {
       const { structRef, pipeline } = await prepared();
       const struct = resolveStructRefSource<{ fields?: unknown }>(
@@ -456,7 +457,7 @@ export async function checkRecordJoins(args: {
       if (out.unreadable || out.output) {
          decline(
             out.output
-               ? `the query returns ${out.output.path.join(".")}, whose annotations the served copy's record of stored columns cannot carry`
+               ? `the query returns ${out.output.path.join(".")} without the annotations live's column carries, as a view the served copy compiled before its record of stored columns was given them does`
                : "the query's output columns cannot be read",
             "served_copy_joined_annotations",
             JOINED_ANNOTATIONS_DETAIL,

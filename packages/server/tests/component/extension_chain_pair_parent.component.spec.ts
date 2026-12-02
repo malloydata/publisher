@@ -485,7 +485,7 @@ for (const tier of tiers) {
          first = await f.build({});
          // The bind every run's commit, a manifest bind and a restart take.
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          replanned = await compilePackageBuildPlan(f.pkg);
          second = await f.build({});
@@ -553,7 +553,7 @@ for (const tier of tiers) {
          await f.open();
          await f.build({});
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          // The parent's raw rows fixed out of band, its definition unchanged:
          // its bound contract still records the failed check.

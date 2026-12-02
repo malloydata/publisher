@@ -36,7 +36,7 @@ All of it runs against a local server you start in step 1 and reach over MCP in 
 
 The MCP tools talk to a running server, so nothing works until it is up.
 
-**Requirements.** Node.js 20 or newer for `npx` and for a clone. Building from a clone also needs [Bun](https://bun.sh/) 1.4.4 or newer. The Docker image carries its own runtime and needs neither. The bundled example packages are all DuckDB-backed, so no database credentials are needed for anything in this file.
+**Requirements.** Node.js 24 or newer for `npx` and for a clone. Building from a clone also needs [Bun](https://bun.sh/) 1.4.4 or newer. The Docker image runs Publisher under Bun and needs neither, so the Node floor does not apply to it. The bundled example packages are all DuckDB-backed, so no database credentials are needed for anything in this file.
 
 **Package names.** Everything here is scoped: the server is `@malloy-publisher/server`, the scaffolder `@malloy-publisher/create-malloy-package`, and the language itself `@malloydata/malloy`. The unscoped `malloy` on npm is an unrelated logging library, so `npm install malloy` installs nothing you want.
 
@@ -78,11 +78,11 @@ curl -s http://localhost:4000/api/v0/status | jq .operationalState   # -> "servi
 The server also prints one `PUBLISHER_READY` line to stderr at the moment it reaches `serving`,
 carrying environment, package, and load-error counts, so a script can watch for that line instead
 of polling; if initialization fails, `PUBLISHER_INIT_FAILED` is printed in its place. A first-run
-download reports its clone progress on stderr too. Publisher needs Node.js 20 or newer: on anything
-older it prints `PUBLISHER_UNSUPPORTED_NODE required=>=20 detected=<version>` and exits non-zero
+download reports its clone progress on stderr too. Publisher needs Node.js 24 or newer: on anything
+older it prints `PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=<version>` and exits non-zero
 without binding a port, so if you are waiting on `PUBLISHER_READY` treat that line as terminal rather
 than continuing to poll. The only fix is to run Publisher on a newer Node. If you are changing the
-runtime yourself, switch it and then start the server as a separate command: `mise use -g node@20 &&
+runtime yourself, switch it and then start the server as a separate command: `mise use -g node@24 &&
 npm start` chained in one shell still runs the old Node, because PATH is not re-evaluated mid-chain,
 and the second failure looks identical to the first.
 
@@ -98,7 +98,13 @@ entry with `stale: true` is a package that IS listed and IS answering queries, b
 reload failed to compile, so it answers from the model compiled before that save rather than from the
 files on disk. Nothing else says so. The package's entry under `environments`, and its own package
 resource, both read as serving, so join on the package name to tell a current package from a stale
-one. Fix the model and reload to clear it.
+one. Fix the model and reload to clear it. More generally, `stale: true` means serving, but not from
+the current state, and the message says why. With `transient: true` as well, the database refused
+what would bring it current (a version's rebind, a manifest bind, or the read of an upstream table its
+stored tables were built from, whose sources are listed in `sources`); it is not a model fault and
+clears once the database answers. An entry with `transient: true` and no `stale` is a first load the
+database refused for about five minutes; a lasting one whose `lastError` is a refused or timed-out
+connect is most often a wrong host or port.
 
 For a yes-or-no answer with no parsing, `GET /health/readiness?strict=true` answers `503` while anything
 is in that array (failed or stale), naming each package but not the cause, and `200` otherwise; plain
@@ -226,9 +232,10 @@ is never asked, so it cannot clear the gate. You know it cleared when a query re
 - `get_status`: the server's health. Its operational state, each environment's loaded packages, and every configured package that failed to load or is serving a stale model. This is the only MCP surface where a load failure is visible on its own, so call it before concluding a package is empty or missing, and after a model edit whose reload you did not run yourself.
 - `search_malloy_docs`: search the Malloy language documentation when you need syntax.
 - `search_database_schema`: discover what tables a database connection holds, and find the right ones for a plain-English description. Use it when building a model from a database rather than exploring one that already exists. Each table it returns carries the `source:` line to start from. It returns metadata only, never a row value: names and types, and, for one table named with `tableName`, its columns' native types and collations and its stats (row count, bytes, last modified; never computed by counting rows: a DuckDB or MotherDuck table answers DuckDB's own row estimate as a band from 0 to the estimate, and a view or a table in a foreign catalog answers `unsupported`; the stats route counts on request).
-- `get_skill`: fetch a task guide, or list the guides in force. With a `scopes` entry it includes the guides the package ships in its own `skills/` directory, and a package guide of the same name replaces the bundled one for that package (`origin` says which you are reading).
+- `get_skill`: fetch a task guide, or list the guides in force. With a `scopes` entry it includes the guides in the package's `default` skill set, and a package guide of the same name replaces the bundled one only when that set's `overrides` lists the name (`origin` says which you are reading). A skill is a whole directory: `path` reads any file of it from the skill root (`references/joins.md`, `scripts/check.py`) and defaults to `SKILL.md`, whose reply lists the skill's `files`.
 - `list_reports` and `show_report`: show the user a report. `list_reports` gives a package's report paths; `show_report` takes one (and optional starting `givens`). In a host that supports MCP Apps (Claude Desktop, claude.ai) the report is drawn in the conversation, filters, charts and drill included; every client also gets its address in the Console. For numbers, use `execute_query`; `show_report` is for putting the page in front of a person. Its panel calls a third tool, `report_api`, which is app-only: never call it yourself. [docs/ai-agents.md](docs/ai-agents.md#showing-a-report) has the detail.
-- `get_agent`: list the agents a package declares in `publisher.json`, or fetch one agent's resolved definition (instructions, its own skills, declared schedules and budget, and the `sourceContentSha` and `definitionSha` it came from). **Adopt an agent only when the user names it**: listing is not a reason to apply one, and nothing in `get_context` advertises them. A definition adds a brief and skills to your session and grants no tool or permission; its schedules are declared, not run. The `malloy-run-agent` skill is the recipe (`malloy-define-agent` covers writing a definition), and `GET …/packages/{pkg}/agents/{name}` is the REST form.
+- `get_workflow`: list the workflows a package declares in `publisher.json` (name, description, `skillSetNames`), or fetch one workflow's resolved definition (its instructions, each skill set it lists whole, and the `sourceContentSha` and `definitionSha` it came from). **Adopt a workflow only when the user names it**: listing is not a reason to apply one, and nothing in `get_context` advertises them. A definition adds a brief and skills to your session. A `SKILL.md` in it arrives as written and its frontmatter can name tools or hooks, so install it by the install rule: write only `name` and `description` into the installed frontmatter, taken from the entry's fields, and name any other key to the user. The `malloy-run-workflow` skill is the recipe (`malloy-define-workflow` covers writing a definition), and `GET …/packages/{pkg}/workflows/{name}` is the REST form. Package agents are gone: `get_agent` and the `agents` key are gone, and a root `skills/` directory is no longer read unless a declared skill set is at or under it.
+- `get_skill_set`: list the skill sets a package declares (name, description, `digest`), fetch one whole, or read one file of it (`skill_path`). A set is a folder of skills read once per load; a `SKILL.md` arrives as written, and an installer writes only its `name` and `description` into the installed frontmatter and names any other key (`allowed-tools`, `hooks`) to the user. `GET …/packages/{pkg}/skill-sets` and `…/skill-sets/{name}` are the REST form.
 
 ## 4. A first run, end to end
 

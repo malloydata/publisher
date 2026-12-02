@@ -37,7 +37,10 @@ import { recordScopeFacts } from "../../../src/service/materialization/serve/sco
 import { storedKeyCheckSql } from "../../../src/service/materialization/text/key_check_text";
 import { expect, it } from "bun:test";
 import { tryCompileMaterializeCompanion } from "../../../src/service/materialization/plan/materialize_compile";
-import { assertInlinedJoinsUnique } from "../../../src/service/materialization/run/inline_uniqueness";
+import {
+   assertInlinedJoinsUnique,
+   keyCollationReader,
+} from "../../../src/service/materialization/run/inline_uniqueness";
 import {
    compileGrainJoinKeyChecks,
    compileParentKeyChecks,
@@ -278,6 +281,9 @@ export interface R4Run {
    /** Each result's fields with their wire types (a timeframe included). */
    liveFields: { name: string; type: unknown }[];
    servedFields: { name: string; type: unknown }[];
+   /** Each result's whole wire schema: names, types, annotations, drill. */
+   liveSchema: unknown[];
+   servedSchema: unknown[];
    /** `served_copy` when the served copy on `virtual` answered. */
    servedVia?: string;
    /** The path report's `servedBy`: which table answered. */
@@ -722,6 +728,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                name: node.name,
                connectionName: "duckdb",
                reads: () => [sourceID],
+               declaration: node.def,
                compile: parentKeyCheckCompiler(materializer),
             };
          },
@@ -1001,6 +1008,9 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             await assertInlinedJoinsUnique(
                materializePlans[source.sourceID],
                duckdb,
+               undefined,
+               undefined,
+               keyCollationReader("duckdb", duckdb),
             );
          } catch (err) {
             checkFailures[source.name] =
@@ -1538,6 +1548,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             name: f.name,
             type: (f as { type?: unknown }).type,
          })),
+         schema: (result.result?.schema?.fields ?? []) as unknown[],
          servedFrom: result.servedFrom,
          path: result.path,
       };
@@ -1727,6 +1738,8 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             served: served.rows,
             liveFields: live.fields,
             servedFields: served.fields,
+            liveSchema: live.schema,
+            servedSchema: served.schema,
             // Under the exploratory database switch a served-copy answer
             // from a database table reports no storage hit; read it as the
             // `storage=` scenario's would, so the run shows what else differs.
@@ -1821,6 +1834,45 @@ export function expectPairServedVia(
    expect(run.servedVia).toBe(
       servedHere && !countsThroughPath ? "served_copy" : undefined,
    );
+}
+
+/**
+ * Each field of a result's wire schema named `name`, at any depth (a
+ * nest's included), with each compile's own `reference_id` left out: a
+ * fresh id per compile, so two live runs differ in it too.
+ */
+export function columnsNamed(schema: unknown[], name: string): unknown[] {
+   const out: unknown[] = [];
+   const visit = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(visit);
+      if (node === null || typeof node !== "object") return;
+      if ((node as { name?: unknown }).name === name) out.push(node);
+      Object.values(node).forEach(visit);
+   };
+   visit(schema);
+   return JSON.parse(
+      JSON.stringify(out).replace(
+         /reference_id = \\"[0-9a-f-]+\\"/g,
+         "reference_id = <id>",
+      ),
+   );
+}
+
+/**
+ * The served answer's column `name` carries live's annotations, wherever it
+ * appears: the author's notes and render tags, and the `#(malloy)` drill
+ * metadata. Only the annotations: a number column read from a storage
+ * destination comes back without live's `subtype` (`decimal`, `integer`),
+ * an older difference of any stored number column.
+ */
+export function expectLiveColumn(run: R4Run, name: string): void {
+   const annotationsOf = (schema: unknown[]) =>
+      columnsNamed(schema, name).map(
+         (c) => (c as { annotations?: unknown }).annotations,
+      );
+   const live = annotationsOf(run.liveSchema);
+   expect(live.length).toBeGreaterThan(0);
+   expect(annotationsOf(run.servedSchema)).toEqual(live);
 }
 
 /**

@@ -93,6 +93,17 @@ export const storage = [
       aliases: { env: ["PUBLISHER_DUCKDB_THREADS"] },
    }),
    setting({
+      key: "duckdb.sessionsPerDestination",
+      type: integer({ min: 1 }),
+      // Unset, the server derives it from the native pool at startup
+      // (destination_sessions.ts), which only the runtime can tell.
+      defaultText:
+         "half the native worker pool (`8` under the Docker image's `UV_THREADPOOL_SIZE=16`), at least `1`, and at most `query.maxConcurrent` when that is above `0`",
+      description:
+         "DuckDB sessions each storage destination serves reads on at once; 1 runs them one at a time.",
+      notes: "How many sessions each DuckLake storage destination keeps on its one DuckDB instance, so that many statements over the destination (a dashboard's stored reads) run at once instead of one after another. The sessions share the instance's `memory_limit`, `threads`, attach and lockdown. Environment connections keep their one session. `1` restores the behaviour before this setting: every statement over a destination waits for the one before it. **The ceiling is the native worker pool** (`UV_THREADPOOL_SIZE`, `GOMAXPROCS` or the CPUs, see [deployment.md](deployment.md#the-native-worker-pool)): every blocking DuckDB call in the process runs on it, so sessions beyond it only queue there. The default is half of it, so one busy destination leaves workers for the others, package sandboxes and builds. Once the boot load is done, the server warns if the sessions summed over every destination of every environment could exceed the pool (a ceiling: a destination joins its sessions as reads arrive), and again, at most every 10 minutes, when a destination added later raises that sum; never at `1`. **Catalog connections:** each running statement holds one Postgres backend of the destination's catalog, so a destination opens about `min(this, native pool) + 1` backends per worker at peak, and DuckDB's postgres extension keeps them open, idle, for 60 s after a burst. Size it against the catalog's `max_connections`, times workers, times destinations. **Memory:** statements that used to queue now run together within one `memory_limit`. With `PUBLISHER_DUCKDB_MEMORY_LIMIT` unset, each instance sizes its own limit from the container, so heavy concurrent reads can exhaust it and the process be OOM-killed; set the memory limit before raising this. A destination edit drains the old generation's sessions while the new one serves, so up to twice this per destination for that time. **No per-session interrupt:** db-duckdb cannot cancel one session's statement, so a statement abandoned by its caller (a timeout) holds its session until it finishes, and reads picked onto that session wait behind it ([malloydata/malloy#3298](https://github.com/malloydata/malloy/issues/3298)). Read at startup; a positive integer.",
+   }),
+   setting({
       key: "duckdb.tempDirectory",
       type: string(),
       description: "Directory DuckDB spills to.",

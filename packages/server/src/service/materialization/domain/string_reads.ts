@@ -101,10 +101,160 @@ export function unstoredReadRefusal(
    if (unstored === undefined) return undefined;
    const name = unstored.names[unstored.names.length - 1] ?? "?";
    return (
-      `it reads '${name}' from a table no stored upstream holds (the source ` +
-      `warehouse, through a join or a source nothing stores), which no ` +
-      `stored table can stand in for`
+      `it reads '${name}' from a warehouse table that no upstream stored in ` +
+      `its storage= destination holds (reached through a join, or through a ` +
+      `source nothing stores), so no stored table can stand in for it; ` +
+      WAREHOUSE_FIX
    );
+}
+
+/**
+ * What an author does about a build that reads a table nothing stores in
+ * its destination: store that table's source there too, or build the chain
+ * in the warehouse.
+ */
+const WAREHOUSE_FIX =
+   "materialize the source over that table in the same storage= " +
+   "destination, or drop storage= here and on the upstreams it reads so the " +
+   "chain builds in the warehouse";
+
+/** Building the chain in the warehouse, which keeps each column's collation. */
+const DROP_STORAGE =
+   "drop storage= here and on the upstreams it reads so the chain builds in " +
+   "the warehouse";
+
+/** Reporting a read Publisher missed, and the warehouse build meanwhile. */
+const REPORT_IT =
+   "report it, and until it is fixed, dropping storage= here and on the " +
+   "upstreams it reads builds the chain in the warehouse";
+
+/** `names` quoted, as a list: `'a'`, `'a' and 'b'`, `'a', 'b' and 'c'`. */
+function listOf(names: readonly string[]): string {
+   const quoted = names.map((n) => `'${n}'`);
+   return quoted.length <= 1
+      ? (quoted[0] ?? "")
+      : `${quoted.slice(0, -1).join(", ")} and ${quoted[quoted.length - 1]}`;
+}
+
+/** One path a build takes to the warehouse: the table it ends at, and the source that reaches it. */
+export interface WarehouseReach {
+   leaf: string;
+   via: string;
+}
+
+/**
+ * Why a build over stored upstreams that reaches the warehouse is refused,
+ * after its subject, from each path it takes there (`regions` reached
+ * through `daily_regional`), and what the author can do. A path whose table
+ * is unnamed, or is the source that reaches it, ends at a table that source
+ * declares inline, which has no name of its own to materialize.
+ */
+export function warehouseReachRefusal(
+   reaches: readonly WarehouseReach[],
+): string {
+   const unique = (names: string[]) => [...new Set(names)];
+   const inline = reaches.filter(
+      (r) => r.leaf === "(unnamed)" || r.leaf === r.via,
+   );
+   const named = reaches.filter((r) => !inline.includes(r));
+   const inlineVia = unique(inline.map((r) => r.via));
+   const inlineTables =
+      inlineVia.length === 1
+         ? `a warehouse table that ${listOf(inlineVia)} declares inline`
+         : `warehouse tables that ${listOf(inlineVia)} declare inline`;
+   if (named.length === 0) {
+      const one = inline.length === 1;
+      return (
+         `reads ${inlineTables}, which nothing stores in its storage= ` +
+         `destination, so no stored table can stand in for ` +
+         `${one ? "it" : "them"}; declare ${one ? "that table" : "each"} as a ` +
+         `named source, materialize it in the same storage= destination and ` +
+         `read it from there, or ${DROP_STORAGE}`
+      );
+   }
+   const leaves = unique(named.map((r) => r.leaf));
+   const via = unique(named.map((r) => r.via));
+   const what =
+      `${listOf(leaves)} from the warehouse through ${listOf(via)}` +
+      (inline.length > 0 ? `, and ${inlineTables}` : "");
+   const many = leaves.length + inline.length > 1;
+   return (
+      `reads ${what}, which nothing stores in its storage= destination, so ` +
+      `no stored table can stand in for ${many ? "them" : "it"}; materialize ` +
+      `${listOf(leaves)}` +
+      (inline.length > 0
+         ? `, and each inline table declared as a named source,`
+         : "") +
+      ` in the same storage= destination, or ${DROP_STORAGE}`
+   );
+}
+
+/**
+ * The refusal of a build whose compared strings could not be read at plan
+ * (`what` says which), with what the author can do about it.
+ */
+export function unreadableStringsRefusal(what: string): string {
+   return (
+      `${what}, so nothing shows its strings compare in its storage= ` +
+      `destination as live does; ${DROP_STORAGE}`
+   );
+}
+
+/** How an upstream's dialect collates strings (`Capabilities.stringCollation`). */
+export type StringCollationKind =
+   | "binary"
+   | "instance"
+   | "column"
+   | "dataset"
+   | undefined;
+
+/**
+ * What an author does about a string a stored upstream's table does not
+ * compare as live, by how `upstream`'s dialect collates (`kind`): what makes
+ * its build's read judge the column byte order, so a rebuild records it
+ * compared byte for byte. Postgres reads a column's collation; DuckDB reads
+ * byte order only with no `default_collation` and no COLLATE in any table,
+ * view or macro the instance holds (a COLLATE, even a binary one, reads as
+ * unknown); BigQuery reads byte order only when no table the build reads
+ * carries a collation and its SQL names no COLLATE. On any
+ * other dialect a collation is never read, so only building the chain in the
+ * warehouse answers it.
+ */
+function collationFix(upstream: string, kind: StringCollationKind): string {
+   const rebuild = `and rebuild '${upstream}', or ${DROP_STORAGE}`;
+   switch (kind) {
+      case "column":
+         return (
+            `give that column the C collation in Postgres (on the table's ` +
+            `column, or a COLLATE "C" in '${upstream}''s SQL) ${rebuild}`
+         );
+      case "instance":
+         return (
+            `compare it as bytes in DuckDB (no default_collation on the ` +
+            `instance and no COLLATE in any table, view or macro it holds, ` +
+            `'${upstream}''s build included) ${rebuild}`
+         );
+      case "dataset":
+         return (
+            `remove the collation from the BigQuery tables '${upstream}''s ` +
+            `build reads, and any COLLATE from '${upstream}''s SQL, ` +
+            rebuild
+         );
+      default:
+         return DROP_STORAGE;
+   }
+}
+
+/** What comparing a string at `need` in the destination would get wrong. */
+function mismatchHarm(need: StringReadNeed): string {
+   return need === "exact"
+      ? "so the destination would order its rows otherwise than live does"
+      : "so the destination would hold other groups or rows than live computes";
+}
+
+/** The source a sourceID (`name@model`) names. */
+function sourceNameOf(sourceID: string): string {
+   return sourceID.split("@")[0] || sourceID;
 }
 
 /**
@@ -139,16 +289,45 @@ export function stringReadsVerdict(
     * collations are read ({@link stringVerdictUnread}); absent, not known.
     */
    sourceReadsCollations?: (sourceID: string) => boolean | undefined,
+   /**
+    * How the upstream's dialect collates, for the words of a refusal alone:
+    * which collation fix to offer ({@link collationFix}).
+    */
+   collationKindOf: (sourceID: string) => StringCollationKind = () => undefined,
 ): { refused: string } | { unread: UnreadStringRead[] } | undefined {
    if (reads === undefined) {
-      return { refused: "its string reads were not recorded" };
+      return {
+         refused:
+            "Publisher did not record the strings it compares when its " +
+            "build was planned, so nothing shows they compare there as live " +
+            "does; a source in a file under a dot-directory gets none, so " +
+            "move the file out of it; otherwise " +
+            REPORT_IT,
+      };
    }
    if ("refused" in reads) return { refused: reads.refused };
    if (reads.reads.length === 0) return undefined;
    const unstored = unstoredReadRefusal(reads);
    if (unstored !== undefined) return { refused: unstored };
    if (contracts.size === 0 || [...contracts.values()].some((c) => !c)) {
-      return { refused: "an upstream it reads has no column contract" };
+      const missing = [...contracts]
+         .filter(([, c]) => !c)
+         .map(([id]) => `'${sourceNameOf(id)}'`);
+      const which =
+         missing.length === 0
+            ? "no upstream it reads has a table with a contract"
+            : `the table of ${missing.join(", ")}, an upstream it reads, has none`;
+      const build =
+         missing.length === 0
+            ? "build the upstreams it reads (with forceRefresh where one has a table)"
+            : `build ${missing.join(", ")} (with forceRefresh if it has a table)`;
+      return {
+         refused:
+            `it is judged by the column contract each upstream's table ` +
+            `records, and ${which} on record (not built yet, or built ` +
+            `before contracts were recorded), so nothing shows how its ` +
+            `strings compare there; ${build}, then this source`,
+      };
    }
    const unread: UnreadStringRead[] = [];
    for (const read of reads.reads) {
@@ -158,8 +337,9 @@ export function stringReadsVerdict(
       if (read.upstream === undefined || contract === undefined) {
          return {
             refused:
-               `it compares '${name}', which could not be followed to the ` +
-               `stored table of an upstream it reads`,
+               `it compares '${name}', which Publisher could not trace to ` +
+               `the stored table of any upstream this build was given, so ` +
+               `nothing shows how it compares there; ${REPORT_IT}`,
          };
       }
       const recorded = recordedColumn(heldNames(read), contract);
@@ -180,11 +360,17 @@ export function stringReadsVerdict(
          });
          continue;
       }
+      const upstream = sourceNameOf(read.upstream);
+      const recordedAs =
+         compare === "none"
+            ? "unlike byte order (a case-insensitive or unknown collation)"
+            : `by ${compare} only`;
       return {
          refused:
             `it ${read.need === "exact" ? "orders" : "groups or compares"} ` +
-            `'${name}', which its upstream's table records as compared ` +
-            `${compare === "none" ? "unlike live" : `by ${compare} only`}`,
+            `'${name}', which the table of its upstream '${upstream}' records ` +
+            `as compared ${recordedAs}, ${mismatchHarm(read.need)}; ` +
+            collationFix(upstream, collationKindOf(read.upstream)),
       };
    }
    return unread.length > 0 ? { unread } : undefined;
@@ -200,8 +386,15 @@ export function stringReadsVerdict(
 export function stringReadsRefusal(
    reads: StringReads | undefined,
    contracts: ReadonlyMap<string, ColumnContract | undefined>,
+   /** How an upstream's dialect collates, for the words alone. */
+   collationKindOf?: (sourceID: string) => StringCollationKind,
 ): string | undefined {
-   const verdict = stringReadsVerdict(reads, contracts);
+   const verdict = stringReadsVerdict(
+      reads,
+      contracts,
+      undefined,
+      collationKindOf,
+   );
    if (verdict === undefined) return undefined;
    if ("refused" in verdict) return verdict.refused;
    return unreadRefusal(verdict.unread);
@@ -210,10 +403,14 @@ export function stringReadsRefusal(
 /** The words for strings refused only because their upstreams' verdicts were never read. */
 function unreadRefusal(unread: readonly UnreadStringRead[]): string {
    const names = [...new Set(unread.map((u) => `'${u.name}'`))].join(", ");
+   const upstreams = [
+      ...new Set(unread.map((u) => `'${sourceNameOf(u.upstream)}'`)),
+   ].join(", ");
    return (
-      `it compares ${names}, which its upstream's table records as compared ` +
-      `unlike live only because the catalog read of its build did not ` +
-      `complete; a rebuild of that upstream records a real verdict`
+      `it compares ${names}, which the table of ${upstreams} records as ` +
+      `compared unlike live only because the catalog read of its build did ` +
+      `not complete; rebuild ${upstreams} (with forceRefresh) so its ` +
+      `contract records a real verdict, then build this source`
    );
 }
 
@@ -281,8 +478,10 @@ export function unboundStringReadsRefusal(
       if (capability === "unread") {
          return (
             `it ${verb} '${name}' from '${upstream.name}', whose table is not ` +
-            `bound yet and whose source's string comparison has not been ` +
-            `read yet`
+            `bound yet and whose source's collation for it has not been read ` +
+            `yet (or its read failed), so nothing shows it compares there as ` +
+            `live does; once that read lands or '${upstream.name}' is built ` +
+            `and bound, the plan is derived again: build this source then`
          );
       }
       // Of the fields its source may compare it as, the weakest (fail
@@ -299,7 +498,10 @@ export function unboundStringReadsRefusal(
          return (
             `it ${verb} '${name}' from '${upstream.name}', whose table is not ` +
             `bound yet and whose source compares it ` +
-            `${compare === "none" ? "unlike byte order" : `by ${compare} only`}`
+            `${compare === "none" ? "unlike byte order" : `by ${compare} only`}, ` +
+            `${mismatchHarm(read.need)}; ` +
+            // Judged here only on a dialect that collates per column.
+            collationFix(upstream.name, "column")
          );
       }
    }

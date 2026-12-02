@@ -29,8 +29,9 @@ export interface StatusVersionRecords {
  * - Each versioned package's registry rows and `latest`, read once when the
  *   environment's versions are bound and again after every write to them.
  *
- * The cheap half, what a reconcile reads (`status`, the manifest binding),
- * is read live on each poll from what the environment already holds.
+ * The cheap half, what a reconcile reads (`status`, the manifest binding
+ * with its URI and digest), is read live on each poll from what the
+ * environment already holds.
  */
 export class StatusSnapshot {
    private readonly metadata = new WeakMap<Package, ApiPackage>();

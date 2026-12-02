@@ -39,6 +39,7 @@ import {
 } from "../text/read_text";
 import { SourceMap } from "../text/source_map";
 import { plannedSources } from "./addressing";
+import { isQueryShaped } from "./declaration";
 import { reachedUpstreams } from "./downstream_upstreams";
 import { destinationStandIn } from "./materialize_compile";
 
@@ -371,12 +372,7 @@ export function storedColumnsOf(
 ): { name: string; type: string }[] | undefined {
    const d = def as { type?: unknown; fields?: unknown } | undefined;
    // A query's or a `.sql()` source's output: what its table holds.
-   if (
-      (d?.type !== "query_source" && d?.type !== "sql_select") ||
-      !Array.isArray(d.fields)
-   ) {
-      return undefined;
-   }
+   if (!isQueryShaped(d) || !Array.isArray(d?.fields)) return undefined;
    const out: { name: string; type: string }[] = [];
    for (const f of d.fields as {
       name?: unknown;

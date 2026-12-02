@@ -23,6 +23,7 @@ import type { Package } from "../../src/service/package";
 import { __setPackageLoadPoolForTests } from "../../src/package_load/package_load_pool";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
+import { rollupEntityIds } from "../../src/test_helpers/rollup_entity_ids";
 
 const MODEL = `##! experimental.persistence
 source: orders is duckdb.sql("""
@@ -439,7 +440,7 @@ describe("the path report reading the serve verdicts", () => {
 describe("the path report over a database rollup", () => {
    async function builtRollup(): Promise<{ pkg: Package; rollupId: string }> {
       const pkg = await loadPackage(ROLLUP_MODEL);
-      const [rollupId] = [...pkg.materialization().getPreaggregateEntityIds()];
+      const [rollupId] = [...rollupEntityIds(pkg)];
       const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
          (s) => s.sourceEntityId === rollupId,
       );
@@ -502,6 +503,7 @@ describe("the path report over a database rollup", () => {
             reason: "COUNT_SEMANTICS",
             // The rollup leg's reason: the count reads the rollup's rows.
             detail: expect.stringContaining("aggregates the rollup's rows"),
+            declineCode: "rollup_count_semantics",
          },
       ]);
    });
@@ -522,6 +524,7 @@ describe("the path report over a database rollup", () => {
             outcome: "skipped",
             reason: "GRAIN_TOO_COARSE",
             detail: expect.stringContaining("`amount`"),
+            declineCode: "rollup_grain_too_coarse",
          },
       ]);
    });
@@ -699,9 +702,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       it(`answers live when the only fresh table is a rollup [${mode}]`, async () => {
          await underMode(mode);
          const pkg = await loadPackage(STRIP_ROLLUP_MODEL);
-         const [rollupId] = [
-            ...pkg.materialization().getPreaggregateEntityIds(),
-         ];
+         const [rollupId] = [...rollupEntityIds(pkg)];
          const rollup = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
             (s) => s.sourceEntityId === rollupId,
          );

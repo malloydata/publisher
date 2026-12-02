@@ -402,12 +402,14 @@ describe("listTablesForSchema", () => {
          },
       };
 
-      it("queries information_schema.columns for the schema and groups into ApiTable[]", async () => {
+      it("queries INFORMATION_SCHEMA.COLUMNS in capitals and groups into ApiTable[]", async () => {
          const m = mockConnection(columnRows);
          const tables = await listTablesForSchema(conn, "dbo", m.conn);
 
-         expect(m.lastSQL).toContain("information_schema.columns");
-         expect(m.lastSQL).toContain("table_schema = N'dbo'");
+         // Capitals, so the view resolves under a case-sensitive collation
+         // (Microsoft Fabric), where `information_schema.columns` does not.
+         expect(m.lastSQL).toContain("FROM INFORMATION_SCHEMA.COLUMNS");
+         expect(m.lastSQL).toContain("TABLE_SCHEMA = N'dbo'");
          // Plain rows, not the row_to_json wrapping Postgres needs.
          expect(m.lastSQL).not.toContain("row_to_json");
          expect(tables).toHaveLength(2);
@@ -418,7 +420,7 @@ describe("listTablesForSchema", () => {
       it("includes IN filter when tableNames provided, quote-doubled", async () => {
          const m = mockConnection(columnRows.slice(0, 2));
          await listTablesForSchema(conn, "dbo", m.conn, ["orders", "o'b"]);
-         expect(m.lastSQL).toContain("AND table_name IN (N'orders', N'o''b')");
+         expect(m.lastSQL).toContain("AND TABLE_NAME IN (N'orders', N'o''b')");
       });
 
       it("writes a non-ASCII schema and table name as Unicode literals", async () => {
@@ -427,8 +429,8 @@ describe("listTablesForSchema", () => {
          // becomes question marks and the listing comes back empty.
          const m = mockConnection([]);
          await listTablesForSchema(conn, "Продажи", m.conn, ["Заказы"]);
-         expect(m.lastSQL).toContain("table_schema = N'Продажи'");
-         expect(m.lastSQL).toContain("AND table_name IN (N'Заказы')");
+         expect(m.lastSQL).toContain("TABLE_SCHEMA = N'Продажи'");
+         expect(m.lastSQL).toContain("AND TABLE_NAME IN (N'Заказы')");
       });
    });
 
@@ -631,7 +633,7 @@ describe("getSchemasForConnection", () => {
          ]);
          const schemas = await getSchemasForConnection(conn, m.conn);
 
-         expect(m.lastSQL).toContain("information_schema.tables");
+         expect(m.lastSQL).toContain("FROM INFORMATION_SCHEMA.TABLES");
          expect(schemas).toEqual([
             { name: "dbo", isHidden: false, isDefault: true },
             { name: "malloytest", isHidden: false, isDefault: false },

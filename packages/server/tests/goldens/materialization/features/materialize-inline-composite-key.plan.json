@@ -1,0 +1,316 @@
+{
+  "internal": {
+    "annotationFindings": [
+      {
+        "code": "materialize-not-built",
+        "message": "#(materialize) on source \"orders_day_filtered\" is not built, so the source is served live: inline= names `d`, whose condition has a term that is not an equality between a field of `d` and a field of this source (reading `d.day_orders`), so its uniqueness cannot be checked; the join answers live. Move a filter on the joined source into a `where:` of its own, or reference the join instead of inlining it.",
+        "model": "m.malloy",
+        "refused": {
+          "name": "orders_day_filtered",
+          "reason": "inline_unsupported",
+          "sourceID": "orders_day_filtered@<pkg>/m.malloy",
+          "tier": "storage"
+        },
+        "route": "materialize",
+        "subject": "orders_day_filtered",
+        "tier": "unservable"
+      }
+    ],
+    "builds": [
+      {
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "orders_day@<pkg>/m.malloy": []
+        },
+        "order": [
+          "orders_day@<pkg>/m.malloy"
+        ]
+      }
+    ],
+    "kinds": {
+      "orders_day@<pkg>/m.malloy": "materialize"
+    },
+    "materializePlans": {
+      "orders_day@<pkg>/m.malloy": {
+        "buildSourceName": "orders_day__mat",
+        "columns": [
+          {
+            "column": "id",
+            "computed": false,
+            "dimension": "id"
+          },
+          {
+            "column": "customer_id",
+            "computed": false,
+            "dimension": "customer_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "status",
+            "computed": false,
+            "dimension": "status"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          },
+          {
+            "column": "discount",
+            "computed": false,
+            "dimension": "discount"
+          },
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "created_at",
+            "computed": false,
+            "dimension": "created_at"
+          },
+          {
+            "column": "order",
+            "computed": false,
+            "dimension": "order"
+          },
+          {
+            "column": "d__region",
+            "computed": true,
+            "dimension": "region",
+            "join": "d"
+          },
+          {
+            "column": "d__order_date",
+            "computed": true,
+            "dimension": "order_date",
+            "join": "d"
+          },
+          {
+            "column": "d__day_total",
+            "computed": true,
+            "dimension": "day_total",
+            "join": "d"
+          },
+          {
+            "column": "d__day_orders",
+            "computed": true,
+            "dimension": "day_orders",
+            "join": "d"
+          }
+        ],
+        "inline": [
+          "d"
+        ],
+        "nameDefaulted": true,
+        "persist": {
+          "name": "orders_day",
+          "storage": "lake"
+        },
+        "sourceID": "orders_day@<pkg>/m.malloy",
+        "sourceName": "orders_day",
+        "storedColumns": [
+          {
+            "name": "id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "customer_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "discount",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "created_at",
+            "type": "TIMESTAMP"
+          },
+          {
+            "name": "order",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "d__region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "d__order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "d__day_total",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "d__day_orders",
+            "type": "BIGINT"
+          }
+        ],
+        "uniquenessChecks": [
+          {
+            "collationKeys": [
+              {
+                "column": "region",
+                "scope": "instance"
+              }
+            ],
+            "connectionName": "duckdb",
+            "join": "d",
+            "joinedSourceID": "region_day@<pkg>/m.malloy",
+            "keyColumns": [
+              "region",
+              "order_date"
+            ],
+            "queryName": "orders_day__mat__unique__d",
+            "sql": "WITH __stage0 AS (\n  SELECT \n     base.\"region\" as \"region\",\n     base.\"order_date\" as \"order_date\",\n     COALESCE(SUM(base.\"amount\"),0) as \"day_total\",\n     COUNT(1) as \"day_orders\"\n  FROM (\n    SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n           region, status,\n           CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n           CAST(order_date AS DATE) AS order_date,\n           CAST(created_at AS TIMESTAMP) AS created_at,\n           CAST(\"order\" AS BIGINT) AS \"order\"\n    FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n  ) as base\n  GROUP BY 1,2\n  ORDER BY 2 desc NULLS LAST\n)\nSELECT \n   base.\"region\" as \"region\",\n   base.\"order_date\" as \"order_date\",\n   COUNT(1) as \"matches\"\nFROM __stage0 as base\nWHERE (base.\"region\" IS NOT NULL) and (base.\"order_date\" IS NOT NULL)\nGROUP BY 1,2\nHAVING (COUNT(1))>1\nORDER BY 2 desc NULLS LAST\nLIMIT 1\n"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
+    "rollupPlans": {},
+    "sourceGateOutcomes": {
+      "orders_day@<pkg>/m.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "orders_day@<pkg>/m.malloy": "m.malloy"
+    }
+  },
+  "loadWarnings": [
+    {
+      "code": "materialize-not-built",
+      "message": "#(materialize) on source \"orders_day_filtered\" is not built, so the source is served live: inline= names `d`, whose condition has a term that is not an equality between a field of `d` and a field of this source (reading `d.day_orders`), so its uniqueness cannot be checked; the join answers live. Move a filter on the joined source into a `where:` of its own, or reference the join instead of inlining it.",
+      "model": "m.malloy",
+      "reason": "inline_unsupported",
+      "severity": "warn",
+      "subject": "orders_day_filtered"
+    }
+  ],
+  "wirePlan": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "orders_day@<pkg>/m.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {
+      "orders_day_filtered@<pkg>/m.malloy": {
+        "message": "#(materialize) on source \"orders_day_filtered\" is not built, so the source is served live: inline= names `d`, whose condition has a term that is not an equality between a field of `d` and a field of this source (reading `d.day_orders`), so its uniqueness cannot be checked; the join answers live. Move a filter on the joined source into a `where:` of its own, or reference the join instead of inlining it.",
+        "modelPath": "m.malloy",
+        "name": "orders_day_filtered",
+        "origin": "materialize",
+        "reason": "inline_unsupported",
+        "sourceID": "orders_day_filtered@<pkg>/m.malloy",
+        "tier": "storage"
+      }
+    },
+    "sources": {
+      "orders_day@<pkg>/m.malloy": {
+        "annotationFields": {
+          "name": "orders_day",
+          "storage": "lake"
+        },
+        "columns": [
+          {
+            "name": "id",
+            "type": "number"
+          },
+          {
+            "name": "customer_id",
+            "type": "number"
+          },
+          {
+            "name": "region",
+            "type": "string"
+          },
+          {
+            "name": "status",
+            "type": "string"
+          },
+          {
+            "name": "amount",
+            "type": "number"
+          },
+          {
+            "name": "discount",
+            "type": "number"
+          },
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "created_at",
+            "type": "timestamp"
+          },
+          {
+            "name": "order",
+            "type": "number"
+          },
+          {
+            "name": "d__region",
+            "type": "string"
+          },
+          {
+            "name": "d__order_date",
+            "type": "date"
+          },
+          {
+            "name": "d__day_total",
+            "type": "number"
+          },
+          {
+            "name": "d__day_orders",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
+        "modelPath": "m.malloy",
+        "name": "orders_day",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "refresh": null,
+        "sourceEntityId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
+        "sourceID": "orders_day@<pkg>/m.malloy",
+        "sql": "sha256:ac2da36f9ff00e31"
+      }
+    }
+  }
+}

@@ -2,55 +2,50 @@
   "name": "storefront",
   "version": "1.0.0",
   "description": "A small but complete ecommerce semantic model — joins, measures, and reports over local DuckDB data.",
-  "agents": {
+  "skillSets": {
+    "default": {
+      "path": "skill_sets/default",
+      "description": "The storefront house conventions and search vocabulary",
+      "overrides": ["malloy-phrase-detection"]
+    },
     "analyst": {
-      "description": "Answers revenue and order questions using the storefront house conventions",
-      "instructions": "agents/analyst/instructions.md",
-      "skills": [
-        "agents/analyst/skills"
-      ],
-      "schedules": [
-        {
-          "cron": "0 13 * * MON",
-          "task": "agents/analyst/tasks/weekly-report.md"
-        }
-      ]
+      "path": "skill_sets/analyst",
+      "description": "The analyst's revenue convention"
     },
     "quality-optimizer": {
-      "description": "Measures how often a new agent answers this package's eval set correctly, and tries one edit a night to raise it",
-      "instructions": "agents/quality-optimizer/instructions.md",
-      "schedules": [
-        {
-          "cron": "0 7 * * *",
-          "task": "agents/quality-optimizer/tasks/nightly-run.md"
-        },
-        {
-          "cron": "0 8 * * *",
-          "task": "agents/quality-optimizer/tasks/nightly-improve.md"
-        }
-      ],
-      "budget": {
-        "wall_clock_minutes": 120,
-        "job_minutes": 120
-      }
+      "path": "skill_sets/quality-optimizer",
+      "description": "How the quality optimizer runs the eval loop on this package"
     },
     "latency-cost-optimizer": {
-      "description": "Times this package's queries against what its materialized tables cost to build, and tries one materialization a night",
-      "instructions": "agents/latency-cost-optimizer/instructions.md",
-      "schedules": [
-        {
-          "cron": "30 7 * * *",
-          "task": "agents/latency-cost-optimizer/tasks/nightly-run.md"
-        },
-        {
-          "cron": "30 8 * * *",
-          "task": "agents/latency-cost-optimizer/tasks/nightly-improve.md"
-        }
-      ],
-      "budget": {
-        "wall_clock_minutes": 60,
-        "job_minutes": 60
-      }
+      "path": "skill_sets/latency-cost-optimizer",
+      "description": "How the latency and cost optimizer times this package's queries against its build cost"
+    }
+  },
+  "workflows": {
+    "weekly-report": {
+      "description": "Writes the weekly storefront report as the analyst, using the house conventions",
+      "instructions": "workflows/weekly-report/instructions.md",
+      "skillSets": ["analyst", "default"]
+    },
+    "quality-nightly-run": {
+      "description": "Measures how often a new agent answers this package's eval set correctly, and reports the number",
+      "instructions": "workflows/quality-nightly-run/instructions.md",
+      "skillSets": ["quality-optimizer"]
+    },
+    "quality-nightly-improve": {
+      "description": "Measures this package's answer quality, then tries one edit to raise it and leaves an accepted edit on a branch",
+      "instructions": "workflows/quality-nightly-improve/instructions.md",
+      "skillSets": ["quality-optimizer"]
+    },
+    "latency-cost-nightly-run": {
+      "description": "Times this package's queries against what its materialized tables cost to build, and reports both",
+      "instructions": "workflows/latency-cost-nightly-run/instructions.md",
+      "skillSets": ["latency-cost-optimizer"]
+    },
+    "latency-cost-nightly-improve": {
+      "description": "Times this package's queries, then tries one materialization and leaves an accepted one on a branch",
+      "instructions": "workflows/latency-cost-nightly-improve/instructions.md",
+      "skillSets": ["latency-cost-optimizer"]
     }
   }
 }

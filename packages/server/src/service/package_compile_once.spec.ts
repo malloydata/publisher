@@ -246,11 +246,8 @@ describe("a package compiles once per thing a compile reads", () => {
       ).toBe(false);
       expect(compiles).toHaveBeenCalledTimes(1);
       expect(pkg.getModel("m.malloy")).toBe(model);
-      const bound = (
-         pkg.materialization() as unknown as {
-            boundDatabaseEntries(): FreshnessManifest;
-         }
-      ).boundDatabaseEntries();
+      const bound =
+         pkg.materialization().boundTables().boundDatabaseEntries() ?? {};
       expect(bound[id]).toMatchObject({
          dataAsOf: "2026-11-02T00:00:00Z",
          schema: [

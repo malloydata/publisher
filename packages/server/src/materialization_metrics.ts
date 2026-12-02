@@ -99,6 +99,7 @@ export const ANNOTATION_FINDING_CODES = [
    "materialization-table-collision",
    // Advisories, which build.
    "materialize-pair-full-refresh",
+   "materialize-inline-column-live",
    "materialize-extension-full-refresh",
    "materialize-extension-keeps-moved-rows",
    "persist-incremental-no-merge-key",
@@ -229,8 +230,12 @@ export const MATERIALIZATION_OUTCOMES = [
    "cancelled",
 ] as const;
 export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
-/** Manifest bind outcome: timeout is split out from generic failure on purpose. */
-type ManifestBindOutcome = "success" | "failure" | "timeout";
+/**
+ * Manifest bind outcome: timeout is split out from generic failure on
+ * purpose, and `unchanged` is a rebind of the manifest already bound that
+ * read and committed nothing.
+ */
+type ManifestBindOutcome = "success" | "failure" | "timeout" | "unchanged";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
@@ -290,6 +295,7 @@ export const BIND_OUTCOMES = [
    "success",
    "failure",
    "timeout",
+   "unchanged",
    "bound",
    "declined",
 ] as const;
@@ -470,17 +476,6 @@ const manifestBindDegradedCounter = lazyCounter(
       "(build-side seed). A misconfiguration that breaks the source on a " +
       "case-folding engine (Snowflake); alertable.",
 );
-const bindRenamedEntriesCounter = lazyCounter(
-   "publisher_materialization_bind_renamed_entries_total",
-   "Manifest entries the bind read under another source's name: an entry " +
-      "named after a source that has left the plan, bound under each " +
-      "`#@ persist` source the plan holds at the entry's address (an " +
-      "extension that once only inherited `#@ persist` was planned at its " +
-      "base's address). Counted per entry per bind, so a rebind of an " +
-      "unchanged manifest counts again. Temporary: once it stays at zero " +
-      "across a deployment, no manifest still needs the rename, and this " +
-      "counter is removed with the rule.",
-);
 const sharedAddressInstructionCounter = lazyCounter(
    "publisher_materialization_shared_address_instructions_total",
    "Content addresses that arrived with more than one instruction naming a " +
@@ -522,6 +517,12 @@ const scheduledFireCounter = lazyCounter(
    "publisher_materialization_scheduled_fires_total",
    "Standalone-scheduler attempts to fire a package's materialization.schedule. " +
       "Label: outcome ('fired'|'conflict'|'error').",
+);
+const schedulerFireSkippedCounter = lazyCounter(
+   "publisher_materialization_scheduler_fires_skipped_total",
+   "Standalone-scheduler fires skipped because the schedule's previous fire " +
+      "was still running when it came due again. A run of skips for one " +
+      "schedule means its fire is stuck; other schedules are not affected.",
 );
 const queryRouteCounter = lazyCounter(
    "publisher_query_route_total",
@@ -664,6 +665,11 @@ export function recordScheduledFire(
    outcome: "fired" | "conflict" | "error",
 ): void {
    scheduledFireCounter().add(1, { outcome });
+}
+
+/** Record a due standalone-scheduler fire skipped while its previous fire ran. */
+export function recordSchedulerFireSkipped(): void {
+   schedulerFireSkippedCounter().add(1);
 }
 
 /** Record the outcome and duration of a materialization build. */
@@ -898,14 +904,6 @@ export function recordServedCopyOutcome(
  */
 export function recordManifestBindDegraded(): void {
    manifestBindDegradedCounter().add(1);
-}
-
-/**
- * Record manifest entries the bind read under another source's name, because
- * the source each names has left the plan. Nothing recorded for zero.
- */
-export function recordBindRenamedEntries(count: number): void {
-   if (count > 0) bindRenamedEntriesCounter().add(count);
 }
 
 /** Record a best-effort physical-table drop, and why it was dropped. */

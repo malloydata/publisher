@@ -203,6 +203,15 @@ COPY packages/sdk/package.json ./packages/sdk/package.json
 RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
     bun install
 
+# The SDK build generates its API client with openapi-generator, whose npm wrapper
+# downloads the generator's JAR (the version packages/sdk/openapitools.json names,
+# ~32 MB) from Maven Central the first time it runs. Fetched here, in a layer keyed
+# on that file and the install above, so a build reuses it instead of downloading
+# it again: Maven Central rate-limits busy addresses, such as a CI provider's
+# shared ones, and a 429 there fails the build.
+COPY packages/sdk/openapitools.json ./packages/sdk/openapitools.json
+RUN cd packages/sdk && bunx openapi-generator-cli version
+
 # Build SDK first
 COPY packages/sdk/ ./packages/sdk/
 WORKDIR /publisher/packages/sdk
@@ -381,6 +390,14 @@ ENV NODE_ENV=production
 # when the host does not have the variable, which re-enables the write. The
 # image uses the current names, so a plain boot logs no deprecation warning.
 ENV PUBLISHER_MCP_CONFIG_FILE_ENABLED=false
+# Every blocking DuckDB call runs on the runtime's native worker pool, which Bun
+# sizes to the container's CPUs (4 on a 4-CPU pod), so it caps how many
+# statements run at once across every DuckDB instance in the process. Mostly
+# waiting statements (a catalog round trip, an object-storage read) want more:
+# 16 leaves room for a storage destination's sessions beside package sandboxes
+# and builds, at a thread count negligible against pids.max. Read once at
+# process start, so it is set here, not by the server. See docs/deployment.md.
+ENV UV_THREADPOOL_SIZE=16
 ENV PATH="/home/bun/.duckdb/cli/${DUCKDB_VERSION}:$PATH"
 # Set rather than left to USER, which derives HOME from /etc/passwd: run as
 # `--user 0`, the server would otherwise resolve ~/.duckdb under /root and find

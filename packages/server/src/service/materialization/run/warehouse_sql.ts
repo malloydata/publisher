@@ -435,12 +435,114 @@ export function tableCommentSql(
  * `SELECT max(x) AS m` comes back as `[undefined]`. Wrapping in `row_to_json`
  * supplies that column. Every other dialect, an unknown one included, takes
  * the SELECT as it is. Pinned in incremental_apply.spec.ts.
+ *
+ * The argument is `__p.*`, not `__p`: a bare `__p` names a column called
+ * `__p` when the SELECT has one, and `__p.*` is always the whole row.
  */
 export function probeSelect(dialect: string, innerSelect: string): string {
    const knownDialect = registeredDialect(dialect);
    return knownDialect === "postgres"
-      ? `SELECT row_to_json(__p) AS "row" FROM (${innerSelect}) AS __p`
+      ? `SELECT row_to_json(__p.*) AS "row" FROM (${innerSelect}) AS __p`
       : innerSelect;
+}
+
+/**
+ * The statements the driver tries, in order, for a raw-SQL request. The last
+ * is always the caller's statement as sent. The controller moves to the next
+ * only when Postgres rejects the text before running it, so the statement
+ * runs once.
+ *
+ * Malloy's Postgres driver returns each row's `row` column, because its
+ * compiled queries project one JSON column, so a caller's plain SELECT came
+ * back as rows of `undefined` (and the streaming byte count failed on them,
+ * answering 502). Wrapping the statement in `row_to_json` supplies that
+ * column. Trailing semicolons are dropped, and the statement sits on its own
+ * lines so a trailing `--` comment cannot swallow the closing parenthesis.
+ * There are two wrappers, tried in this order:
+ *
+ * 1. A subquery ({@link probeSelect}), for a statement that starts with
+ *    SELECT, WITH, VALUES or TABLE.
+ * 2. A top-level CTE, for a statement that starts with WITH, INSERT, UPDATE,
+ *    DELETE or MERGE and says RETURNING somewhere. A subquery cannot hold a
+ *    statement that writes, but a top-level CTE can, and it returns the
+ *    RETURNING rows. Without a RETURNING clause Postgres refuses it before
+ *    anything runs (0A000), so the text check only saves a round trip.
+ *
+ * Any other statement (CREATE, a plain INSERT, SET, ...) is tried only as
+ * sent, as before the wrapper: it returns no rows, so it answers 200 with
+ * none, where wrapped it would be a syntax error. Other dialects try every
+ * statement only as sent.
+ *
+ * A wrapped statement's rows go through {@link wrappedRows}.
+ */
+export function driverStatements(dialect: string, sql: string): string[] {
+   switch (registeredDialect(dialect)) {
+      case "postgres": {
+         const keyword = firstKeyword(sql) ?? "";
+         const body = `\n${sql.replace(/[\s;]+$/, "")}\n`;
+         const tries: string[] = [];
+         if (SUBQUERY_KEYWORDS.has(keyword))
+            tries.push(probeSelect(dialect, body));
+         if (RETURNING_KEYWORDS.has(keyword) && /\bRETURNING\b/i.test(sql))
+            tries.push(
+               `WITH __p AS (${body}) SELECT row_to_json(__p.*) AS "row" FROM __p`,
+            );
+         return [...tries, sql];
+      }
+      default:
+         return [sql];
+   }
+}
+
+/**
+ * The rows of a statement {@link driverStatements} wrapped, as the caller
+ * reads them. A statement whose only column is `row` gets that column's value
+ * per row, which is what Malloy's Postgres driver returned for it before the
+ * wrapper. Malloy-compiled SQL projects exactly that one column, and a
+ * `publisher` proxy connection sends it here and reads the answer as the
+ * remote driver's rows. Every other statement gets its rows as they are.
+ *
+ * A caller who wants a lone `row` column back as a column names it anything
+ * else. Every row of one result has the same columns (`row_to_json` keeps
+ * null ones), so the rule cannot split a result.
+ */
+export function wrappedRows<T extends { rows: unknown[] }>(result: T): T {
+   const loneRow = (row: unknown): row is { row: unknown } =>
+      typeof row === "object" &&
+      row !== null &&
+      !Array.isArray(row) &&
+      Object.keys(row).length === 1 &&
+      "row" in row;
+   if (result.rows.length === 0 || !result.rows.every(loneRow)) return result;
+   return {
+      ...result,
+      rows: result.rows.map((r) => (r as { row: unknown }).row),
+   };
+}
+
+/** The first words of a Postgres statement that can sit in a subquery. */
+const SUBQUERY_KEYWORDS = new Set(["SELECT", "WITH", "VALUES", "TABLE"]);
+
+/** The first words of a Postgres statement whose RETURNING a CTE can hold. */
+const RETURNING_KEYWORDS = new Set([
+   "WITH",
+   "INSERT",
+   "UPDATE",
+   "DELETE",
+   "MERGE",
+]);
+
+/** The first keyword of `sql`, past leading whitespace, comments and `(`. */
+// Known limit: Postgres block comments nest, but this skip ends a block
+// comment at its first `*/`. So `/* a /* b */ c */ SELECT 1 AS x` reads as
+// starting with `C`, runs only as sent, and answers the 400 for rows it cannot
+// read. Rare enough to leave.
+function firstKeyword(sql: string): string | undefined {
+   const rest = sql.replace(
+      /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/|\()*/,
+      "",
+   );
+   return /^[A-Za-z]+/.exec(rest)?.[0].toUpperCase();
 }
 
 /**
@@ -1744,18 +1846,6 @@ export function describedNativeTypeReads(
             }),
          ),
    };
-}
-
-/** Whether {@link collationCatalogBatches} reads a dialect's collations at all. */
-export function readsCollations(dialect: string): boolean {
-   switch (registeredDialect(dialect)) {
-      case "duckdb":
-      case "postgres":
-      case "standardsql":
-         return true;
-      default:
-         return false;
-   }
 }
 
 // ---------------------------------------------------------------------------

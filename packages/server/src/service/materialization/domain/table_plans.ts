@@ -279,8 +279,22 @@ export interface MaterializeColumn {
 export interface InlineUniquenessCheck {
    /** The join's name on the materialized source. */
    join: string;
-   /** The joined source's column the join is keyed on. */
-   keyColumn: string;
+   /**
+    * The joined source's columns the join is keyed on, distinct, in the
+    * order its condition names them: one for a single key, several for an
+    * inlined join_one keyed by a conjunction of equalities. A pair table's
+    * checks always carry one ({@link singleKeyColumn}).
+    */
+   keyColumns: readonly string[];
+   /**
+    * An inlined join_one's string key columns, each as the two tables'
+    * columns the join compares (paths as the sources declare them): a build
+    * reads both columns' collations and fails unless they are one, since
+    * the check groups the joined column under its own collation and the
+    * join's `=` under the one both sides resolve to. Absent when no key
+    * column is a string.
+    */
+   collationKeys?: readonly InlineCollationKey[];
    /** The generated query's name in the build companion. */
    queryName: string;
    /** The joined source's declaration, which the check groups. */
@@ -309,6 +323,42 @@ export interface InlineUniquenessCheck {
     * count through the path over the leaf's key only where that check passed.
     */
    recordOnly?: true;
+}
+
+/**
+ * One string key column of an inlined join_one, as a build proves its two
+ * sides compare under one collation. `instance` (DuckDB, whose column
+ * collations are not readable): every string in the instance compares
+ * bytes, since it sets no `default_collation` and no definition it holds
+ * names a `COLLATE` (the sources' own SQL names none, checked at plan).
+ * `column` (Postgres, BigQuery): the two tables' columns, whose
+ * collations are read from their catalogs and must be one.
+ */
+export type InlineCollationKey =
+   | { column: string; scope: "instance" }
+   | {
+        /** The joined column the key names (`j.<column>`). */
+        column: string;
+        scope: "column";
+        joinedTable: string;
+        joinedColumn: string;
+        /** The materialized source's own table and column. */
+        joiningTable: string;
+        joiningColumn: string;
+     };
+
+/**
+ * The one key column of a check that has one:a pair table's level or leaf
+ * check, whose key is a declared primary key. Throws for a key of several
+ * columns, so no reader that needs one column quietly takes the first.
+ */
+export function singleKeyColumn(check: InlineUniquenessCheck): string {
+   if (check.keyColumns.length !== 1) {
+      throw new Error(
+         `the check ${check.queryName} has ${check.keyColumns.length} key columns, not one`,
+      );
+   }
+   return check.keyColumns[0];
 }
 
 /** What a caller sets that a left-out dimension's value depends on. */
@@ -678,8 +728,10 @@ export interface RollupPathColumn {
    /** The timeframe the joined dimension truncates to, restored on the record. */
    timeframe?: string;
    /**
-    * The joined dimension carries annotations, which a record's field cannot:
-    * a query that returns it as a column is answered live.
+    * The joined dimension carries annotations. The variant gives the
+    * record's field the same ones before a query compiles; a query that
+    * still returns it as a column without them (a view the variant compiled
+    * before) is answered live.
     */
    annotated?: true;
 }

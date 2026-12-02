@@ -182,7 +182,7 @@ source: open is base -> { group_by: category }
                build,
                persistTables({ "a@m": a, "b@m": b }),
             ),
-         ].map((src) => src.name),
+         ].map(({ source }) => source.name),
       ).toEqual(["a", "b"]);
    });
 });

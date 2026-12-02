@@ -19,10 +19,9 @@ import {
    buildSQLOf,
    compiledSourceIDOf,
    compilerBuildId,
-   computeSourceEntityId,
    declaredStorage,
    generatedNameOwner,
-   type TableFolds,
+   plannedAddressOf,
 } from "./run_plan";
 import { type MaterializePlan } from "../domain/table_plans";
 import type { ChainBuildRequest, ChainBuildText } from "../domain/chain_build";
@@ -34,7 +33,6 @@ import { ManifestEntry, RefusedSource, SourceFailure } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../model";
 import { packageRelativeText } from "../../../package_relative_text";
-import type { UpstreamSchemaReadings } from "../domain/upstream_schemas";
 import { splitSourceID } from "../domain/table_plans";
 
 /**
@@ -419,20 +417,18 @@ export function compilerMissingUpstream(
 /**
  * Derive {@link ChainedPlanFacts} from the compiled plan.
  *
- * Each source is addressed by `computeSourceEntityId`, which
- * `build_targets_address_equality.spec.ts` pins equal to `target.buildId` for
- * a source whose address folds in no destination. A folded `storage=`
+ * Each source is addressed as its plan recorded it (`plannedAddressOf`),
+ * which `build_targets_address_equality.spec.ts` pins equal to
+ * `target.buildId` for a source whose address folds in no destination. A folded `storage=`
  * destination moves the address but not the key the compiler files the table
  * under, so the compiler's key is kept beside it (`compilerKeyBySourceId`, read
  * by `manifestForCompiler`).
  */
 export function chainedPlanFacts(
-   tables: Readonly<Record<string, { source: PersistSource }>>,
-   connectionDigests: Record<string, string>,
-   /** The plan's table folds (RunPlan.tableFolds). */
-   tableFolds: TableFolds | undefined,
-   /** The plan's upstream readings (RunPlan.upstreamSchemas). */
-   upstreamSchemas: UpstreamSchemaReadings | undefined,
+   /** The plan's tables, with what it addresses them by. */
+   plan: Parameters<typeof plannedAddressOf>[0] & {
+      tables: Readonly<Record<string, { source: PersistSource }>>;
+   },
    /**
     * The run's instruction for a source, when it has one: its `destination`
     * decides the source's current tier over the `storage=` annotation, since a
@@ -453,16 +449,11 @@ export function chainedPlanFacts(
    const compilerKeyBySourceId: Record<string, string | undefined> = {};
    const declaredTiersByAddress: Record<string, (string | null)[]> = {};
    const namesByAddress: Record<string, string[]> = {};
+   const { tables } = plan;
    for (const [sourceID, { source }] of Object.entries(tables)) {
       let sourceEntityId: string | undefined;
       try {
-         sourceEntityId = computeSourceEntityId(
-            source,
-            connectionDigests,
-            undefined,
-            tableFolds,
-            upstreamSchemas,
-         );
+         sourceEntityId = plannedAddressOf(plan, sourceID, source);
          compilerKeyBySourceId[sourceID] = compilerBuildId(source);
       } catch {
          // Unrenderable (unbound parameter, given): no address to group by.
@@ -680,16 +671,19 @@ export interface BuildEnvironment {
    /**
     * Whether a `storage=` build's BigQuery SQL reads only strings compared
     * byte-exact, read from the catalog as an answer's check reads it (the
-    * host port's; serve/admission_lookup.ts), for its column contract. Absent,
-    * its strings are recorded compared `none`. `onUnread` is told why when
-    * the read failed or saw too little, and the answer is false.
+    * host port's; serve/admission_lookup.ts), for its column contract; for
+    * author SQL, each of `columns` judged from a dry run (a column left out
+    * is unproved). Absent, its strings are recorded compared `none`.
+    * `onUnread` is told why when the read failed or saw too little.
     */
    bigqueryBuildCompareBinary?(args: {
       connection: Connection;
       source: PersistSource;
       sql: string;
+      /** The build's string output columns, which author SQL is judged by. */
+      columns?: readonly string[];
       onUnread?: (unread: BigQueryBuildUnread) => void;
-   }): Promise<boolean>;
+   }): Promise<boolean | ReadonlyMap<string, boolean>>;
    /**
     * The root of the package being built, which the build's reads of author
     * files stay inside. Absent in test doubles: those reads are then confined

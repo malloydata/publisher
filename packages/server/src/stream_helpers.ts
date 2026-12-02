@@ -41,6 +41,14 @@ export interface StreamBudget {
    maxBytes: number;
 }
 
+/** A row the driver yielded as `undefined`: it returned rows it cannot read. */
+export class UnreadableRowError extends Error {
+   constructor() {
+      super("the driver returned a row it could not read");
+      this.name = "UnreadableRowError";
+   }
+}
+
 /**
  * Drain `runSQLStream` into a `MalloyQueryData`, aborting the driver the
  * moment either cap is breached and throwing `PayloadTooLargeError`.
@@ -75,6 +83,10 @@ export async function streamSqlWithBudget(
          ...runSQLOptions,
          abortSignal: composedSignal,
       })) {
+         // A driver that hands back a row it could not read (Malloy's Postgres
+         // driver, for a statement whose rows have no `row` column) yields
+         // undefined; it is refused by name rather than failing the byte count.
+         if (row === undefined) throw new UnreadableRowError();
          rows.push(row);
          if (maxBytes > 0) {
             // Duplicates the final stringify per row; the early abort on

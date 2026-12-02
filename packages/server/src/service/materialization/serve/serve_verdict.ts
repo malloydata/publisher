@@ -162,10 +162,10 @@ export interface NotServedIn {
    model: string;
    /**
     * Every `served-copy-not-served` reason for the source in that model (on
-    * the source, or on the model's whole copy), most actionable first.
-    * With no warning naming one, `inherited_gate` alone (a row-level gate the
-    * copy cannot graft, so its queries are answered live), `through_base`
-    * alone (a refinement left as written by design, read through the
+    * the source, or on the model's whole copy), most actionable first, then
+    * `inherited_gate` whenever a row-level gate the copy cannot graft
+    * declines its queries here (they are answered live). With neither,
+    * `through_base` alone (a refinement left as written by design, read through the
     * re-rooted source it refines) or `not_rerooted` alone (no reason at all:
     * a Publisher defect).
     */

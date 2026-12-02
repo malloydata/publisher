@@ -47,7 +47,7 @@ import {
 import { declineOfCode } from "./domain/leg_decline";
 import { gateColumnTypeExact, type TableRead } from "./domain/gate_policy";
 import { keptTableAddresses, ungatedTableAddresses } from "./serve/bind";
-import * as gateReads from "./serve/gate_reads";
+import * as gateReads from "./reads/gate_reads";
 import { type LegContext, makeLegs } from "./serve/leg";
 import {
    type CollationLookup,
@@ -1065,10 +1065,25 @@ describe("the caller's query filters, per leg, table read and collation", () => 
 
 /**
  * What the caller is told of an admission decline (the path report's
- * `detail`): fixed text per reason, in the caller's terms, never a column,
- * connection, table or field name, whatever the probes' own detail quotes.
+ * `detail`): fixed text per reason, in the caller's terms. A comparison
+ * decline may name the field path of the queried source it compared, as
+ * the query names it (here `region`), and why, from a closed list; never a
+ * column, connection, destination, table, address or collation name,
+ * whatever the probes' own detail quotes.
  */
 describe("an admission decline's caller detail names nothing of the fixture", () => {
+   /** The closed `why` texts a comparison decline ends with. */
+   const WHYS = [
+      "how its source compares the string could not be read",
+      "its source compares the string under a collation the stored table does not keep",
+      "the query's own SQL sets a collation",
+   ];
+   /** Where a comparison decline names its field, `${f}` standing for it. */
+   const NAMED = [
+      "the query's source scopes its rows by ${f}, which a stored table does not compare as its source does",
+      "the query filters on ${f}, which a stored table does not compare as its source does",
+      "the result orders or groups by ${f}, which a stored table does not compare as its source does",
+   ];
    const FIXED = new Set([
       "the query carries a gate or reads a given, and reads a table stored as of its build",
       "the query's source scopes its rows by a column a stored table does not hold exactly",
@@ -1134,9 +1149,26 @@ describe("an admission decline's caller detail names nothing of the fixture", ()
             "result_order_comparison",
          ]),
       );
+      // Each decline's detail is a fixed sentence, or, for a comparison
+      // its probe accounted for, a fixed sentence naming the compared
+      // field (`region`, the queried source's own path) and a closed why.
+      const allowed = new Set([
+         ...FIXED,
+         ...[...FIXED, ...NAMED].flatMap((t) =>
+            WHYS.map((why) => `${t}: ${why}`),
+         ),
+      ]);
       for (const c of declined) {
-         expect(FIXED.has(c.callerDetail ?? "")).toBe(true);
-         expect(c.callerDetail).not.toMatch(NAMES);
+         const field = c.comparison?.field;
+         const detail = c.callerDetail ?? "";
+         const template =
+            field === undefined
+               ? detail
+               : detail.replace(`\`${field}\``, "${f}");
+         expect(allowed.has(template)).toBe(true);
+         // The field is the query's own path, never a stored column.
+         if (field !== undefined) expect(field).toBe("region");
+         expect(template).not.toMatch(NAMES);
       }
    });
 });

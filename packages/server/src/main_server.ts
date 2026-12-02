@@ -15,6 +15,7 @@ import type express from "express";
 import * as http from "http";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { CONFIGURATION_DOCS_URL } from "./constants";
 import { CompileController } from "./controller/compile.controller";
 import { ConnectionController } from "./controller/connection.controller";
 import { DatabaseController } from "./controller/database.controller";
@@ -51,6 +52,7 @@ import { setRetrievalConfig } from "./retrieval/config";
 import { checkHeapConfiguration } from "./heap_check";
 import { meterQuerySlots, QuerySlots } from "./query_concurrency";
 import { RetrievalRegistry } from "./retrieval/registry";
+import { nativePoolSize } from "./service/statement_timing";
 import { RetrievalService } from "./retrieval/service";
 import { QueryUseCase } from "./usecases/query";
 import { getModelForQuery } from "./mcp/handler_utils";
@@ -262,7 +264,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             "process sizes its memory_limit from the container independently, so " +
             "their combined budget exceeds it and the process can be OOM-killed " +
             "while each instance believes it is within budget. See " +
-            "docs/configuration.md.",
+            `${CONFIGURATION_DOCS_URL}#environment-variables--cli-flags`,
       );
    } else {
       logger.info(
@@ -270,6 +272,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
    }
+   // Every blocking DuckDB call waits on this one process-wide pool, so it
+   // caps how many statements run at once across every instance.
+   logger.info(
+      `Native worker pool: ${nativePoolSize()} (UV_THREADPOOL_SIZE=${
+         externalEnv("UV_THREADPOOL_SIZE") ?? "unset"
+      }, GOMAXPROCS=${externalEnv("GOMAXPROCS") ?? "unset"}, ${
+         process.versions.bun ? "Bun" : "Node"
+      })`,
+   );
    // Retrieval and embedding settings are resolved once at boot, so a bad value
    // fails loudly with its fix rather than on the first question. The provider
    // getters read them back from module state. Logs name the host, never the key.

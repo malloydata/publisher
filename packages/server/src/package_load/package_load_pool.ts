@@ -53,6 +53,7 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
+import { isTransientDatabaseMessage } from "../transient_database_errors";
 import { withMetrics } from "../telemetry";
 import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
@@ -63,6 +64,7 @@ import type {
    PackageScope,
 } from "../service/package_manifest";
 import type { PackageRetrievalSettings } from "../service/package_retrieval_settings";
+import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type {
    CompileServedCopyRequest,
@@ -87,6 +89,7 @@ import type {
    SchemaForTablesResponse,
    SerializedModel,
    WorkerLogMessage,
+   WorkflowsRead,
    WorkerToMainMessage,
 } from "./protocol";
 import {
@@ -316,6 +319,8 @@ export interface LoadPackageJob {
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
    withEntities?: boolean;
+   /** See {@link LoadPackageRequest.readWorkflows}. */
+   readWorkflows?: { bundledSkillNames: readonly string[] };
    /**
     * Background work (a connection edit's build-plan re-derivation): stays on
     * this thread's queue behind every foreground job, so a publish or reload
@@ -371,8 +376,10 @@ export interface LoadPackageOutcome {
       deprecatedManifestKeys?: DeprecatedManifestKey[];
       /** See {@link LoadPackageResult.packageMetadata.retrieval}. */
       retrieval?: PackageRetrievalSettings;
-      /** See {@link LoadPackageResult.packageMetadata.agents}. */
-      agents?: unknown;
+      /** See {@link LoadPackageResult.packageMetadata.manifestFindings}. */
+      manifestFindings?: ApiPackageWarning[];
+      /** See {@link LoadPackageResult.packageMetadata.workflowsRead}. */
+      workflowsRead?: WorkflowsRead;
    };
    replacementMatchedExisting?: boolean;
    models: Array<
@@ -388,6 +395,8 @@ export interface LoadPackageOutcome {
    buildPlan?: LoadPackageResult["buildPlan"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
+   /** See {@link LoadPackageResult.sourceContentSha}. */
+   sourceContentSha?: string;
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -708,6 +717,9 @@ export class PackageLoadPool {
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
          withEntities: qj.request.withEntities,
+         ...(qj.request.readWorkflows
+            ? { readWorkflows: qj.request.readWorkflows }
+            : {}),
          mainThreadWorkBudgetMs: this.mainThreadWorkBudgetMs,
          ...(qj.request.refreshSchemas
             ? { refreshTimestamp: nextRefreshTimestamp() }
@@ -1052,7 +1064,12 @@ export class PackageLoadPool {
       messages: readonly (string | undefined)[],
    ): boolean {
       if (ctx.databaseBusy) return true;
-      const detail = messages.find((m) => databaseBusyMarker(m) !== undefined);
+      // Busy, or any other transient failure (a session lost, a connect
+      // refused or timed out): the load stops with a 503 its caller retries,
+      // rather than compiling every model against a missing schema.
+      const detail =
+         messages.find((m) => databaseBusyMarker(m) !== undefined) ??
+         messages.find((m) => isTransientDatabaseMessage(m));
       if (detail === undefined) return false;
       if (ctx.kind !== "load") {
          if (!ctx.busyConnections?.has(connectionName)) {
@@ -1068,7 +1085,7 @@ export class PackageLoadPool {
             jobId: ctx.jobId,
             workerId: ctx.pw.id,
             connection: connectionName,
-            marker: databaseBusyMarker(detail),
+            marker: databaseBusyMarker(detail) ?? "transient",
          },
       );
       return true;
@@ -1744,6 +1761,9 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       timings: result.timings,
       buildPlan: result.buildPlan,
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
+      ...(result.sourceContentSha !== undefined
+         ? { sourceContentSha: result.sourceContentSha }
+         : {}),
    };
 }
 

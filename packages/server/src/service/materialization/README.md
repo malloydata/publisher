@@ -8,8 +8,8 @@ this file is the map.
 
 ## Layers
 
-Five layers, one direction. An arrow is "may import", type-only imports
-included. `plan/`, `run/` and `serve/` are siblings over the two pure layers
+Six layers, one direction. An arrow is "may import", type-only imports
+included. `plan/`, `run/` and `serve/` are siblings over the pure layers
 and never import one another; only the facade composes them. Outside this
 directory, code imports only `index.ts` and `domain/`.
 
@@ -18,6 +18,7 @@ flowchart BT
   subgraph pure["Pure: no I/O, logger, metrics, config or clock"]
     D["domain/<br/>the vocabulary and its rules"]
     T["text/<br/>Malloy text in and out"]
+    X["reads/<br/>what an expression reads"]
   end
   IR["governance/ir<br/>the one reader of Malloy's IR"]
   P["plan/<br/>declarations to table plans;<br/>compiles, never runs"]
@@ -28,6 +29,8 @@ flowchart BT
   Q["query pipeline<br/>ModelServing, query_router"]
   T --> D
   T --> IR
+  X --> D
+  X --> IR
   P --> T
   P --> D
   P --> IR
@@ -35,6 +38,7 @@ flowchart BT
   R --> D
   S --> T
   S --> D
+  S --> X
   S --> G
   F --> P
   F --> R
@@ -44,7 +48,7 @@ flowchart BT
   Q --> G
 ```
 
-The rules are checked mechanically: rows R5 to R10, H5 and H7 of the
+The rules are checked mechanically: rows R5 to R11, H5 and H7 of the
 import-direction lint (`eslint.config.mjs`), the module-header and
 history-comment rules H1 and H2, `layer_rules.spec.ts` (H3: each README
 lists its directory's modules; H4: every export has an importer; and five
@@ -63,26 +67,29 @@ still bypass `index.ts` are listed there too.
 | ----------------------------- | --------------------------------------------------------- |
 | [`domain/`](domain/README.md) | The types and pure rules two layers share                 |
 | [`text/`](text/README.md)     | Malloy text: the lexer, readers, edits and the source map |
+| [`reads/`](reads/README.md)   | What a compiled expression reads: gates, results, strings |
 | [`plan/`](plan/README.md)     | Declarations to table plans, refusals and omissions       |
 | [`run/`](run/README.md)       | Builds, the run's commit, reclaim, the scheduler          |
 | [`serve/`](serve/README.md)   | Bindings, the serving legs, verdicts, the path report     |
 
 ## Modules here
 
-| Module                       | Responsibility                                                                                                                                                                                                                                                          | Read by                                                        |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `index.ts`                   | The module's one public entry                                                                                                                                                                                                                                           | callers outside the module, as their edges leave the allowlist |
-| `package_materialization.ts` | The package facade: one package version's bindings, snapshot and host ownership, composing the three modules below for `Package` and `Environment`. Its public surface is wide (one accessor or warning list per method, mostly) and listed in `facade_surface.spec.ts` | `package.ts`, `environment.ts`                                 |
-| `plan_lifecycle.ts`          | The facade's build plan over its life: load, stale, re-derive, wait until current                                                                                                                                                                                       | the facade                                                     |
-| `serve_verdicts.ts`          | The facade's serve verdicts, the preview, and the path report's catalog                                                                                                                                                                                                 | the facade                                                     |
-| `package_warnings.ts`        | The package warnings and publish rejections materialization raises, as pure functions                                                                                                                                                                                   | the facade                                                     |
-| `materialization_summary.ts` | One row per materialized item (refusals, failures, bound tables and serve verdicts joined), and the `/status` digest cut from it, as pure functions                                                                                                                     | the facade, `compile_source.ts`                                |
-| `host.ts`                    | What the module needs from the rest of the server, as interfaces it owns (the host port)                                                                                                                                                                                | the service, the facade                                        |
-| `simulated_build.ts`         | Simulated materialization's build: a run taken up to execution (plan, instructions, build SQL, predicted columns, contract, manifest entry) with nothing written                                                                                                        | `environment.ts`, through `index.ts`                           |
-| `simulated_columns.ts`       | The columns, collations and contract a simulated table is predicted to hold, from the build's stored-type rules                                                                                                                                                         | `simulated_build.ts`                                           |
-| `simulation_facts.ts`        | What simulation states of each table it predicts (basis, method, band) and its predicted key checks                                                                                                                                                                     | `simulated_build.ts`                                           |
-| `stored_column_types.ts`     | A stored column's type against the type Malloy declares, both directions                                                                                                                                                                                                | the `storage=` build, the served copy                          |
-| `subselect.ts`               | `FROM (<select>) AS <alias>`, safe for any SELECT a build produces                                                                                                                                                                                                      | `stored_column_types.ts`, the build session                    |
+| Module                       | Responsibility                                                                                                                                                                                                                                                                                    | Read by                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| `index.ts`                   | The module's one public entry                                                                                                                                                                                                                                                                     | callers outside the module, as their edges leave the allowlist |
+| `package_materialization.ts` | The package facade: one package version's materialization and host ownership, composing the four modules below for `Package` and `Environment`. Its public surface is wide (one accessor or warning list per method, mostly) and listed in `facade_surface.spec.ts`                               | `package.ts`, `environment.ts`                                 |
+| `plan_lifecycle.ts`          | The facade's build plan over its life: load, stale, re-derive, wait until current                                                                                                                                                                                                                 | the facade                                                     |
+| `binding_lifecycle.ts`       | The facade's binding over its life: bind, commit, the lapse at a freshness edge, the unread retries, the rebind after a failed stored read, the carried-table hold, contract verdicts. Its column reads go through one observed-columns source (the warehouse, or a simulated build's prediction) | the facade                                                     |
+| `recompile_slots.ts`         | The process-wide limit on the served-copy recompiles an invalidation starts across packages                                                                                                                                                                                                       | `binding_lifecycle.ts`                                         |
+| `serve_verdicts.ts`          | The facade's serve verdicts, the preview, and the path report's catalog                                                                                                                                                                                                                           | the facade                                                     |
+| `package_warnings.ts`        | The package warnings and publish rejections materialization raises, as pure functions                                                                                                                                                                                                             | the facade                                                     |
+| `materialization_summary.ts` | One row per materialized item (refusals, failures, bound tables and serve verdicts joined), and the `/status` digest cut from it, as pure functions                                                                                                                                               | the facade, `compile_source.ts`                                |
+| `host.ts`                    | What the module needs from the rest of the server, as interfaces it owns (the host port)                                                                                                                                                                                                          | the service, the facade                                        |
+| `simulated_build.ts`         | Simulated materialization's build: a run taken up to execution (plan, instructions, build SQL, predicted columns, contract, manifest entry) with nothing written                                                                                                                                  | `environment.ts`, through `index.ts`                           |
+| `simulated_columns.ts`       | The columns, collations and contract a simulated table is predicted to hold, from the build's stored-type rules                                                                                                                                                                                   | `simulated_build.ts`                                           |
+| `simulation_facts.ts`        | What simulation states of each table it predicts (basis, method, band) and its predicted key checks                                                                                                                                                                                               | `simulated_build.ts`                                           |
+| `stored_column_types.ts`     | A stored column's type against the type Malloy declares, both directions                                                                                                                                                                                                                          | the `storage=` build, the served copy                          |
+| `subselect.ts`               | `FROM (<select>) AS <alias>`, safe for any SELECT a build produces                                                                                                                                                                                                                                | `stored_column_types.ts`, the build session                    |
 
 ## Glossary
 

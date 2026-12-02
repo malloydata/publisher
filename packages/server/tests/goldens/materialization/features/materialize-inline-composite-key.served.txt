@@ -1,0 +1,59 @@
+// feature: materialize inline= composite key: files generated while serving
+
+// ==== <pkg>/m.malloy
+##! experimental { virtual_source }
+type: orders_day__served is {
+   id::number,
+   customer_id::number,
+   region::string,
+   status::string,
+   amount::number,
+   discount::number,
+   order_date::date,
+   created_at::timestamp,
+   order::number,
+   d__region::string,
+   d__order_date::date,
+   d__day_total::number,
+   d__day_orders::number
+}
+
+import "raw.malloy"
+
+source: region_day is orders_raw -> {
+  group_by: region, order_date
+  aggregate: day_total is amount.sum(), day_orders is count()
+}
+
+#(materialize) storage="lake" inline=["d"]
+source: orders_day is __served_copy_alias_of_lake.virtual('cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20')::orders_day__served extend {
+  internal rename:
+    d__region__stored is d__region
+    d__order_date__stored is d__order_date
+    d__day_total__stored is d__day_total
+    d__day_orders__stored is d__day_orders
+  dimension:
+    d is {
+      region is d__region__stored,
+      order_date is d__order_date__stored,
+      day_total is d__day_total__stored,
+      day_orders is d__day_orders__stored
+    }
+  private rename:
+    id__stored is id
+    customer_id__stored is customer_id
+    order__stored is order
+  dimension:
+    id is id__stored::"HUGEINT"
+    customer_id is customer_id__stored::"HUGEINT"
+    order is order__stored::"HUGEINT"
+
+  measure: n is count()
+}
+
+// Refused: a term that is not an equality between two fields.
+#(materialize) storage="lake" inline=["d"]
+source: orders_day_filtered is orders_raw extend {
+  join_one: d is region_day on region = d.region and d.day_orders > 1
+  measure: n is count()
+}

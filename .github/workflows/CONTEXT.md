@@ -97,7 +97,9 @@ if the browser is missing a library. GitHub's image does not have them all, so i
 package can come from its own file rather than from `build.yml`.** Know which job:
 
 - `skills-npm.yml`'s `check_pack` runs on PRs and on pushes to `main` that touch `skills/**`,
-  `packages/skills/**`, or the workflow file. It only builds and tests the package; skills carries
+  `packages/skills/**`, `packages/server/src/service/skills/skill_files.ts`,
+  `packages/server/src/compare_text.ts` (both loaded by path by the skills build), or the
+  workflow file. It only builds and tests the package; skills carries
   no PR-time version check any more (see *Skills and create-malloy-package version at release
   time* below).
 - `create-malloy-package-npm.yml` is genuinely dispatch-only: `workflow_dispatch` is its only
@@ -129,9 +131,8 @@ gate, it compares `main` with the anchor release in `anchor.json`. It holds no s
 `ubuntu-latest`, where its absolute budgets were calibrated, and it is **not a required check yet**: its flake rate on PRs decides
 that. It path-filters, which is only safe because it is not required (see below).
 
-Two workflows hold real warehouse credentials, and both should be treated as such when edited:
-`connection-integration-tests.yml` (the full connection matrix) and `k6-tests.yml`, which passes
-`BQ_PRESTO_TRINO_KEY` and runs on pushes as well as on demand.
+One workflow holds real warehouse credentials, and should be treated as such when edited:
+`connection-integration-tests.yml` (the full connection matrix).
 
 Every workflow a pull request triggers shares one `concurrency:` rule: runs for a PR are grouped by
 its number and a new push cancels the one in flight, while every other event (push to `main`,
@@ -140,6 +141,39 @@ replaced and every merged commit is tested. `push:` triggers are `main` only, so
 once, through `pull_request`. Path filters are not used on `build.yml` or `app-playwright.yml`:
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever. A docs-only skip needs an always-run gate job first.
+
+The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
+queued ahead and the PR itself, before it merges. So every workflow behind a required check
+(`build.yml`, `app-playwright.yml`) also triggers on `merge_group:`, and a new required check
+needs that trigger too, or the queue waits on it until it times out. A queue run is grouped by
+its run id, like a push to `main`, so it is never cancelled by a PR push.
+
+A queue run that loses a runner fails its required gate, and the queue drops the PR at once, so
+`rerun-preempted.yml` leaves a `merge_group` run alone: there is no group left to retest. The
+author queues the PR again. On the donated runners preemption is routine, so expect this.
+
+`DCO` is a GitHub App that reads a PR's commits and reports nothing on the queue's commit;
+`merge-queue-dco.yml` reports `DCO` there instead, passing only when the queued PR's own `DCO`
+check passed. For the queue to count it, the required `DCO` check's source must be any, not the
+DCO App. That has a cost: the queue runs workflows from its own commit, which carries the queued
+PR's changes, so a PR that edits `merge-queue-dco.yml`, or adds any job named `DCO`, can pass the
+gate for itself. Review of workflow edits is then what guards sign-off, so an edit under
+`.github/workflows/` should need a maintainer's approval (a CODEOWNERS entry with code-owner review
+required).
+
+### Pinned driver resolutions
+
+Some root `resolutions` in `package.json` hold a database driver below what its Malloy connector's
+range admits, because a newer release broke a connection the integration jobs make. Each has a
+reason and a condition that retires it:
+
+- **`mysql2` at `3.25.0`.** `@malloydata/db-mysql` declares `^3.24.6`, and `3.26.0` (2026-11-30)
+  makes retrieving the server's RSA public key without TLS opt-in (`allowPublicKeyRetrieval`, off
+  by default). A MySQL 8 user on `caching_sha2_password` over a plain connection then cannot sign
+  in, which fails `MySQL conformance` in `connection-integration-tests.yml`. Neither
+  `@malloydata/db-mysql` nor Publisher's MySQL connection config passes `allowPublicKeyRetrieval`
+  or `ssl` through today. Retire the pin when one of them does (Malloy's connector forwarding the
+  option, or Publisher exposing it on a MySQL connection), and move to the newest release then.
 
 ### Credible's donated runners
 
