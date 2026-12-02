@@ -7292,6 +7292,15 @@ components:
             table (an inlined `join_many`) whose `refresh="incremental"`
             is not honoured: it is rebuilt in full on every refresh, and
             served (`subject` the source; `warn`).
+            `materialize-inline-column-live`: a `#(materialize)` source
+            whose inlined `join_one` stores a column live types as
+            warehouse-native or JSON (a `GEOGRAPHY`, a `UUID`): the
+            served copy leaves it out of the join's record, so a query
+            that reads it is answered live and every other query is
+            answered from the table, unless one of the source's own
+            fields reads it, when the whole source is answered live
+            (`subject` the source; `warn`; the message names each such
+            column).
             `materialize-extension-full-refresh`: an incremental
             `#(materialize)` extension whose watermark is not the same
             stored column as its incremental parent's: it is rebuilt in
