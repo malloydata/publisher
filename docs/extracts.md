@@ -55,7 +55,7 @@ fingerprinter reads:
 | Databricks | host, default catalog, default schema |
 | MySQL | host, port, database |
 | SQL Server | server and port, or instance; database |
-| MotherDuck | database |
+| MotherDuck | none it can read: a database name is chosen per organization, and the organization is known only to the token, so an extract reading MotherDuck is refused `extract-connection-identity-incomplete` naming `organization` |
 | DuckLake | data path, metadata schema, the catalog database's host, port and name |
 | DuckDB | its name, and each attachment's identity (an Azure attachment's host, container and path, its SAS dropped) |
 | Other | its whole configuration, every secret field dropped |
@@ -89,12 +89,22 @@ An extract query's `PersistSourcePlan` carries `extract` (`ExtractPlan`). Its me
 | `target` | required | `<connection>.<name>`, as `into=` names it (`credible.orders`) |
 | `address` | required | `<name>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
 | `queryName`, `modelPath` | required | the extract query and its file |
-| `freshnessMaxSeconds` | optional | the declaration's `freshness.max=`. Publisher enforces this and nothing else; there is never a default, from Publisher or a platform. Absent, the last good table serves while refreshes fail |
 | `bytewise` | | the paths `bytewise=` lists; empty when none |
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
-`freshness.windowSeconds`): a signal that a refresh is due, never a refusal. A
-`freshness.fallback` is ignored for an extract, which never answers live.
+`freshness.windowSeconds`): a signal that a refresh is due, never a refusal.
+
+The max is the plan entry's own too, beside the window rather than in `extract`: v0
+`PersistSourcePlan.freshnessMaxSeconds`, v1 `PersistSourcePlan.freshness.maxSeconds` (v1 nests it
+in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
+seconds, optional. Publisher enforces this and nothing else; there is never a default, from
+Publisher or a platform, and it comes from the declaration, never from a manifest. Absent, the last
+good table serves while refreshes fail. Only an extract's plan entry sets it today; stored tables
+may later declare their own `freshness.max` there.
+
+An extract never answers live, so it has no fallback. A `freshness.fallback=` written on
+`#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model
+file or the package is ignored.
 
 `neverLive` (an optional boolean on `PersistSourcePlan` and on each `refusedSources[]` entry, v0
 and v1, absent meaning false) says a plan entry's table is the only answer its readers get, so a

@@ -13137,7 +13137,7 @@ components:
           description: >-
             In development; not yet emitted by any release. Present exactly when this entry is an extract's (a named
             query annotated `#(extract) into=`): its target, content address
-            and `freshness.max`. Such an entry is never answered live, and carries
+            (its `freshness.max` is on the entry itself). Such an entry is never answered live, and carries
             `neverLive: true` once Publisher emits it.
         sourceID:
           type: string
@@ -13277,6 +13277,20 @@ components:
             run: a host that reuses a ready table by `sourceEntityId` must
             not reuse this one, and a standalone run never carries it
             forward. Absent otherwise.
+        freshnessMaxSeconds:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >-
+            In development; not yet emitted by any release. The declaration's `freshness.max=`, in seconds: the age past which
+            readers fail `EXTRACT_EXPIRED`, measured from the bound
+            generation's manifest entry's `dataAsOf`. Only an extract's plan
+            entry sets it today (stored tables may later declare their own
+            `freshness.max` here). It comes from the declaration, never from a
+            manifest: Publisher enforces this value and no other, per query.
+            Optional, and never defaulted by Publisher or a platform: absent,
+            the last good generation answers however old it is, while
+            refreshes fail.
         freshness:
           oneOf:
             - $ref: "#/components/schemas/Freshness"
@@ -14865,9 +14879,13 @@ components:
         named query; what makes it an extract is this block, and what makes it
         never live is `neverLive`, which a host must not infer from either.
         The freshness window is the plan entry's own `freshness` window, a
-        signal that a refresh is due and never a refusal; a
-        `freshness.fallback` is ignored for an extract, which never answers
-        live. docs/extracts.md is the reference, and the source of truth for
+        signal that a refresh is due and never a refusal, and its
+        `freshness.max=` is the plan entry's own max (v0
+        `PersistSourcePlan.freshnessMaxSeconds`, v1
+        `PersistSourcePlan.freshness.maxSeconds`). An extract never answers
+        live, so a `freshness.fallback=` written on `#(extract)` is refused
+        (`extract-unknown-key`, failing the load), and one inherited from the
+        model file or the package is ignored. docs/extracts.md is the reference, and the source of truth for
         these shapes and their wording.
       required: [target, address, queryName, modelPath]
       properties:
@@ -14901,17 +14919,6 @@ components:
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` file that declares it.
-        freshnessMaxSeconds:
-          type: integer
-          format: int64
-          minimum: 1
-          description: >-
-            The declaration's `freshness.max=`: the age past which readers
-            fail `EXTRACT_EXPIRED`, measured from the bound generation's
-            manifest entry's `dataAsOf`. Publisher enforces this value and no
-            other, per query. Optional, and never defaulted by Publisher or a
-            platform: absent, the last good generation answers however old it
-            is, while refreshes fail.
         bytewise:
           type: array
           description: >-
@@ -14966,7 +14973,8 @@ components:
         an extract's entry. The entry carries no fallback and no `neverLive` (Publisher
         derives it from the compiled model), and no freshness values:
         Publisher enforces only the declaration's
-        (`ExtractPlan.freshnessMaxSeconds`).
+        (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1
+        `PersistSourcePlan.freshness.maxSeconds`).
 
 
         A manifest names at most one generation per target. A version's

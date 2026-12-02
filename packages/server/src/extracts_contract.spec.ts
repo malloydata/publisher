@@ -120,22 +120,32 @@ describe("the extracts contract", () => {
          }
          const extract = schemas.ExtractPlan;
          expect(keys(extract)).toEqual(
-            sorted([
-               "target",
-               "address",
-               "queryName",
-               "modelPath",
-               "freshnessMaxSeconds",
-               "bytewise",
-            ]),
+            sorted(["target", "address", "queryName", "modelPath", "bytewise"]),
          );
          expect(sorted(extract.required ?? [])).toEqual(
             sorted(["target", "address", "queryName", "modelPath"]),
          );
          expect(extract.properties?.address?.pattern).toBe(ADDRESS);
+         // A fallback on #(extract) is refused; an inherited one is ignored.
          expect(extract.description).toContain(
-            "`freshness.fallback` is ignored",
+            "a `freshness.fallback=` written on `#(extract)` is refused (`extract-unknown-key`",
          );
+         expect(extract.description).toContain(
+            "one inherited from the model file or the package is ignored",
+         );
+         // freshness.max sits on the plan entry, beside its window, not in extract.
+         const max =
+            name === "v0"
+               ? plan.properties?.freshnessMaxSeconds
+               : schemas.Freshness.properties?.maxSeconds;
+         expect(max?.type).toBe("integer");
+         expect(max?.description).toContain("never from a manifest");
+         expect(max?.description).toContain("Only an extract's plan");
+         expect(plan.required ?? []).not.toContain("freshnessMaxSeconds");
+         if (name === "v1") {
+            expect(plan.properties?.freshness?.$ref).toBe(ref("Freshness"));
+            expect(plan.properties?.freshnessMaxSeconds).toBeUndefined();
+         }
       });
 
       it(`${name}: a refused extract carries its finding and the extract refusal reason`, () => {
@@ -343,6 +353,13 @@ describe("the extracts contract", () => {
          "no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query",
       );
       expect(docs).toContain("none (`fix: []`) for a member under an array");
+   });
+
+   it("docs/extracts.md: MotherDuck's identity is the refusal phase 1 gives", () => {
+      const row =
+         docs.split("\n").find((l) => l.startsWith("| MotherDuck |")) ?? "";
+      expect(row).toContain("`extract-connection-identity-incomplete`");
+      expect(row).toContain("`organization`");
    });
 
    it("docs/extracts.md carries phase 1's wording for its codes", () => {
