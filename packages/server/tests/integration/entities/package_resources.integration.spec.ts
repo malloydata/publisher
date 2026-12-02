@@ -73,10 +73,16 @@ const MOVED = [
    "manifestBindingStatus",
    "manifestEntryCount",
    "boundManifestUri",
+   "boundManifestDigest",
    "storageServeBindings",
 ] as const;
 
-/** What a slim `GET /status` entry may carry (PackageStatusEntry). */
+/**
+ * What a slim `GET /status` entry may carry (PackageStatusEntry): what a
+ * reconcile reads. `boundManifestDigest` is one of them: with `bound`, it is
+ * what confirms a bind whose response a host did not get, and what tells a
+ * manifest rewritten in place apart from the one bound.
+ */
 const STATUS_ENTRY_FIELDS = new Set([
    "resource",
    "name",
@@ -87,6 +93,7 @@ const STATUS_ENTRY_FIELDS = new Set([
    "status",
    "manifestBindingStatus",
    "boundManifestUri",
+   "boundManifestDigest",
 ]);
 
 describe("the package resource and its sub-resources", () => {

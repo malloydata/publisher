@@ -1777,7 +1777,10 @@ export class Environment {
    /**
     * A package's slim `GET /status` entry: what a reconcile reads, without the
     * package's metadata (see PackageStatusEntry). `loaded` is the copy whose
-    * binding it reports, when one is in memory.
+    * binding it reports, when one is in memory. The binding includes
+    * `boundManifestDigest`: with `bound`, what confirms a bind whose
+    * response a host did not get, and what tells a manifest rewritten in
+    * place from the one bound.
     */
    private statusEntry(
       packageName: string,

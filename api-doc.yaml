@@ -5059,7 +5059,8 @@ components:
             versioned package is listed once for EVERY version this server holds,
             each entry with its own `versionId`, `archiveStatus` and `loaded`. A
             loaded version's entry also carries its manifest binding
-            (`manifestBindingStatus`, `boundManifestUri`); an unloaded one (an
+            (`manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`,
+            the last what confirms a bind a host sent); an unloaded one (an
             archived version, or one not loaded since the server started) carries only
             its name and version. An orchestrator reconciles what a server holds
             from this list, so it names every version rather than only `latest`
@@ -6374,8 +6375,11 @@ components:
       description: |
         A package's entry in `GET /status`, carrying what an orchestrator reconciles
         a server from: which package or version it is, whether it is serving or
-        loading, and which manifest is bound. The rest of the package's serving
-        state is at `GET …/packages/{packageName}/status`.
+        loading, and which manifest is bound: `boundManifestDigest` as well as
+        `boundManifestUri`, since with `bound` the digest is what confirms a
+        bind whose response the orchestrator did not get, and what tells a
+        manifest rewritten in place from the one bound. The rest of the
+        package's serving state is at `GET …/packages/{packageName}/status`.
 
         While `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this
         release, an entry is the package's whole response, so it is declared as a
