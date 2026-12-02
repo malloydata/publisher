@@ -166,11 +166,6 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   /**
-    * An extract's `freshness.max=`, in seconds (the wire entry's
-    * `freshnessMaxSeconds`): past it, its readers fail `EXTRACT_EXPIRED`.
-    */
-   freshnessMaxSeconds?: number;
    freshnessFallback?: "live" | "stale_ok" | "fail";
    /**
     * The database table's columns as its build captured them (the wire

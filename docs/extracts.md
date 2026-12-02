@@ -25,32 +25,36 @@ and `sql_*` are refused on a connection a package extracts into.
 
 ## An extract's age
 
-An extract's age is the first of:
+`freshness.max=` comes from the declaration alone, and has no default: with none, the last good
+table serves however old. An extract's age is the first of:
 
-1. the host's manifest entry for its table: `dataAsOf`, else `builtAt`; and `freshnessMaxSeconds`,
-   which, when present, replaces the annotation's `freshness.max=`;
+1. the host's manifest entry for its table: its `dataAsOf`;
 2. the table's own comment, which its build writes in the transaction that creates it:
    `{"publisherExtract":{"builtAt":"<ISO 8601>"}}`. A comment outlives the catalog's snapshot
    expiry;
 3. the catalog snapshot that created the table, while the catalog keeps it.
 
 With `freshness.max=` set and no age readable at all, the query fails `EXTRACT_EXPIRED` rather than
-serve data of unknown age. With no `freshness.max=`, the last good table serves however old.
+serve data of unknown age. The 409's `extract` names the target, the extract query and its file;
+with `EXTRACT_REFUSED`, the refusing finding's code (`findingCode`); with `EXTRACT_EXPIRED`, the
+`freshness.max` in force (`freshnessMaxSeconds`) and, when known, `builtAt`.
 
 ## What an extract query may read
 
-Every table an extract query, and every source it reads, names must be named with its schema:
-`pg.table('public.orders')`, not `pg.table('orders')`. A bare name resolves through the session (a
-Postgres `search_path` or `$user` schema, a DuckDB `USE`), which an extract's table name does not
-cover, so two connections that read different tables would share one name. A bare name is refused
-at load:
+Every table an extract query, and every source it reads, names must be named in full for its
+connection: its schema on Postgres and most warehouses, its project on BigQuery, its database and
+schema on Snowflake; a file by URL or absolute path. A bare name resolves through the session (a
+Postgres `search_path` or `$user` schema, a DuckDB `USE` or `file_search_path`, a working
+directory), which an extract's table name does not cover, so two connections that read different
+tables would share one name. The extract's readers fail to compile with:
 
-> `extract-table-unqualified`: `<query> reads <connection>.table('<name>'), which does not name its
-> schema: … Fix: name the table with its schema, as <connection>.table('<schema>.<name>')`
+> `extract-table-unqualified`: `<q> reads <table> on <conn> without naming its <part>: an
+> extract's table name hashes the dataset <conn> reaches, never a default schema or search path, so
+> name the table in full, as <conn>.table('<qualified>')`
 
-`.sql()` (and `.virtual()`) sources are refused the same way (`extract-sql-source`), since their
-tables are not visible to the name. A connection the package extracts into is exempt: it places a
-bare name in its own catalog's `main`.
+`.sql()` and `.virtual()` sources fail the load (`extract-raw-sql`): their tables are not visible to
+the name. A connection the package extracts into is exempt: it places a bare name in its own
+catalog's `main`.
 
 ## Every surface fails closed
 
@@ -111,14 +115,17 @@ A connection's identity is the dataset it reaches, the same fields Credible's
 | MySQL | host, port, database | no host |
 | SQL Server | server and port, or instance; database | no server or database |
 | DuckLake | data path, metadata schema, the catalog database's host, port and name | a catalog that is not a Postgres database |
-| DuckDB | its name; each attachment's target, configured or `ATTACH`ed in `setupSQL` (credentials dropped); the database a `USE` selects | never |
+| DuckDB | its name; each attachment's target, configured or `ATTACH`ed in `setupSQL` (credentials dropped, a local path named relative to the environment's root so every replica names it alike); the database a `USE` selects | a `SET` in `setupSQL` outside a short list known not to change what a name reads (`threads`, `memory_limit`, `temp_directory` and the like) |
 | MotherDuck | none: its database is named per organization, and only the token knows the organization | always |
 | Publisher | the remote connection's URI, credentials dropped | never |
 | Other | its whole configuration, every secret field and URL credential dropped (logged once) | never |
 
-A refused connection fails the extract's readers to compile with `extract-origin-identity`, naming
-the field to set, and so does a connection that does not resolve: a name is never computed over a
-missing identity.
+A refused connection fails the extract's readers to compile, and so does a connection that does not
+resolve: a name is never computed over a missing identity.
+
+> `extract-connection-identity-incomplete`: `<q> reads <conn>, whose configuration does not say
+> which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing
+> fields> on <conn>`
 
 Never a password, key, token or SAS, so rotating a credential keeps the table. Never the principal
 (user, role, service account): **an extract holds what the principal that built it could see**,

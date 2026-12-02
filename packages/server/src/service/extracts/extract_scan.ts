@@ -89,6 +89,12 @@ export interface ExtractDeclaration {
    /** Every connection the query and its ancestors name, sorted. */
    readsConnections: string[];
    /**
+    * Every `.table()` the query and its ancestors read on a connection the
+    * package does not extract into: the binding checks each names its table
+    * in full for its connection's dialect.
+    */
+   tableReads?: { connection: string; path?: string }[];
+   /**
     * A model that defines the query alone: the compiler flags of the files
     * it reads, its ancestors (each before what reads it), and the query.
     * Compiled before the package (the readers in its file need its table's
@@ -639,7 +645,7 @@ function scopeOf(
 
 /** Identifier tokens' names in `node`, and the connections it names (`x.table(`, `x.sql(`, `x.virtual(`). */
 /** One `<connection>.table('<path>')`, `.sql(…)` or `.virtual(…)` a definition names. */
-interface SourceRead {
+export interface SourceRead {
    connection: string;
    method: "table" | "sql" | "virtual";
    /** A `.table()`'s path, when its argument is a plain string. */
@@ -690,17 +696,6 @@ function referencesOf(
       names.add(name);
    }
    return { names, connections, reads };
-}
-
-/**
- * Whether a `.table()` path names its schema: two parts or more, or a file
- * (a path or URL). An unqualified name resolves through the session (a
- * Postgres `search_path` or `$user` schema, a DuckDB `USE`), which an
- * extract's address does not cover, so two connections that reach different
- * tables would share one table name.
- */
-function namesItsSchema(path: string): boolean {
-   return path.split(".").length >= 2 || /[/\\]|:\/\//.test(path);
 }
 
 function declarationsOf(files: FileStatements[]): ExtractScan {
@@ -802,36 +797,25 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
       }
    }
 
-   // An extract reads only fully named tables: its address covers which
-   // database each connection reaches, never how the session would resolve
-   // a bare name. A connection the package extracts into is bound, and
-   // places a bare name in its catalog's main itself.
+   // An extract reads only named tables: its name covers which tables it
+   // read, and a .sql() or .virtual() source's tables are not visible to it.
+   // Whether a table's name is full enough depends on its connection's
+   // dialect, which the binding checks (extract-table-unqualified). A
+   // connection the package extracts into is bound, and places a bare name
+   // in its catalog's main itself.
    const bound = new Set(declarations.map((d) => d.connection));
    for (const [d, reads] of readsOf) {
+      d.tableReads = reads.filter(
+         (r) => r.method === "table" && !bound.has(r.connection),
+      );
       for (const r of reads) {
-         if (bound.has(r.connection)) continue;
-         if (
-            r.method === "table" &&
-            r.path !== undefined &&
-            namesItsSchema(r.path)
-         ) {
-            continue;
-         }
-         findings.push(
-            r.method === "table"
-               ? {
-                    code: "extract-table-unqualified",
-                    modelPath: d.modelPath,
-                    line: d.at.line,
-                    message: `${d.queryName} reads ${r.connection}.table('${r.path ?? "…"}'), which does not name its schema: an extract's table is named for the database its connection reaches, and a bare name resolves through the session (a search path, a user's own schema, a USE), so it could read another table under the same name. Fix: name the table with its schema, as ${r.connection}.table('<schema>.${r.path ?? "<table>"}')`,
-                 }
-               : {
-                    code: "extract-sql-source",
-                    modelPath: d.modelPath,
-                    line: d.at.line,
-                    message: `${d.queryName} reads ${r.connection}.${r.method}(…), whose tables an extract's table name cannot account for. Fix: read each table with ${r.connection}.table('<schema>.<table>')`,
-                 },
-         );
+         if (bound.has(r.connection) || r.method === "table") continue;
+         findings.push({
+            code: "extract-raw-sql",
+            modelPath: d.modelPath,
+            line: d.at.line,
+            message: `${d.queryName} reads ${r.connection}.${r.method}(…), whose tables an extract's table name cannot account for: read each table with ${r.connection}.table() instead`,
+         });
       }
    }
 
@@ -967,7 +951,7 @@ function readDeclaration(
       if (max === undefined || freshnessWindowSeconds(max) === undefined) {
          fail(
             "extract-invalid",
-            `freshness.max ${FRESHNESS_WINDOW_PROBLEM.replace("freshness.window", "freshness.max")}`,
+            `freshness.max ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "freshness.max")}`,
          );
       } else if (
          window !== undefined &&

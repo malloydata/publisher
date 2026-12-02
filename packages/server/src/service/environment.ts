@@ -1432,6 +1432,7 @@ export class Environment {
          environmentName: this.environmentName,
          destinations: () => this.namedDestinations(),
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
+         root: this.environmentPath,
       };
    }
 

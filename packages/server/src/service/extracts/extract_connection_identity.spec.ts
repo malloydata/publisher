@@ -373,21 +373,21 @@ describe("an extract's connection identity", () => {
                storage: { bucketUrl: "s3://b/" },
             },
          }),
-      ).toContain("Postgres");
+      ).toEqual(["catalog.postgresConnection"]);
       expect(
          missing({
             name: "origin",
             type: "postgres",
             postgresConnection: { host: "h" },
          }),
-      ).toContain("database");
+      ).toEqual(["databaseName"]);
       expect(
          missing({
             name: "origin",
             type: "snowflake",
             snowflakeConnection: { account: "a" },
          }),
-      ).toContain("database");
+      ).toEqual(["database"]);
    });
 
    it("tells DuckDB connections apart by what their setupSQL attaches and uses, never its secrets", () => {
@@ -412,7 +412,10 @@ describe("an extract's connection identity", () => {
          setupSqlDatasets(
             `ATTACH 'postgres://u:${SECRET}@h:5432/db?sslmode=require' AS pg (TYPE postgres)`,
          ),
-      ).toEqual(["attach postgres://h:5432/db as pg"]);
+      ).toEqual({
+         datasets: ["attach postgres://h:5432/db as pg"],
+         unread: [],
+      });
    });
 
    it("strips the credentials from a publisher connection's URI", () => {
@@ -427,5 +430,55 @@ describe("an extract's connection identity", () => {
          } as ApiConnection);
       expect(uri(SECRET)).not.toContain(SECRET);
       expect(uri(SECRET)).toBe(uri("rotated"));
+   });
+
+   it("names a local path relative to the environment's root, so every replica names it alike", () => {
+      const duck = (root: string) =>
+         extractConnectionIdentity(
+            "origin",
+            {
+               name: "origin",
+               type: "duckdb",
+               duckdbConnection: {
+                  setupSQL: `ATTACH '${root}/data/x.duckdb' AS x`,
+               },
+            } as ApiConnection,
+            root,
+         );
+      expect(duck("/srv/a/env")).toBe(duck("/opt/b/env"));
+      expect(duck("/srv/a/env")).toContain("<root>/data/x.duckdb");
+   });
+
+   it("reads past only settings that cannot change what a name reads; any other leaves no identity", () => {
+      const duck = (setupSQL: string) =>
+         connectionIdentityOf("origin", {
+            name: "origin",
+            type: "duckdb",
+            duckdbConnection: { setupSQL },
+         } as ApiConnection);
+      expect("identity" in duck("SET threads=4; SET memory_limit='1GB'")).toBe(
+         true,
+      );
+      const searched = duck(
+         `SET file_search_path='/x'; SET s3_secret_access_key='${SECRET}'`,
+      );
+      expect(searched).toEqual({
+         missing: [
+            "setupSQL without SET file_search_path",
+            "setupSQL without SET s3_secret_access_key",
+         ],
+      });
+      expect(JSON.stringify(searched)).not.toContain(SECRET);
+   });
+
+   it("never reads BigQuery's project from anywhere but defaultProjectId or the key", () => {
+      // A client's own projectId (which can be a placeholder) is not config.
+      const found = connectionIdentityOf("origin", {
+         name: "origin",
+         type: "bigquery",
+         bigqueryConnection: {},
+         projectId: "{{projectId}}",
+      } as never);
+      expect(found).toEqual({ missing: ["defaultProjectId"] });
    });
 });
