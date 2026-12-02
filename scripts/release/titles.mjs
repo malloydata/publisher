@@ -25,11 +25,27 @@ export const TYPES = [
 const TITLE =
   /^(?<type>[a-z]+)(?:\((?<scope>[^()]+)\))?(?<bang>!)?: (?<subject>\S.*?)(?: \(#(?<pr>\d+)\))?$/;
 
+// The title GitHub's Revert button gives a PR: `Revert "<the reverted title>"`.
+const GITHUB_REVERT = /^Revert "(?<subject>.+)"(?: \(#(?<pr>\d+)\))?$/;
+
 /**
  * Parse a PR title or squash-commit subject. Returns null when it is not a
- * conventional commit title this repository accepts.
+ * conventional commit title this repository accepts. GitHub's own
+ * `Revert "…"` title reads as `revert:`, a patch; a revert that breaks
+ * something is retitled `revert!: …`.
  */
 export function parseTitle(text) {
+  const revert = GITHUB_REVERT.exec(text.trim());
+  if (revert) {
+    const { subject, pr } = revert.groups;
+    return {
+      type: "revert",
+      scope: null,
+      breaking: false,
+      subject: `Revert "${subject}"`,
+      pr: pr ? Number(pr) : null,
+    };
+  }
   const match = TITLE.exec(text.trim());
   if (!match || !TYPES.includes(match.groups.type)) {
     return null;

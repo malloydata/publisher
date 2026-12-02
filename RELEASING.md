@@ -74,7 +74,7 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 
 | Channel | npm dist-tag | Docker tags | GitHub Release | Published when | Version looks like |
 |---|---|---|---|---|---|
-| Canary | `canary` | `canary`, plus the exact version, at most hourly | No | npm: a merge to `main` changes shipped code. Docker: hourly, when `main` has moved | `0.19.5-canary.20261215183012.3f2a9c1` |
+| Canary | `canary` | `canary`, plus the exact version, at most hourly | No | npm: a merge to `main` changes shipped code. Docker: hourly, when `main` has moved | `0.19.5-canary.20261215183012.g3f2a9c1` |
 | Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | On the release schedule, from the newest commit whose release gates passed | `0.19.4` |
 
 A prerelease version is the version the next release will have, then the commit's merge time and its
@@ -139,7 +139,7 @@ the highest level among the PRs that changed shipped code since the last release
 A release held for three days becomes one release.
 
 There is no separate build number. Each push's prerelease carries the version the next release
-would have, plus its merge time and commit hash: `0.19.5-canary.<time>.<hash>`, sorting above every
+would have, plus its merge time and commit hash: `0.19.5-canary.<time>.g<hash>`, sorting above every
 earlier prerelease and below `0.19.5`. After `0.19.5` ships, the next one is `0.19.6-canary…`, and
 after a `!` PR merges, `0.20.0-canary…`.
 
@@ -266,8 +266,8 @@ releasing anything new; it checks the commit's gate marks again first, and only 
 **One release runs at a time.** A release run that starts while another is going waits for it, then
 finds its tags in place.
 
-Signing is verified before the release is created. A registry can take a few minutes to serve a new
-signature, so the verify step retries for up to ten minutes before it fails.
+Signing is verified before the release is created. A registry can take a moment to serve a new
+signature, so the verify step retries for about two and a half minutes before it fails.
 
 ## Breaking changes
 
@@ -319,7 +319,8 @@ older line is to upgrade, and there are no backports.
 ## Permissions
 
 A push to `main` can publish, and a release tag decides what is published. Each therefore has a
-ruleset that applies to admins too:
+ruleset. Repository admins can bypass `main`'s; the tags' lets the release App create a tag and
+nobody move or delete one:
 
 | Ref | Who creates it | How it changes | Who deletes it |
 |---|---|---|---|

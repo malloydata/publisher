@@ -85,6 +85,13 @@ export class GitPackageSource implements PackageSource {
                   // so the spew survives there unless stripped too.
                   err.stack = stripGitProgressNoise(err.stack);
                }
+               if (
+                  ref !== undefined &&
+                  /Remote branch .* not found/.test(err.message)
+               ) {
+                  // git clones a branch or a tag by name, never a commit.
+                  err.message = `"${ref}" in ${githubUrl} is not a branch or a tag of ${owner}/${repoName}; a /tree/ location must name one (a commit SHA is not supported). ${err.message}`;
+               }
                const errorData = extractErrorDataFromError(err);
                logger.error(
                   `Failed to clone GitHub repository "${repoUrl}"`,

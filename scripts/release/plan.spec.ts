@@ -146,7 +146,16 @@ describe("versions", () => {
       "2026-11-30T10:00:00Z",
       "0000000",
     );
-    expect(early).toBe("0.18.9-canary.20261130090000.aaaaaaa");
+    expect(early).toBe("0.18.9-canary.20261130090000.gaaaaaaa");
+    // A hash of digits alone starting with 0 is still a valid version: semver
+    // forbids a numeric identifier with a leading zero.
+    expect(late).toBe("0.18.9-canary.20261130100000.g0000000");
+    expect(
+      late
+        .split("-")[1]
+        .split(".")
+        .some((id) => /^0\d+$/.test(id)),
+    ).toBe(false);
     const sorted = [late, "0.18.9", early].sort((a, b) =>
       Bun.semver.order(a, b),
     );

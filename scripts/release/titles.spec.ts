@@ -27,6 +27,17 @@ describe("parseTitle", () => {
     expect(parseTitle("refactor!: drop the projects key")?.breaking).toBe(true);
   });
 
+  it("reads GitHub's Revert title as a revert: a patch, in Other changes", () => {
+    const title = parseTitle(
+      'Revert "feat(server)!: drop the projects key (#2128)" (#2140)',
+    );
+    expect(title).toMatchObject({ type: "revert", breaking: false, pr: 2140 });
+    expect(title?.subject).toBe(
+      'Revert "feat(server)!: drop the projects key (#2128)"',
+    );
+    expect(parseTitle('Revert "fix: x"')?.pr).toBeNull();
+  });
+
   it.each([
     "Persist v2 phase 1: StoredParent (#2080)",
     "0.15.1: an incremental delta (#1899)",

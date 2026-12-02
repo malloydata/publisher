@@ -32,7 +32,6 @@ on:
       - App Playwright E2E
       - Security Scan
       - Image Scan
-      - Release sync
       - skills
       - hammer-nightly
     types: [completed]
