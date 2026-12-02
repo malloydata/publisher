@@ -30,7 +30,7 @@ export function previewBody(plan, notes) {
     MARKER,
     `What the next release publishes, as of \`main\` at ${sha}. This issue is rewritten on every push to main.`,
     "",
-    `The release runs daily at 07:00 UTC, after macOS, Windows and the main-thread check pass on the commit it tags. Add the \`${HOLD}\` label to this issue to hold it; remove the label to let the next run release.`,
+    `The release runs daily at 07:00 UTC and tags the newest commit that passed macOS, Windows and the main-thread check. Add the \`${HOLD}\` label to this issue to hold it; remove the label to let the next run release.`,
     "",
   ];
   if (!plan.releases.length) {

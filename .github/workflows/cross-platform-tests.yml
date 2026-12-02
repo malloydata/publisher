@@ -10,7 +10,7 @@
 #   lot, so splitting or rebalancing the groups never touches branch
 #   protection.
 # - `macos_windows` (cross-platform-nightly.yml on a PR labelled
-#   `cross-platform` and on dispatch; release.yml's daily gate on main): the
+#   `cross-platform` and on dispatch; release-gates.yml's gate on main): the
 #   whole suite in one job per OS, as every leg ran before the split.
 #
 # Both default to what build.yml wants, so a bare `uses:` runs the Linux split.

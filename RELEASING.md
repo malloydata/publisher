@@ -26,11 +26,11 @@ The short version:
   where its entry goes in the notes.
 - **A changeset is optional.** It is a small file in `.changeset/` that gives a change a narrative
   release note. Without one, the change is listed by its PR title.
-- **Every day the release gates run on `main`'s head** (the whole suite on macOS and Windows, and
-  the main-thread check) and mark that commit with the result. The release then takes the newest
-  commit since the last release whose marks pass, tags it, and publishes `latest`, the Docker image
-  and the GitHub Release from it. A commit that fails a gate is passed over; nothing on the merge
-  path waits for a gate.
+- **The release gates run on `main` as it moves** (the whole suite on macOS and Windows, and the
+  main-thread check), one run at a time on the newest commit, and mark each commit they test with
+  the result. Every day the release takes the newest commit since the last release whose marks
+  pass, tags it, and publishes `latest`, the Docker image and the GitHub Release from it. A commit
+  that fails a gate is passed over; nothing on the merge path waits for a gate.
 - **The "Next release" issue** shows what the next release would publish, rewritten on every push.
   A `hold-release` label on it holds the release.
 - **A breaking change is a `!` PR with a migration note**, and the next release is a minor. With
@@ -226,11 +226,11 @@ changes nothing about what ships.
    changeset optional)           ├──▶ "Next release" issue rewritten
                                  │    hourly ──▶ Docker :canary    nightly ──▶ @next
                                  │
-                daily 07:00 UTC  └──▶ gates on main's head ──▶ mark publisher/cross-platform,
-                                                               publisher/main-thread
+                                 └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
+                                      on the newest commit         publisher/main-thread
                                          │
                                          ▼
-                      newest commit since the last release whose marks pass
+                     daily 07:00 UTC: newest commit since the last release whose marks pass
                                          │
                                          ▼
                        tags ──▶ npm @latest ──▶ Docker :latest ──▶ GitHub Release
@@ -238,7 +238,7 @@ changes nothing about what ships.
 ```
 
 PRs reach `main` through a merge queue, which may land several PRs in one push. The jobs live in
-`.github/workflows/release.yml`.
+`.github/workflows/release.yml`, and the gates in `.github/workflows/release-gates.yml`.
 
 1. **On every push**, the `canary` job publishes the npm `canary` at the version the next release
    would give it, and marks the commit `publisher/canary`. It keeps a release-status comment on every
@@ -246,18 +246,21 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    failure and its run link. The "Next release" issue is rewritten from the same plan. An hourly job
    publishes the `canary` Docker image of the newest commit when `main` has moved, and a nightly job
    publishes `next` while breaks are pending.
-2. **Every day at 07:00 UTC**, the gates run on the head of `main`: the whole test suite on macOS and
-   Windows (pull requests run it on Linux only) and the main-thread regression check against the
-   anchor release. Each marks that commit with a commit status, `publisher/cross-platform` and
+2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
+   requests run it on Linux only) and the main-thread regression check against the anchor release.
+   Each marks the commit it tested with a commit status, `publisher/cross-platform` and
    `publisher/main-thread`, success or failure. A gate passes only when its own jobs ran and passed:
-   macOS and Windows both, not just a green run. A gate run marks the commit it tested whenever it
-   finishes, and `main` does not wait for it.
-3. **The release takes the newest commit since the last release that carries both marks as
-   successes.** It lists every PR between the last release's tag and that commit. A PR with a
+   macOS and Windows both, not just a green run. A run takes about an hour, so only one runs at a
+   time: a push that arrives meanwhile waits, a newer push takes its place, and when the run ends
+   the next one tests the newest commit, which holds every change since. A push that ships nothing
+   starts no run, and `main` never waits for one.
+3. **Every day at 07:00 UTC, the release takes the newest commit since the last release that carries
+   both marks as successes.** It lists every PR between the last release's tag and that commit. A PR with a
    changeset is described by it; a PR without one is listed by its title, at the level its title
    implies, for the packages its paths touch. A line with nothing shipped since its last tag is not
-   released, and with nothing to release, the run ends. If the gates failed on today's head, the
-   release takes an earlier commit that passed them, so a red day still releases what was green.
+   released, and with nothing to release, the run ends. If the newest gate run failed, the release
+   takes an earlier commit that passed, a run or a few earlier, so a red run still releases what was
+   green.
 4. **It tags that commit** (`v0.19.4`, and `@malloy-publisher/skills@0.2.3` for an independent
    package that changed) before anything publishes, then builds that commit with each package's
    version written in: every workspace package not on npm yet is published with npm trusted
@@ -266,7 +269,7 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    every PR the release includes. Each step marks the commit as it finishes: `publisher/npm`,
    `publisher/docker`, `publisher/release`. Last, the "Next release" issue is rewritten.
 
-A push to `release/0.N.x` runs steps 2 to 4 at once for that branch ([fixes for older
+A push to `release/0.N.x` runs steps 2 to 4 at once for that branch, gating that commit ([fixes for older
 versions](#fixes-for-older-versions)).
 
 **A commit's marks are its record.** Its commit statuses say which gates it passed, which canary it
@@ -501,8 +504,9 @@ Install `@malloy-publisher/server@next`, or run `ms2data/malloy-publisher:next`.
 lists them, and each entry's `adopt` line says what to change on your side.
 
 **I need a release now.**
-Run the `Release` workflow by hand. The task `release` releases the newest commit that already
-passed the gates; the task `daily` runs the gates on `main`'s head first and then releases.
+Run the `Release` workflow by hand with the task `release`: it releases the newest commit that
+already passed the gates. If that commit is older than the change you need, wait for the gate run
+that is testing it, or run `Release gates` by hand on `main`, then release.
 
 **What would the next release contain?**
 The "Next release" issue lists its packages, versions and notes as of `main`'s head.
@@ -514,7 +518,7 @@ there; remove it to resume.
 **The release gates failed.**
 The commit's statuses show which gate failed and link its run. Nothing waits on it: canaries keep
 publishing, and the release takes the newest commit that passed. A failure that is the code's fault
-is fixed on `main` like any other, and the next day's gates mark the fixed commit.
+is fixed on `main` like any other, and the gate run its push starts marks the fixed commit.
 
 **A publish failed partway.**
 Re-run the failed jobs; steps that already succeeded skip themselves. A run nobody re-runs is

@@ -9,15 +9,17 @@
 #
 #   push to main      the npm canary of the push (publisher/canary), a status
 #                     comment on every PR the push carries, and the "Next
-#                     release" issue rewritten
-#   daily, 07:00 UTC  the window's steps; the gates (macOS and Windows, the
-#                     main-thread check) on main's head, marked on that commit
-#                     (publisher/cross-platform, publisher/main-thread); then
-#                     the release: the newest commit since the last release
-#                     whose gate marks pass is tagged and published to npm
-#                     (publisher/npm), Docker (publisher/docker) and a GitHub
-#                     Release (publisher/release)
-#   push to release/0.* the same gates and release, for that branch's series
+#                     release" issue rewritten. The gates (macOS and Windows,
+#                     the main-thread check) run on main as it moves, from
+#                     release-gates.yml, and mark each commit they test
+#                     (publisher/cross-platform, publisher/main-thread)
+#   daily, 07:00 UTC  the window's steps, then the release: the newest commit
+#                     since the last release whose gate marks pass is tagged
+#                     and published to npm (publisher/npm), Docker
+#                     (publisher/docker) and a GitHub Release
+#                     (publisher/release)
+#   push to release/0.* the gates on that commit, then the same release, for
+#                     that branch's series
 #   hourly            the canary Docker image of main's head, when main moved
 #   nightly           `next`, while pending-breaks.json has entries
 #
@@ -50,10 +52,10 @@ on:
       task:
         description: "What to run now"
         type: choice
-        # daily: window, gates, release. gates: mark the dispatched branch's
-        # head. release: release from the marks already there.
-        # release-branch: create release/<line>.x from that line's newest tag.
-        options: [daily, gates, release, release-branch, docker-canary, next, window]
+        # daily: window, release. release: release from the marks already
+        # there. release-branch: create release/<line>.x from that line's
+        # newest tag. To gate a commit now, run release-gates.yml.
+        options: [daily, release, release-branch, docker-canary, next, window]
         default: release
       line:
         description: "release-branch only: the previous line to branch, such as 0.19"
@@ -70,8 +72,8 @@ env:
 permissions: {}
 
 # One release at a time, from its plan to its last mark: a second run waits,
-# then finds the first one's tags and releases. Canaries, gates-only runs and
-# the scheduled image and `next` jobs are not releases and stay out of it.
+# then finds the first one's tags and releases. Canaries and the scheduled
+# image and `next` jobs are not releases and stay out of it.
 concurrency:
   group: >-
     ${{ ((github.event_name == 'push' && github.ref_name != 'main')
@@ -132,10 +134,11 @@ jobs:
               task="$TASK"
               ;;
           esac
+          # main's gates run from release-gates.yml as main moves; a release
+          # branch is gated here, in its own release chain.
           case "$task" in
-            daily|branch) gates=true; release=true ;;
-            gates) gates=true; release=false ;;
-            release) gates=false; release=true ;;
+            branch) gates=true; release=true ;;
+            daily|release) gates=false; release=true ;;
             *) gates=false; release=false ;;
           esac
           {
@@ -371,93 +374,21 @@ jobs:
           node scripts/release/next-release.mjs --out preview >/dev/null
           node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md
 
-  gate-cross-platform:
-    name: Gate (macOS, Windows)
+  gates:
+    name: Gates
     needs: route
     if: needs.route.outputs.gates == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/cross-platform-tests.yml
-    with:
-      linux: false
-      macos_windows: true
-      restore_cache: false
-
-  gate-main-thread:
-    name: Gate (main thread)
-    needs: route
-    if: needs.route.outputs.gates == 'true'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/main-thread-regression.yml
-
-  mark-gates:
-    name: Mark the gates
-    needs: [route, gate-cross-platform, gate-main-thread]
-    if: ${{ !cancelled() && needs.route.outputs.gates == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: ci-evidence
     permissions:
       contents: read
       actions: read
-    steps:
-      - name: CI evidence App token
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
-          private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
-          permission-statuses: write
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      # The gates tested github.sha, the commit this run started on. A gate is a
-      # success only when its own jobs ran and passed: a called workflow whose
-      # legs were skipped also reports success. A gate that was cancelled says
-      # nothing about the commit, so it leaves no mark.
-      - name: Mark the commit
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          RUN_TOKEN: ${{ github.token }}
-          CROSS_PLATFORM: ${{ needs.gate-cross-platform.result }}
-          MAIN_THREAD: ${{ needs.gate-main-thread.result }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          jobs="$(GH_TOKEN="$RUN_TOKEN" gh api --paginate \
-            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
-            --jq '.jobs[] | "\(.conclusion)\t\(.name)"')"
-          verdict() {  # the gate's result, then the jobs that must each have passed
-            local result="$1"; shift
-            case "$result" in
-              success) ;;
-              failure) echo failure; return ;;
-              *) echo none; return ;;
-            esac
-            for name in "$@"; do
-              grep -qxF "$(printf 'success\t%s' "$name")" <<<"$jobs" || { echo failure; return; }
-            done
-            echo success
-          }
-          mark() {  # context, state
-            if [ "$2" = none ]; then echo "$1: no mark"; return; fi
-            node scripts/release/statuses.mjs set --sha "$GITHUB_SHA" --context "$1" \
-              --state "$2" --description "$2" --url "$RUN_URL"
-          }
-          mark publisher/cross-platform "$(verdict "$CROSS_PLATFORM" \
-            "Gate (macOS, Windows) / Platform: (macos-latest)" \
-            "Gate (macOS, Windows) / Platform: (windows-latest)")"
-          mark publisher/main-thread "$(verdict "$MAIN_THREAD" \
-            "Gate (main thread) / main-thread regression")"
+    uses: ./.github/workflows/release-gates.yml
 
   plan:
     name: Plan the release
-    needs: [route, mark-gates]
-    if: ${{ !cancelled() && needs.route.outputs.release == 'true' && needs.mark-gates.result != 'failure' }}
+    # After the gates when this run had any; the candidate is chosen by the
+    # marks either way.
+    needs: [route, gates]
+    if: ${{ !cancelled() && needs.route.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Reading needs no key: the workflow's own token reads statuses, tags,
