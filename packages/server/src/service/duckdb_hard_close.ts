@@ -502,6 +502,12 @@ export function isDeadDuckDBInstance(activeDB: DuckDBActiveInstance): boolean {
    return deadInstances.has(activeDB);
 }
 
+/** Whether `handle` is on a dead instance kept for good: it is never closed, so releasing a result frees nothing. */
+export function isOnAbandonedDuckDBInstance(handle: object): boolean {
+   const instance = handleInstance.get(handle);
+   return instance !== undefined && pinned.get(instance)?.abandoned === true;
+}
+
 /** The dead instance `connection` was bound to, even after it closed. */
 export function invalidatedInstanceOf(
    connection: object,
@@ -812,7 +818,7 @@ async function statementFailed(
 }
 
 /** The log number of the native instance behind `active`, for a line that names it. */
-function instanceIdOf(
+export function instanceIdOf(
    active: DuckDBActiveInstance | undefined,
 ): number | undefined {
    return active ? duckDBInstanceId(undefined, active.instance) : undefined;

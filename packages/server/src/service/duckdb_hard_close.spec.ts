@@ -45,9 +45,12 @@ import {
    heldDownConnections,
    installDuckDBInstanceSharing,
 } from "./duckdb_instance_sharing";
+import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import { unrecoverableEntries } from "./environment_store";
 
 installDuckDBInstanceSharing();
+// As connection.ts installs them: the gate's stream body drains a result cut short.
+installDuckDBStatementGate();
 installDuckDBHardClose();
 
 /**
@@ -126,7 +129,8 @@ describe("DuckDB hard close", () => {
       // duckdb_instance_sharing.ts also rely on what these files' bodies do and
       // on their instance fields (closed, connection, connecting, setupError,
       // normalized, shareKey, activeDBs). After a db-duckdb upgrade, re-audit
-      // those, then update the hashes.
+      // those, then update the hashes. duckdb_statement_gate.ts reproduces
+      // runSQLStream's body, so a changed connection hash means re-audit it too.
       const dist = path.dirname(require.resolve("@malloydata/db-duckdb"));
       const sha = (file: string) =>
          createHash("sha256")
@@ -2590,15 +2594,17 @@ describe("a death returns the streams its holders left paused", () => {
       return stream;
    }
 
-   /** Whether `promise` settles within a few turns of the loop: a hang fails the assertion instead of timing the suite out. */
+   /** Whether `promise` settles within seconds (a returned stream's drain is native fetches): a hang fails the assertion instead of timing the suite out. */
    async function settlesSoon(promise: Promise<unknown>): Promise<boolean> {
-      let done = false;
-      void promise.then(
-         () => (done = true),
-         () => (done = true),
-      );
-      for (let turn = 0; turn < 5 && !done; turn++) await settle();
-      return done;
+      return Promise.race([
+         promise.then(
+            () => true,
+            () => true,
+         ),
+         new Promise<boolean>((resolve) =>
+            setTimeout(() => resolve(false), 5000),
+         ),
+      ]);
    }
 
    /** Kill the instance of `dir` from a wrapper of its own. */
@@ -2647,6 +2653,52 @@ describe("a death returns the streams its holders left paused", () => {
          expect(await deadInstanceClosed(activeDB)).toBe("closed");
          expect(probe.disconnects).toBe(1);
          expect(duckDBCallsInFlight(holder)).toBe(0);
+      });
+   });
+
+   /** Count the fetches `connection`'s handle makes of the streaming results it opens. */
+   function countFetches(connection: DuckDBConnection) {
+      const handle = handleOf(connection) as unknown as {
+         stream(sql: string): Promise<{ fetchChunk(): Promise<unknown> }>;
+      };
+      const stream = handle.stream.bind(handle);
+      const probe = { fetches: 0 };
+      handle.stream = async (sql) => {
+         const result = await stream(sql);
+         const fetchChunk = result.fetchChunk.bind(result);
+         result.fetchChunk = () => {
+            probe.fetches++;
+            return fetchChunk();
+         };
+         return result;
+      };
+      return probe;
+   }
+
+   it("a returned stream reads its result to the end at the death, unless its instance is abandoned", async () => {
+      await inTempDir(async (dir) => {
+         const plain = await openIn(dir);
+         const plainDB = activeDBOf(plain);
+         failOn(plain, "", () => false);
+         const plainFetches = countFetches(plain);
+         await pausedStream(plain);
+         const read = plainFetches.fetches;
+         await killFrom(dir);
+         expect(await settlesSoon(deadInstanceClosed(plainDB))).toBe(true);
+         expect(plainFetches.fetches).toBeGreaterThan(read);
+      });
+      await inTempDir(async (dir) => {
+         const catalog = await openIn(dir);
+         const catalogDB = activeDBOf(catalog);
+         await catalog.runSQL("ATTACH ':memory:' AS x");
+         failOn(catalog, "", () => false);
+         const catalogFetches = countFetches(catalog);
+         await pausedStream(catalog);
+         const read = catalogFetches.fetches;
+         await killFrom(dir);
+         expect(await settlesSoon(deadInstanceClosed(catalogDB))).toBe(true);
+         expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
+         expect(catalogFetches.fetches).toBe(read);
       });
    });
 

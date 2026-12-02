@@ -219,6 +219,7 @@ and never carry a DuckDB message:
 | `duckdb_fatal_probe` | A fatal error that is not DuckDB's invalidated text is being confirmed with a `SELECT 1` on a fresh connection to the instance (`instance`, `fatalType`). At `warn`. |
 | `duckdb_fatal_survived` | The probe found the instance alive, so the statement's error stays its own and nothing is replaced (`instance`, `fatalType`, and `probeErrorCode` when the probe failed). At `warn`. |
 | `destination_session_join_killed_instance` | A storage destination session's join statement killed the pool's DuckDB instance, once per destination (`connection`, `instance`, `fatalType`); no session of that destination joins again. |
+| `duckdb_stream_drain_incomplete` | A stream read short did not finish closing its DuckDB result within its bound (`instance`), so the result is left to the garbage collector and its instance's file can stay open until then. At `warn`. |
 | `duckdb_parser_invalidated` | The SQL parser's DuckDB instance was invalidated by a fatal error (`fatalType`) and is being reset. At `warn`. |
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 | `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). A cleanup that failed while reopening is not retried: the store is already unrecoverable. |

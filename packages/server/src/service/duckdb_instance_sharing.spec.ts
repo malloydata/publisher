@@ -1514,6 +1514,7 @@ describe("a real DuckDB invalidation, in a child process", () => {
          sibling: { outcome: string; cause: string | null };
          pausedNext: string;
          closed: string;
+         handlesAtReopen: number | null;
          rows: number[] | string;
          abandoned: number;
          unrecoverable: "process" | "connection" | null;
@@ -1533,6 +1534,33 @@ describe("a real DuckDB invalidation, in a child process", () => {
          abandoned: 0,
          unrecoverable: null,
       });
+      // The paused stream's native result held the file open until it was collected, and Windows refuses a second open; null where /proc is not readable.
+      if (result.handlesAtReopen !== null) {
+         expect(result.handlesAtReopen).toBe(0);
+      }
+   });
+
+   it("reopens a plain file with no handle still on it after streams were read short, then a really invalidated instance closes", async () => {
+      const result = await fixtureResult<{
+         error: string | null;
+         cappedRows: number;
+         closed: string;
+         handlesAtReopen: number | null;
+         rows: number[] | string;
+         abandoned: number;
+         unrecoverable: "process" | "connection" | null;
+      }>("cut-stream");
+      expectRaised(result.error);
+      expect(result).toMatchObject({
+         cappedRows: 3,
+         closed: "closed",
+         rows: [1, 2, 3],
+         abandoned: 0,
+         unrecoverable: null,
+      });
+      if (result.handlesAtReopen !== null) {
+         expect(result.handlesAtReopen).toBe(0);
+      }
    });
 
    it("returns a stream paused on an abandoned catalog instance, refusing its reader, and a full GC afterwards does not abort the process", async () => {

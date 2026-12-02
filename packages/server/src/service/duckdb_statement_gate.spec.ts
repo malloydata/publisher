@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { logger } from "../logger";
 import { streamSqlWithBudget } from "../stream_helpers";
 import {
    installDuckDBStatementGate,
@@ -230,6 +231,230 @@ describe("concurrent statements on one DuckDB connection", () => {
          .then(() => order.push("other"));
       await Promise.all([held, other]);
       expect(order).toEqual(["body", "other"]);
+   });
+});
+
+type SpiedResult = {
+   fetchChunk(): Promise<{ rowCount: number } | null>;
+   yieldRowObjectJson(): AsyncIterable<unknown[]>;
+};
+type SpiedHandle = {
+   run(sql: string): Promise<unknown>;
+   interrupt(): void;
+   stream(sql: string): Promise<SpiedResult>;
+};
+
+describe("a stream that ends before its result is read to the end", () => {
+   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "statement-gate-drain-"));
+   let connection: DuckDBConnection;
+
+   beforeAll(async () => {
+      connection = new DuckDBConnection({
+         name: "duckdb",
+         databasePath: ":memory:",
+         workingDirectory: dir,
+      });
+      await connection.runSQL(
+         `CREATE TABLE t AS SELECT i AS id FROM range(${ROWS}) r(i)`,
+      );
+   });
+   afterAll(async () => {
+      await connection.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+   });
+
+   const handle = () =>
+      (connection as unknown as { connection: SpiedHandle }).connection;
+
+   /** What the connection's handle is asked for, in order, until `restore()`. */
+   function spy(): { events: string[]; restore: () => void } {
+      const native = handle();
+      const { run, interrupt, stream } = native;
+      const events: string[] = [];
+      native.run = (sql) => {
+         events.push("run");
+         return run.call(native, sql);
+      };
+      native.interrupt = () => {
+         events.push("interrupt");
+         interrupt.call(native);
+      };
+      native.stream = async (sql) => {
+         const result = await stream.call(native, sql);
+         const fetchChunk = result.fetchChunk.bind(result);
+         result.fetchChunk = async () => {
+            const chunk = await fetchChunk();
+            events.push(!chunk || chunk.rowCount === 0 ? "fetch:end" : "fetch");
+            return chunk;
+         };
+         return result;
+      };
+      return {
+         events,
+         restore() {
+            Object.assign(native, { run, interrupt, stream });
+         },
+      };
+   }
+
+   /** Stops on a stream's first row, as a reader that has seen enough does. */
+   async function readOneRow(options: object = ALL): Promise<void> {
+      for await (const _row of connection.runSQLStream(
+         "SELECT * FROM t",
+         options,
+      )) {
+         break;
+      }
+   }
+
+   /** The stream ended with the result interrupted and read to its end, before the next statement. */
+   async function expectDrainedBeforeNextStatement(
+      events: string[],
+   ): Promise<void> {
+      const before = events.length;
+      await connection.runSQL("SELECT 1 AS one", ALL);
+      expect(events.slice(0, before)).toContain("interrupt");
+      expect(events[before - 1]).toBe("fetch:end");
+      expect(events[before]).toBe("run");
+   }
+
+   it("a stream returned early interrupts its handle and reads its result to the end before the next statement on that connection runs", async () => {
+      const probe = spy();
+      try {
+         await readOneRow();
+         await expectDrainedBeforeNextStatement(probe.events);
+      } finally {
+         probe.restore();
+      }
+   });
+
+   it("a stream read to its end neither interrupts nor fetches again", async () => {
+      const probe = spy();
+      try {
+         expect(await drain(connection, "SELECT * FROM t")).toBe(ROWS);
+         expect(probe.events).not.toContain("interrupt");
+         expect(probe.events.filter((e) => e === "fetch:end")).toHaveLength(1);
+         expect(probe.events.at(-1)).toBe("fetch:end");
+      } finally {
+         probe.restore();
+      }
+   });
+
+   it("a stream cut by rowLimit, or by its abortSignal, drains the same way", async () => {
+      const limited = spy();
+      try {
+         expect(await drain(connection, "SELECT * FROM t")).toBe(ROWS);
+         limited.events.length = 0;
+         for await (const _row of connection.runSQLStream("SELECT * FROM t", {
+            rowLimit: 10,
+         })) {
+            // read to the cap
+         }
+         await expectDrainedBeforeNextStatement(limited.events);
+      } finally {
+         limited.restore();
+      }
+
+      const aborted = spy();
+      try {
+         const ac = new AbortController();
+         for await (const _row of connection.runSQLStream("SELECT * FROM t", {
+            ...ALL,
+            abortSignal: ac.signal,
+         })) {
+            ac.abort();
+         }
+         await expectDrainedBeforeNextStatement(aborted.events);
+      } finally {
+         aborted.restore();
+      }
+   });
+
+   it("a drain that is still producing after 1024 fetches stops and logs duckdb_stream_drain_incomplete once, without DuckDB's text", async () => {
+      const native = handle();
+      const stream = native.stream;
+      let fetches = 0;
+      native.stream = async () => ({
+         async *yieldRowObjectJson() {
+            yield [{ a: 1 }];
+            yield [{ a: 2 }];
+         },
+         async fetchChunk() {
+            fetches++;
+            return { rowCount: 1 };
+         },
+      });
+      const warn = spyOn(logger, "warn");
+      try {
+         await readOneRow();
+         expect(fetches).toBe(1024);
+         const drained = (warn.mock.calls as unknown[][])
+            .map(([, meta]) => meta as { code?: string } | undefined)
+            .filter((meta) => meta?.code === "duckdb_stream_drain_incomplete");
+         expect(drained).toHaveLength(1);
+         expect(Object.keys(drained[0]!).sort()).toEqual(["code", "instance"]);
+      } finally {
+         native.stream = stream;
+         warn.mockRestore();
+      }
+   });
+
+   it("a stream whose pull fails is not drained", async () => {
+      const native = handle();
+      const stream = native.stream;
+      let fetches = 0;
+      native.stream = async () => ({
+         async *yieldRowObjectJson() {
+            yield [{ a: 1 }];
+            throw new Error("INTERNAL Error: pull failed");
+         },
+         async fetchChunk() {
+            fetches++;
+            return null;
+         },
+      });
+      const probe = spy();
+      try {
+         await expect(drain(connection, "SELECT * FROM t")).rejects.toThrow(
+            /^INTERNAL Error/,
+         );
+         expect(fetches).toBe(0);
+         expect(probe.events).not.toContain("interrupt");
+      } finally {
+         probe.restore();
+         native.stream = stream;
+      }
+   });
+
+   it("a fetch that throws during the drain ends it, and return() resolves", async () => {
+      const native = handle();
+      const stream = native.stream;
+      native.stream = async () => ({
+         async *yieldRowObjectJson() {
+            yield [{ a: 1 }];
+            yield [{ a: 2 }];
+         },
+         async fetchChunk() {
+            throw new Error("INTERRUPT Error: Interrupted!");
+         },
+      });
+      const warn = spyOn(logger, "warn");
+      try {
+         const rows = connection
+            .runSQLStream("SELECT * FROM t", ALL)
+            [Symbol.asyncIterator]();
+         await rows.next();
+         expect(await rows.return?.(undefined)).toEqual({
+            done: true,
+            value: undefined,
+         });
+         expect(warn).not.toHaveBeenCalled();
+      } finally {
+         native.stream = stream;
+         warn.mockRestore();
+      }
+      // The gate was released: the connection runs its next statement.
+      expect(await drain(connection, "SELECT * FROM t")).toBe(ROWS);
    });
 });
 

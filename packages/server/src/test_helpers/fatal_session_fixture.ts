@@ -30,6 +30,9 @@
  *   runs a statement that would take minutes, which the death interrupts
  *   before it disconnects the sibling's handle; a third wrapper leaves a stream
  *   on a row, which the death returns so the instance still closes.
+ * - `cut-stream`: the same on a plain file after two streams were read short (a
+ *   row cap, a reader that stopped): the file's replacement opens with no
+ *   handle of this process still on it.
  * - `catalog-sibling`: the same on an in-memory instance that attached a
  *   DuckLake (abandoned, never freed), with a second wrapper leaving a stream on
  *   a row: the death returns it, its next pull is refused, and a full GC after
@@ -56,6 +59,7 @@ import {
    mkdirSync,
    mkdtempSync,
    readdirSync,
+   readlinkSync,
    rmSync,
    statSync,
    utimesSync,
@@ -600,6 +604,25 @@ async function memoryLakes() {
    };
 }
 
+/** The handles this process holds on `file` and its sidecars, where /proc says (Linux); null elsewhere. */
+function openHandlesOn(file: string): number | null {
+   let fds: string[];
+   try {
+      fds = readdirSync("/proc/self/fd");
+   } catch {
+      return null;
+   }
+   let held = 0;
+   for (const fd of fds) {
+      try {
+         if (readlinkSync(`/proc/self/fd/${fd}`).startsWith(file)) held++;
+      } catch {
+         // The directory listing's own descriptor is gone by now.
+      }
+   }
+   return held;
+}
+
 /** A real invalidation of a plain file instance while a sibling wrapper on it runs a statement that would take minutes: the death interrupts it, closes the instance, and the file reopens with its rows. */
 async function sibling() {
    const dir = scratchDir("sibling-");
@@ -638,6 +661,7 @@ async function sibling() {
    const siblingResult = await long;
    const closed = await deadInstanceClosed(activeDB);
    const pausedNext = await pullOutcome(paused);
+   const handlesAtReopen = openHandlesOn(join(dir, "f.duckdb"));
    const fresh = open();
    const rows = await committedIds(fresh, "duckdb").catch(
       (e: unknown) => (e as Error).name,
@@ -649,6 +673,55 @@ async function sibling() {
       sibling: siblingResult,
       pausedNext,
       closed,
+      handlesAtReopen,
+      rows,
+      abandoned: abandonedDuckDBInstanceCount(),
+      unrecoverable: faultNow(),
+   };
+}
+
+/** Streams read short on a plain file instance, then its real invalidation: the replacement opens the file with none still held, and reads the committed rows. */
+async function cutStream() {
+   const dir = scratchDir("cut-");
+   const parquet = join(dir, "enc.parquet");
+   await writeEncryptedParquet(parquet);
+   const open = () =>
+      new MalloyDuckDBConnection({
+         name: "c",
+         databasePath: join(dir, "f.duckdb"),
+      });
+   const failing = open();
+   await failing.runSQL(PARQUET_KEY);
+   await failing.runSQL("SET parquet_metadata_cache = true");
+   await failing.runSQL("CREATE TABLE kept AS SELECT * FROM range(1, 4) t(id)");
+   const activeDB = (
+      MalloyDuckDBConnection as unknown as { activeDBs: Record<string, never> }
+   ).activeDBs[(failing as unknown as { shareKey: string }).shareKey];
+   const capped = open();
+   const stopped = open();
+   const wide = "SELECT i FROM range(5000000) t(i)";
+   let cappedRows = 0;
+   for await (const rows of capped.runSQLStream(wide, { rowLimit: 3 })) {
+      void rows;
+      cappedRows++;
+   }
+   for await (const rows of stopped.runSQLStream(wide, { rowLimit: 5000000 })) {
+      void rows;
+      break;
+   }
+   const error = await fire(failing, triggerSQL("duckdb", parquet), false, "");
+   const closed = await deadInstanceClosed(activeDB);
+   const handlesAtReopen = openHandlesOn(join(dir, "f.duckdb"));
+   const fresh = open();
+   const rows = await committedIds(fresh, "duckdb").catch(
+      (e: unknown) => (e as Error).name,
+   );
+   await fresh.close();
+   return {
+      error: error && message(error),
+      cappedRows,
+      closed,
+      handlesAtReopen,
       rows,
       abandoned: abandonedDuckDBInstanceCount(),
       unrecoverable: faultNow(),
@@ -826,18 +899,20 @@ const result =
                 ? await catalogSibling()
                 : mode === "sibling"
                   ? await sibling()
-                  : mode === "store"
-                    ? await store(scenarioName === "txn")
-                    : mode === "invalidated-text"
-                      ? await invalidatedText(scenarioName === "txn")
-                      : mode === "probe-connect"
-                        ? await probeConnect(scenarioName === "txn")
-                        : mode === "survives"
-                          ? await survives()
-                          : (() => {
-                               throw new Error(
-                                  `Unknown fixture scenario: ${mode} ${scenarioName}`,
-                               );
-                            })();
+                  : mode === "cut-stream"
+                    ? await cutStream()
+                    : mode === "store"
+                      ? await store(scenarioName === "txn")
+                      : mode === "invalidated-text"
+                        ? await invalidatedText(scenarioName === "txn")
+                        : mode === "probe-connect"
+                          ? await probeConnect(scenarioName === "txn")
+                          : mode === "survives"
+                            ? await survives()
+                            : (() => {
+                                 throw new Error(
+                                    `Unknown fixture scenario: ${mode} ${scenarioName}`,
+                                 );
+                              })();
 console.log(`RESULT ${JSON.stringify(result)}`);
 process.exit(0);

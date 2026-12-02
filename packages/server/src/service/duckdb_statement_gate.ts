@@ -29,23 +29,130 @@
  * from running (`gate_wait_ms`, `exec_ms`); a native call run past the gate
  * counts toward `native_in_flight`. Neither changes when a statement runs.
  *
+ * Early ends: node-api cannot destroy a streaming result, and one not read to
+ * its end holds its instance's file open until it is collected, so a file
+ * instance closed after a death or a retirement would still own its file when
+ * the replacement opens it. The stream body here reproduces db-duckdb's
+ * `runSQLStream` (audited by the source hash in duckdb_hard_close.spec.ts) and,
+ * when it ends short (a row cap, an abort, a stopped reader, a death),
+ * interrupts its handle and fetches the result to its end before the gate is
+ * released.
+ *
  * Upstream fix: `@malloydata/db-duckdb` (malloydata/malloy) should serialize
  * statements per native connection, or hold the connection for a stream's life,
- * and `runSQLStream` should throw on abort instead of returning quietly.
- * Delete this module, and its install in connection.ts, once a release does.
+ * `runSQLStream` should throw on abort instead of returning quietly, and it
+ * should release its result when it ends early (node-api has no result
+ * destroy). Delete this module, and its install in connection.ts, once a
+ * release does; the stream body here goes once a release frees the result.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { Mutex } from "async-mutex";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { logger } from "../logger";
-import { dbDuckDBConnectionMembersMatch } from "./duckdb_hard_close";
+import {
+   dbDuckDBConnectionMembersMatch,
+   instanceIdOf,
+   instanceOfHandle,
+   isOnAbandonedDuckDBInstance,
+} from "./duckdb_hard_close";
 import { gateRequested, nativeCall } from "./statement_timing";
 
+/** A native streaming result, as far as the stream body reads it. */
+interface NativeResult {
+   fetchChunk(): Promise<{ rowCount: number } | null | undefined>;
+   yieldRowObjectJson(): AsyncIterable<Record<string, unknown>[]>;
+}
+
+/** The node-api handle, as far as the stream body drives it. */
+interface NativeHandle {
+   interrupt(): void;
+   stream(sql: string): Promise<NativeResult>;
+}
+
+interface StreamOptions {
+   rowLimit?: number;
+   abortSignal?: AbortSignal;
+   queryMetadata?: unknown;
+}
+
 interface Internals {
+   connection: NativeHandle | null;
    setup(): Promise<void>;
+   readQueryOptions(): { rowLimit?: number };
+   sqlWithQueryMetadata(sql: string, queryMetadata?: unknown): string;
    runDuckDBQuery(sql: string): Promise<unknown>;
    runSQLStream(sql: string, options?: unknown): AsyncIterableIterator<unknown>;
+}
+
+/** Fetches a cut stream's drain makes before it leaves the result to the GC; a drain was measured at 3 to 38. */
+const MAX_DRAIN_FETCHES = 1024;
+
+/** Interrupt `handle` and read `result` to its end, which is what frees the native result; never throws. */
+async function drainResult(
+   handle: NativeHandle,
+   result: NativeResult,
+): Promise<void> {
+   if (isOnAbandonedDuckDBInstance(handle)) return;
+   try {
+      handle.interrupt();
+      for (let fetched = 0; fetched < MAX_DRAIN_FETCHES; fetched++) {
+         const chunk = await result.fetchChunk();
+         if (!chunk || chunk.rowCount === 0) return;
+      }
+   } catch {
+      // DuckDB closes the result on the path that threw.
+      return;
+   }
+   logger.warn("A cut DuckDB stream's result was not read to its end", {
+      code: "duckdb_stream_drain_incomplete",
+      instance: instanceIdOf(instanceOfHandle(handle)),
+   });
+}
+
+/** db-duckdb's `runSQLStream`, whose early end drains its result. */
+async function* runSQLStreamDraining(
+   this: Internals,
+   sql: string,
+   { rowLimit, abortSignal, queryMetadata }: StreamOptions = {},
+): AsyncIterableIterator<unknown> {
+   rowLimit ??= this.readQueryOptions().rowLimit;
+   await this.setup();
+   const handle = this.connection;
+   if (!handle) {
+      throw new Error("Connection not open");
+   }
+   const statements = sql.split("-- hack: split on this");
+   while (statements.length > 1) {
+      await this.runDuckDBQuery(statements[0]);
+      statements.shift();
+   }
+   const result = await handle.stream(
+      this.sqlWithQueryMetadata(statements[0], queryMetadata),
+   );
+   let ended = false;
+   try {
+      let index = 0;
+      for await (const chunk of result.yieldRowObjectJson()) {
+         for (const row of chunk) {
+            if (
+               (rowLimit !== undefined && index >= rowLimit) ||
+               abortSignal?.aborted
+            ) {
+               return;
+            }
+            index++;
+            yield row;
+         }
+      }
+      ended = true;
+   } catch (error) {
+      // A pull that failed (a fatal error among them) already closed its result; the hard close decides the instance's fate after this.
+      ended = true;
+      throw error;
+   } finally {
+      if (!ended) await drainResult(handle, result);
+   }
 }
 
 const gates = new WeakMap<object, Mutex>();
@@ -176,7 +283,6 @@ export function installDuckDBStatementGate(): void {
    }
    const proto = DuckDBConnection.prototype as unknown as Internals;
    const runDuckDBQuery = proto.runDuckDBQuery;
-   const runSQLStream = proto.runSQLStream;
 
    proto.runDuckDBQuery = function (this: Internals, sql: string) {
       const hold = holding.getStore();
@@ -208,7 +314,11 @@ export function installDuckDBStatementGate(): void {
       try {
          // The abort can win the same tick as the gate.
          if (signal?.aborted) return;
-         const inner = runSQLStream.call(this, sql, options);
+         const inner = runSQLStreamDraining.call(
+            this,
+            sql,
+            options as StreamOptions | undefined,
+         );
          try {
             for (;;) {
                const step = await holding.run(hold, () =>
