@@ -5935,7 +5935,10 @@ components:
         of a target the package declares with `#(extract) into=`) whose own table cannot answer it: none for the target
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
-        once the extract's state changes. The message names the target as the model writes it, never a physical table."
+        once the extract's state changes. The message names the target as the model writes it, never a physical table.
+        EXTRACT_QUERY_NOT_RUNNABLE (400, also in development) means the query is rooted at an extract query itself (by
+        `queryName`, an ad-hoc `run:` or MCP): only the extract's build runs it, so it never answers; read the extract
+        through its target's `.table()`."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -5944,6 +5947,7 @@ components:
         - EXTRACT_NOT_BUILT
         - EXTRACT_REFUSED
         - EXTRACT_EXPIRED
+        - EXTRACT_QUERY_NOT_RUNNABLE
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY

@@ -56,6 +56,15 @@ tables would share one name. The extract's readers fail to compile with:
 the name. A connection the package extracts into is exempt: it places a bare name in its own
 catalog's `main`.
 
+## The extract query runs only in its build
+
+Only the extract's build runs the extract query. A query rooted at it, whether REST `queryName`
+naming it (as a data app names it), an ad-hoc `run: orders_extract -> …`, a report's tile, a
+notebook's cell, MCP `execute_query`, or a selective import's rename of it, is refused with a 400
+`EXTRACT_QUERY_NOT_RUNNABLE` (the error body carries `extract`), never run against the origin.
+It is permanent and not retried. Read the extract through its target's `.table()` instead. (A
+definition in the model that reads the extract query fails the load, `extract-query-referenced`.)
+
 ## Every surface fails closed
 
 A reader of an extract answers from the extract's table or fails; nothing serves it from the

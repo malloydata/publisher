@@ -1102,6 +1102,14 @@ export class ExtractBinder {
       return this.first;
    }
 
+   /**
+    * The served models' declarations. Throws when they cannot be read: a
+    * caller fails closed, never as if the package declared none.
+    */
+   async declarations(): Promise<readonly ExtractDeclaration[]> {
+      return (await this.current()).declarations;
+   }
+
    /** The targets `connection` binds in the served models' scan, lower case. */
    async targetsOf(connection: string): Promise<ReadonlySet<string>> {
       const scan = await this.current().catch(() => NO_EXTRACTS);

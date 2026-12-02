@@ -9,6 +9,7 @@ import {
 import type { BoundTables } from "./materialization";
 import { extractReaderStoredFindings } from "./extracts/extract_reader_stored";
 import type { ExtractFinding } from "./extracts/extract_scan";
+import type { ExtractQueryRef } from "./extracts/extract_query_guard";
 import {
    ExtractBinder,
    extractBinderOf,
@@ -1245,6 +1246,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.modelPolicy.setSiblingModelDefResolver(
          (url: string): ModelDef | undefined => byUrl.get(url)?.getModelDef(),
       );
+      this.modelPolicy.setExtractQueries(() => this.extractQueryRefs());
    }
 
    static async create(
@@ -3063,6 +3065,24 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                | undefined,
          bound,
       );
+   }
+
+   /**
+    * The package's extract queries, with each one's compiled definition in
+    * its declaring model, which no query may be rooted at. Rejects when the
+    * declarations cannot be read.
+    */
+   private async extractQueryRefs(): Promise<ExtractQueryRef[]> {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder) return [];
+      return (await binder.declarations()).map((d) => ({
+         queryName: d.queryName,
+         modelPath: d.modelPath,
+         target: `${d.connection}.${d.target}`,
+         def: this.models.get(d.modelPath)?.getModelDef()?.contents[
+            d.queryName
+         ],
+      }));
    }
 
    /** The async input of {@link formatCarriesCeilingLeaks}, prepared before a listing is judged. */

@@ -2693,7 +2693,10 @@ paths:
         query answers 409 with `reason` EXTRACT_NOT_BUILT (no table for the target here yet),
         EXTRACT_REFUSED (the extract was refused when the package loaded; the message says why)
         or EXTRACT_EXPIRED (the table is older than its `freshness.max=`). The message names the
-        target as the model writes it and the extract query, never a physical table.
+        target as the model writes it and the extract query, never a physical table. A query
+        rooted at the extract query itself (`queryName` naming it, or an ad-hoc `run:` that
+        starts from it) is refused 400 EXTRACT_QUERY_NOT_RUNNABLE: only the extract's build
+        runs it, and its rows are read through the target's `.table()`.
       parameters:
         - name: environmentName
           in: path
@@ -4595,9 +4598,14 @@ paths:
 components:
   responses:
     BadRequest:
-      description:
+      description: >-
         The request was malformed or cannot be performed given the current
-        state of the system
+        state of the system. With `reason: EXTRACT_QUERY_NOT_RUNNABLE` (in
+        development, not yet emitted by any release), the query is rooted at
+        an extract query itself (its `queryName`, or an ad-hoc `run:`
+        starting from it): only the extract's build runs that query, so it
+        never answers and is not retried; read the extract through its
+        target's `.table()`. The body carries `extract`.
       content:
         application/json:
           schema:
@@ -11601,7 +11609,11 @@ components:
             never answered live: not from its origin, and not from a table of
             the managed database that shares the target's name. Each is
             deferred, not wrong: the same query succeeds once the extract's
-            state changes. The message names the target as the model writes it
+            state changes. EXTRACT_QUERY_NOT_RUNNABLE (400, also in
+            development) is the exception, permanent and never retried: the query is rooted at the extract
+            query itself (REST `queryName`, an ad-hoc `run:`, MCP), which only
+            the extract's build runs, so it never answers; read the extract
+            through its target's `.table()`. The message names the target as the model writes it
             (`credible.orders`) and the extract query, never a physical table.
 
             MATERIALIZATION_REFUSED means a valid materialization declaration
@@ -11751,7 +11763,7 @@ components:
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_NOT_BUILT, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
+            EXTRACT_QUERY_NOT_RUNNABLE, MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,

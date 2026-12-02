@@ -1733,18 +1733,22 @@ export class IndexSourceUnbuiltError extends Error {
  * `EXTRACT_NOT_BUILT`, no table for the target here (not built, or not yet
  * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
  * the package loaded, the message saying why; `EXTRACT_EXPIRED`, its table
- * is older than its `freshness.max=`.
+ * is older than its `freshness.max=`; `EXTRACT_QUERY_NOT_RUNNABLE`, the
+ * query is rooted at the extract query itself, which only its build runs.
  */
 export type ExtractUnavailableReason =
    | "EXTRACT_NOT_BUILT"
    | "EXTRACT_REFUSED"
-   | "EXTRACT_EXPIRED";
+   | "EXTRACT_EXPIRED"
+   | "EXTRACT_QUERY_NOT_RUNNABLE";
 
 /** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
 const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
    EXTRACT_NOT_BUILT: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
    EXTRACT_EXPIRED: "its table is older than its freshness.max=",
+   EXTRACT_QUERY_NOT_RUNNABLE:
+      "its query runs only in its build; read it through its target's .table()",
 };
 
 /**
@@ -2969,7 +2973,11 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       },
    },
    extract_unavailable: {
-      status: 409,
+      // A query rooted at the extract query itself is the request's own
+      // mistake, permanent and never retried; every other reason is the
+      // extract's state.
+      status: (error) =>
+         error.reason === "EXTRACT_QUERY_NOT_RUNNABLE" ? 400 : 409,
       reason: (error) => error.reason,
       extract: (error) => error.details(),
       // Raised as a query runs, never while its model is set up; were it,
@@ -2978,14 +2986,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       // Deferred, not broken: an extract answers only from its own table.
       mcp: {
          advice: "fixed",
-         suggestions: (error) => [
-            "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
-            error.reason === "EXTRACT_NOT_BUILT"
-               ? "Retry once the extract is built."
-               : error.reason === "EXTRACT_EXPIRED"
-                 ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
-                 : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
-         ],
+         suggestions: (error) =>
+            error.reason === "EXTRACT_QUERY_NOT_RUNNABLE"
+               ? [
+                    "Do not retry: the extract query runs only in the extract's build, never against its origin. Query a source over its target's .table() instead, as the message names it.",
+                 ]
+               : [
+                    "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
+                    error.reason === "EXTRACT_NOT_BUILT"
+                       ? "Retry once the extract is built."
+                       : error.reason === "EXTRACT_EXPIRED"
+                         ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."
+                         : "The extract was refused when the package loaded; the message says why, and it answers once the package or its origin is fixed.",
+                 ],
       },
    },
    invalid_state_transition: { status: 409, mcp: { advice: "internal" } },

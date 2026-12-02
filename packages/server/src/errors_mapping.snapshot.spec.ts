@@ -588,6 +588,15 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ExtractUnavailableError query not runnable",
+      () =>
+         new ExtractUnavailableError(
+            "EXTRACT_QUERY_NOT_RUNNABLE",
+            "credible.orders",
+            { queryName: "orders_extract", modelPath: "sales.malloy" },
+         ),
+   ],
+   [
       "MaterializedTableDropRefusedError in use",
       () =>
          new MaterializedTableDropRefusedError(

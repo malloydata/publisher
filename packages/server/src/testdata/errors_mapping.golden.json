@@ -3414,6 +3414,45 @@
       ]
     }
   },
+  "ExtractUnavailableError query not runnable": {
+    "class": "ExtractUnavailableError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "EXTRACT_QUERY_NOT_RUNNABLE: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its query runs only in its build; read it through its target's .table(). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+        "reason": "EXTRACT_QUERY_NOT_RUNNABLE",
+        "extract": {
+          "target": "credible.orders",
+          "queryName": "orders_extract",
+          "modelPath": "sales.malloy"
+        }
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "EXTRACT_QUERY_NOT_RUNNABLE: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its query runs only in its build; read it through its target's .table(). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "Do not retry: the extract query runs only in the extract's build, never against its origin. Query a source over its target's .table() instead, as the message names it."
+      ],
+      "reason": "EXTRACT_QUERY_NOT_RUNNABLE",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "EXTRACT_QUERY_NOT_RUNNABLE: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: its query runs only in its build; read it through its target's .table(). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "suggestions": [
+        "Do not retry: the extract query runs only in the extract's build, never against its origin. Query a source over its target's .table() instead, as the message names it."
+      ],
+      "reason": "EXTRACT_QUERY_NOT_RUNNABLE",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "MaterializedTableDropRefusedError in use": {
     "class": "MaterializedTableDropRefusedError",
     "http": {

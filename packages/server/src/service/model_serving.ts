@@ -341,6 +341,8 @@ export interface ModelServingHost {
       queryName?: string,
       query?: string,
    ): "cleared" | "deferred";
+   /** Refuse a query rooted at an extract query (400 `EXTRACT_QUERY_NOT_RUNNABLE`). */
+   assertNotExtractQuery(request: QueryRequest): Promise<void>;
    /**
     * The refusal for caller text that did not compile and names a source the
     * caller may not query (the boundary's 404), or undefined when the
@@ -460,6 +462,8 @@ export class ModelServing {
          pinnedManifest(pinned),
       );
       const admitted = await this.admit(ctx);
+      // Before any compile: an extract query runs only in its build.
+      await this.host.assertNotExtractQuery(request);
       let prepared: Prepared;
       let answer: Answer;
       // Query parsing errors from the compile and the route map to a 400.

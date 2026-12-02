@@ -219,6 +219,11 @@ import { managedTablePathRefusal } from "./managed_catalog_scope";
 import { sameCatalogTablesReadable } from "./same_catalog_tables";
 import { withExtractTargetsDenied } from "./extracts/extract_target_denial";
 import {
+   extractQueryNames,
+   extractQueryNotRunnable,
+   rootedExtractQuery,
+} from "./extracts/extract_query_guard";
+import {
    type ColumnContract,
    parseContract,
 } from "./materialization/domain/column_contract";
@@ -3676,6 +3681,28 @@ export class Model {
       return (await materializer.loadQuery(queryText).getPreparedResult()).sql;
    }
 
+   /**
+    * Refuse a query rooted at one of the package's extract queries, which
+    * only the extract's build runs (extracts/extract_query_guard.ts): 400
+    * `EXTRACT_QUERY_NOT_RUNNABLE`, before anything compiles.
+    */
+   private async assertNotExtractQuery(request: {
+      sourceName?: string;
+      queryName?: string;
+      query?: string;
+   }): Promise<void> {
+      const refs = await this.policy.extractQueries?.();
+      if (!refs || refs.length === 0) return;
+      const hit = rootedExtractQuery(
+         request,
+         extractQueryNames(
+            (this.modelDef?.contents ?? {}) as Record<string, unknown>,
+            refs,
+         ),
+      );
+      if (hit) throw extractQueryNotRunnable(hit);
+   }
+
    /** This model's query pipeline (model_serving.ts), made on first use. */
    private get serving(): ModelServing {
       this.servingMemo ??= new ModelServing(this.servingPort());
@@ -3722,6 +3749,8 @@ export class Model {
             this.ensureSharedQueryModel(materializer),
          getFilters: (sourceName) => this.getFilters(sourceName),
          assertFilterGivens: (givens) => this.assertFilterGivens(givens),
+         assertNotExtractQuery: (request) =>
+            this.assertNotExtractQuery(request),
          assertQueryBoundaryEarly: (sourceName, queryName, query) =>
             this.assertQueryBoundaryEarly(sourceName, queryName, query),
          unqueryableTextRefusal: (query, compileError) =>
