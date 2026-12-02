@@ -379,3 +379,84 @@ import "mid.malloy"
       });
    });
 });
+
+// Two cases beside other shapes in one model. A gated database-tier source
+// read through a `where:`, in a model whose copy also leaves a join out
+// across connections on an unrelated source: the gate is named whatever
+// else the copy reports. And an extension of an extension over a stored
+// source on `storage=` (`c7b is c7 extend { … }`, `c7 is q extend { where:
+// n > 1 }`): answered live through the transitive import, though a direct
+// import serves it, pinned as it stands.
+describe("a transitive import's verdicts beside other shapes in the model", () => {
+   const MIXED_OVER = (p: string) => `
+source: ${p}c10_db is qg_db extend { where: n > 1 }
+source: ${p}j_lake is qc_lake extend {
+  join_one: r is duckdb.table('regions.csv') on region = r.rid
+}
+source: ${p}c7_lake is qc_lake extend { where: n > 1 }
+source: ${p}c7b_lake is ${p}c7_lake extend { where: n < 100 }
+`;
+   const MIXED = {
+      "base.malloy": `##! experimental { persistence givens }
+given: REGION :: string
+${stored("qg_db", false, true)}${stored("qc_lake", true)}`,
+      "mid.malloy": `##! experimental { persistence givens }
+import "base.malloy"
+${MIXED_OVER("v")}`,
+      "top.malloy": `##! experimental { persistence givens }
+import "mid.malloy"
+given: REGION :: string
+`,
+      "direct.malloy": `##! experimental { persistence givens }
+import "base.malloy"
+${MIXED_OVER("d")}`,
+      ...DATA,
+   };
+   const state = harness(MIXED, () => ({
+      "top gated": {
+         model: "top.malloy",
+         query: `run: vc10_db ${BY_REGION}`,
+         givens: { REGION: "a" },
+      },
+      "direct gated": {
+         model: "direct.malloy",
+         query: `run: dc10_db ${BY_REGION}`,
+         givens: { REGION: "a" },
+      },
+      "top two-level": {
+         model: "top.malloy",
+         query: `run: vc7b_lake ${BY_REGION}`,
+      },
+      "direct two-level": {
+         model: "direct.malloy",
+         query: `run: dc7b_lake ${BY_REGION}`,
+      },
+   }));
+
+   it("a gated source names inherited_gate beside the copy's other reasons", () => {
+      expect(state.fixture?.buildErrors).toEqual({});
+      expect(verdictOf(state.fixture, "qg_db")).toBe(
+         "qg_db:serves top.malloy=cross_connection_join,inherited_gate",
+      );
+   });
+
+   it("the gated source answers live through the transitive import, and from its table through a direct one", () => {
+      const live = answer(state.live["top gated"]);
+      expect(live.servedBy).toBe("live");
+      expect(answer(state.served["top gated"])).toEqual(live);
+      expect(answer(state.served["direct gated"])).toEqual({
+         servedBy: "materialized",
+         rows: answer(state.live["direct gated"]).rows,
+      });
+   });
+
+   it("an extension of an extension answers live through the transitive import, and from its table through a direct one", () => {
+      const live = answer(state.live["top two-level"]);
+      expect(live.servedBy).toBe("live");
+      expect(answer(state.served["top two-level"])).toEqual(live);
+      expect(answer(state.served["direct two-level"])).toEqual({
+         servedBy: "materialized",
+         rows: answer(state.live["direct two-level"]).rows,
+      });
+   });
+});
