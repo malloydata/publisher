@@ -1264,6 +1264,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1272,6 +1273,7 @@
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1280,6 +1282,7 @@
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1288,6 +1291,7 @@
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query does not group by or fix `lines.sku`, a fan-out dimension of the rollup's grain, so its measures would be counted once per value",
             "kind": "rollup",
             "origin": "rollup",
@@ -1296,6 +1300,7 @@
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1304,6 +1309,7 @@
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `skus`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1450,6 +1456,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1458,6 +1465,7 @@
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1466,6 +1474,7 @@
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1474,6 +1483,7 @@
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1482,6 +1492,7 @@
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1490,6 +1501,7 @@
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `created_at`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1561,6 +1573,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1569,6 +1582,7 @@
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1577,6 +1591,7 @@
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1585,6 +1600,7 @@
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1593,6 +1609,7 @@
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1601,6 +1618,7 @@
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `created_at`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1674,6 +1692,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1682,6 +1701,7 @@
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1690,6 +1710,7 @@
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `buyers`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -1698,6 +1719,7 @@
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1706,6 +1728,7 @@
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1714,6 +1737,7 @@
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `customers.segment`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1787,6 +1811,7 @@
       "path": {
         "considered": [
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1795,6 +1820,7 @@
             "tableId": "ce05b8f3811d7576ea2a2b5915cdcf21c58bbedd4d92dd5ae864faf59791c62b"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1803,6 +1829,7 @@
             "tableId": "c16967a2220e692a7cb66aa592ebc82c58ddbff983df1cff3f01dfdebfebdbfa"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1811,6 +1838,7 @@
             "tableId": "6c1fa2b7d07c6d59b4afb9296587794bd65205a2c96eebea44eec4b7d3f02bac"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1819,6 +1847,7 @@
             "tableId": "d324595eca047184eb938b58fc95b616c3bf2a3fb8e225f7ea3888959c810f8b"
           },
           {
+            "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
             "kind": "rollup",
             "origin": "rollup",
@@ -1827,6 +1856,7 @@
             "tableId": "332b92e681df22bf604875ac5ded6fe0fd9c6369c116a81f669a449b54e164de"
           },
           {
+            "declineCode": "rollup_missing_field",
             "detail": "the query aggregates `buyers`, which the rollup does not store",
             "kind": "rollup",
             "origin": "rollup",
@@ -2026,7 +2056,12 @@
       "path": {
         "considered": [
           {
-            "detail": "the result orders or groups by a string a stored table does not compare as its source does",
+            "comparison": {
+              "compare": "none",
+              "why": "collation_mismatch"
+            },
+            "declineCode": "rollup_result_order_comparison",
+            "detail": "the result orders or groups by a string a stored table does not compare as its source does: its source compares the string under a collation the stored table does not keep",
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
