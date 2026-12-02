@@ -10160,6 +10160,28 @@ components:
             names it. `kind: materialized` is `persist` or `materialize`.
             Absent when `kind` is `live`, or when the table's mechanism is not
             known.
+        sourceName:
+          type: string
+          description: >-
+            The source the table materializes; for a rollup, the source it
+            rolls up, as `QueryPathNearby.sourceName`. A name to say to a
+            person, beside `tableId`, which is the table's identity. Absent
+            for a persisted view's or named query's table (the query's
+            `viewName` names it), for a source the caller cannot list, and
+            when the source is not known.
+        grain:
+          type: array
+          description: >-
+            For a rollup: the dimensions it groups by, the ones a query may
+            name (a `private` or `internal` grain dimension is left out), so
+            two rollups of one source can be told apart ("the rollup of
+            `rides` by `rider_type`"). Absent whenever `sourceName` is, for a
+            rollup of a source with a row-level gate or one read past an entry
+            point's gate, used or skipped (a gate's fields are grain
+            dimensions, and the report never names what a gate reads), and for
+            any other kind of table.
+          items:
+            type: string
         outcome:
           type: string
           enum: [used, skipped]
@@ -13507,6 +13529,11 @@ components:
             partial rollup and no per-measure omission to check: a measure that
             cannot be correctly re-aggregated is refused at publish, so a rollup
             that exists carries everything that asked to be in it.
+
+
+            A measure declared over these alone, with no line of its own
+            (`aov is revenue / order_count`), is served from this rollup too
+            and is not listed here; `docs/preaggregation.md` has the rule.
 
     Realization:
       type: string

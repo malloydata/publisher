@@ -69,9 +69,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18"
           }
         ],
@@ -149,9 +153,13 @@
       "path": {
         "considered": [
           {
+            "grain": [
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
+            "sourceName": "orders",
             "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18"
           }
         ],
@@ -227,10 +235,14 @@
           {
             "declineCode": "rollup_grain_too_coarse",
             "detail": "the query reads `status`, which the rollup's grain does not keep",
+            "grain": [
+              "region"
+            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "skipped",
             "reason": "GRAIN_TOO_COARSE",
+            "sourceName": "orders",
             "tableId": "f59e28dc263a95a93f57a37ddad239cafd219f8863304c4da1c005bc52e8ec18"
           }
         ],
