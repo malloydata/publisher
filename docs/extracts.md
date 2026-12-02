@@ -55,7 +55,7 @@ fingerprinter reads:
 | Databricks | host, default catalog, default schema |
 | MySQL | host, port, database |
 | SQL Server | server and port, or instance; database |
-| MotherDuck | database |
+| MotherDuck | none it can read: a database name is chosen per organization, and the organization is known only to the token, so an extract reading MotherDuck is refused `extract-connection-identity-incomplete` naming `organization` |
 | DuckLake | data path, metadata schema, the catalog database's host, port and name |
 | DuckDB | its name, and each attachment's identity (an Azure attachment's host, container and path, its SAS dropped) |
 | Other | its whole configuration, every secret field dropped |
@@ -89,12 +89,22 @@ An extract query's `PersistSourcePlan` carries `extract` (`ExtractPlan`). Its me
 | `target` | required | `<connection>.<name>`, as `into=` names it (`credible.orders`) |
 | `address` | required | `<name>__x<16 lowercase hex>`, matching `^[a-z0-9_]+__x[0-9a-f]{16}$` ([The table's name](#the-tables-name)). Equal addresses share tables, so a version whose extract is unchanged binds the previous build's table with no build |
 | `queryName`, `modelPath` | required | the extract query and its file |
-| `freshnessMaxSeconds` | optional | the declaration's `freshness.max=`. Publisher enforces this and nothing else; there is never a default, from Publisher or a platform. Absent, the last good table serves while refreshes fail |
 | `bytewise` | | the paths `bytewise=` lists; empty when none |
 
 The freshness window is the plan entry's own `freshness` window (v0 `freshness.window`, v1
-`freshness.windowSeconds`): a signal that a refresh is due, never a refusal. A
-`freshness.fallback` is ignored for an extract, which never answers live.
+`freshness.windowSeconds`): a signal that a refresh is due, never a refusal.
+
+The max is the plan entry's own too, beside the window rather than in `extract`: v0
+`PersistSourcePlan.freshnessMaxSeconds`, v1 `PersistSourcePlan.freshness.maxSeconds` (v1 nests it
+in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
+seconds, optional. Publisher enforces this and nothing else; there is never a default, from
+Publisher or a platform, and it comes from the declaration, never from a manifest. Absent, the last
+good table serves while refreshes fail. Only an extract's plan entry sets it today; stored tables
+may later declare their own `freshness.max` there.
+
+An extract never answers live, so it has no fallback. A `freshness.fallback=` written on
+`#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model
+file or the package is ignored.
 
 `neverLive` (an optional boolean on `PersistSourcePlan` and on each `refusedSources[]` entry, v0
 and v1, absent meaning false) says a plan entry's table is the only answer its readers get, so a
@@ -200,8 +210,8 @@ edit the message names. `<q>` is the extract query's name and `<target>` the `in
 | `extract-refined` | declaration | `<name> refines <q>, an extract query, and would extract into its target again: write <name> as its own query, or read the extract through its target's .table()` |
 | `extract-query-referenced` | declaration | `<name> reads <q>, an extract query, whose rows exist only in its build: read the extract through its target's .table() instead` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
-| `extract-raw-sql` | declaration | `<what> on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.` (`<what>` is `A .sql() source` or `A sql_* expression`) |
-| `extract-destination-unconfigured` | declaration | `<target>: no storage destination builds extracts for <connection>: configure one over its catalog whose destinationSchema is not main or a schema <connection> reads` |
+| `extract-raw-sql` | declaration | Three forms. A `.sql()` source on the extract-bound connection, a load line: `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.` A `.sql()` or `.virtual()` in an extract's reads, a load line: `<q> reads <conn>.sql(…), whose tables an extract's table name cannot account for: read each table with <conn>.table() instead`. Author SQL (a `sql_*` expression on the extract-bound connection), a query-time refusal of that query, so its message has no `<file>:<line>: [<code>]` prefix and the package still loads: `A raw SQL expression on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.` |
+| `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection) |
 | `extract-reader-stored` (phase 4) | declaration | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source` |
 
 **Refusals refuse that extract alone.** Its readers fail `EXTRACT_REFUSED` and the rest of the
@@ -221,8 +231,8 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 
 | Code | Class | Message | Why | Fix |
 |---|---|---|---|---|
-| `extract-table-unqualified` | refusal | `<q> reads <table> on <conn> without naming its <part>: an extract's table name hashes the dataset <conn> reaches, never a default schema or search path, so name the table in full, as <conn>.table('<qualified>')` (`<part>` is `schema` on Postgres, `project` on BigQuery, `database and schema` on Snowflake) | `an extract that read whatever a session default points at could change its rows with no change to its name` | none |
-| `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` | `two different datasets would share one extract's table` | none |
+| `extract-table-unqualified` | refusal | `<q> reads <table> on <conn> without naming its <part>: an extract's table name hashes the dataset <conn> reaches, never a default schema or search path, so name the table in full, as <conn>.table('<qualified>')` (`<part>` depends on the dialect: `schema` on Postgres and the others, `project` on BigQuery, `database and schema` on Snowflake; for a file read by a relative path it is `absolute path`, since a file read must be a URL or an absolute path) | `an extract that read whatever a session default points at could change its rows with no change to its name` | none |
+| `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` (`<missing fields>` lists the identity fields of [The table's name](#the-tables-name) the connection lacks, by kind: MotherDuck names `organization`; DuckLake without a Postgres catalog names `catalog.postgresConnection`; a connection that does not resolve gives `a configuration (it does not resolve)`) | `two different datasets would share one extract's table` | none |
 | `extract-type-unmapped` | refusal | `<path> is <origin type> on <conn>; no DuckDB type holds it exactly` | `an extract must hold every value exactly` (a member under an array, a `<path>` containing `[]`: `an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query`, then the cast's own note when it has one, as `; rounds to 9 decimal places at the origin`) | a cast of the column, `requiresConfirmation` when it changes values; none when no cast is known, and none (`fix: []`) for a member under an array |
 | `extract-numeric-unconstrained` | refusal | `<path> is <reason> on <conn>; no DECIMAL of a fixed scale is sure to hold it` | `an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column` | a cast to a fixed DECIMAL, `requiresConfirmation: true`, its note varying with the cast: by default `::"numeric(p,9)"`-style, note `rounds to 9 decimal places at the origin; pick the scale the values need`; for a wide sum, `::"numeric(38,s)"`, note `keeps the column's scale; a sum past 38 digits cannot be held` |
 | `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'`; when unknown, `could not determine how <path> compares on <conn> (<reason>); confirm it is safe to compare exactly` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a byte-comparing type when one is known, then `add_bytewise` (always `requiresConfirmation`) |
@@ -281,7 +291,8 @@ This contract is chosen here, and the phase PRs match it:
   `extract-table-unqualified`, `extract-connection-identity-incomplete` and
   `extract-destination-unconfigured` (renamed from `extract-destination-unreachable`) as worded
   above; `extract-into-invalid` limiting names to letters, digits and underscores;
-  `extract-raw-sql` in the `<file>:<line>: [<code>] <message>` form; `extract-invalid` for
+  `extract-raw-sql` in its three forms (two load lines in the `<file>:<line>: [<code>] <message>`
+  form, author SQL a query-time refusal with no prefix); `extract-invalid` for
   `freshness.max` with every `freshness.window` replaced, its example included;
   `extract-type-unmapped` in phase 2's wording; the bound table named `<address>__g<generation>`;
   expiry measured from the entry's `dataAsOf`, with the `EXTRACT_EXPIRED` detail above and no
