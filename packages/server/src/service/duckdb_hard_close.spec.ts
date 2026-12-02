@@ -12,6 +12,10 @@ import * as path from "path";
 import { DuckDBInstanceReplacingError } from "../errors";
 import { unrecoverableScope } from "../liveness";
 import { logger } from "../logger";
+import {
+   failLikeDuckDB,
+   INTERNAL_ERROR,
+} from "../test_helpers/duckdb_fatal_fake";
 import * as lockdown from "./duckdb_lockdown";
 import {
    abandonedDuckDBInstanceCount,
@@ -255,8 +259,6 @@ describe("DuckDB hard close", () => {
    });
 });
 
-const INTERNAL_ERROR =
-   "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
 const INVALIDATED_ERROR =
    'FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.\nOriginal error: "Attempted to dereference shared_ptr that is NULL!"';
 
@@ -328,14 +330,9 @@ function failOn(
    when: (sql: string) => boolean = () => true,
 ) {
    const handle = handleOf(connection);
-   const run = handle.run.bind(handle);
-   const stream = handle.stream.bind(handle);
    const disconnect = handle.disconnectSync.bind(handle);
    const probe = { disconnects: 0, disconnect };
-   handle.run = (sql: string) =>
-      when(sql) ? Promise.reject(new Error(message)) : run(sql);
-   handle.stream = (sql: string) =>
-      when(sql) ? Promise.reject(new Error(message)) : stream(sql);
+   failLikeDuckDB(handle, message, when, { invalidates: false });
    handle.disconnectSync = () => {
       probe.disconnects++;
       disconnect();

@@ -17,6 +17,7 @@ import * as path from "path";
 import sinon from "sinon";
 import { DuckDBInstanceReplacingError } from "../errors";
 import { unrecoverableScope } from "../liveness";
+import { kill } from "../test_helpers/duckdb_fatal_fake";
 import { installSettings } from "../test_helpers/settings_env";
 import {
    DESTINATION,
@@ -54,19 +55,6 @@ const rows = (result: { rows: unknown[] }) => result.rows;
 type Handle = { run(sql: string): Promise<unknown> };
 const handleOf = (connection: DuckDBConnection) =>
    (connection as unknown as { connection: Handle }).connection;
-
-/** Fail the next statement the way DuckDB does when it invalidates its instance. */
-async function kill(connection: DuckDBConnection): Promise<void> {
-   handleOf(connection).run = () =>
-      Promise.reject(
-         new Error(
-            "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!",
-         ),
-      );
-   await expect(rawSQL(connection, "SELECT 2")).rejects.toThrow(
-      /^INTERNAL Error:/,
-   );
-}
 
 /** The scope key of an owner, its root, a connection name and its kind (duckdb_instance_sharing.ts, scopeKeyOf). */
 const scopeKey = (owner: string, root: string, name: string, kind: string) =>

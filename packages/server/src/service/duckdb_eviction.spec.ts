@@ -31,6 +31,11 @@ import {
    internalErrorToHttpError,
    ServiceUnavailableError,
 } from "../errors";
+import {
+   INTERNAL_ERROR,
+   INVALIDATED_ERROR,
+   kill,
+} from "../test_helpers/duckdb_fatal_fake";
 import { rawSQL } from "../test_helpers/ducklake_fake";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
@@ -53,11 +58,6 @@ import { classifyBuildError } from "./materialization/run/build_failure_class";
 import { Package } from "./package";
 import { mapRunError } from "./query_execution";
 
-const INTERNAL_ERROR =
-   "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
-const INVALIDATED_ERROR =
-   "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
-
 type Handle = { run(sql: string): Promise<unknown>; disconnectSync(): void };
 const handleOf = (connection: DuckDBConnection) =>
    (connection as unknown as { connection: Handle }).connection;
@@ -65,14 +65,6 @@ const activeDBOf = (connection: DuckDBConnection) =>
    DuckDBConnection.activeDBs[
       (connection as unknown as { shareKey: string }).shareKey
    ];
-
-/** Fail the next statement the way DuckDB does when it invalidates its instance. */
-async function kill(connection: DuckDBConnection): Promise<void> {
-   handleOf(connection).run = () => Promise.reject(new Error(INTERNAL_ERROR));
-   await expect(rawSQL(connection, "SELECT 2")).rejects.toThrow(
-      /^INTERNAL Error:/,
-   );
-}
 
 /** Intercepts only `root`'s connections: a lookup another spec left running reaches the step too. */
 function interceptSessionSetup(

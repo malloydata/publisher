@@ -50,6 +50,11 @@ import {
 } from "./duckdb_hard_close";
 import { Environment } from "./environment";
 import { availableCpus, cgroupCpuLimit } from "../settings/registry/storage";
+import {
+   INTERNAL_ERROR,
+   INVALIDATED_ERROR,
+   kill,
+} from "../test_helpers/duckdb_fatal_fake";
 import { installSettings } from "../test_helpers/settings_env";
 
 installDuckDBInstanceSharing();
@@ -142,10 +147,6 @@ afterEach(async () => {
    fs.rmSync(dir, { recursive: true, force: true });
 });
 
-const INTERNAL_ERROR =
-   "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
-const INVALIDATED_ERROR =
-   "FATAL Error: Failed: database has been invalidated because of a previous fatal error. The database must be restarted prior to being used again.";
 type Handle = {
    run(sql: string): Promise<unknown>;
    disconnectSync(): void;
@@ -155,14 +156,6 @@ const handleOf = (connection: DuckDBConnection) =>
 const activeDBOf = (connection: DuckDBConnection) =>
    DuckDBConnection.activeDBs[shareKeyOf(connection)];
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
-
-/** Fail `connection`'s next statement the way DuckDB does when it invalidates its instance. */
-async function kill(connection: DuckDBConnection): Promise<void> {
-   handleOf(connection).run = () => Promise.reject(new Error(INTERNAL_ERROR));
-   await expect(connection.runSQL("SELECT 2")).rejects.toThrow(
-      /^INTERNAL Error:/,
-   );
-}
 
 /** A statement on `connection` that stays in flight until released, then fails as on a dead instance. */
 function holdStatement(connection: DuckDBConnection) {

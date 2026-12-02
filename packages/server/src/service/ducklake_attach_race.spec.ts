@@ -18,9 +18,9 @@ import sinon from "sinon";
 import {
    DESTINATION,
    loseCatalog,
-   rawSQL,
    stubDuckLake,
 } from "../test_helpers/ducklake_fake";
+import { kill } from "../test_helpers/duckdb_fatal_fake";
 import { DuckDBInstanceUnrecoverableError } from "../errors";
 import { resetLivenessForTests, unrecoverableScope } from "../liveness";
 import { buildEnvironmentMalloyConfig } from "./connection";
@@ -30,7 +30,7 @@ import {
    isInvalidatedDuckDBConnection,
    resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
-import { isInstanceLocked } from "./duckdb_lockdown";
+import { duckDBInstanceId, isInstanceLocked } from "./duckdb_lockdown";
 import { logger } from "../logger";
 import { isDestinationCatalogUnavailableError } from "./materialization/serve/leg";
 
@@ -143,14 +143,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          const first = (await env.malloyConfig.connections.lookupConnection(
             "credible",
          )) as DuckDBConnection;
-         const handle = (
-            first as unknown as { connection: { run(): Promise<unknown> } }
-         ).connection;
-         handle.run = () =>
-            Promise.reject(
-               new Error("INTERNAL Error: shared_ptr that is NULL!"),
-            );
-         await expect(rawSQL(first, "SELECT 1")).rejects.toThrow(/^INTERNAL/);
+         await kill(first);
          expect(isInvalidatedDuckDBConnection(first)).toBe(true);
 
          const fresh = (await Promise.all(
@@ -160,7 +153,9 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          )) as DuckDBConnection[];
 
          expect(fresh[0]).not.toBe(first);
-         for (const connection of fresh) expect(connection).toBe(fresh[0]);
+         // A destination's pool hands out its own sessions: one fresh instance, not one wrapper.
+         expect(new Set(fresh.map((c) => duckDBInstanceId(c))).size).toBe(1);
+         expect(duckDBInstanceId(fresh[0])).toBeDefined();
          expect(stateOf(fresh[0]).attached.has("credible")).toBe(true);
          expect(isInstanceLocked(fresh[0])).toBe(true);
          expect(reopened).toEqual(["credible"]);
@@ -186,18 +181,9 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          const first = (await env.malloyConfig.connections.lookupConnection(
             "credible",
          )) as DuckDBConnection;
-         const handle = (
-            first as unknown as { connection: { run(): Promise<unknown> } }
-         ).connection;
          // The next lookup's check is the first statement to meet the death.
          dying = async () => {
-            handle.run = () =>
-               Promise.reject(
-                  new Error("INTERNAL Error: shared_ptr that is NULL!"),
-               );
-            await expect(rawSQL(first, "SELECT 1")).rejects.toThrow(
-               /^INTERNAL/,
-            );
+            await kill(first);
             // Let the death's close of the wrapper land, so the check fails on it.
             await new Promise<void>((resolve) => setImmediate(resolve));
          };
@@ -238,15 +224,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
             "credible",
          ) as Promise<DuckDBConnection>;
       const killer = (connection: DuckDBConnection) => async () => {
-         (
-            connection as unknown as { connection: { run(): Promise<unknown> } }
-         ).connection.run = () =>
-            Promise.reject(
-               new Error("INTERNAL Error: shared_ptr that is NULL!"),
-            );
-         await expect(rawSQL(connection, "SELECT 1")).rejects.toThrow(
-            /^INTERNAL/,
-         );
+         await kill(connection);
          await new Promise<void>((resolve) => setImmediate(resolve));
       };
       const env = build();
@@ -328,16 +306,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       const { stateOf } = stubDuckLake({
          beforeSecret: async (n) => {
             if (n !== 1) return;
-            const handle = (
-               seen[0] as unknown as { connection: { run(): Promise<unknown> } }
-            ).connection;
-            handle.run = () =>
-               Promise.reject(
-                  new Error("INTERNAL Error: shared_ptr that is NULL!"),
-               );
-            await expect(rawSQL(seen[0], "SELECT 1")).rejects.toThrow(
-               /^INTERNAL/,
-            );
+            await kill(seen[0]);
             throw new Error("attach failed");
          },
       });

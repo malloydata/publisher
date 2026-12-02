@@ -144,8 +144,10 @@ import {
    installDuckDBHardClose,
    invalidatedInstanceOf,
    onDuckDBCallStart,
+   onDuckDBInstanceDead,
    ownDuckDBConnection,
    retireEvictedDuckDBConnection,
+   type DuckDBActiveInstance,
 } from "./duckdb_hard_close";
 import { DestinationSessionPool } from "./destination_session_pool";
 import {
@@ -1709,6 +1711,9 @@ export function buildEnvironmentMalloyConfig(
    // The member each pool is joining, a holder of its instance before it
    // settles, so a lost-catalog check does not count it as another's.
    const duckLakeJoining = new Map<string, Set<DuckLakeConnection>>();
+   // Destinations whose join statement killed an instance: no session joins them again.
+   const joinsKilled = new Set<string>();
+   let stopWatchingDeaths: (() => void) | undefined;
    let poolsReleased = false;
    const snowflakeConnectionCache = new Map<
       string,
@@ -2007,6 +2012,23 @@ export function buildEnvironmentMalloyConfig(
    }
 
    /**
+    * A death retires the pools on its instance now, not on the next lookup:
+    * a join in flight would otherwise build its next member against the
+    * dropped alias and open the replacement instance unlocked.
+    */
+   function retirePoolsOnDeath(dead: DuckDBActiveInstance): void {
+      for (const [name, pool] of duckLakePools) {
+         if (invalidatedInstanceOf(pool.primary) !== dead) continue;
+         const retired = Promise.all(
+            evictDuckLakePool(name, pool.primary),
+         ).then(() => {
+            evictions.delete(retired);
+         });
+         evictions.add(retired);
+      }
+   }
+
+   /**
     * Join `member`, a new session built like `primary`, to `primary`'s locked
     * instance, as a draining generation's connection joins: it must land on
     * that instance (never open another), find the catalog there, take the
@@ -2052,6 +2074,16 @@ export function buildEnvironmentMalloyConfig(
       if (metadata.apiConnection.managed === true) {
          await setManagedSearchPath(member, name);
       }
+      // A lookup hands the member out with nothing awaited after pick(), so its session is set up here.
+      await prepareDuckDBSession(member, name, metadata);
+      // A death or eviction during the awaits above: the member never serves.
+      if (
+         invalidatedInstanceOf(member) ||
+         invalidatedInstanceOf(primary) ||
+         evictedDuckDBs.has(primary)
+      ) {
+         throw new DuckDBInstanceReplacingError();
+      }
    }
 
    /** A session pool for the destination `primary` serves. */
@@ -2061,6 +2093,7 @@ export function buildEnvironmentMalloyConfig(
       primary: DuckLakeConnection,
    ): DestinationSessionPool<DuckLakeConnection> {
       const entry = assembled.pojo.connections[name];
+      stopWatchingDeaths ??= onDuckDBInstanceDead(retirePoolsOnDeath);
       return new DestinationSessionPool<DuckLakeConnection>(primary, poolSize, {
          join: async () => {
             const member = inIsolationScope(
@@ -2079,6 +2112,22 @@ export function buildEnvironmentMalloyConfig(
                await joinPoolMember(member, primary, name, metadata);
                return member;
             } catch (error) {
+               const killer = duckDBKillerOf(error);
+               if (killer && !joinsKilled.has(name)) {
+                  joinsKilled.add(name);
+                  logger.error(
+                     "A storage destination session's join killed its DuckDB instance; no session of the destination joins again",
+                     {
+                        code: "destination_session_join_killed_instance",
+                        connection: name,
+                        instance: duckDBInstanceId(
+                           primary,
+                           invalidatedInstanceOf(primary)?.instance,
+                        ),
+                        ...fatalLogFields(killer),
+                     },
+                  );
+               }
                await retirePoolMember(member, name);
                throw error;
             } finally {
@@ -2092,7 +2141,9 @@ export function buildEnvironmentMalloyConfig(
                {
                   connection: name,
                   instance: duckDBInstanceId(primary),
-                  error: redactPgSecrets(errMessage(error)),
+                  ...(fatalLogFields(error) ?? {
+                     error: redactPgSecrets(errMessage(error)),
+                  }),
                },
             ),
          inFlight: duckDBCallsInFlight,
@@ -2107,6 +2158,7 @@ export function buildEnvironmentMalloyConfig(
     * instance whose catalog nobody has confirmed.
     */
    function fillDuckLakePool(name: string): void {
+      if (joinsKilled.has(name)) return;
       const pool = duckLakePools.get(name);
       if (
          pool &&
@@ -2347,9 +2399,7 @@ export function buildEnvironmentMalloyConfig(
                duckLakePools.set(name, pool);
             }
             fillDuckLakePool(name);
-            const member = pool.pick();
-            await prepareDuckDBSession(member, name, metadata);
-            return member;
+            return pool.pick();
          }
          if (attempt > 0) {
             throw evicted === "catalog_missing"
@@ -2591,6 +2641,8 @@ export function buildEnvironmentMalloyConfig(
          }
          // Every pool's epoch moves on, so a join in flight closes its own
          // member, and every member (the primary is in duckDBCache) closes.
+         stopWatchingDeaths?.();
+         stopWatchingDeaths = undefined;
          poolsReleased = true;
          const poolCloses = [...duckLakePools.values()].flatMap((pool) => {
             const { members, joinSettled } = pool.retire();
