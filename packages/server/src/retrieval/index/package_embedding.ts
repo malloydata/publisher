@@ -17,6 +17,7 @@ import {
    fcjStatusOf,
    fcjVectorProgressOf,
    kickFcjBuild,
+   startBuildsAwaitingCredential,
 } from "./engine_state";
 import type { EmbeddingIndexStatus } from "./embedding_index";
 import { getPackageIndex, packageIndexOf } from "../model/package_entities";
@@ -42,6 +43,8 @@ export async function getPackageEmbeddingStatus(
       totalEntities: 0,
       embeddedEntities: 0,
    };
+   // A key that arrived since the last read starts the builds waiting on it.
+   startBuildsAwaitingCredential(registry);
    if (!embeddingConfigured()) return { status: "lexical", ...empty };
    let provider: EmbeddingModel | null;
    try {

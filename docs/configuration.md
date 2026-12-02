@@ -191,6 +191,8 @@ warning.
 | `retrieval.embedding.dimensions` | `PUBLISHER_RETRIEVAL_EMBEDDING_DIMENSIONS` | `--retrieval-embedding-dimensions <n>` | `EMBEDDING_DIMENSIONS` | _unset_ | Optional `dimensions` request parameter (e.g. `512` to shrink `text-embedding-3-small` vectors). When unset the parameter is omitted, which suits providers that do not support it. Precedence is the same as for every setting: a flag, then a variable, then `retrieval.embedding.dimensions` in `publisher.config.json`. |
 | `retrieval.embedding.minSimilarity` | `PUBLISHER_RETRIEVAL_EMBEDDING_MIN_SIMILARITY` | `--retrieval-embedding-min-similarity <n>` | `EMBEDDING_MIN_SIMILARITY` | `0.2` | Cosine-similarity floor a table must clear to be returned by `search_database_schema`. `get_context` has no floor. Tunable because cosine similarity is not calibrated across embedding models, so the right floor belongs to the endpoint you point at, not to Publisher. Must be in `[0, 1)`; `0` disables the floor, and an out-of-range or non-numeric value is a startup error rather than a silent clamp. |
 | `retrieval.embedding.connectionSchemaIndexingEnabled` | `PUBLISHER_RETRIEVAL_EMBEDDING_CONNECTION_SCHEMA_INDEXING_ENABLED` | `--retrieval-embedding-connection-schema-indexing-enabled`, `--no-retrieval-embedding-connection-schema-indexing-enabled` | `EMBEDDING_INDEX_CONNECTION_SCHEMA` | `false` | Allows `search_database_schema` to send a connection's schema name, table names, column names and column types, plus the agent's search text, to the embedding endpoint for semantic ranking. Never row values. A second switch on top of `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, which alone covers only your own model text; unset, schema search still works and ranks lexically. Accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`. It is read when the tool is called, not at startup, so an unrecognised value does not stop the server: the tool logs a warning and ranks lexically for that call. See "Semantic ranking for search_database_schema" below. |
+| `retrieval.embedding.credentialFile` | `PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE` | `--retrieval-embedding-credential-file <value>` |  | _unset_ | Path to a JSON file that holds the embedding provider's credential, for a key that arrives after startup or rotates (a mounted secret, say). Publisher checks the file's modification time and size at each embedding call and reads it again when either changed. Its `apiKey` wins over `retrieval.embedding.apiKey`, its `baseUrl` over `retrieval.embedding.baseUrl`, and its `headers` are sent on every embedding request. `"apiKey": null` with a `reason` means no key for now. Not read for a `vertex` provider. Unset: the key comes from `retrieval.embedding.apiKey` as before. See "Credentials from a file" below. |
+| `retrieval.llm.credentialFile` | `PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE` | `--retrieval-llm-credential-file <value>` |  | _unset_ | Path to a JSON file that holds the retrieval LLM's credential, in the same format as `retrieval.embedding.credentialFile` (both may name one file). Checked at each chat call and read again when it changed. Its `apiKey` wins over `retrieval.llm.apiKey`, its `baseUrl` over `retrieval.llm.baseUrl`, and its `headers` are sent on every chat request. Needs `retrieval.llm.provider`. Not read for a `vertex` provider. Unset: the key comes from `retrieval.llm.apiKey` as before. See "Credentials from a file" below. |
 | `retrieval.llm.apiKey` | `PUBLISHER_RETRIEVAL_LLM_API_KEY` |  | `LLM_API_KEY` | _unset_ | API key for the chat model named by `retrieval.llm` in `publisher.config.json` (OpenAI, an OpenAI-compatible server, Anthropic or Google; not needed for `ollama` or `vertex`). Used for index-time keyphrases and source summaries. Unset with a keyed provider: every LLM feature is off and nothing errors. In `publisher.config.json` only as one `${VAR}` reference; never logged. See "Providers and the retrieval settings" below. |
 
 <!-- settings-reference:end -->
@@ -355,9 +357,11 @@ What to know before turning it on:
   honouring `Retry-After`; a rejected key or another 4xx fails at once. A failed build is tried again by
   the next question after a 60 second cool-down.
 - What a search returns while the index is building: a normal result (not an error) with empty
-  `sources`, `retrieval: "indexing"` and a warning that says to ask again in a few seconds. A listing
+  `sources`, `retrieval: "indexing"`, `retrieval_progress` (`embedded` of `total` vector rows) and a
+  warning that says to ask again in a few seconds. A listing
   works now. When the query text cannot be embedded, or the build cannot finish, the response is an
-  error whose `retrieval_reason` (`provider-error`, `unavailable`) says why. A server with an embedding
+  error whose `retrieval_reason` (`provider-error`, `unavailable`, or `no-credential`; see "Credentials
+  from a file") says why. A server with an embedding
   provider never answers with a ranking that differs from the finished index's.
 - Checking readiness without watching the log: `GET /api/v0/environments/{env}/packages/{pkg}/embedding-index`
   returns the index's state (an older server carries the same object as `embeddingIndex` on
@@ -474,6 +478,64 @@ with the validation error if wrong. Calls, failures, retries, tokens and latency
 
 \* Batch limits are constants in the adapters, to be verified against the vendor's current
 documentation; a vendor that lowers its limit fails the request with a 400 that names it.
+
+### Credentials from a file
+
+A key in a variable is read once, at startup. When the key arrives after the server starts, or
+changes while it runs (a mounted secret that rotates, say), name a JSON file instead:
+`retrieval.embedding.credentialFile` (`PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE`) for the
+embedding model and `retrieval.llm.credentialFile` (`PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE`) for the
+chat model. Both may name the same file. Unset, nothing changes.
+
+The file is one JSON object:
+
+```json
+{
+  "baseUrl": "https://gateway.example.com/v1",
+  "apiKey": "sk-...",
+  "headers": { "x-example-tags": "team:search" }
+}
+```
+
+- `apiKey` (a string, or `null`): wins over `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` or
+  `PUBLISHER_RETRIEVAL_LLM_API_KEY`. Left out, the variable's key is used. `null` means there is no
+  key for now.
+- `reason` (a string): why `apiKey` is `null`. `get_context` passes it on as given.
+- `baseUrl` (optional): wins over `retrieval.<kind>.baseUrl`.
+- `headers` (optional, names to strings): sent on every embedding request (the embedding file) or
+  chat request (the LLM file). A header the client already sends, `Authorization` among them, is
+  never replaced.
+- Any other field is ignored.
+
+Write the file atomically: write a temporary file, then rename it over this one. Give it mode `0600`.
+
+At each embedding or chat call, Publisher checks the file's modification time, size and inode, and
+reads the file again only when one of them changed. So a new key reaches the next call with no restart.
+Stored vectors are keyed by their text and the model name, not the key, so a new key never embeds
+anything again. A file that is missing, cannot be read, or is not a JSON object of this shape counts as
+no key; the log says so once per change, naming the file and never quoting it. The key and every header
+value are masked in errors, as a key from a variable is.
+
+A package whose index was built while the embedding file held no key has no vectors. When the file
+gains a key, the next `get_context` search, or the next read of
+`GET …/packages/{pkg}/embedding-index`, starts the build again for every such package. The same
+happens for a package built while the LLM file held no key, whose index then lacked its
+index-time questions and summaries; that one keeps serving its index while the new one builds.
+
+What `get_context` answers with an embedding credential file configured:
+
+| The file                                    | `retrieval`                                      | `retrieval_reason`  |
+| ------------------------------------------- | ------------------------------------------------ | ------------------- |
+| holds a key                                 | `semantic`, or `indexing` with `retrieval_progress` | none             |
+| says `"apiKey": null` with a `reason`       | `lexical`                                        | that reason         |
+| is missing, unreadable, or holds no key     | `error`                                          | `no-credential`     |
+| holds a key, and the provider call fails    | `error`                                          | `provider-error`    |
+
+With the LLM file holding no key, `get_context` answers without the judge, as with no LLM.
+
+Every ranked answer also carries `retrieval_model`, the embedding model and its width
+(`text-embedding-3-small@512`), and `judge_model`: the judge's `provider/model`, `off` when no judge
+runs, or `failed` when the judge's call failed.
 
 ### Package settings (`retrieval` in publisher.json)
 

@@ -7,8 +7,34 @@
  * importing the module that reads the registry.
  */
 
+import type {
+   CatalogDatabase,
+   EnvironmentPeek,
+   PackageLookup,
+} from "../../service/environment_ports";
+import type { Package } from "../../service/package";
 import type { FcjIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
+
+/** Which credential files had no key when a package's index was built. */
+export interface CredentialLack {
+   embedding: boolean;
+   llm: boolean;
+}
+
+/**
+ * A package whose index was built while a credential file held no key: its
+ * build starts again when that key arrives (engine_state.ts). Holds the
+ * package weakly, so a package dropped meanwhile is not kept alive.
+ */
+export interface AwaitingCredential {
+   environmentName: string;
+   packageName: string;
+   pkg: WeakRef<Package>;
+   environmentStore: PackageLookup & Partial<EnvironmentPeek>;
+   catalog: CatalogDatabase;
+   lacked: CredentialLack;
+}
 
 export type FcjState =
    | {

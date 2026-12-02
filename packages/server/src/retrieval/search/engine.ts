@@ -29,7 +29,13 @@ import { sourceContextKey } from "../model/package_entities";
 import {
    EMBEDDING_QUERY_TIMEOUT_MS,
    embeddingConfigured,
+   embeddingCredential,
+   getEmbeddingProvider,
 } from "../llm/embedding_provider";
+import {
+   type CredentialStatus,
+   NoCredentialError,
+} from "../llm/credential_file";
 import type {
    CatalogDatabase,
    EnvironmentPeek,
@@ -54,7 +60,13 @@ import {
 import { alsoLikelyFields, type AlsoLikelyField } from "./also_likely";
 import { dateRangeFields } from "./date_range";
 import type { CatalogNode } from "../model/catalog";
-import { fcjJudgeChat, fcjStateOf, kickFcjBuild } from "../index/engine_state";
+import {
+   fcjJudgeChat,
+   fcjStateOf,
+   fcjVectorProgressOf,
+   kickFcjBuild,
+   startBuildsAwaitingCredential,
+} from "../index/engine_state";
 import type { FcjState } from "../index/fcj_state";
 import {
    find,
@@ -259,6 +271,108 @@ export type FcjQueryArgs = {
  * own.)
  */
 export async function runFcjQuery(args: FcjQueryArgs): Promise<SearchResult> {
+   return withModels(args, await runFcjQueryInTime(args));
+}
+
+/**
+ * The answer with `retrieval_model` and `judge_model` beside `retrieval`, so a
+ * caller comparing two answers can tell whether the same models made them.
+ * A payload with no `retrieval` (none here today) is left alone.
+ */
+function withModels(args: FcjQueryArgs, result: SearchResult): SearchResult {
+   const payload = result.payload;
+   if (!("retrieval" in payload)) return result;
+   const retrievalModel = retrievalModelOf(args);
+   const judgeModel =
+      payload.retrieval_stage === "judge"
+         ? "failed"
+         : judgeModelInForce(args.registry, args.pkgIndex);
+   // Inserted after the retrieval fields, so key order stays readable.
+   const out: Record<string, unknown> = {};
+   const after = ["retrieval", "retrieval_reason", "retrieval_progress"];
+   const last = Math.max(
+      ...after.map((key) => Object.keys(payload).indexOf(key)),
+   );
+   Object.entries(payload).forEach(([key, value], i) => {
+      out[key] = value;
+      if (i === last) {
+         if (retrievalModel) out.retrieval_model = retrievalModel;
+         out.judge_model = judgeModel;
+      }
+   });
+   return { ...result, payload: out };
+}
+
+/**
+ * The embedding model and its width, as `model@width`: the width asked for,
+ * else the width of the vectors the index holds. Undefined with no embedding
+ * provider.
+ */
+function retrievalModelOf(args: FcjQueryArgs): string | undefined {
+   if (!embeddingConfigured()) return undefined;
+   const state = fcjStateOf(args.registry, args.pkgIndex.pkg);
+   const index = state?.status === "ready" ? state.index : undefined;
+   let provider = index?.provider ?? null;
+   if (!provider) {
+      try {
+         provider = getEmbeddingProvider();
+      } catch {
+         return undefined;
+      }
+   }
+   if (!provider) return undefined;
+   const dims = index?.report.vectors.dims;
+   const width = provider.dimensions ?? (dims && dims > 0 ? dims : undefined);
+   return width === undefined ? provider.model : `${provider.model}@${width}`;
+}
+
+/**
+ * The judge model a search of this package uses now, as `provider/model`, or
+ * `off` when no judge runs: the package turned it off, no LLM is configured,
+ * or the LLM's credential file holds no key now.
+ */
+function judgeModelInForce(
+   registry: RetrievalRegistry,
+   pkgIndex: PackageIndex,
+): string {
+   const settings = fcjSettingsOf(pkgIndex.pkg.getRetrievalSettings?.());
+   if (settings.judge === false) return "off";
+   const llm = registry.chat.settings();
+   if (!llm || !registry.chat.live()) return "off";
+   return `${llm.provider}/${settings.judgeLlm?.model ?? llm.model}`;
+}
+
+/**
+ * What a search answers for the embedding credential file now: null when
+ * there is no file or it holds a key; `lexical` with the file's reason when it
+ * says there is no key for now; `error` when it is missing, unreadable, or
+ * holds no key and no reason.
+ */
+function credentialAnswer(
+   status: CredentialStatus | undefined,
+): { retrieval: "lexical" | "error"; reason: string } | null {
+   if (!status || status.state === "live") return null;
+   if (status.state === "withheld") {
+      return { retrieval: "lexical", reason: status.reason };
+   }
+   return { retrieval: "error", reason: "no-credential" };
+}
+
+/** The error answer when the embedding credential file holds no usable key. */
+function noCredentialFailure(): SearchResult {
+   return searchFailure(
+      {
+         message:
+            "The embedding provider has no key: the file named by retrieval.embedding.credentialFile is missing, cannot be read, or holds no key.",
+         suggestions: [
+            "The operator should write the key to the credential file; the next search reads it, with no restart.",
+         ],
+      },
+      { sources: [], retrieval: "error", retrieval_reason: "no-credential" },
+   );
+}
+
+async function runFcjQueryInTime(args: FcjQueryArgs): Promise<SearchResult> {
    // Already cancelled: start no search for an answer nobody reads.
    if (args.clientSignal?.aborted) return cancelledResult(args);
    const ms = args.registry.searchDeadlineMs ?? FCJ_REQUEST_DEADLINE_MS;
@@ -331,7 +445,22 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
    const { request, registry, environmentStore, catalog, pkgIndex, traceMode } =
       args;
    const pkg = pkgIndex.pkg;
-   const state = fcjStateOf(registry, pkg);
+   // A key that arrived since the last call starts the builds waiting on it.
+   startBuildsAwaitingCredential(registry);
+   let credential = credentialAnswer(embeddingCredential());
+   if (credential?.retrieval === "error") return noCredentialFailure();
+   let state = fcjStateOf(registry, pkg);
+   // An index built with no vectors while a credential file is configured,
+   // and the file holds a key now: build it again with the key.
+   if (
+      state?.status === "ready" &&
+      !state.rebuilding &&
+      state.index.provider === null &&
+      embeddingCredential()?.state === "live"
+   ) {
+      registry.engineStates.delete(pkg);
+      state = undefined;
+   }
    // Starts a build when there is none, and on a ready index rebuilds one
    // whose value reads failed once its cool-down is over; otherwise a no-op.
    kickFcjBuild({
@@ -382,24 +511,33 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
    let queries = new Map<number, Float32Array>();
    const valueMeaning = settings.values && settings.valueEmbeddings;
    try {
-      if (embeddingConfigured()) {
+      // With no key for now the search is lexical and says why.
+      if (embeddingConfigured() && !credential) {
          queries = await embedTargets(index, searched);
       }
    } catch (error) {
-      logger.warn("[get_context fcj] The search text could not be embedded", {
-         error: error instanceof Error ? error.message : String(error),
-      });
-      return searchFailure(
-         {
-            message: `The embedding provider failed to embed the search text: ${error instanceof Error ? error.message : String(error)}`,
-            suggestions: ["Try again in a minute."],
-         },
-         {
-            sources: [],
-            retrieval: "error",
-            retrieval_reason: "provider-error",
-         },
-      );
+      // The file lost its key between the check above and the call.
+      if (!(error instanceof NoCredentialError)) {
+         logger.warn(
+            "[get_context fcj] The search text could not be embedded",
+            { error: error instanceof Error ? error.message : String(error) },
+         );
+         return searchFailure(
+            {
+               message: `The embedding provider failed to embed the search text: ${error instanceof Error ? error.message : String(error)}`,
+               suggestions: ["Try again in a minute."],
+            },
+            {
+               sources: [],
+               retrieval: "error",
+               retrieval_reason: "provider-error",
+            },
+         );
+      }
+      // A file that says "no key for now" makes this search lexical, as the
+      // check above would have; any other change is the no-key error.
+      credential = credentialAnswer(error.status);
+      if (credential?.retrieval !== "lexical") return noCredentialFailure();
    }
    const callerKey = callerKeyOf(
       index.catalog,
@@ -539,6 +677,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
       // index has vectors to compare them with.
       retrieval:
          queries.size > 0 && index.vectors.size > 0 ? "semantic" : "lexical",
+      ...(credential ? { retrieval_reason: credential.reason } : {}),
       clusters: answer.clusters,
       ...(answer.coverage ? { coverage: answer.coverage } : {}),
       unresolved_targets: answer.unresolved_targets,
@@ -606,12 +745,18 @@ function unreadyAnswer(
          },
       );
    }
+   const progress = fcjVectorProgressOf(args.registry, args.pkgIndex.pkg);
    return searchAnswer({
       sources: [],
       ranking: "relevance" as const,
       total_available: 0,
       returned: 0,
       retrieval: "indexing",
+      // Vector rows written so far, of the rows the build embeds.
+      retrieval_progress: {
+         embedded: progress.embeddedRows,
+         total: progress.totalRows,
+      },
       ...skillsFor({ pkgIndex: args.pkgIndex }),
       warnings: [
          ...args.warnings,
@@ -654,7 +799,9 @@ async function judgeStage(stage: {
    const llm = args.registry.chat;
    const meter = new LlmMeter(llm.settings()?.maxCallsPerRequest ?? null);
    let chat: ChatModel | null = null;
-   if (settings.judge !== false && llm.settings()) {
+   // With no LLM key for now (a credential file says so), the search is
+   // answered unjudged, as with no LLM at all.
+   if (settings.judge !== false && llm.settings() && llm.live()) {
       try {
          chat = fcjJudgeChat(args.registry, settings.judgeLlm);
       } catch (error) {
@@ -904,6 +1051,9 @@ function pageResponse(args: {
          ? { next_offset: page.nextOffset }
          : {}),
       retrieval: result.retrieval,
+      ...(result.retrieval_reason
+         ? { retrieval_reason: result.retrieval_reason }
+         : {}),
       engine: "fcj",
       clusters: result.clusters,
       ...(result.coverage ? { coverage: result.coverage } : {}),

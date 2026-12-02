@@ -21,6 +21,21 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — retrieval keys from a file that is read again when it changes
+
+**[new] `retrieval.embedding.credentialFile` and `retrieval.llm.credentialFile`** (`PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE`, `PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE`, and the matching `--retrieval-…-credential-file` flags) name a JSON file that holds the embedding or chat model's key: `{ "baseUrl": "…", "apiKey": "…", "headers": { … } }`. Before, a key was read from a variable once, at startup, so a server that started before its key existed, or whose key rotated, could not be given one without a restart. Now:
+
+- At each embedding or chat call, Publisher checks the file's modification time, size and inode, and reads it again when one changed. A new key reaches the next call. It never embeds anything again: stored vectors are keyed by their text and model, not the key.
+- The file's `apiKey` and `baseUrl` win over the configured ones. Its `headers` are sent on every request, for a gateway that needs them; one the client already sends, such as `Authorization`, is never replaced. The key and every header value are masked in errors and logs.
+- `"apiKey": null` with a `reason` means no key for now: a `get_context` search answers `retrieval: "lexical"` with that `retrieval_reason`. A file that is missing, unreadable or holds no key answers `retrieval: "error"` with `retrieval_reason: "no-credential"`. With the LLM file holding no key, the search is answered without the judge.
+- A package whose index was built with no key is built again when the key arrives, at the next search or the next read of its `embedding-index`.
+
+Unset, nothing changes. See "Credentials from a file" in [configuration.md](docs/configuration.md).
+
+**[new] Every ranked `get_context` answer says which models made it.** `retrieval_model` is the embedding model and its width (`text-embedding-3-small@512`). `judge_model` is the judge's `provider/model`, `off` when no judge runs, or `failed` when the judge's call failed. An answer while the index builds carries `retrieval_progress: { embedded, total }` again, counting vector rows, so a caller can wait while it rises.
+
+**Who is affected:** operators who run Publisher where the retrieval key arrives after startup or rotates, and eval harnesses that compare runs. **What to do:** nothing, unless you want the file; existing variables keep working.
+
 ## [Unreleased] — a documented joined field is served from a stored table
 
 **[fix] A query that returns an annotated joined field as its own column is now answered from the stored table.** Before, `group_by: account.region` was answered live whenever `region` carried a `#(doc)`, a `#(classification)` or a render tag such as `# label`. That held for a `#(rollup)` whose grain names the path, and for an `inline=` join's stored columns (a join_one, or a join_many's pair table). The path report said `MISSING_FIELD`, and renaming the field in the query (`group_by: r is account.region`) was the workaround. The stored table answers the join with a record of its columns, and Malloy cannot annotate a record's field. Publisher now gives each such field the joined field's annotations before any query is compiled against the table, so the column comes back exactly as live returns it: the same `#(doc)`, classification, render tags and drill metadata. Still answered live: a view of the source read by name that returns the field (`run: subs -> by_region`, or `nest: by_region`), since the stored table's views are compiled before the record is given the annotations. Writing the same `group_by:` in the query, or in a `nest:` of it, is served.

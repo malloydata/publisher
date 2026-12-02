@@ -17,6 +17,13 @@ interface PostJsonArgs {
    signal: AbortSignal;
    /** For the timeout message only; the timeout itself is on `signal`. */
    timeoutMs: number;
+   /**
+    * Headers from a credential file, sent after the client's own. One that
+    * names a header the client sets, or `Authorization`, is dropped, so it
+    * can never replace the client's key. Every value is scrubbed from error
+    * text as a secret.
+    */
+   extraHeaders?: Record<string, string>;
    /** Secrets to scrub from any error text. Never logged or echoed. */
    secrets: (string | undefined)[];
    /** Names the setting to check when the vendor says 401/403. */
@@ -32,6 +39,27 @@ interface PostJsonArgs {
    showVendorMessage?: boolean;
 }
 
+/**
+ * The client's own headers, then each extra one whose name the client does
+ * not already use (compared without case) and that is not `Authorization`.
+ */
+export function requestHeaders(
+   own: Record<string, string>,
+   extra: Record<string, string>,
+): Record<string, string> {
+   const out: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...own,
+   };
+   const taken = new Set(
+      [...Object.keys(out), "authorization"].map((name) => name.toLowerCase()),
+   );
+   for (const [name, value] of Object.entries(extra)) {
+      if (!taken.has(name.toLowerCase())) out[name] = value;
+   }
+   return out;
+}
+
 /** The URL without its query string, so a key in a query never reaches a log. */
 function safeUrl(url: string): string {
    return url.split("?")[0];
@@ -44,13 +72,18 @@ function safeUrl(url: string): string {
  * rest has any literal occurrence of a secret scrubbed, then is cut to 200
  * characters.
  */
-export async function postJson(args: PostJsonArgs): Promise<unknown> {
+export async function postJson(input: PostJsonArgs): Promise<unknown> {
+   const extra = input.extraHeaders ?? {};
+   const args = {
+      ...input,
+      secrets: [...input.secrets, ...Object.values(extra)],
+   };
    const where = safeUrl(args.url);
    let response: Response;
    try {
       response = await args.fetchFn(args.url, {
          method: "POST",
-         headers: { "Content-Type": "application/json", ...args.headers },
+         headers: requestHeaders(args.headers, extra),
          body: JSON.stringify(args.body),
          signal: args.signal,
       });

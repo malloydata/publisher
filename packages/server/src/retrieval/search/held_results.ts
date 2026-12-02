@@ -25,6 +25,8 @@ export interface HeldResult {
     * provider, or an index built without vectors).
     */
    retrieval: "semantic" | "lexical";
+   /** Why a `lexical` result had no embedding: the credential file's reason. */
+   retrieval_reason?: string;
    clusters: unknown[];
    coverage?: unknown[];
    unresolved_targets: unknown[];

@@ -103,6 +103,13 @@ export interface LlmSettings {
    concurrency: number;
    maxCallsPerSync: number;
    maxCallsPerRequest: number;
+   /**
+    * A credential file whose key, base URL and headers are read at each call
+    * and win over `apiKey` and `baseUrl` (./credential_file.ts).
+    */
+   credentialFile?: string;
+   /** Extra request headers; they never replace one the client sets. */
+   headers?: Record<string, string>;
 }
 
 /** What `retrieval.embedding` resolves to, with the key from `EMBEDDING_API_KEY`. */
@@ -117,6 +124,13 @@ export interface EmbeddingSettings {
    minSimilarity: number;
    queryPrefix: string;
    documentPrefix: string;
+   /**
+    * A credential file whose key, base URL and headers are read at each call
+    * and win over `apiKey` and `baseUrl` (./credential_file.ts).
+    */
+   credentialFile?: string;
+   /** Extra request headers; they never replace one the client sets. */
+   headers?: Record<string, string>;
 }
 
 export type FetchFn = typeof fetch;

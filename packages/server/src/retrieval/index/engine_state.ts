@@ -17,6 +17,12 @@
  * PROVIDER_FAILURE_COOLDOWN_MS rebuilds it in the background, so the values
  * are not left out until the next reload. At most one such rebuild runs per
  * cool-down, and only while requests arrive.
+ *
+ * A build made while a credential file held no key (no embedding key: no
+ * vectors; no LLM key: no index-time LLM steps) is remembered on the
+ * registry. When the key arrives, the next request or index-status read
+ * starts the build again for every such package
+ * ({@link startBuildsAwaitingCredential}).
  */
 
 import { createChatModel } from "../llm/registry";
@@ -24,6 +30,7 @@ import type { ChatModel, LlmSettings } from "../llm/types";
 import { deleteEngineRows } from "./catalog_store";
 import {
    embeddingConfigured,
+   embeddingCredential,
    getEmbeddingProvider,
 } from "../llm/embedding_provider";
 import type {
@@ -47,7 +54,7 @@ import {
    loadSourceSummaries,
    resolveSourceSummaries,
 } from "./source_summaries";
-import type { FcjState } from "./fcj_state";
+import type { CredentialLack, FcjState } from "./fcj_state";
 import { buildFcjIndex, type FcjIndex } from "./index_build";
 import type { VectorProgress } from "./vectors";
 import { indexValueFetcherFor } from "./values_index";
@@ -146,11 +153,15 @@ export function kickFcjBuild(args: {
          return;
       }
       try {
-         const index = await buildFor(args, (progress, lastWrittenAt) => {
-            building.progress = progress;
-            building.lastSyncedAt = lastWrittenAt;
-         });
+         const { index, lacked } = await buildFor(
+            args,
+            (progress, lastWrittenAt) => {
+               building.progress = progress;
+               building.lastSyncedAt = lastWrittenAt;
+            },
+         );
          if (await droppedDuringBuild(args, states)) return;
+         recordCredentialWait(args, lacked);
          states.set(
             pkg,
             readyState(
@@ -168,6 +179,8 @@ export function kickFcjBuild(args: {
             packageName,
             error: message,
          });
+         // A key that went away mid-build: build again when it is back.
+         recordCredentialWait(args, credentialLack(registry));
          states.set(pkg, { status: "error", message, failedAt: Date.now() });
       }
    });
@@ -294,8 +307,9 @@ function rebuildForValues(
       try {
          // The reads that succeeded before are stored, so only the ones
          // that failed are read again (values_index.ts).
-         const index = await buildFor(args);
+         const { index, lacked } = await buildFor(args);
          if (await droppedDuringBuild(args, states)) return;
+         recordCredentialWait(args, lacked);
          states.set(
             pkg,
             readyState(
@@ -341,7 +355,7 @@ async function buildFor(
       progress: VectorProgress,
       lastWrittenAt?: number,
    ) => void,
-): Promise<FcjIndex> {
+): Promise<{ index: FcjIndex; lacked: CredentialLack }> {
    const { registry, environmentStore, environmentName, packageName, pkg } =
       args;
    const pkgIndex = await getPackageIndex(
@@ -353,9 +367,15 @@ async function buildFor(
    const db = args.catalog.getDuckDbConnection();
    const retrieval = pkg.getRetrievalSettings?.();
    const settings = fcjSettingsOf(retrieval);
-   const provider = embeddingConfigured() ? getEmbeddingProvider() : null;
+   // A credential file with no key now: build without what it serves, and
+   // build again when the key arrives (startBuildsAwaitingCredential).
+   const lacked = credentialLack(registry);
+   const provider =
+      embeddingConfigured() && !lacked.embedding
+         ? getEmbeddingProvider()
+         : null;
    const llmSettings = registry.chat.settings();
-   const chat = llmSettings ? fcjChat(registry) : null;
+   const chat = llmSettings && !lacked.llm ? fcjChat(registry) : null;
    // One retrieval.llm.maxCallsPerSync for the whole build: summaries, doc
    // parts and questions all draw on it.
    const budget = new SyncRequestBudget(llmSettings?.maxCallsPerSync ?? 0);
@@ -368,7 +388,8 @@ async function buildFor(
    // a summary only adds a line to a source's search text.
    const summarySettings = resolveSourceSummarySettings(pkg, registry.chat);
    let storedSummaries;
-   if (summarySettings) {
+   // With no LLM key now, the stored summaries are read and none is written.
+   if (summarySettings && !lacked.llm) {
       try {
          await resolveSourceSummaries({
             db,
@@ -389,6 +410,8 @@ async function buildFor(
             },
          );
       }
+   }
+   if (summarySettings) {
       storedSummaries = await loadSourceSummaries(
          db,
          environmentName,
@@ -400,7 +423,7 @@ async function buildFor(
          ),
       );
    }
-   return buildFcjIndex({
+   const index = await buildFcjIndex({
       pkgIndex,
       db,
       provider,
@@ -431,6 +454,121 @@ async function buildFor(
       // A package removed mid-build stops reading values and embedding.
       shouldStop,
       ...(onVectorProgress ? { onVectorProgress } : {}),
+   });
+   return { index, lacked };
+}
+
+/** Which configured credential files hold no key a call could use, now. */
+export function credentialLack(registry: RetrievalRegistry): CredentialLack {
+   const embedding = embeddingCredential();
+   return {
+      embedding: embedding !== undefined && embedding.state !== "live",
+      llm: !registry.chat.live(),
+   };
+}
+
+function waitKey(environmentName: string, packageName: string): string {
+   return `${environmentName}\u0000${packageName}`;
+}
+
+/** Remember, or forget, that `args.pkg`'s index was built without a key. */
+function recordCredentialWait(
+   args: Parameters<typeof kickFcjBuild>[0],
+   lacked: CredentialLack,
+): void {
+   const { registry, environmentName, packageName } = args;
+   const key = waitKey(environmentName, packageName);
+   if (!lacked.embedding && !lacked.llm) {
+      registry.awaitingCredential.delete(key);
+      return;
+   }
+   registry.awaitingCredential.set(key, {
+      environmentName,
+      packageName,
+      pkg: new WeakRef(args.pkg),
+      environmentStore: args.environmentStore,
+      catalog: args.catalog,
+      lacked,
+   });
+}
+
+/**
+ * Start the build again for every package whose index was built while a
+ * credential file held no key, now that the file holds one. A package that
+ * lacked the embedding key answers `indexing` until its vectors are built;
+ * one that lacked only the LLM key keeps serving its index while the new
+ * one builds. Cheap when nothing waits; never throws.
+ */
+export function startBuildsAwaitingCredential(
+   registry: RetrievalRegistry,
+): void {
+   if (registry.awaitingCredential.size === 0) return;
+   const now = credentialLack(registry);
+   for (const [key, entry] of registry.awaitingCredential) {
+      const arrived =
+         (entry.lacked.embedding && !now.embedding) ||
+         (entry.lacked.llm && !now.llm);
+      if (!arrived) continue;
+      const pkg = entry.pkg.deref();
+      const args = { ...entry, registry, pkg: pkg as Package };
+      if (!pkg || !stillServed(args)) {
+         registry.awaitingCredential.delete(key);
+         continue;
+      }
+      const state = registry.engineStates.get(pkg);
+      // A build or rebuild in flight records what it lacked when it lands.
+      if (state?.status === "building") continue;
+      if (state?.status === "ready" && state.rebuilding) continue;
+      registry.awaitingCredential.delete(key);
+      logger.info(
+         "[get_context fcj] A credential file now holds a key; building the search index again",
+         {
+            environmentName: entry.environmentName,
+            packageName: entry.packageName,
+         },
+      );
+      if (state?.status === "ready" && !entry.lacked.embedding) {
+         rebuildBehind(args, state);
+         continue;
+      }
+      registry.engineStates.delete(pkg);
+      kickFcjBuild(args);
+   }
+}
+
+/**
+ * Build a ready index again while it keeps serving, for an LLM key that
+ * arrived. A failed rebuild keeps the old index and waits for the next key.
+ */
+function rebuildBehind(
+   args: Parameters<typeof kickFcjBuild>[0],
+   state: Extract<FcjState, { status: "ready" }>,
+): void {
+   const { registry, environmentName, packageName, pkg } = args;
+   const states = registry.engineStates;
+   states.set(pkg, { ...state, rebuilding: true });
+   void registry.embeddingSyncQueue.enqueue(async () => {
+      if (!stillServed(args)) {
+         states.delete(pkg);
+         return;
+      }
+      try {
+         const { index, lacked } = await buildFor(args);
+         if (await droppedDuringBuild(args, states)) return;
+         recordCredentialWait(args, lacked);
+         states.set(pkg, readyState(index, environmentName, packageName));
+      } catch (error) {
+         logger.warn(
+            "[get_context fcj] The search index could not be built again after a key arrived; the earlier index keeps serving",
+            {
+               environmentName,
+               packageName,
+               error: error instanceof Error ? error.message : String(error),
+            },
+         );
+         recordCredentialWait(args, credentialLack(registry));
+         states.set(pkg, { ...state, rebuilding: false });
+      }
    });
 }
 

@@ -3,7 +3,8 @@
 
 import { EmbeddingProvider } from "./openai_embedding";
 import { ANTHROPIC_BASE_URL, AnthropicChat } from "./anthropic";
-import { ChatModelImpl, type RawChat } from "./chat_model";
+import { ChatModelImpl, type RawChat, type RawChatRequest } from "./chat_model";
+import { credentialStatus, NoCredentialError } from "./credential_file";
 import { BatchEmbeddingModel } from "./embedding_http";
 import {
    GEMINI_BASE_URL,
@@ -15,11 +16,14 @@ import {
    defaultOpenAiBaseUrl,
    OpenAiCompatibleChat,
 } from "./openai_compatible";
+import type { RetryPolicy } from "../../service/http_retry";
 import {
    EMBEDDING_PROVIDER_NAMES,
    type ChatModel,
+   type ChatResult,
    type EmbeddingModel,
    type EmbeddingSettings,
+   type EmbedOptions,
    type LlmSettings,
    type ProviderDeps,
 } from "./types";
@@ -74,12 +78,29 @@ function openAiBase(
    return trimSlash(base);
 }
 
-/** Build the chat model for resolved `retrieval.llm` settings. */
+/**
+ * Build the chat model for resolved `retrieval.llm` settings. With a
+ * credential file, the key, base URL and headers are read from it at each
+ * call (see {@link CredentialFileChat}), so one model, and its cooldown,
+ * serves across a key change.
+ */
 export function createChatModel(
    settings: LlmSettings,
    deps: ProviderDeps = {},
 ): ChatModel {
+   const raw: RawChat = settings.credentialFile
+      ? new CredentialFileChat(settings, settings.credentialFile, deps)
+      : createRawChat(settings, deps);
+   return new ChatModelImpl(settings.provider, settings.model, raw, {
+      timeoutMs: settings.timeoutMs,
+      retry: deps.retry,
+   });
+}
+
+/** One vendor's chat client for settings that carry their key. */
+function createRawChat(settings: LlmSettings, deps: ProviderDeps): RawChat {
    const fetchFn = deps.fetchFn ?? fetch;
+   const headers = settings.headers ?? {};
    let raw: RawChat;
    switch (settings.provider) {
       case "openai":
@@ -91,6 +112,7 @@ export function createChatModel(
             openAiBase(settings, "retrieval.llm"),
             settings.apiKey,
             fetchFn,
+            headers,
          );
          break;
       case "anthropic":
@@ -103,6 +125,7 @@ export function createChatModel(
                "PUBLISHER_RETRIEVAL_LLM_API_KEY",
             ),
             fetchFn,
+            headers,
          );
          break;
       case "google":
@@ -115,6 +138,7 @@ export function createChatModel(
                "PUBLISHER_RETRIEVAL_LLM_API_KEY",
             ),
             fetchFn,
+            headers,
          );
          break;
       case "vertex": {
@@ -132,20 +156,155 @@ export function createChatModel(
          break;
       }
    }
-   return new ChatModelImpl(settings.provider, settings.model, raw, {
-      timeoutMs: settings.timeoutMs,
-      retry: deps.retry,
+   return raw;
+}
+
+/**
+ * The settings a call sends with: the credential file's key, base URL and
+ * headers over the configured ones. Throws {@link NoCredentialError} when the
+ * file holds no key the call can use.
+ */
+function withFileCredential<S extends LlmSettings | EmbeddingSettings>(
+   settings: S,
+   file: string,
+   label: "llm" | "embedding",
+): S {
+   const status = credentialStatus(file, label, {
+      fallbackKey: settings.apiKey,
+      keyless: settings.provider === "ollama",
    });
+   if (status.state !== "live") throw new NoCredentialError(label, status);
+   return {
+      ...settings,
+      credentialFile: undefined,
+      apiKey: status.apiKey,
+      baseUrl: status.baseUrl ?? settings.baseUrl,
+      headers: status.headers,
+   };
+}
+
+/**
+ * The client a credential file's current content builds, rebuilt only when
+ * that content changes. Keyed on the resolved settings, held in memory only.
+ */
+class ClientByCredential<S, C> {
+   private current: { fingerprint: string; client: C } | null = null;
+   constructor(private readonly build: (settings: S) => C) {}
+
+   for(settings: S): C {
+      const fingerprint = JSON.stringify(settings);
+      if (this.current?.fingerprint !== fingerprint) {
+         this.current = { fingerprint, client: this.build(settings) };
+      }
+      return this.current.client;
+   }
+}
+
+/**
+ * A chat client whose key, base URL and headers come from a credential file,
+ * read at each request (a stat, and a parse only when the file changed).
+ * With no key there, a request throws {@link NoCredentialError} before
+ * anything is sent.
+ */
+class CredentialFileChat implements RawChat {
+   private readonly clients: ClientByCredential<LlmSettings, RawChat>;
+
+   constructor(
+      private readonly settings: LlmSettings,
+      private readonly file: string,
+      deps: ProviderDeps,
+   ) {
+      this.clients = new ClientByCredential((s) => createRawChat(s, deps));
+   }
+
+   async send(req: RawChatRequest): Promise<ChatResult> {
+      const resolved = withFileCredential(this.settings, this.file, "llm");
+      return this.clients.for(resolved).send(req);
+   }
+}
+
+/**
+ * An embedding model whose key, base URL and headers come from a credential
+ * file, read at each call. Its model, width and prefixes are the configured
+ * ones and never change with the file, so vectors stored under one key are
+ * reused under the next. With no key there, a call throws
+ * {@link NoCredentialError} before anything is sent.
+ */
+class CredentialFileEmbeddingModel implements EmbeddingModel {
+   readonly provider: EmbeddingModel["provider"];
+   readonly model: string;
+   readonly dimensions: number | undefined;
+   readonly maxBatch: number;
+   readonly minSimilarity: number;
+   readonly queryPrefix: string;
+   readonly documentPrefix: string;
+   private readonly clients: ClientByCredential<
+      EmbeddingSettings,
+      EmbeddingModel
+   >;
+
+   constructor(
+      private readonly settings: EmbeddingSettings,
+      private readonly file: string,
+      deps: ProviderDeps,
+   ) {
+      this.clients = new ClientByCredential((s) =>
+         createEmbeddingModel(s, deps),
+      );
+      // The shape (batch size, width) is the provider's, not the key's: a
+      // client built with a stand-in key reports it and sends nothing.
+      const shape = createEmbeddingModel(
+         {
+            ...settings,
+            credentialFile: undefined,
+            apiKey: settings.apiKey ?? "unused",
+         },
+         deps,
+      );
+      this.provider = shape.provider;
+      this.model = shape.model;
+      this.dimensions = shape.dimensions;
+      this.maxBatch = shape.maxBatch;
+      this.minSimilarity = shape.minSimilarity;
+      this.queryPrefix = shape.queryPrefix;
+      this.documentPrefix = shape.documentPrefix;
+   }
+
+   private client(): EmbeddingModel {
+      return this.clients.for(
+         withFileCredential(this.settings, this.file, "embedding"),
+      );
+   }
+
+   async embed(texts: string[], options?: EmbedOptions): Promise<number[][]> {
+      return this.client().embed(texts, options);
+   }
+
+   async embedBatch(
+      texts: string[],
+      timeoutMs: number,
+      retry?: RetryPolicy,
+   ): Promise<number[][]> {
+      return this.client().embedBatch(texts, timeoutMs, retry);
+   }
 }
 
 /**
  * Build the embedding model for resolved `retrieval.embedding` settings. The
- * OpenAI-style providers are served by {@link EmbeddingProvider}.
+ * OpenAI-style providers are served by {@link EmbeddingProvider}. With a
+ * credential file, see {@link CredentialFileEmbeddingModel}.
  */
 export function createEmbeddingModel(
    settings: EmbeddingSettings,
    deps: ProviderDeps = {},
 ): EmbeddingModel {
+   if (settings.credentialFile) {
+      return new CredentialFileEmbeddingModel(
+         settings,
+         settings.credentialFile,
+         deps,
+      );
+   }
    switch (settings.provider) {
       case "openai":
       case "openai-compatible":
@@ -162,6 +321,7 @@ export function createEmbeddingModel(
                minSimilarity: settings.minSimilarity,
                queryPrefix: settings.queryPrefix,
                documentPrefix: settings.documentPrefix,
+               ...(settings.headers ? { headers: settings.headers } : {}),
             },
             deps.fetchFn,
          );
@@ -180,6 +340,7 @@ export function createEmbeddingModel(
                ),
                dimensions: settings.dimensions,
                fetchFn: deps.fetchFn ?? fetch,
+               ...(settings.headers ? { headers: settings.headers } : {}),
             }),
          );
       case "vertex": {

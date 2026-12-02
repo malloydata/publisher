@@ -105,6 +105,7 @@
       "concurrency": null,
       "maxCallsPerSync": null,
       "maxCallsPerRequest": null,
+      "credentialFile": null,
       "apiKey": null
     },
     "embedding": {
@@ -118,7 +119,8 @@
       "baseUrl": null,
       "dimensions": null,
       "minSimilarity": null,
-      "connectionSchemaIndexingEnabled": null
+      "connectionSchemaIndexingEnabled": null,
+      "credentialFile": null
     },
     "dimensionValues": {
       "enabled": null,
