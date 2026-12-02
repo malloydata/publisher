@@ -50,6 +50,7 @@ export type {
    ExtractFinding,
    ExtractFindingCode,
    ExtractFix,
+   ExtractNotice,
 } from "./extract_findings";
 
 /** An extract query, compiled against its origin connection. */
@@ -186,6 +187,7 @@ export async function describeExtractColumns(
       } else {
          return {
             columns: [],
+            notices: [],
             findings: [
                {
                   code: "extract-origin-unsupported",
@@ -201,6 +203,7 @@ export async function describeExtractColumns(
    } catch (err) {
       return {
          columns: [],
+         notices: [],
          findings: [
             {
                code: "extract-origin-unreachable",

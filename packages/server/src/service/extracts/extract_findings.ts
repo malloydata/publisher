@@ -11,12 +11,13 @@
  * asks about the rest. Edits are `set_query_column` and `add_bytewise`
  * (`docs/extracts.md`, `ExtractFinding` in the API documents).
  *
- * An `error` finding refuses the extract: a publish carrying one is rejected,
- * and the same finding at load refuses that extract alone. An `info` finding
- * refuses nothing.
+ * Every finding refuses its extract: at load that extract alone, and a host
+ * rejects a publish carrying one whose `fix` is empty. What refuses nothing
+ * is a notice ({@link ExtractNotice}), never a finding: it goes out as a
+ * `warn` package warning.
  */
 
-/** Every code the describe reports. */
+/** Every code of a finding the describe reports. */
 export type ExtractFindingCode =
    /** No DuckDB type holds every value of the column exactly. */
    | "extract-type-unmapped"
@@ -24,8 +25,6 @@ export type ExtractFindingCode =
    | "extract-numeric-unconstrained"
    /** Text that compares differently for equality, or compares unknown, not listed in `bytewise=`. */
    | "extract-collation-unacknowledged"
-   /** Text whose equality is unchanged but whose sort order differs once extracted. */
-   | "extract-collation-order"
    /** The origin could not describe the query. */
    | "extract-origin-unreachable"
    /** The origin's dialect has no describe. */
@@ -64,14 +63,29 @@ export interface ExtractFindingLocation {
    readonly column?: string;
 }
 
-/** One finding of an extract's describe. */
+/** One finding of an extract's describe: it refuses the extract. */
 export interface ExtractFinding {
    readonly code: ExtractFindingCode;
-   readonly severity: "error" | "info";
+   readonly severity: "error";
    readonly location: ExtractFindingLocation;
    readonly message: string;
    readonly why: string;
    readonly fix: readonly ExtractFix[];
+}
+
+/**
+ * Something the describe notes that refuses nothing: text whose equality
+ * is unchanged but whose sort order differs once extracted. It is never an
+ * {@link ExtractFinding}; the load reports it as a `warn` package warning,
+ * `<file>:<line>: [extract-collation-order] <message>` with a 1-based line.
+ */
+export interface ExtractNotice {
+   readonly code: "extract-collation-order";
+   readonly message: string;
+   /** The extract query, when known. */
+   readonly query?: string;
+   /** The output column, or a path into it (`rec.field`, `tags[]`). */
+   readonly path: string;
 }
 
 /** The fix that lists `path` in `bytewise=`: always the author's call. */

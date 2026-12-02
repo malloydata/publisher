@@ -13,13 +13,14 @@
  * nondeterministic collation, `citext`, `character(n)`, BigQuery `und:ci`),
  * or that the describe could not read, is refused until its path is in
  * `bytewise=`; a leaf whose equality is unchanged but whose sort order
- * differs gets an info finding.
+ * differs gets a notice (`ExtractNotice`), never a finding.
  */
 
 import {
    bytewiseFix,
    castFix,
    type ExtractFinding,
+   type ExtractNotice,
    type ExtractFix,
 } from "./extract_findings";
 
@@ -119,6 +120,8 @@ export interface ExtractColumn {
 export interface ExtractDescription {
    readonly columns: readonly ExtractColumn[];
    readonly findings: readonly ExtractFinding[];
+   /** What refuses nothing: each a `warn` package warning at load, never a finding. */
+   readonly notices: readonly ExtractNotice[];
 }
 
 /** Where the extract is declared, and what it acknowledges. */
@@ -225,7 +228,7 @@ function memberFix(
  * unconstrained leaf refuses its column (a cast fix when the leaf is the
  * column itself); a text leaf that compares differently for equality, or
  * unknown, refuses it until `bytewise=` lists its path; a text leaf with a
- * different sort order gets an info finding.
+ * different sort order gets a notice, never a finding.
  */
 export function judgeExtractColumns(
    columns: readonly DescribedColumn[],
@@ -233,6 +236,7 @@ export function judgeExtractColumns(
 ): ExtractDescription {
    const acknowledged = new Set(ctx.bytewise);
    const findings: ExtractFinding[] = [];
+   const notices: ExtractNotice[] = [];
    const out: ExtractColumn[] = [];
    const at = (column: string) => ({
       ...(ctx.file !== undefined ? { file: ctx.file } : {}),
@@ -341,13 +345,11 @@ export function judgeExtractColumns(
                   ],
                });
             } else if (c.kind === "order") {
-               findings.push({
+               notices.push({
                   code: "extract-collation-order",
-                  severity: "info",
-                  location: at(leaf.path),
                   message: `${where}${leaf.path} orders by ${c.collation} on ${ctx.connectionName}, by bytes extracted`,
-                  why: "equality is unchanged; order_by, min, max and range filters over it can differ",
-                  fix: [],
+                  ...(ctx.query !== undefined ? { query: ctx.query } : {}),
+                  path: leaf.path,
                });
             }
          }
@@ -360,5 +362,5 @@ export function judgeExtractColumns(
          strings,
       });
    }
-   return { columns: out, findings };
+   return { columns: out, findings, notices };
 }

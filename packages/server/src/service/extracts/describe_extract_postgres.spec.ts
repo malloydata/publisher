@@ -431,7 +431,8 @@ describe.skipIf(!POSTGRES_URL)(
          const model = `${MODEL}
 query: padded is orders -> { select: code is code::"text" }`;
          const after = await describeQuery(reader, model, "padded");
-         expect(after.findings.map((f) => f.code)).toEqual([
+         expect(after.findings).toEqual([]);
+         expect(after.notices.map((n) => n.code)).toEqual([
             "extract-collation-order",
          ]);
          expect(typesOf(after)).toEqual({ code: "VARCHAR" });
@@ -637,11 +638,14 @@ query: padded is orders -> { select: code is code::"text" }`;
          expect(strings.plain.kind).toBe("order");
          expect(strings.cplain.kind).toBe("order");
          expect(strings.ciexpr.kind).toBe("equality");
+         expect(d.notices.map((n) => [n.code, n.query, n.path])).toEqual([
+            ["extract-collation-order", "projection", "plain"],
+            ["extract-collation-order", "projection", "txts[]"],
+            ["extract-collation-order", "projection", "cplain"],
+         ]);
          expect(
-            d.findings
-               .filter((f) => f.code === "extract-collation-order")
-               .map((f) => f.location.column),
-         ).toEqual(["plain", "txts[]", "cplain"]);
+            d.findings.map((f) => f.severity).filter((s) => s !== "error"),
+         ).toEqual([]);
       });
 
       it("takes bytewise= as the acknowledgement, path by path", async () => {

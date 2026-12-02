@@ -88,8 +88,17 @@ describe("judgeExtractColumns", () => {
       ).toEqual([
          ["extract-collation-unacknowledged", "error", "name"],
          ["extract-collation-unacknowledged", "error", "note"],
-         ["extract-collation-order", "info", "city"],
          ["extract-collation-unacknowledged", "error", "tags[]"],
+      ]);
+      // A sort-order change refuses nothing: a notice, never a finding.
+      expect(refused.notices).toEqual([
+         {
+            code: "extract-collation-order",
+            message:
+               "orders_extract.city orders by en_US on pg, by bytes extracted",
+            query: "orders_extract",
+            path: "city",
+         },
       ]);
       expect(refused.findings[0].fix).toEqual([
          {
@@ -118,9 +127,8 @@ describe("judgeExtractColumns", () => {
          ...CTX,
          bytewise: ["name", "note", "tags[]"],
       });
-      expect(acknowledged.findings.map((f) => f.code)).toEqual([
-         "extract-collation-order",
-      ]);
+      expect(acknowledged.findings).toEqual([]);
+      expect(acknowledged.notices.map((n) => n.path)).toEqual(["city"]);
       expect(acknowledged.columns.map((c) => c.duckdbType)).toEqual([
          "VARCHAR",
          "VARCHAR",
