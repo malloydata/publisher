@@ -1230,6 +1230,9 @@ source: orders is duckdb.table('shared_t') extend {
       describe("when a read of the load killed the instance", () => {
          const KILLER =
             "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
+         // A busy answer the pool does not read again (one it reads again is re-asked, with the retry's own order of reads).
+         const BUSY =
+            "Client has encountered a connection error and is not queryable";
 
          it.each(refusals)(
             "keeps the compile error when the first table's read raises the fatal error and its siblings come back with the text of %s",
@@ -1275,7 +1278,12 @@ source: orders is duckdb.table('shared_t') extend {
             30_000,
          );
 
-         it("takes back a refusal an earlier read set once a later read reports the fatal error", async () => {
+         /** The error a load settles with when m0's read answers `firstMessage` and, once the job has logged `firstLogged` for it, m1's read answers `secondMessage`. */
+         async function loadWithReadsInOrder(
+            firstMessage: string,
+            firstLogged: string,
+            secondMessage: string,
+         ): Promise<unknown> {
             for (const i of [0, 1]) {
                fs.writeFileSync(
                   path.join(tempDir, `m${i}.malloy`),
@@ -1292,9 +1300,7 @@ source: orders is duckdb.table('shared_t') extend {
             const warn = spyOn(logger, "warn").mockImplementation(((
                message: unknown,
             ) => {
-               if (String(message).includes("its connection refused a read")) {
-                  recorded();
-               }
+               if (String(message).includes(firstLogged)) recorded();
                return logger;
             }) as never);
             let m1Called!: () => void;
@@ -1308,14 +1314,59 @@ source: orders is duckdb.table('shared_t') extend {
                   m1Called();
                   await refusalRecorded;
                }
-               const message = first
-                  ? new DuckDBInstanceReplacingError().message
-                  : KILLER;
+               const message = first ? firstMessage : secondMessage;
                return {
                   schemas: {},
                   errors: Object.fromEntries(keys.map((k) => [k, message])),
                };
             };
+            try {
+               return await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+            } finally {
+               warn.mockRestore();
+               await tearDown();
+            }
+         }
+
+         it.each([
+            [
+               "a refusal",
+               new DuckDBInstanceReplacingError().message,
+               "its connection refused a read",
+            ],
+            ["a busy refusal", BUSY, "its database is busy"],
+         ])(
+            "a fatal read takes back %s an earlier read set",
+            async (_name, earlier, logged) => {
+               expect(
+                  await loadWithReadsInOrder(earlier, logged, KILLER),
+               ).toBeUndefined();
+            },
+            30_000,
+         );
+
+         it("keeps the compile error when the siblings of the fatal read report a busy database", async () => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               [0, 1, 2]
+                  .map((i) => `source: s${i} is duckdb.table('busy_t${i}')`)
+                  .join("\n") + "\n",
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            duckdb.fetchSchemaForTables = async (tables) => ({
+               schemas: {},
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key, i) => [
+                     key,
+                     i === 0 ? KILLER : BUSY,
+                  ]),
+               ),
+            });
             try {
                const err = await loadOutcomeOrThrow(load(false)).then(
                   () => undefined,
@@ -1323,9 +1374,50 @@ source: orders is duckdb.table('shared_t') extend {
                );
                expect(err).toBeUndefined();
             } finally {
-               warn.mockRestore();
                await tearDown();
             }
+         }, 30_000);
+
+         it("settles unrecoverable when one read reports the instance replaced and a sibling unrecoverable", async () => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               [0, 1]
+                  .map((i) => `source: s${i} is duckdb.table('lost_t${i}')`)
+                  .join("\n") + "\n",
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            duckdb.fetchSchemaForTables = async (tables) => ({
+               schemas: {},
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key, i) => [
+                     key,
+                     i === 0
+                        ? new DuckDBInstanceReplacingError().message
+                        : new DuckDBInstanceUnrecoverableError().message,
+                  ]),
+               ),
+            });
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+            } finally {
+               await tearDown();
+            }
+         }, 30_000);
+
+         it("settles unrecoverable when a read answers it after another reported the instance replaced", async () => {
+            expect(
+               await loadWithReadsInOrder(
+                  new DuckDBInstanceReplacingError().message,
+                  "its connection refused a read",
+                  new DuckDBInstanceUnrecoverableError().message,
+               ),
+            ).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
          }, 30_000);
 
          it("does not mark the job for another database's text that starts like the fatal error", async () => {

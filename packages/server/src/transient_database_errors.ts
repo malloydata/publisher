@@ -2,7 +2,59 @@
 // SPDX-License-Identifier: MIT
 
 import { causeChain, hasDeterministicMarker } from "./driver_errors";
-import { ConnectionPoolExhaustedError, DatabaseBusyError } from "./errors";
+import {
+   ConnectionPoolExhaustedError,
+   DatabaseBusyError,
+   DuckDBInstanceUnrecoverableError,
+   duckDBRefusalOfMessage,
+   isDuckDBRefusal,
+} from "./errors";
+import { duckDBKillerOf, isKillerMessage } from "./service/duckdb_fatal";
+
+/**
+ * What a database failure is, in the one order every caller reads it in:
+ * - `fatal`: it killed its DuckDB instance (a marked killer, or the fatal
+ *   error's own text): never retried, and never read as a refusal, since the
+ *   request that sent it is the cause;
+ * - `unrecoverable`: a DuckDB instance or the store is lost until a restart
+ *   (the typed error anywhere in the cause chain, or its fixed text);
+ * - `transient`: an instance being replaced or a lost DuckLake catalog (the
+ *   typed error or its fixed text), or any failure the driver's code, marker
+ *   or message rules call transient;
+ * - undefined: anything else, which keeps its own handling.
+ * The first that applies wins, so a refusal carrying a transient driver code
+ * is still a refusal, and a killer is never retried.
+ */
+export type DatabaseFailureClass = "fatal" | "unrecoverable" | "transient";
+
+export function databaseFailureClass(
+   failure: unknown,
+): DatabaseFailureClass | undefined {
+   const chain = failureChain(failure);
+   const texts =
+      typeof failure === "string" ? [failure] : chain.map((e) => e.message);
+   if (duckDBKillerOf(failure) || texts.some(isKillerMessage)) return "fatal";
+   const refusals = [
+      ...chain.filter(isDuckDBRefusal),
+      ...texts.map(duckDBRefusalOfMessage),
+   ];
+   if (refusals.some((r) => r instanceof DuckDBInstanceUnrecoverableError)) {
+      return "unrecoverable";
+   }
+   if (refusals.some((r) => r !== undefined)) return "transient";
+   return transientByRules(failure) ? "transient" : undefined;
+}
+
+/** The error and every error it wraps, a multi-address connect's members included. */
+function failureChain(failure: unknown): Error[] {
+   // A host name with several addresses (`localhost`) fails as an
+   // AggregateError with an empty message: its members say why.
+   return [...causeChain(failure)].flatMap((e) =>
+      e instanceof AggregateError
+         ? [e, ...e.errors.flatMap((member) => [...causeChain(member)])]
+         : [e],
+   );
+}
 
 /**
  * Whether a database error is transient: the database, or the path to it,
@@ -26,14 +78,13 @@ import { ConnectionPoolExhaustedError, DatabaseBusyError } from "./errors";
  * port still surfaces.
  */
 export function isTransientDatabaseError(error: unknown): boolean {
-   if (typeof error === "string") return isTransientDatabaseMessage(error);
-   // A host name with several addresses (`localhost`) fails as an
-   // AggregateError with an empty message: its members say why.
-   const chain = [...causeChain(error)].flatMap((e) =>
-      e instanceof AggregateError
-         ? [e, ...e.errors.flatMap((member) => [...causeChain(member)])]
-         : [e],
-   );
+   return databaseFailureClass(error) === "transient";
+}
+
+/** The code, marker and message rules of {@link isTransientDatabaseError}, for a failure no fatal error or refusal explains. */
+function transientByRules(error: unknown): boolean {
+   if (typeof error === "string") return transientMessage(error);
+   const chain = failureChain(error);
    for (const current of chain) {
       const verdict = verdictOfCode(current);
       if (verdict !== undefined) return verdict;
@@ -41,9 +92,9 @@ export function isTransientDatabaseError(error: unknown): boolean {
    for (const current of chain) {
       if (current instanceof ConnectionPoolExhaustedError) return true;
       if (current instanceof DatabaseBusyError) {
-         return isTransientDatabaseMessage(current.detail);
+         return transientMessage(current.detail);
       }
-      if (isTransientDatabaseMessage(current.message)) return true;
+      if (transientMessage(current.message)) return true;
    }
    return false;
 }
@@ -57,6 +108,10 @@ export function isTransientDatabaseError(error: unknown): boolean {
 export function isTransientDatabaseMessage(
    message: string | undefined,
 ): boolean {
+   return databaseFailureClass(message) === "transient";
+}
+
+function transientMessage(message: string | undefined): boolean {
    if (!message || hasDeterministicMarker(message)) return false;
    const driverMessage = message
       .replace(/^Error fetching schema for [^:]*: /, "")

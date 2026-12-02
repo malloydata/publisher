@@ -3635,13 +3635,8 @@ export class Environment {
                         // A busy database or a DuckDB refusal reaches here only
                         // when the reload had no models to keep
                         // (keepModelsThroughRefusedReload): no model compiled,
-                        // or a file changed since. A busy database is not
-                        // retried here: the load already retried its refused
-                        // reads. Any other 503 (an instance being replaced, a
-                        // failed worker pool) is, a few times. Any other
-                        // error, or a 503 that outlasts the retries, takes the
-                        // version out of service, and it loads again on its
-                        // next read.
+                        // or a file changed since.
+                        // Any 503 but a busy database is retried here; past the retries a transient one keeps serving only under keepServingOnTransient.
                         const workersBusy =
                            error instanceof ServiceUnavailableError &&
                            !(error instanceof DatabaseBusyError);

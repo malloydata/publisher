@@ -51,13 +51,15 @@ import {
    databaseBusyMarker,
    databaseRefusedRead,
    duckDBRefusalOfMessage,
-   isDuckDBRefusal,
    isLoadRefusal,
    type LoadRefusal,
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
-import { isTransientDatabaseMessage } from "../transient_database_errors";
+import {
+   databaseFailureClass,
+   isTransientDatabaseMessage,
+} from "../transient_database_errors";
 import { withMetrics } from "../telemetry";
 import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
@@ -105,7 +107,6 @@ import {
    managedSchemasOf,
    remoteConnectionTypeOf,
 } from "../service/connection_type";
-import { isKillerMessage } from "../service/duckdb_fatal";
 import { SchemaRefetches } from "./schema_refetch";
 import {
    backoffDelayMs,
@@ -1068,7 +1069,9 @@ export class PackageLoadPool {
     * job so every later request for it is answered at once, and so it settles
     * with that 503 once the worker is done with it, unless one of the reads
     * killed the instance ({@link JobContext.killedInstance}), which takes
-    * back any DuckDB refusal and takes none. Without this the compile
+    * back every refusal and takes none, or one reports the instance lost
+    * until a restart, which replaces any other refusal
+    * ({@link databaseFailureClass} is the order). Without this the compile
     * waits on each of the package's tables in turn (each up to a session
     * wait, then a compile error), holding the worker for many minutes, and the
     * load ends as a compile error that reads as a broken package. A served
@@ -1089,22 +1092,24 @@ export class PackageLoadPool {
             ? failure
             : errMessage(failure),
       );
-      if (
-         ctx.kind === "load" &&
-         messages.some((m) => m !== undefined && isKillerMessage(m))
-      ) {
+      const classes = failures.map(databaseFailureClass);
+      if (ctx.kind === "load" && classes.includes("fatal")) {
          ctx.killedInstance = true;
-         if (isDuckDBRefusal(ctx.refusal)) ctx.refusal = undefined;
+         ctx.refusal = undefined;
       }
-      if (ctx.refusal) return true;
+      if (ctx.killedInstance) return false;
+      const lost =
+         classes.includes("unrecoverable") &&
+         databaseFailureClass(ctx.refusal) !== "unrecoverable";
+      if (ctx.refusal && !lost) return true;
       if (ctx.kind === "load") {
+         const refusals = [
+            ...failures.filter(isLoadRefusal),
+            ...messages.map(duckDBRefusalOfMessage),
+         ].filter((found): found is LoadRefusal => found !== undefined);
          const refusal =
-            failures
-               .filter(isLoadRefusal)
-               .find((f) => !(ctx.killedInstance && isDuckDBRefusal(f))) ??
-            (ctx.killedInstance
-               ? undefined
-               : messages.map(duckDBRefusalOfMessage).find((found) => found));
+            refusals.find((r) => databaseFailureClass(r) === "unrecoverable") ??
+            refusals[0];
          if (refusal) {
             ctx.refusal = refusal;
             logger.warn(
@@ -1118,6 +1123,7 @@ export class PackageLoadPool {
             );
             return true;
          }
+         if (ctx.refusal) return true;
       }
       // Busy, or any other transient failure (a session lost, a connect
       // refused or timed out): the load stops with a 503 its caller retries,

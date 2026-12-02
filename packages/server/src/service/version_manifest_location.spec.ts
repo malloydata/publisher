@@ -46,6 +46,7 @@ import {
 import { parsePackageName, VersionRef } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "./package";
+import { setTransientRetryPolicyForTesting } from "./transient_retry";
 
 const ENV = "testEnv";
 const ENV_ID = "env-1";
@@ -816,6 +817,46 @@ describe("a local run of a host-bound package or version", () => {
       ).toBe(true);
       expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([1, false]);
    });
+
+   it("keeps a version serving when a replacing refusal outlasts the retries under keepServingOnTransient, and unloads it on an unrecoverable one", async () => {
+      // No background retry outlives the test.
+      setTransientRetryPolicyForTesting({ windowMs: 0 });
+      try {
+         await publish("1.0.0");
+         await loadedVersion("1.0.0");
+         const cache = versions().cache;
+
+         let replacing = 0;
+         expect(
+            await env.rebindVersionFromStore(
+               PKG,
+               "1.0.0",
+               async () => {
+                  replacing += 1;
+                  throw new DuckDBInstanceReplacingError();
+               },
+               { keepServingOnTransient: true },
+            ),
+         ).toBe(true);
+         expect([replacing, cache.isLoaded(PKG, "1.0.0")]).toEqual([3, true]);
+
+         let lost = 0;
+         expect(
+            await env.rebindVersionFromStore(
+               PKG,
+               "1.0.0",
+               async () => {
+                  lost += 1;
+                  throw new DuckDBInstanceUnrecoverableError();
+               },
+               { keepServingOnTransient: true },
+            ),
+         ).toBe(true);
+         expect([lost, cache.isLoaded(PKG, "1.0.0")]).toEqual([1, false]);
+      } finally {
+         setTransientRetryPolicyForTesting(undefined);
+      }
+   }, 30_000);
 
    it("does not make a version host-owned when its manifest never binds", async () => {
       const id = await publishLive("1.0.0");
