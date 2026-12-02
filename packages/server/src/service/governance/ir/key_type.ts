@@ -196,28 +196,25 @@ export function describeKeyType(t: KeyType): string {
 }
 
 /**
- * The native type name a key's cast spells an integer width as, in the
- * dialect's own words (`::"INT64"` on BigQuery, `::"bigint"` on Postgres):
- * a cast to a native type records the width, which `::number` never does.
- * A recorded native type is that type; a width with none is its dialect's
- * name for it; no width at all is the dialect's bigint. Undefined for a
- * fractional number, whose exact native type the model does not record.
+ * The native type a key's cast names to record a bigint width, in the
+ * dialect's own words, one its compiler reads back as a bigint: a cast to a
+ * native type records the width, which `::number` never does. A bigint,
+ * whatever the other side's integer width: an integer against a bigint
+ * compares exactly, and a narrower cast could overflow a bigint-valued key.
+ * MySQL's `CAST` names no integer type (`SIGNED` records none), so an exact
+ * decimal of 19 digits, which its compiler reads as a bigint.
  */
-export function nativeKeyCast(
-   width: KeyType | undefined,
-   dialect: unknown,
-): string | undefined {
-   if (width?.rawType !== undefined) return width.rawType;
-   const numberType = width?.numberType ?? "bigint";
-   if (numberType !== "bigint" && numberType !== "integer") return undefined;
+export function nativeBigintCast(dialect: unknown): string {
    switch (dialect) {
       case "standardsql":
          return "INT64";
       case "postgres":
       case "trino":
       case "presto":
-         return numberType;
+         return "bigint";
+      case "mysql":
+         return "DECIMAL(19,0)";
       default:
-         return numberType.toUpperCase();
+         return "BIGINT";
    }
 }

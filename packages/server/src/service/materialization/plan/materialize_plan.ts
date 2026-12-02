@@ -67,7 +67,7 @@ import { hiddenAccess } from "../../governance/ir/compiled_model";
 import {
    describeKeyType,
    keyTypeProblem,
-   nativeKeyCast,
+   nativeBigintCast,
    type KeySide,
    type KeyType,
 } from "../../governance/ir/key_type";
@@ -1259,6 +1259,10 @@ function keyTypeRefusal(
  * side, and the native cast (in the dialect's own type name) that records
  * one. A `::number` cast never does, so it is never the advice. The joined
  * side's width is declared in the joined source, which is where it is said.
+ * The cast is a bigint whatever the other side's integer width (the wider
+ * of the two). When the other side is not an integer, no cast of this side
+ * matches it: a string says to compare like with like, and a fractional
+ * number, which no key is proven on, to key on integers or strings.
  */
 function noWidthAdvice(
    noWidth: readonly ("joined" | "joining")[],
@@ -1274,38 +1278,61 @@ function noWidthAdvice(
    },
 ): string {
    const never = "which a `::number` cast never does";
+   const cast = `\`::"${nativeBigintCast(at.dialect)}"\``;
    const joinedSource = quotedName(
       splitSourceID(at.join.sourceID ?? "")?.name ?? at.join.name,
    );
    const declare = `declare ${quotedName(at.keyColumn)} in ${joinedSource}`;
-   const named = (cast: string | undefined) =>
-      cast === undefined ? "" : `, \`::"${cast}"\``;
+   const fractional = (name: string, t: KeyType) =>
+      `, and ${name} is fractional (${describeKeyType(t)}), which no key is ` +
+      "proven on: key the join on integer or string columns";
    if (noWidth.includes("joined") && noWidth.includes("joining")) {
-      const cast = nativeKeyCast(undefined, at.dialect);
       return (
          `Neither side records a number width, ${never}: ${declare}, and ` +
          `compare ${at.key} to a dimension of ${at.ownSide}, each through the ` +
-         `same native cast${cast ? `, such as \`::"${cast}"\`` : ""}`
+         `same native cast, such as ${cast}`
       );
    }
-   if (noWidth.includes("joined")) {
-      return (
-         `The joined side ${at.key} records no number width, ${never}: ` +
-         `${declare} through a native cast to its type` +
-         named(nativeKeyCast(at.joining, at.dialect))
-      );
-   }
-   const other =
+   const otherName =
       "field" in at.label
          ? quotedName(at.label.field)
          : "cast" in at.label
-           ? "The cast to number"
-           : "The expression";
+           ? "the cast"
+           : "the expression";
+   if (noWidth.includes("joined")) {
+      const head = `The joined side ${at.key} records no number width, ${never}`;
+      const other = at.joining;
+      if (other && other.type !== "number") {
+         return (
+            `${head}, and ${otherName} is a ${other.type}: compare it to a ` +
+            `number instead, declaring ${quotedName(at.keyColumn)} in ` +
+            `${joinedSource} and a dimension of ${at.ownSide} each through the ` +
+            `same native integer cast, such as ${cast}`
+         );
+      }
+      if (other?.numberType === "float") {
+         return head + fractional(otherName, other);
+      }
+      return `${head}: ${declare} through a native integer cast, ${cast}`;
+   }
+   const head =
+      ("field" in at.label
+         ? otherName
+         : otherName.charAt(0).toUpperCase() + otherName.slice(1)) +
+      ` records no number width, ${never}`;
+   const joined = at.joined;
+   if (joined && joined.type !== "number") {
+      return (
+         `${head}, and ${at.key} is a ${joined.type}: compare ${at.key} to a ` +
+         `${joined.type} dimension of ${at.ownSide}`
+      );
+   }
+   if (joined?.numberType === "float") {
+      return head + fractional(at.key, joined);
+   }
    return (
-      `${other} records no number width, ${never}: ` +
-      `compare ${at.key} to a dimension of ${at.ownSide} through a native ` +
-      `cast to its type` +
-      named(nativeKeyCast(at.joined, at.dialect))
+      `${head}: compare ${at.key} to a dimension of ${at.ownSide} through a ` +
+      `native integer cast, ${cast}`
    );
 }
 

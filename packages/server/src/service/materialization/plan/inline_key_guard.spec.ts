@@ -281,7 +281,44 @@ describe("inline= join_one key types", () => {
             "its uniqueness check cannot prove the two compare in one type; " +
             "the join answers live. The joined side `j.kn` records no number " +
             "width, which a `::number` cast never does: declare `kn` in " +
-            '`big_n` through a native cast to its type, `::"BIGINT"`, to ' +
+            '`big_n` through a native integer cast, `::"BIGINT"`, to ' +
+            "inline it",
+      ],
+      [
+         // The wider of the two: `::"INTEGER"` would narrow the joined
+         // bigint-valued key.
+         "the joined side cast to number, against an integer",
+         "join_one: j is big_n on j.kn = ki",
+         "inline= names `j`, whose condition compares `j.kn` (number, of a " +
+            "width the model does not record) to `ki` (number, integer), so " +
+            "its uniqueness check cannot prove the two compare in one type; " +
+            "the join answers live. The joined side `j.kn` records no number " +
+            "width, which a `::number` cast never does: declare `kn` in " +
+            '`big_n` through a native integer cast, `::"BIGINT"`, to ' +
+            "inline it",
+      ],
+      [
+         "the joined side cast to number, against a string",
+         "join_one: j is big_n on j.kn = s",
+         "inline= names `j`, whose condition compares `j.kn` (number, of a " +
+            "width the model does not record) to `s` (string), so its " +
+            "uniqueness check cannot prove the two compare in one type; the " +
+            "join answers live. The joined side `j.kn` records no number " +
+            "width, which a `::number` cast never does, and `s` is a string: " +
+            "compare it to a number instead, declaring `kn` in `big_n` and a " +
+            "dimension of this source each through the same native integer " +
+            'cast, such as `::"BIGINT"`, to inline it',
+      ],
+      [
+         "the joined side cast to number, against a fractional field",
+         "join_one: j is big_n on j.kn = f",
+         "inline= names `j`, whose condition compares `j.kn` (number, of a " +
+            "width the model does not record) to `f` (number, float or " +
+            "decimal), so its uniqueness check cannot prove the two compare " +
+            "in one type; the join answers live. The joined side `j.kn` " +
+            "records no number width, which a `::number` cast never does, " +
+            "and `f` is fractional (number, float or decimal), which no key " +
+            "is proven on: key the join on integer or string columns, to " +
             "inline it",
       ],
       [
@@ -292,8 +329,40 @@ describe("inline= join_one key types", () => {
             "its uniqueness check cannot prove the two compare in one type; " +
             "the join answers live. `kb_n` records no number width, which a " +
             "`::number` cast never does: compare `j.k` to a dimension of this " +
-            'source through a native cast to its type, `::"BIGINT"`, to ' +
+            'source through a native integer cast, `::"BIGINT"`, to ' +
             "inline it",
+      ],
+      [
+         "this source's side cast to number, against a joined integer",
+         "join_one: j is big on j.i = kb_n\n  dimension: kb_n is kb::number",
+         "inline= names `j`, whose condition compares `j.i` (number, integer) " +
+            "to `kb_n` (number, of a width the model does not record), so " +
+            "its uniqueness check cannot prove the two compare in one type; " +
+            "the join answers live. `kb_n` records no number width, which a " +
+            "`::number` cast never does: compare `j.i` to a dimension of this " +
+            'source through a native integer cast, `::"BIGINT"`, to ' +
+            "inline it",
+      ],
+      [
+         "this source's side cast to number, against a joined string",
+         "join_one: j is big on j.c = kb_n\n  dimension: kb_n is kb::number",
+         "inline= names `j`, whose condition compares `j.c` (string) to " +
+            "`kb_n` (number, of a width the model does not record), so its " +
+            "uniqueness check cannot prove the two compare in one type; the " +
+            "join answers live. `kb_n` records no number width, which a " +
+            "`::number` cast never does, and `j.c` is a string: compare " +
+            "`j.c` to a string dimension of this source, to inline it",
+      ],
+      [
+         "this source's side cast to number, against a joined fractional key",
+         "join_one: j is big on j.f = kb_n\n  dimension: kb_n is kb::number",
+         "inline= names `j`, whose condition compares `j.f` (number, float " +
+            "or decimal) to `kb_n` (number, of a width the model does not " +
+            "record), so its uniqueness check cannot prove the two compare " +
+            "in one type; the join answers live. `kb_n` records no number " +
+            "width, which a `::number` cast never does, and `j.f` is " +
+            "fractional (number, float or decimal), which no key is proven " +
+            "on: key the join on integer or string columns, to inline it",
       ],
    ] as const;
    for (const [label, join, why] of widthCases) {

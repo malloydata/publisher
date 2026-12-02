@@ -6,7 +6,7 @@ import {
    describeKeyType,
    joiningKeySide,
    keyTypeProblem,
-   nativeKeyCast,
+   nativeBigintCast,
    recordedKeyType,
 } from "./key_type";
 
@@ -192,29 +192,15 @@ describe("keyTypeProblem: which side records no number width", () => {
    });
 });
 
-describe("nativeKeyCast: the native type a key's cast records a width with", () => {
-   it("spells an integer width in the dialect's own type name", () => {
-      const bigint = { type: "number", numberType: "bigint" };
-      const integer = { type: "number", numberType: "integer" };
-      expect(nativeKeyCast(bigint, "standardsql")).toBe("INT64");
-      expect(nativeKeyCast(bigint, "postgres")).toBe("bigint");
-      expect(nativeKeyCast(bigint, "duckdb")).toBe("BIGINT");
-      expect(nativeKeyCast(integer, "postgres")).toBe("integer");
-      expect(nativeKeyCast(integer, "duckdb")).toBe("INTEGER");
-   });
-   it("takes a recorded native type as it is, and a bigint for no width", () => {
-      expect(
-         nativeKeyCast(
-            { type: "number", numberType: "bigint", rawType: "INT64" },
-            "standardsql",
-         ),
-      ).toBe("INT64");
-      expect(nativeKeyCast(undefined, "standardsql")).toBe("INT64");
-      expect(nativeKeyCast(undefined, "duckdb")).toBe("BIGINT");
-   });
-   it("names none for a fractional number, whose native type is not recorded", () => {
-      expect(
-         nativeKeyCast({ type: "number", numberType: "float" }, "duckdb"),
-      ).toBeUndefined();
+describe("nativeBigintCast: the native bigint a key's cast records a width with", () => {
+   it("spells a bigint in the dialect's own type name, one its compiler reads as a bigint", () => {
+      expect(nativeBigintCast("standardsql")).toBe("INT64");
+      expect(nativeBigintCast("postgres")).toBe("bigint");
+      expect(nativeBigintCast("trino")).toBe("bigint");
+      expect(nativeBigintCast("duckdb")).toBe("BIGINT");
+      expect(nativeBigintCast("snowflake")).toBe("BIGINT");
+      // MySQL's CAST names no integer type (`SIGNED` records none); an exact
+      // decimal of 19 digits is read as a bigint.
+      expect(nativeBigintCast("mysql")).toBe("DECIMAL(19,0)");
    });
 });
