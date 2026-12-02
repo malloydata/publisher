@@ -148,6 +148,7 @@ import {
    ownDuckDBConnection,
    retireEvictedDuckDBConnection,
    type DuckDBActiveInstance,
+   type DuckDBEviction,
 } from "./duckdb_hard_close";
 import { DestinationSessionPool } from "./destination_session_pool";
 import {
@@ -1581,9 +1582,6 @@ function duckLakeInstanceKey(connection: DuckDBConnection): object {
    return duckDBInstanceOf(connection) ?? connection;
 }
 
-/** Why a cached DuckDB wrapper was evicted: its locked instance lost the catalog, died, or refused its open while the dead instance drained. */
-type DuckDBEviction = "catalog_missing" | "invalidated" | "draining";
-
 function duckLakeCatalogChecked(
    connection: DuckDBConnection,
    name: string,
@@ -1961,7 +1959,6 @@ export function buildEnvironmentMalloyConfig(
    }
 
    /**
-   /**
     * Close a pool member that will never serve again (its pool retired, or it
     * joined late or failed to join). Never rejects.
     */
@@ -2011,11 +2008,7 @@ export function buildEnvironmentMalloyConfig(
       ];
    }
 
-   /**
-    * A death retires the pools on its instance now, not on the next lookup:
-    * a join in flight would otherwise build its next member against the
-    * dropped alias and open the replacement instance unlocked.
-    */
+   /** Retires a dead instance's pools at its death: no lookup may reach one, and a join between two members would open the replacement unlocked. */
    function retirePoolsOnDeath(dead: DuckDBActiveInstance): void {
       for (const [name, pool] of duckLakePools) {
          if (invalidatedInstanceOf(pool.primary) !== dead) continue;
@@ -2140,7 +2133,10 @@ export function buildEnvironmentMalloyConfig(
                "A storage destination session failed to join; reads use the sessions it has, and a later lookup joins again",
                {
                   connection: name,
-                  instance: duckDBInstanceId(primary),
+                  instance: duckDBInstanceId(
+                     primary,
+                     invalidatedInstanceOf(primary)?.instance,
+                  ),
                   ...(fatalLogFields(error) ?? {
                      error: redactPgSecrets(errMessage(error)),
                   }),

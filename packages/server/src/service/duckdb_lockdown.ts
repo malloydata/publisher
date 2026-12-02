@@ -447,20 +447,6 @@ export function duckDBInstanceId(
 }
 
 /**
- * Whether anything besides `connection` holds its native instance: another
- * connection object (a draining generation's), or an open still joining it.
- */
-export function duckDBInstanceHasOtherHolders(connection: unknown): boolean {
-   const shareKey = (connection as { shareKey?: string }).shareKey;
-   if (!shareKey) return false;
-   const own = (connection as { connection?: unknown }).connection;
-   const holders = DuckDBConnectionClass.activeDBs[shareKey]?.connections as
-      | unknown[]
-      | undefined;
-   return (holders ?? []).some((holder) => holder !== own);
-}
-
-/**
  * Whether anything besides `connection` and `ours` (a destination's session
  * pool, whose members all hold one instance) holds `connection`'s instance:
  * a draining generation's connection, or an open still joining it.

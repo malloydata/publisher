@@ -894,10 +894,13 @@ export function disownDuckDBConnection(
    ownedBy.get(owner)?.delete(connection);
 }
 
+/** Why a wrapper is retired: its locked instance lost the catalog, died, or refused its open while the dead instance drained; or it is a session-pool member closed with its pool. */
+export type DuckDBEviction = "catalog_missing" | "invalidated" | "draining";
+
 /**
  * Retire a wrapper an eviction replaces: log why (a lost DuckLake catalog is
- * logged by its caller), disown it from `owner`, close it, and hard-close it
- * once idle. Never rejects.
+ * logged by its caller, a pool member's retirement is not logged), disown it
+ * from `owner`, close it, and hard-close it once idle. Never rejects.
  */
 export function retireEvictedDuckDBConnection(
    owner: object,
@@ -905,7 +908,7 @@ export function retireEvictedDuckDBConnection(
    logged: {
       connection: string;
       origin: string;
-      reason: string;
+      reason: DuckDBEviction | "pool_member";
       instance?: number;
    },
    close: () => Promise<void> = () => connection.close(),

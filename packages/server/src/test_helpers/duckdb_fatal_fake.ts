@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // A fatal DuckDB error injected on a real connection's native handle, as the
-// engine raises it: the statement that kills the instance answers INTERNAL,
-// and every later call on it answers that the database was invalidated.
+// engine raises it: the first failing statement answers its own message, and
+// every later call on the handle answers that the database was invalidated.
+// The state is per handle, not per instance.
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { expect } from "bun:test";
 import { rawSQL } from "./ducklake_fake";
@@ -25,9 +26,9 @@ export const handleOf = (connection: DuckDBConnection): FatalFakeHandle =>
 
 /**
  * Make the statements `when` accepts fail on `handle` with `message`, as
- * DuckDB does. With `invalidates`, the first of them kills the instance: it
- * and every later call on the handle, whatever its text, answers the
- * invalidated text instead.
+ * DuckDB does. With `invalidates`, the first of them answers `message` and
+ * kills the handle: every later call on it, whatever its text, answers the
+ * invalidated text.
  */
 export function failLikeDuckDB(
    handle: FatalFakeHandle,

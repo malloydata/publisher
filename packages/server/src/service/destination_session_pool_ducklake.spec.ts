@@ -14,6 +14,7 @@ import { join } from "path";
 import sinon from "sinon";
 import type { components } from "../api";
 import { logger } from "../logger";
+import { DestinationSessionPool } from "./destination_session_pool";
 import { nativePoolSize } from "./statement_timing";
 import {
    failLikeDuckDB,
@@ -226,7 +227,24 @@ describe("a storage destination's session pool", () => {
       }
    });
 
-   it("retires the pool of 3 when a member's statement kills the instance", async () => {
+   it("retires the pool at the death of its instance, before any lookup", async () => {
+      stubDuckLake({});
+      const retire = sinon.spy(DestinationSessionPool.prototype, "retire");
+      const env = destinationEnv(root, 3);
+      try {
+         const pool = await members(env, 3);
+         await kill(pool[1]);
+         // The death alone moved the pool's epoch: no lookup has run since.
+         expect(retire.callCount).toBe(1);
+         expect(
+            (retire.thisValues[0] as DestinationSessionPool<Lake>).primary,
+         ).toBe(pool[0]);
+      } finally {
+         await env.releaseConnections();
+      }
+   });
+
+   it("heals a pool of 3 whose member's statement killed the instance onto one fresh instance", async () => {
       stubDuckLake({});
       const env = destinationEnv(root, 3);
       try {
@@ -238,9 +256,11 @@ describe("a storage destination's session pool", () => {
          // The lookup that finds it dead answers from a fresh instance.
          const healed = await lookup(env);
          expect(pool).not.toContain(healed);
+         expect(isInvalidatedDuckDBConnection(healed)).toBe(false);
          for (const member of pool) expect(member.closed).toBe(true);
          const fresh = await members(env, 3);
          expect(new Set(fresh.map((m) => duckDBInstanceId(m))).size).toBe(1);
+         expect(duckDBInstanceId(fresh[0])).toBe(duckDBInstanceId(healed));
          expect(duckDBInstanceHasHoldersOutside(fresh[0], fresh)).toBe(false);
       } finally {
          await env.releaseConnections();
@@ -367,11 +387,17 @@ describe("a storage destination's session pool", () => {
          }
       });
 
-      it("admits nothing into a pool whose instance died mid-join", async () => {
-         const warn = spyOn(logger, "warn");
+      it("a death with no lookup ends the parked join as late, never as a failed join to retry", async () => {
+         const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+         const retire = sinon.spy(DestinationSessionPool.prototype, "retire");
          const { env, primary, parked, letGo } = await parkedJoin();
          try {
             await kill(primary);
+            // The pool joining the parked member is retired by the death itself.
+            expect(retire.callCount).toBe(1);
+            expect(
+               (retire.thisValues[0] as DestinationSessionPool<Lake>).primary,
+            ).toBe(primary);
             letGo();
             // No lookup arrives: the death alone retires the pool, so the
             // join that was parked is late, not a failure to retry.
@@ -391,6 +417,7 @@ describe("a storage destination's session pool", () => {
                false,
             );
          } finally {
+            warn.mockRestore();
             letGo();
             await env.releaseConnections();
          }
@@ -398,7 +425,7 @@ describe("a storage destination's session pool", () => {
    });
 
    it("never joins again after a member's join statement killed the instance", async () => {
-      const error = spyOn(logger, "error");
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
       const known: { primary?: Lake } = {};
       let killed = 0;
       // Each session that set its search path: a join is one more.
@@ -443,6 +470,7 @@ describe("a storage destination's session pool", () => {
          expect(logged[0][1]).toMatchObject({ fatalType: "INTERNAL" });
          expect(JSON.stringify(logged)).not.toContain("shared_ptr");
       } finally {
+         error.mockRestore();
          await env.releaseConnections();
       }
    });
