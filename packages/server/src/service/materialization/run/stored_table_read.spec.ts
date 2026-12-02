@@ -8,7 +8,15 @@
  * destination.
  */
 
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import {
+   afterAll,
+   afterEach,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   spyOn,
+} from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,12 +31,29 @@ import {
    createIsolatedBuildSession,
    type IsolatedSessionConnection,
 } from "./materialization_build_session";
-import { readStoredEntries, type StoredTableSite } from "./stored_table_read";
+import {
+   readStoredEntries,
+   settleAbandonedReadsForTests,
+   type StoredTableSite,
+} from "./stored_table_read";
 
 type ApiConnection = components["schemas"]["Connection"];
 
 const environmentPath = mkdtempSync(join(tmpdir(), "stored-table-read-"));
 afterAll(() => rmSync(environmentPath, { recursive: true, force: true }));
+// A read a spec abandons marks its destination still closing, per process,
+// until its session closes: wait for that before the next spec reads the
+// same destination, however long the close takes on this platform.
+afterEach(() => settleAbandonedReadsForTests(), 60_000);
+
+/** Wait until `ok()`, polling, or fail after `ms`. */
+async function until(ok: () => boolean, ms: number): Promise<void> {
+   const deadline = Date.now() + ms;
+   while (!ok()) {
+      if (Date.now() > deadline) throw new Error(`not settled after ${ms}ms`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+   }
+}
 
 const destinations: Record<string, ApiConnection> = {
    lake: { name: "lake", type: "duckdb" } as ApiConnection,
@@ -499,8 +524,6 @@ describe("a read that outlives its bound", () => {
       );
       expect(read!.get("slow")).toMatchObject({ unread: "timed_out" });
       expect(ms).toBeLessThan(1_500);
-      // The session closes behind it, once the statement ends.
-      await sleep(4_500);
    }, 20_000);
 
    it("a statement that times out and fails later does not fail the reads after it", async () => {
@@ -651,7 +674,7 @@ describe("a destination still closing after a stalled read", () => {
             destinationName: "lake",
             tableCount: 1,
          });
-         await new Promise((resolve) => setTimeout(resolve, 500));
+         await until(() => said(warns, "is still waiting").length > 0, 10_000);
          const still = said(warns, "is still waiting");
          expect(still).toHaveLength(1);
          expect(still[0][1]).toMatchObject({ destinationName: "lake" });
@@ -664,7 +687,6 @@ describe("a destination still closing after a stalled read", () => {
          spy.mockRestore();
          warns.mockRestore();
          infos.mockRestore();
-         await new Promise((resolve) => setTimeout(resolve, 200));
       }
    }, 30_000);
 });
