@@ -15,6 +15,7 @@ import {
    INTERNAL_ERROR,
    invalidateInstanceOf,
    onNativeConnect,
+   spyOnHandle,
 } from "../test_helpers/duckdb_fatal_fake";
 import { resetInstrumentsForTesting } from "../telemetry";
 import { startMetricsHarness } from "../test_helpers/metrics_harness";
@@ -2596,15 +2597,20 @@ describe("a death returns the streams its holders left paused", () => {
 
    /** Whether `promise` settles within seconds (a returned stream's drain is native fetches): a hang fails the assertion instead of timing the suite out. */
    async function settlesSoon(promise: Promise<unknown>): Promise<boolean> {
-      return Promise.race([
-         promise.then(
-            () => true,
-            () => true,
-         ),
-         new Promise<boolean>((resolve) =>
-            setTimeout(() => resolve(false), 5000),
-         ),
-      ]);
+      let timer: ReturnType<typeof setTimeout>;
+      try {
+         return await Promise.race([
+            promise.then(
+               () => true,
+               () => true,
+            ),
+            new Promise<boolean>((resolve) => {
+               timer = setTimeout(() => resolve(false), 5000);
+            }),
+         ]);
+      } finally {
+         clearTimeout(timer!);
+      }
    }
 
    /** Kill the instance of `dir` from a wrapper of its own. */
@@ -2656,49 +2662,65 @@ describe("a death returns the streams its holders left paused", () => {
       });
    });
 
-   /** Count the fetches `connection`'s handle makes of the streaming results it opens. */
-   function countFetches(connection: DuckDBConnection) {
-      const handle = handleOf(connection) as unknown as {
-         stream(sql: string): Promise<{ fetchChunk(): Promise<unknown> }>;
-      };
-      const stream = handle.stream.bind(handle);
-      const probe = { fetches: 0 };
-      handle.stream = async (sql) => {
-         const result = await stream(sql);
-         const fetchChunk = result.fetchChunk.bind(result);
-         result.fetchChunk = () => {
-            probe.fetches++;
-            return fetchChunk();
-         };
-         return result;
-      };
-      return probe;
-   }
-
    it("a returned stream reads its result to the end at the death, unless its instance is abandoned", async () => {
       await inTempDir(async (dir) => {
          const plain = await openIn(dir);
          const plainDB = activeDBOf(plain);
-         failOn(plain, "", () => false);
-         const plainFetches = countFetches(plain);
+         const disconnects = failOn(plain, "", () => false);
+         // The handle's disconnects around each fetch: the drain must finish before the instance's close disconnects it.
+         const disconnectsAtFetch: number[] = [];
+         const plainFetches = spyOnHandle(plain, () =>
+            disconnectsAtFetch.push(disconnects.disconnects),
+         );
          await pausedStream(plain);
          const read = plainFetches.fetches;
+         disconnectsAtFetch.length = 0;
          await killFrom(dir);
          expect(await settlesSoon(deadInstanceClosed(plainDB))).toBe(true);
          expect(plainFetches.fetches).toBeGreaterThan(read);
+         expect(disconnectsAtFetch.length).toBeGreaterThan(0);
+         expect(disconnectsAtFetch.every((n) => n === 0)).toBe(true);
+         expect(disconnects.disconnects).toBe(1);
       });
       await inTempDir(async (dir) => {
          const catalog = await openIn(dir);
          const catalogDB = activeDBOf(catalog);
          await catalog.runSQL("ATTACH ':memory:' AS x");
          failOn(catalog, "", () => false);
-         const catalogFetches = countFetches(catalog);
+         const catalogFetches = spyOnHandle(catalog);
          await pausedStream(catalog);
          const read = catalogFetches.fetches;
          await killFrom(dir);
          expect(await settlesSoon(deadInstanceClosed(catalogDB))).toBe(true);
          expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
          expect(catalogFetches.fetches).toBe(read);
+      });
+   });
+
+   it("a drain stops when a sibling's death abandons its instance mid-drain", async () => {
+      await inTempDir(async (dir) => {
+         const streaming = await openIn(dir);
+         const catalogDB = activeDBOf(streaming);
+         await streaming.runSQL("ATTACH ':memory:' AS x");
+         let fetches = 0;
+         handleOf(streaming).stream = async () => ({
+            async *yieldRowObjectJson() {
+               yield [{ a: 1 }];
+               yield [{ a: 2 }];
+            },
+            async fetchChunk() {
+               fetches++;
+               // The first drain fetch is where the sibling kills the catalog instance, which abandons it.
+               if (fetches === 1) await killFrom(dir);
+               return { rowCount: 1 };
+            },
+         });
+         for await (const row of streaming.runSQLStream("SELECT 1")) {
+            void row;
+            break;
+         }
+         expect(await deadInstanceClosed(catalogDB)).toBe("abandoned");
+         expect(fetches).toBe(1);
       });
    });
 

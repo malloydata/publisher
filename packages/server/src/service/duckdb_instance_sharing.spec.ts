@@ -1534,13 +1534,13 @@ describe("a real DuckDB invalidation, in a child process", () => {
          abandoned: 0,
          unrecoverable: null,
       });
-      // The paused stream's native result held the file open until it was collected, and Windows refuses a second open; null where /proc is not readable.
+      // The paused stream's native result is closed at the death, so no handle holds the file when the replacement opens it (Windows refuses a second open); null where /proc is not readable.
       if (result.handlesAtReopen !== null) {
          expect(result.handlesAtReopen).toBe(0);
       }
    });
 
-   it("reopens a plain file with no handle still on it after streams were read short, then a really invalidated instance closes", async () => {
+   it("closes a really invalidated plain instance after streams were read short, then reopens its file with no handle still on it", async () => {
       const result = await fixtureResult<{
          error: string | null;
          cappedRows: number;

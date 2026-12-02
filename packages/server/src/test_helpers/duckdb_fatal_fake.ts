@@ -26,6 +26,54 @@ export type FatalFakeHandle = {
 export const handleOf = (connection: DuckDBConnection): FatalFakeHandle =>
    (connection as unknown as { connection: FatalFakeHandle }).connection;
 
+/**
+ * Record what `connection`'s native handle is asked for, in order: `run`,
+ * `interrupt`, and each `fetchChunk` of the streaming results it opens
+ * (`fetch`, or `fetch:end` once a fetch comes back empty). `onFetch` runs
+ * before and after each fetch. `restore()` puts the handle back.
+ */
+export function spyOnHandle(
+   connection: DuckDBConnection,
+   onFetch?: () => void,
+): { events: string[]; fetches: number; restore: () => void } {
+   type Result = { fetchChunk(): Promise<{ rowCount: number } | null> };
+   const native = handleOf(connection) as unknown as {
+      run(sql: string): Promise<unknown>;
+      interrupt(): void;
+      stream(sql: string): Promise<Result>;
+   };
+   const { run, interrupt, stream } = native;
+   const probe = {
+      events: [] as string[],
+      fetches: 0,
+      restore: () => void Object.assign(native, { run, interrupt, stream }),
+   };
+   native.run = (sql) => {
+      probe.events.push("run");
+      return run.call(native, sql);
+   };
+   native.interrupt = () => {
+      probe.events.push("interrupt");
+      interrupt.call(native);
+   };
+   native.stream = async (sql) => {
+      const result = await stream.call(native, sql);
+      const fetchChunk = result.fetchChunk.bind(result);
+      result.fetchChunk = async () => {
+         onFetch?.();
+         probe.fetches++;
+         const chunk = await fetchChunk();
+         onFetch?.();
+         probe.events.push(
+            !chunk || chunk.rowCount === 0 ? "fetch:end" : "fetch",
+         );
+         return chunk;
+      };
+      return result;
+   };
+   return probe;
+}
+
 /** A connection to a dead instance, as DuckDB hands one out: it opens, and every statement answers the invalidated text. */
 const deadConnection = () => ({
    run: () => Promise.reject(new Error(INVALIDATED_ERROR)),

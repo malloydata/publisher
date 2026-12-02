@@ -701,12 +701,12 @@ async function cutStream() {
    const stopped = open();
    const wide = "SELECT i FROM range(5000000) t(i)";
    let cappedRows = 0;
-   for await (const rows of capped.runSQLStream(wide, { rowLimit: 3 })) {
-      void rows;
+   for await (const row of capped.runSQLStream(wide, { rowLimit: 3 })) {
+      void row;
       cappedRows++;
    }
-   for await (const rows of stopped.runSQLStream(wide, { rowLimit: 5000000 })) {
-      void rows;
+   for await (const row of stopped.runSQLStream(wide, { rowLimit: 5000000 })) {
+      void row;
       break;
    }
    const error = await fire(failing, triggerSQL("duckdb", parquet), false, "");
