@@ -14,8 +14,9 @@ SPDX-License-Identifier: MIT
 > and #2198, and resolve once they merge.
 >
 > **Decided:** tags come first; a `test:` statement in the language comes later, only if tags prove
-> awkward. The freshness vocabulary in [row 5](#8-one-developer-experience-consistency-across-dbt-extracts-and-testing)
-> is decided. **Open:** whether a failing `error`-severity data test stops a source serving
+> awkward. In [section 8](#8-one-developer-experience-consistency-across-dbt-extracts-and-testing),
+> rows 1, 2, 4 and 5 are decided, and rows 3 and 6 to 8 stand as the verdicts given there.
+> **Open:** whether a failing `error`-severity data test stops a source serving
 > ([open questions](#7-open-questions)).
 
 ## 1. Goal
@@ -120,7 +121,7 @@ declared shape. Declared shapes (T3) add that.
 #### Declared shapes, and what Malloy does today
 
 ```malloy
-// bindings/orders.malloy (sketch: the #(column) tag is proposed in section 8, row 1)
+// bindings/orders.malloy (sketch: #(column) is decided in section 8, row 1, and not built)
 ##! experimental.virtual_source
 type: OrdersT is {
   # test.unique test.not_null
@@ -228,6 +229,9 @@ source: orders is shop.table('orders')::OrdersT extend {
   as `#(materialize)` is ([open question 8](#7-open-questions)).
 - `on=fixtures` (the default for `*.test.malloy` queries), `on=data` (the default for field tests),
   or `on=both`: the same test runs hermetically in CI and against the warehouse on a schedule.
+- **A test never runs an extract's own query.** Running it directly is to be refused (decided, and
+  still to be added to [extracts](extracts.md)); only the build runs it. Test the sources that read
+  the extract instead.
 - **Custom generic tests** are parameterized queries in a package (`test.<name>` resolves to a query
   template taking the source and field), so packages can ship test libraries. The standard library
   covers dbt's four core tests plus the common `dbt_utils` set (expression is true, recency,
@@ -255,7 +259,7 @@ would show up there too. T1 therefore includes a loader rule that skips
 | tags, selectors | `tags=`; `--select tag:`, `path:`, `source:`, `changed` ([3.6](#36-selection-and-ci)) |
 | `--warn-error` | `--fail-on-warnings`, as the shared check format spells it |
 | overrides (vars, env vars, macros) | [givens](givens.md): `givens.<NAME>=` sets a given for the test; there is no templating to override |
-| `is_incremental` and `this` | incremental tests: a fixture set provides the stored table's prior state (`<target>.prior.csv`); the test asserts the table after the delta |
+| `is_incremental` and `this` | incremental tests: a fixture set provides the stored table's prior state (`<table>.prior.csv`); the test asserts the table after the delta |
 
 ### 3.5 Checks that need no rows
 
@@ -384,21 +388,23 @@ T1 and T2 alone reach parity with dbt's unit and data tests, and are hermetic ov
 Three designs meet at the same seams: the [dbt roadmap](dbt-roadmap.md) (#2063), the
 [extracts contract](extracts.md) (#2198, spec only, in final review, with #2195 and #2197
 implementing against its names), and this one. A managed ingestion design outside this repository
-touches rows 1 and 2. Each row below is a proposed single answer, compared with what #2063 (at
+touches rows 1 and 2. Each row below is a single answer, compared with what #2063 (at
 `cdc8e0aa1`, which keeps P2's bindings plain `conn.table()` sources and moves declared shapes to
-P4's proposed column pins) and #2198 (at `dc1557687`) say now. Row 5 is decided; the rest are
-proposals.
+P4's proposed column pins) and #2198 (at `63c92e87f`) said when this pass was made. Rows 1, 2, 4
+and 5 are decided. Rows 3, 6, 7 and 8 stand as the verdicts below, with row 8's name left to
+#2063's S10. The edits #2063 takes for rows 1, 2, 4 and 8 are applied there
+([below](#edits-to-the-other-designs)).
 
-| # | Seam | Proposed single answer | What #2063 and #2198 say now | Verdict |
+| # | Seam | Proposed single answer | What #2063 and #2198 said at the pinned commits | Verdict |
 |---|---|---|---|---|
-| 1 | **A column's physical type** | one producer-neutral tag on a shape's field, `#(column) type="decimal(10,2)"`, written by `dbt import` and by ingestion alike, with one per-dialect mapping table | #2063: "a column's physical type has one name, `#(dbt) type="…"`", and a managed offering's tag "should reuse it rather than add a second name". #2198: no declared physical-type tag at all; an extract reads its types from the origin and "never falls back to Malloy's own types", and type problems are refusals (`extract-type-unmapped`, `extract-numeric-unconstrained`) with cast fixes | **DISAGREE** with #2063, which picked `#(dbt) type=` as the one name. No conflict with #2198, which has nothing to rename. Both agree on one shared per-dialect mapping |
-| 2 | **Who carries the producer tag** | the producer tag sits on the shape: `#(dbt) unique_id=…`, an ingestion tag, or nothing (a plain relation). Fixtures are never declared in the model; a test run supplies them | #2063: `#(dbt) unique_id="…"` on the **source**; in the virtual form the `unique_id` is the handle itself (`shop.virtual('model.jaffle_shop.orders')`); its fixtures live in `fixtures/<set>/<shape>.csv` and are named by `#(test) fixtures=`, so (by inference; it does not say so) never in the model. #2198: `#(extract) into=` sits on a named **query**, and readers use `<connection>.table('<name>')` with no shape | **DISAGREE** with #2063 on placement (it puts `unique_id` on the source, and the virtual form makes it the handle). AGREE on fixtures. Not applicable to #2198: an extract's producer is a query, not a shape |
-| 3 | **The finding shape** | one shape: the shared check format plus `why` and `fix[]` (ordered alternatives, each an ordered list of edits, flagged `requiresConfirmation` when it changes answers). Every family uses it: `dbt-*`, `extract-*`, `type-*`, `fixture-*`, `test-*`, `contract-*` | #2063's check format: `problems[]` of `severity` (`error`/`warn`), `code`, `message`, `file`, `line`, `column`, `endLine`, `endColumn` (1-based positions), `environment`, `package`, `model`, `subject`, `upstream`, `detail`; no `why`, no `fix`. #2198's `ExtractFinding`: `code`, `severity` (`error`/`info`), `location { file, line (0-based), query, column }` where `column` is an **output column name**, `message`, `why`, `fix[]` (each fix `{ requiresConfirmation, edits }`, at least one edit). Declaration findings are load-error lines `<file>:<line>: [<code>] <message>`, 1-based | **DISAGREE** today: the two shapes differ in `why`/`fix`, in the severity enum, in line base, and `column` means a position in one and a column name in the other |
-| 4 | **The static check command** | one front door, `malloy-pub check`: compile offline, then every static family that applies (dbt drift when a `dbt` block exists, extract declarations, contracts, coverage). `dbt check` stays the narrow name for the same code path. `malloy-pub test` runs tests. No `lint` | #2063: `malloy-pub dbt check` is "the one check"; `publisher --check` exists (#1934 has merged, though #2063's developer-loop table still calls it a draft); contracts "start in `malloy-pub lint`", and the format serves "later `malloy-pub lint`". #2198: no command; its declaration findings fail the load, so `publisher --check` will report them once a release binds extracts (none does yet) | **DISAGREE** with #2063 on `lint`. AGREE with `dbt check` as a narrow name. `malloy-pub check` must also say how it relates to the shipped `publisher --check`, which compiles against real connections |
-| 5 | **Freshness words** (decided) | `freshness.window`: past it the data is late, and that is signalled everywhere. `freshness.max`: past it the answer is an error everywhere; optional, no default. `freshness.fallback` stays, on stored tables only: it chooses what answers between window and max (`live`, or the stale table with `stale_ok`). On an extract it is refused with a finding. Stored tables gain an optional `freshness.max` with the same meaning. A source-freshness test is `#(freshness) loaded_at=<field> window=… max=…` (the same two words, unprefixed under their own route), reported through the same serve-verdict reasons | #2198: window "a signal that a refresh is due, never a refusal"; `freshness.max` gives `EXTRACT_EXPIRED`, "there is never a default", and `max` shorter than `window` is `extract-invalid`. On `fallback`: one written on `#(extract)` itself is `extract-unknown-key`, a declaration finding that fails the load; one the plan entry inherits from the model file or `publisher.json` "is ignored for an extract, which never answers live". #2063: no freshness vocabulary of its own (S7 serves the last good table or answers live with `upstream_rebuilding`) | **AGREE** with #2198 on `window`, `max` and `fallback` ("refused with a finding" is its `extract-unknown-key` on a declared fallback; an inherited default is ignored, which is right, since refusing it would refuse a package-wide default). No conflict with #2063. The stored-table side is new work (below) |
+| 1 | **A column's physical type** (decided) | one producer-neutral tag on a shape's field, `#(column) type="decimal(10,2)"`, written by `dbt import` and by ingestion alike, with one per-dialect mapping table. `#(dbt)` keeps only `unique_id` | #2063: "a column's physical type has one name, `#(dbt) type="…"`", and a managed offering's tag "should reuse it rather than add a second name". #2198: no declared physical-type tag at all; an extract reads its types from the origin and "never falls back to Malloy's own types", and type problems are refusals (`extract-type-unmapped`, `extract-numeric-unconstrained`) with cast fixes | **DISAGREE** with #2063 as it stood, which picked `#(dbt) type=`; decided for `#(column) type=`, applied in #2063. No conflict with #2198, which has nothing to rename. Both agree on one shared per-dialect mapping |
+| 2 | **Who carries the producer tag** (decided) | the producer tag sits on the declared shape (`type:`), not the source: `#(dbt) unique_id=…`, an ingestion tag, or nothing (a plain relation). Fixtures are never declared in the model; a test run supplies them | #2063: `#(dbt) unique_id="…"` on the **source**; in the virtual form the `unique_id` is the handle itself (`shop.virtual('model.jaffle_shop.orders')`); its fixtures live in `fixtures/<set>/<shape>.csv` and are named by `#(test) fixtures=`, so (by inference; it does not say so) never in the model. #2198: `#(extract) into=` sits on a named **query**, and readers use `<connection>.table('<name>')` with no shape | **DISAGREE** with #2063 as it stood, which put `unique_id` on the source; decided for the shape, applied in #2063. AGREE on fixtures. Not applicable to #2198: an extract's producer is a query, not a shape |
+| 3 | **The finding shape** | one shape: the shared check format plus `why` and `fix[]` (ordered alternatives, each an ordered list of edits, flagged `requiresConfirmation` when it changes answers). Every family uses it: `dbt-*`, `extract-*`, `type-*`, `fixture-*`, `test-*`, `contract-*` | #2063's check format: `problems[]` of `severity` (`error`/`warn`), `code`, `message`, `file`, `line`, `column`, `endLine`, `endColumn` (1-based positions), `environment`, `package`, `model`, `subject`, `upstream`, `detail`; no `why`, no `fix`. #2198's `ExtractFinding`: `code`, `severity` (`error`/`info`), `location { file, line (0-based), query, column }` where `column` is an **output column name**, `message`, `why`, `fix[]` (each fix `{ requiresConfirmation, edits }`, at least one edit). Declaration findings are load-error lines `<file>:<line>: [<code>] <message>`, 1-based | **DISAGREE** as the two stand: they differ in `why`/`fix`, in the severity enum, in line base, and `column` means a position in one and a column name in the other. Resolved by rendering, with no rename in #2198 ([below](#rows-1-and-3-against-2198)) |
+| 4 | **The static check command** (decided) | one front door, `malloy-pub check`: compile offline, then every static family that applies (dbt drift when a `dbt` block exists, extract declarations, contracts, coverage). `dbt check` stays the narrow name for the same code path. `malloy-pub test` runs tests. No `lint` | #2063: `malloy-pub dbt check` is "the one check"; `publisher --check` exists (#1934 has merged); contracts "start in `malloy-pub lint`", and the format serves "later `malloy-pub lint`". #2198: no command; its declaration findings fail the load, so `publisher --check` will report them once a release binds extracts (none does yet) | **DISAGREE** with #2063 as it stood on `lint`; decided for no `lint`, applied in #2063. AGREE with `dbt check` as the narrow, dbt-only form. `malloy-pub check` must also say how it relates to the shipped `publisher --check`, which compiles against real connections |
+| 5 | **Freshness words** (decided) | `freshness.window`: past it the data is late, and that is signalled everywhere. `freshness.max`: past it the answer is an error everywhere; optional, no default. `freshness.fallback` stays, on stored tables only: it chooses what answers between window and max (`live`, or the stale table with `stale_ok`). On an extract it is refused with a finding. Stored tables gain an optional `freshness.max` with the same meaning. A source-freshness test is `#(freshness) loaded_at=<field> window=… max=…` (the same two words, unprefixed under their own route), reported through the same serve-verdict reasons | #2198: window "a signal that a refresh is due, never a refusal"; `freshness.max` gives `EXTRACT_EXPIRED`, "there is never a default", and `max` shorter than `window` is `extract-invalid`. The max is on the plan entry (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1 `freshness.maxSeconds`), and "stored tables may later declare their own `freshness.max` there". On `fallback`: "a `freshness.fallback=` written on `#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model file or the package is ignored". #2063: no freshness vocabulary of its own (S7 serves the last good table or answers live with `upstream_rebuilding`) | **AGREE** with #2198 on `window`, `max` and `fallback` ("refused with a finding" is its `extract-unknown-key` on a declared fallback; an inherited default is ignored). No conflict with #2063. The stored-table side is new work (below) |
 | 6 | **"New data arrived"** | one event with one payload (tables changed, tables failed, as of). Every producer emits it; `on=data` tests and dependent stored tables subscribe to it. "Upstream rebuilding" and "the last good table serves" are one verdict | #2063 S6: `POST …/packages/{pkg}/table-changes` with `{changedTables[], failedTables[]}`, already "dbt-agnostic", callable by any orchestrator; S7: mid-run, a stored table keeps its last good table or answers live with `upstream_rebuilding`. #2198: a new generation binds when the host's manifest names it; a lagging replica "keeps serving the one it has" (`bound`, `manifestGeneration` ahead); there is no event | **AGREE**: `table-changes` is already producer-neutral, and #2198 contradicts nothing. Unifying the verdicts is additive: #2198's state lives on `/status` extracts, not on a serve verdict |
 | 7 | **What a broken binding does** | a source whose binding is broken fails alone at load, with a finding and a fix; a publish is rejected only for a finding with no fix; nothing falls back to an answer the author did not declare | #2198: a refusal refuses "that extract alone" and the rest of the package serves; "a publish carrying a refusal whose `fix` is empty is rejected" (a host rule); but a declaration finding fails the whole package's load. #2063: in the `conn.table()::T` form a mismatch is Malloy's compile error, which "fail[s] the binding file and every file that imports it"; in the virtual form Publisher's check "refuses that source alone"; S4 "refuses or warns" at publish; drift "never blocks serving on its own" | **AGREE** with #2198's refusals and with #2063's virtual form. **DISAGREE** with #2063's `conn.table()::T` form, where failing alone is not possible: a compile error takes the file and its importers with it |
-| 8 | **Environments** | one concept for where a package's shapes resolve for this run (`local`, `pr-123`, `prod`): dbt relations, extract tables and fixture sets all resolve through it; a test run is the one whose relations are fixtures; unchanged things defer to the serving one everywhere | #2063 S10: a schema per version or pull request, deferring to the serving schema; "the mechanism's name waits for its design"; `dbt.target` is a key meaning dbt's own target. #2198: **`target`** already names an extract's `into=` (`ExtractPlan.target`, `ExtractStatus.target`, `extract.target` on the manifest entry); extracts are scoped to a package, and an unchanged extract's table is reused by a later version | **AGREE** on the concept, which #2063's S10 has left open. **DISAGREE** with naming it `target`, the name first proposed for it: #2198 uses it for `into=` and #2063 for dbt's target. The name stays open |
+| 8 | **Environments** | one concept, named later in #2063's S10, for where a package's shapes resolve for this run (`local`, `pr-123`, `prod`): dbt relations, extract tables and fixture sets all resolve through it; a test run is the one whose relations are fixtures; unchanged things defer to the serving one everywhere | #2063 S10: a schema per version or pull request, deferring to the serving schema; "the mechanism's name waits for its design". #2198: extracts are scoped to a package, and an unchanged extract's table is reused by a later version | **AGREE** on the concept; its name is chosen in #2063's S10, applied there. The name must not collide with a word #2063 or #2198 already uses |
 
 **Not in the eight rows, but differing between the dbt roadmap's tests sketch and this one:**
 
@@ -407,7 +413,7 @@ proposals.
 | Test files | `tests/*.malloy` | `*.test.malloy` anywhere | `*.test.malloy`, so a test sits beside its model; both need the loader rule |
 | Fixture set key | `fixtures="two_orders"` | `fixtures="small_shop"` | `fixtures=` (aligned here) |
 | Expected rows | `expect=[{ revenue=42.50 }]` | `expect.rows=[…]`, `expect.file=`, `expect=empty` | `expect.rows`, so `expect` can also carry `file` and `empty` |
-| Givens | `givens={ REGION="emea" }`, **which does not parse** | `givens.REGION="emea"` | `givens.<NAME>=` or `givens: { … }` |
+| Givens | `givens={ REGION="emea" }`, which does not parse | `givens.REGION="emea"` | `givens.<NAME>=`, applied in #2063 |
 | Warehouse rerun | `--warehouse` | `--warehouse` | aligned here |
 | Fixture files | `fixtures/<set>/<shape>.csv` | `tests/fixtures/<set>/<connection>.<table>.csv` | [open question 4](#7-open-questions) |
 
@@ -420,9 +426,9 @@ now costs two implementation PRs and a contract review. Neither row needs one.
   origin and refuses what it cannot hold exactly, offering a cast as the fix. `#(column) type=` would
   be new surface on extracts, not a rename, and nothing in #2198 depends on it. The shared piece is
   the per-dialect mapping (numeric scale, collation, unconstrained numerics), which #2198's refusal
-  rules already encode and which can be extracted after it merges. The decision row 1 needs is
-  between this design and #2063: `#(column) type=` or `#(dbt) type=`.
-- **Row 3 should converge on the check format, not on `ExtractFinding`.** `ExtractFinding` is an API
+  rules already encode and which can be extracted after it merges. Row 1 is decided as
+  `#(column) type=`, and #2063 takes the change.
+- **Row 3 converges on the check format, not on `ExtractFinding`.** `ExtractFinding` is an API
   object with an enum of codes and a `location` keyed to an extract query; renaming its fields now
   is too late, and unnecessary. The check format can grow optional `why` and `fix` fields that carry
   `ExtractFix` unchanged, and render an `ExtractFinding` into a problem: `location.file` to `file`,
@@ -450,29 +456,35 @@ What [materialization](materialization.md#freshness-a-window-and-a-fallback) and
 What the decided row 5 adds:
 
 - `max` joins the key set on every mechanism and resolves like the other two.
-- Past `max` a stored table's query is an error whatever its fallback says, `live` included: a
-  source that should keep answering live indefinitely declares no `max`. The error needs a reason
+- Past `max` a stored table's query is an error whatever its fallback says, `live` included
+  (decided): a source that should keep answering live indefinitely declares no `max`. The error needs a reason
   code of its own, as `EXTRACT_EXPIRED` is for extracts.
 - `max` shorter than `window` is refused, as `extract-invalid` refuses it for extracts.
-- The plan entry's `freshness` object gains the max; a manifest entry that stamps freshness gains
-  `freshnessMaxSeconds`, the name #2198 gives the max on `ExtractPlan`.
+- The max goes where #2198 put the extract's: on the plan entry, v0
+  `PersistSourcePlan.freshnessMaxSeconds` and v1 `freshness.maxSeconds`. Stored tables reuse those
+  fields; #2198 already says "stored tables may later declare their own `freshness.max` there".
 - `fail` stays as it is (an alias of `live`); whether `max` makes it redundant is a follow-up.
 
-### Proposed edits to the other designs
+### Edits to the other designs
 
-These are proposals for their authors; neither document is changed by this one.
+This document changes neither of them. Each item says whether it is applied there or still a
+proposal.
 
-- **dbt roadmap (#2063):** settle row 1 (`#(column) type=` or `#(dbt) type=`) and row 2 (whether
-  `unique_id` moves from the source to the shape); `dbt check` becomes a family under
-  `malloy-pub check`, and "`malloy-pub lint`" becomes `malloy-pub check` and `malloy-pub test`;
-  `table-changes` is the shared event; the developer-loop table's "open as a draft (#1934)" becomes
-  shipped; the tests sketch's `givens={ … }` becomes `givens.<NAME>=` or `givens: { … }`, which
-  parse.
-- **Extracts (#2198):** no rename and no change of rule. At most, the build-plan sentence "a
-  `freshness.fallback` is ignored for an extract" could say it means a fallback inherited from the
-  model file or `publisher.json`, since one written on `#(extract)` is `extract-unknown-key`.
-- **Stored tables (`#(materialize)`, `#@ persist`):** gain an optional `freshness.max`, as above;
-  `freshness.fallback` is unchanged and remains theirs alone.
+- **dbt roadmap (#2063), applied in #2063:**
+  - row 1: `#(column) type=` replaces `#(dbt) type=`, and `#(dbt)` keeps only `unique_id`;
+  - row 2: `#(dbt) unique_id` moves from the source to the declared shape;
+  - row 4: `malloy-pub check` is the front door, `dbt check` its narrow dbt-only form, and
+    "`malloy-pub lint`" becomes `malloy-pub check` and `malloy-pub test`;
+  - row 8: one environment concept, its name chosen in S10;
+  - the tests sketch's `givens={ … }` becomes `givens.<NAME>=`, and #1934 is shown as shipped.
+- **dbt roadmap (#2063), still proposed:** `table-changes` as the one "new data arrived" event
+  (row 6).
+- **Extracts (#2198), already in it:** no rename; its fallback wording; the max on the plan entry
+  (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1 `freshness.maxSeconds`).
+- **Extracts (#2198), decided and still to be applied:** running an extract's own query directly is
+  refused; only the build runs it.
+- **Stored tables (`#(materialize)`, `#@ persist`), proposed future work:** an optional
+  `freshness.max`, as above; `freshness.fallback` is unchanged and remains theirs alone.
 
 ### The one loop
 
