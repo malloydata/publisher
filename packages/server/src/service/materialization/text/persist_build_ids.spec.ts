@@ -39,6 +39,22 @@ describe("persistentStructs", () => {
       expect(structs).toEqual([]);
    });
 
+   it("does not walk expression trees: a deep `or` chain is not a deep struct", () => {
+      let e: unknown = { node: "true" };
+      for (let i = 0; i < 300; i++) {
+         e = { node: "or", kids: { left: e, right: { node: "true" } } };
+      }
+      const root = {
+         persistent: true,
+         pipeline: [{ filterList: [{ node: "filterCondition", e }] }],
+      };
+      expect(persistentStructs(root)).toEqual({
+         structs: [root],
+         tooDeep: false,
+      });
+      expect(findsComposite(root)).toBe(false);
+   });
+
    it("survives a cycle", () => {
       const a: Record<string, unknown> = { persistent: true };
       a.self = a;

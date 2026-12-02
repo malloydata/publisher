@@ -142,6 +142,10 @@ function walkRecords(
          return;
       }
       const record = n as Record<string, unknown>;
+      // An expression node (`{ node: "or", kids: … }`) holds no struct, and a
+      // caller's long `or` chain nests one level per term: never walked, so
+      // only struct and pipeline nesting can reach the depth limit.
+      if (typeof record.node === "string") return;
       visit(record);
       for (const v of Object.values(record)) walk(v, depth + 1);
    };
