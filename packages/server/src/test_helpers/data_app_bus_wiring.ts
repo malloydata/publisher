@@ -115,7 +115,7 @@ export function makeClock() {
 // Ports deliver one task per message, so a flush runs them all, and what they queue, before it returns.
 export const flush = settleTasks;
 
-export function jsonResponse(reply: FetchReply) {
+export function fetchResponse(reply: FetchReply) {
    const status = reply.status ?? 200;
    return {
       ok: status >= 200 && status < 300,
@@ -250,7 +250,7 @@ export function boot(
    const replies = [...(opts.fetchReplies ?? [])];
    win.fetch = async (url: string, init: Json) => {
       fetched.push({ url, init });
-      return jsonResponse(replies.shift() ?? rowsResult(1));
+      return fetchResponse(replies.shift() ?? rowsResult(1));
    };
    if (opts.eventSource) {
       win.EventSource = class {

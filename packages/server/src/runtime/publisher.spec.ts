@@ -31,7 +31,7 @@ import {
    CONTEXT,
    flush,
    HOST,
-   jsonResponse,
+   fetchResponse,
    type Hello,
    type MountHost,
    NONCE,
@@ -2484,9 +2484,9 @@ describe("auth over the bus", () => {
          page.fetched.push({ url, init });
          if (++calls === 1) {
             page.Publisher.setToken("tok-new"); // the bind landed meanwhile
-            return jsonResponse(unauthorized);
+            return fetchResponse(unauthorized);
          }
-         return jsonResponse(rowsResult(1));
+         return fetchResponse(rowsResult(1));
       };
       expect(await page.Publisher.query("m.malloy", "run: x")).toEqual([
          { i: 0 },

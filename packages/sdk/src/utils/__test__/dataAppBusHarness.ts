@@ -82,9 +82,6 @@ export async function settleTasks() {
    }
 }
 
-// Runs the tasks queued so far once each, and not what they queue: a step short of settling, so a caller can act in between.
-export const tickTasks = hop;
-
 // A MessagePort as a browser has it, enough for the bus: messages queue until onmessage is set and
 // are then delivered one task each, a closed port (or one whose peer closed) drops them silently, a
 // payload that cannot be structured-cloned throws DataCloneError, and a transferred port is
@@ -211,9 +208,12 @@ export function fakeFrame(nonceOf: () => string): BusFrame {
 
 // The page's window and the host's, joined as a browser joins an iframe and its parent: a window post is
 // a task of the receiving window's own source, arriving stamped with its origin and source, and a
-// transferred port arrives detached. A reload is another page window on the same link.
+// transferred port arrives detached. A message goes to the window the frame held when it was posted, and is
+// dropped if another has replaced it by delivery, as a browser drops one for a document that navigated away.
 export interface FrameLink {
    pageWin: Json | null;
+   // Navigates away: closes the ports the current page window holds, as tearing the document down does.
+   unload(): void;
    // What the host sees as iframe.contentWindow, and what the page sees as window.parent.
    child: Json;
    parent: Json;
@@ -225,15 +225,25 @@ export function frameLink(
 ): FrameLink {
    const toPage = Symbol("window messages to the page");
    const toHost = Symbol("window messages to the host");
-   const link: FrameLink = { pageWin: null, child: null, parent: null };
+   const held: FakePort[] = [];
+   const link: FrameLink = {
+      pageWin: null,
+      child: null,
+      parent: null,
+      unload() {
+         held.splice(0).forEach((port) => port.close());
+         link.pageWin = null;
+      },
+   };
    link.child = {
       postMessage(msg: Json, targetOrigin: string, transfer: FakePort[] = []) {
          const ports = transfer.map((port) => port.transfer());
          const data = structuredClone(msg);
+         const win = link.pageWin;
          queueTask(toPage, () => {
-            const win = link.pageWin;
-            if (!win) return;
+            if (!win || win !== link.pageWin) return;
             if (targetOrigin !== "*" && targetOrigin !== pageOrigin) return;
+            held.push(...ports);
             win.dispatchEvent(
                new win.MessageEvent("message", {
                   data,

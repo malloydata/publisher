@@ -11,7 +11,6 @@ import {
    plain,
    queueTask,
    settleTasks,
-   tickTasks,
 } from "../../../sdk/src/utils/__test__/dataAppBusHarness";
 import {
    APP_ORIGIN,
@@ -197,13 +196,15 @@ type Step =
    | { t: "set"; patch: Json }
    | { t: "register"; via: "onGivensChange" | "on" }
    | { t: "handle"; type: string }
-   | { t: "emit"; name: string; returns?: boolean }
+   | { t: "emit"; name: string }
    | { t: "send"; patch: Json }
    | { t: "load" }
    | { t: "dcl" }
    | { t: "destroy" }
-   | { t: "tick" }
-   // `binds`: the page's bind reaches it during this step.
+   // The host sends `patch` when it hears the page now handles givens.set, from inside host.on("handles.changed").
+   | { t: "sendOnHandles"; patch: Json }
+   // `binds`: the page's bind reaches it during this step. The model takes it at the step's end, so an advance that
+   // spans the bind (a host's 10 s bound) is the length of that wait and no more.
    | { t: "settle"; binds?: true }
    | { t: "token"; binds?: true }
    | { t: "advance"; ms: number; binds?: true };
@@ -242,13 +243,12 @@ const s = {
    register: (via: "onGivensChange" | "on" = "onGivensChange") =>
       ({ t: "register", via }) as Step,
    handle: (type: string) => ({ t: "handle", type }) as Step,
-   emit: (name: string, returns?: boolean) =>
-      ({ t: "emit", name, returns }) as Step,
+   emit: (name: string) => ({ t: "emit", name }) as Step,
+   sendOnHandles: (patch: Json) => ({ t: "sendOnHandles", patch }) as Step,
    send: (patch: Json) => ({ t: "send", patch }) as Step,
    load: { t: "load" } as Step,
    dcl: { t: "dcl" } as Step,
    destroy: { t: "destroy" } as Step,
-   tick: { t: "tick" } as Step,
    settle: { t: "settle" } as Step,
    bound: { t: "settle", binds: true } as Step,
    token: { t: "token", binds: true } as Step,
@@ -270,8 +270,11 @@ interface Expectation {
    bindGivens: Json;
    // Why an emit (by step index) need not arrive: the four reasons the contract gives.
    exempt: Record<number, Exemption>;
+   // What each emit returns: true when posted or queued, false when nothing could carry it. Absent where the contract is silent.
+   returns: Record<number, boolean>;
    // A reload at rest, whose new document takes givens, starts with the previous document's store.
    carries: boolean;
+   previousStore: Json;
 }
 
 const apply = (base: Json, patch: Json): Json => {
@@ -301,6 +304,8 @@ interface ModelDoc {
    seed: Json;
    registered: boolean;
    boundTo: ModelHost | null;
+   // Its host was destroyed while it was bound, and none has said hello since: what it posts goes to a closed port.
+   orphaned: boolean;
    startAt: number;
    released: boolean;
    helloAt?: number;
@@ -314,13 +319,20 @@ function reference(steps: readonly Step[]): Expectation {
    let dirty = false;
    // At the last reload, the previous document was bound, handled givens.set, and was at rest.
    let reloadAtRest = false;
+   let previousStore: Json = {};
+   let reaction: Json | null = null;
    const sends: Json[] = [];
-   const waiting = new Set<number>();
+   // An emit not yet resolved, by step; true when it was made while bound and goes out at the next drain.
+   const waiting = new Map<number, boolean>();
    const exempt: Record<number, Exemption> = {};
+   const returns: Record<number, boolean> = {};
    const isBound = () => !!doc && !!host && doc.boundTo === host && !host.gone;
-   const excuse = (why: Exemption) => {
-      waiting.forEach((i) => (exempt[i] = why));
-      waiting.clear();
+   const excuse = (why: Exemption, only?: (madeBound: boolean) => boolean) => {
+      for (const [i, madeBound] of waiting) {
+         if (only && !only(madeBound)) continue;
+         exempt[i] = why;
+         waiting.delete(i);
+      }
    };
    // A drain runs every queued task: the host's hello reaches the page, which proves; the host's sends arrive ahead of
    // the bind; the bind, when this step is the one it arrives in; then what was emitted goes through.
@@ -330,6 +342,7 @@ function reference(steps: readonly Step[]): Expectation {
          host.helloDue = false;
          if (!host.deaf && !host.gone) {
             host.live = true;
+            doc.orphaned = false;
             doc.helloAt ??= time;
             if (doc.released) host.proofAt ??= time;
          }
@@ -392,11 +405,13 @@ function reference(steps: readonly Step[]): Expectation {
          case "page": {
             if (waiting.size > 0) excuse("iv");
             reloadAtRest = !!doc && isBound() && doc.registered && !dirty;
+            previousStore = doc ? doc.store : {};
             doc = {
                store: {},
                seed: {},
                registered: false,
                boundTo: null,
+               orphaned: false,
                startAt: time,
                released: !step.loading,
                sets: 0,
@@ -420,29 +435,48 @@ function reference(steps: readonly Step[]): Expectation {
                doc!.registered = true;
                doc!.store = apply(doc!.store, doc!.seed);
                doc!.seed = {};
-               if (isBound()) host!.held = { ...doc!.store };
+               if (isBound()) {
+                  host!.held = { ...doc!.store };
+                  // The host hears the new handles on a bound link and answers with its send.
+                  if (reaction) {
+                     host!.held = apply(host!.held, reaction);
+                     sends.push(reaction);
+                     reaction = null;
+                  }
+               }
             }
             dirty = true;
+            break;
+         case "sendOnHandles":
+            reaction = step.patch;
             break;
          case "handle":
             dirty = true;
             break;
-         case "emit":
-            if (
-               doc!.helloAt === undefined &&
-               time >= doc!.startAt + BIND_WAIT_MS
-            ) {
+         case "emit": {
+            const d = doc!;
+            if (d.helloAt === undefined && time >= d.startAt + BIND_WAIT_MS) {
                exempt[i] = "i";
-            } else if (
-               host &&
-               (host.gone || (!host.live && doc!.helloAt !== undefined))
-            ) {
+               returns[i] = false;
+            } else if (d.orphaned) {
                exempt[i] = "iii";
+               returns[i] = true;
+            } else if (
+               host?.proofAt !== undefined &&
+               !isBound() &&
+               time - host.proofAt > PROOF_WAIT_MS
+            ) {
+               returns[i] = false;
             } else {
-               waiting.add(i);
+               waiting.set(i, isBound());
+               // A hello with no proof after 5 s: the contract says nothing of what emit returns.
+               if (d.helloAt === undefined || host?.proofAt !== undefined) {
+                  returns[i] = true;
+               }
             }
             dirty = true;
             break;
+         }
          case "send":
             host!.held = apply(host!.held, step.patch);
             sends.push(step.patch);
@@ -458,13 +492,13 @@ function reference(steps: readonly Step[]): Expectation {
             dirty = true;
             break;
          case "destroy":
+            // An emit bound to this host that had not gone out is lost with its port; one queued for a bind goes to the next host's.
+            if (doc) doc.orphaned = isBound();
             host!.gone = true;
             host!.live = false;
             sends.length = 0;
-            excuse("iii");
+            excuse("iii", (madeBound) => madeBound);
             dirty = true;
-            break;
-         case "tick":
             break;
          case "settle":
          case "token":
@@ -472,6 +506,8 @@ function reference(steps: readonly Step[]): Expectation {
             elapse();
             break;
          case "advance":
+            // What was queued runs before any timer fires.
+            drain(false);
             time += step.ms;
             drain(!!step.binds);
             elapse();
@@ -483,7 +519,7 @@ function reference(steps: readonly Step[]): Expectation {
    elapse();
    if (waiting.size > 0) {
       throw new Error(
-         `the model has no fate for the emit at step ${[...waiting][0]}`,
+         `the model has no fate for the emit at step ${[...waiting.keys()][0]}`,
       );
    }
    return {
@@ -491,7 +527,9 @@ function reference(steps: readonly Step[]): Expectation {
       hostHears: isBound(),
       bindGivens: host?.bindGivens ?? {},
       exempt,
+      returns,
       carries: reloadAtRest && doc!.registered && isBound() && doc!.sets === 0,
+      previousStore,
    };
 }
 
@@ -514,7 +552,10 @@ interface World {
    time: number;
    emitted: Map<number, { name: string; returned: boolean }>;
    arrivals: string[];
-   previous: Json | null;
+   // Armed by sendOnHandles: the host's next handles.changed that lists givens.set answers with this send.
+   reaction: Json | null;
+   // How many givens reports the current host had heard when the current document or host began.
+   mark: number;
 }
 
 const canon = (v: unknown): string =>
@@ -540,6 +581,8 @@ function nextTimer(w: World) {
    return due.length > 0 ? Math.min(...due) : null;
 }
 async function advanceTo(w: World, target: number) {
+   // A browser runs what is queued before it fires a timer.
+   await settleTasks();
    for (;;) {
       const next = nextTimer(w);
       if (next === null || next > target) break;
@@ -578,12 +621,21 @@ function mountHost(
    );
    const seen: Sighting = { givens: [], handles: [] };
    api.on("givens.changed", (p) => seen.givens.push(plain(p)));
-   api.on("handles.changed", (p) => seen.handles.push(plain(p)));
+   api.on("handles.changed", (p) => {
+      const heard = plain(p);
+      seen.handles.push(heard);
+      if (w.reaction && heard.handles.includes("givens.set")) {
+         const patch = w.reaction;
+         w.reaction = null;
+         api.send("givens.set", { givens: patch }).catch(() => {});
+      }
+   });
    for (const name of names) {
       api.on(name, () => w.arrivals.push(name));
    }
    w.host = { api, seen };
    w.hosts.push(w.host);
+   w.mark = 0;
 }
 
 async function doStep(w: World, step: Step, at: number, names: string[]) {
@@ -594,7 +646,9 @@ async function doStep(w: World, step: Step, at: number, names: string[]) {
       case "page": {
          // The runtime sets its timers as it loads, on a clock that starts at 0.
          if (w.time !== 0) throw new Error("a page loads before time moves");
-         w.previous = w.page ? plain(w.page.Publisher.givens) : null;
+         w.mark = w.host?.seen.givens.length ?? 0;
+         // The old document is gone: its port ends close, and a hello aimed at it lands nowhere.
+         if (w.page) w.link.unload();
          const page = pageIn(w.link, w.host!.api.src, {
             loading: step.loading,
          });
@@ -646,8 +700,8 @@ async function doStep(w: World, step: Step, at: number, names: string[]) {
       case "destroy":
          w.host!.api.destroy();
          break;
-      case "tick":
-         await tickTasks();
+      case "sendOnHandles":
+         w.reaction = step.patch;
          break;
       case "settle":
          await settleTasks();
@@ -662,11 +716,7 @@ async function doStep(w: World, step: Step, at: number, names: string[]) {
    }
 }
 
-function check(
-   w: World,
-   steps: readonly Step[],
-   want: Expectation,
-): Violation[] {
+function check(w: World, want: Expectation): Violation[] {
    const out: Violation[] = [];
    const store = plain(w.page!.Publisher.givens);
    // I1: at rest the page's store is the store the model computes, and the host last heard it.
@@ -674,15 +724,22 @@ function check(
       out.push({ invariant: "I1 store", expected: want.store, seen: store });
    }
    if (want.hostHears && w.host) {
-      const last =
-         w.host.seen.givens.length > 0
-            ? w.host.seen.givens[w.host.seen.givens.length - 1].givens
-            : want.bindGivens;
-      if (canon(last) !== canon(want.store)) {
+      // Only what this host heard from this document counts; the ack's flush legitimately comes before the bind.
+      const since = w.host.seen.givens.slice(w.mark);
+      if (since.length > 0) {
+         const last = since[since.length - 1].givens;
+         if (canon(last) !== canon(want.store)) {
+            out.push({
+               invariant: "I1 host",
+               expected: want.store,
+               seen: last,
+            });
+         }
+      } else if (canon(want.bindGivens) !== canon(want.store)) {
          out.push({
             invariant: "I1 host",
             expected: want.store,
-            seen: last,
+            seen: `nothing heard since the bind; the model's bind givens ${canon(want.bindGivens)}`,
          });
       }
    }
@@ -705,11 +762,11 @@ function check(
    // I3: an emit that returned true arrives once unless the contract excuses it, one that returned false never.
    for (const [at, e] of w.emitted) {
       const count = w.arrivals.filter((n) => n === e.name).length;
-      const step = steps[at] as Extract<Step, { t: "emit" }>;
-      if (step.returns !== undefined && e.returned !== step.returns) {
+      const returns = want.returns[at];
+      if (returns !== undefined && e.returned !== returns) {
          out.push({
             invariant: "I3 emit return",
-            expected: step.returns,
+            expected: returns,
             seen: e.returned,
          });
       }
@@ -735,9 +792,13 @@ function check(
          });
       }
    }
-   // I4: a reload at rest starts with the previous document's store.
-   if (want.carries && w.previous && canon(store) !== canon(w.previous)) {
-      out.push({ invariant: "I4 reload", expected: w.previous, seen: store });
+   // I4: a reload at rest starts with the store the model had for the previous document.
+   if (want.carries && canon(store) !== canon(want.previousStore)) {
+      out.push({
+         invariant: "I4 reload",
+         expected: want.previousStore,
+         seen: store,
+      });
    }
    return out;
 }
@@ -764,7 +825,8 @@ async function execute(
       time: 0,
       emitted: new Map(),
       arrivals: [],
-      previous: null,
+      reaction: null,
+      mark: 0,
    };
    const names = [
       ...new Set(
@@ -779,13 +841,14 @@ async function execute(
       for (const [at, step] of scenario.steps.entries()) {
          await doStep(w, step, at, names);
       }
+      await settleTasks();
       for (let limit = w.time + 120000; ; ) {
          const next = nextTimer(w);
          if (next === null || next > limit) break;
          await moveTo(w, Math.max(next, w.time));
       }
       await settleTasks();
-      return check(w, scenario.steps, want);
+      return check(w, want);
    } finally {
       globalThis.MessageChannel = realChannel;
       globalThis.setTimeout = realSetTimeout;
@@ -863,15 +926,14 @@ const SCENARIOS: Scenario[] = [
    },
    {
       id: "send-between-handles-and-report",
-      name: "a host send that lands between the page's handles.changed and its report at late registration converges on one store",
+      name: "a host send made from inside its handles.changed, when the page takes givens.set at late registration, converges on one store",
       steps: [
          s.mount(),
          s.send({ region: "EMEA" }),
          s.page(),
          s.bound,
+         s.sendOnHandles({ year: 2025 }),
          s.register(),
-         s.tick,
-         s.send({ year: 2025 }),
          s.settle,
       ],
       store: { region: "EMEA", year: 2025 },
@@ -1098,6 +1160,33 @@ const SCENARIOS: Scenario[] = [
       store: { region: "EMEA" },
    },
    {
+      id: "emit-before-any-timer",
+      name: "an emit made at load, with the hello and the bind still queued, is delivered once when 6 s pass in one step",
+      steps: [
+         s.mount("sync"),
+         s.page(),
+         s.emit("app.x"),
+         s.advance(6000, true),
+      ],
+      store: {},
+   },
+   {
+      id: "emit-survives-a-remount",
+      name: "an emit made while the first bridge's proof is unanswered reaches the replacement bridge once, though the first is destroyed",
+      hosts: [BRIDGE],
+      steps: [
+         s.mount("deferred"),
+         s.page(),
+         s.settle,
+         s.emit("app.held"),
+         s.destroy,
+         s.mount("deferred", { again: true }),
+         s.settle,
+         s.token,
+      ],
+      store: {},
+   },
+   {
       id: "no-hello-within-5s",
       name: "an emit made before 5 s with no hello may be lost, and one made after 5 s with still no hello returns false and never arrives",
       steps: [
@@ -1106,7 +1195,7 @@ const SCENARIOS: Scenario[] = [
          s.set({ region: "EMEA" }),
          s.emit("app.early"),
          s.advance(6000),
-         s.emit("app.late", false),
+         s.emit("app.late"),
          s.settle,
       ],
       store: { region: "EMEA" },
