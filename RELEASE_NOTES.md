@@ -55,6 +55,19 @@ The field is in the v0 spec (`GET …/packages/{pkg}/build-plan`, and the dry ru
 
 **Who is affected:** packages with a `#(rollup)` grain through a join, or an `inline=` join, whose joined dimensions carry docs or tags. **What to do:** nothing. More of their queries are answered from the stored tables.
 
+## [Unreleased] — a table read through a connection that cannot be opened says why
+
+**[fix] A model that reads a table through a connection Publisher cannot open now reports the reason at that line, in `--check`, in `get_status` `loadErrors`, in a reload and in `compile_model`.** Before, the line said only `import reference failure (failed-to-fetch-table-schema)`, and the reason appeared nowhere, not even in the log. Two cases change most:
+
+- A connection the environment does not have: `No connection named "nosuch_connection" found in config; the connections configured here are "bq_demo", and each package's own "duckdb"`. A query caller's 424 for a deleted connection keeps its old text, without the list, so a caller behind a gateway learns no connection names from it.
+- A `publisher` proxy connection whose remote answers 401: `Connection "bq_demo": the remote Publisher refused this connection's access token (HTTP 401).`, followed by the fix for a Credible connection, which is `cred login`. A 403 says the token is not allowed to use the connection.
+
+Any other failure to open the connection is reported as its own error, with the connection's configured credentials and secret shapes masked as the connection test masks them. Errors that follow from the unreadable table, such as `'order_id' is not defined`, are still listed after it.
+
+## [Unreleased] — the data-app skill replays an app's own queries before publishing
+
+**[skills] `malloy-html-data-apps` asks, for a package that materializes anything, that each query the app sends be run in simulation and its path report written down, so a query the author expects a table to answer that comes back live is found before publishing.** `malloy-materialization` and the data-app skill both say that simulation answers from live rows, so a table's read time is known only after a real build. `malloy-materialization`'s description is shortened to fit the 200-character budget a plugin build keeps, so the hosted Credible plugin can carry it whole.
+
 ## [0.18.10] — boundManifestDigest says which manifest is bound, and a refused bind never reads as landed
 
 **[feature] `boundManifestDigest`: the sha256 of the bound manifest's bytes.** It is reported next to `boundManifestUri` in these places:

@@ -852,7 +852,7 @@ function canonicalizeJsonValue(value: unknown): unknown {
  * registry (which strips nulls on its own path). A surviving `null` reaches
  * `makeDigest`, which reads `.length` off each part, and throws on the first
  * digest; the package-load worker takes that digest, so the whole package fails
- * to load ("import reference failure") while /compile still succeeds.
+ * to load while /compile still succeeds.
  *
  * Nulls come from an explicit `null` in publisher.config.json or a client
  * serializing unset optionals over POST /connections, and persist through the
