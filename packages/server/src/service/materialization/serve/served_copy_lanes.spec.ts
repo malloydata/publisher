@@ -305,6 +305,27 @@ describe("CompiledCopyLanes", () => {
       expect(serve.stale(0, [...a, binding("b")])).toBe(true);
    });
 
+   it("owes a compile again when an invalidation overtakes a lane's first compile", async () => {
+      const { serve, calls, compiled } = servedCopy();
+      const a = [binding("a")];
+      const first = compiled(pinned(a));
+      await ticks();
+      // Nothing has judged, and nothing was in flight at an invalidation.
+      expect(serve.stale(0, a)).toBe(false);
+      serve.invalidate();
+      calls[0].finish("overtaken");
+      await first;
+      // The overtaken compile is not kept, so nothing has judged, but the
+      // lane is owed a compile: the package compiles it again.
+      expect(serve.judged(0)).toBeUndefined();
+      expect(serve.stale(0, a)).toBe(true);
+      const again = compiled(pinned(a));
+      await ticks();
+      calls[1].finish("again");
+      expect(await again).toBe("again");
+      expect(serve.stale(0, a)).toBe(false);
+   });
+
    it("keeps each lane's copy apart: a pair table's other block compiles once, beside lane 0", async () => {
       const { calls, compiled, kept } = servedCopy();
       const pin = pinned([binding("a")]);
