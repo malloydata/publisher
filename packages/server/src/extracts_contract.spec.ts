@@ -338,6 +338,11 @@ describe("the extracts contract", () => {
    it("docs/extracts.md states the target collision rule and both numeric notes", () => {
       expect(docs).toContain("`minItems: 1`");
       expect(docs).toContain("carries `fix: []`");
+      // An unmapped member under an array has no edit: fix: [], advice in why.
+      expect(docs).toContain(
+         "no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query",
+      );
+      expect(docs).toContain("none (`fix: []`) for a member under an array");
       expect(docs).toContain("Targets compare case-insensitively");
       expect(docs).toContain(
          "rounds to 9 decimal places at the origin; pick the scale the values need",
