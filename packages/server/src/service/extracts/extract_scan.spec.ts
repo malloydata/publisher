@@ -302,7 +302,7 @@ query: again is pg.table('public.orders') -> { select: id }`,
       expect(scan.declarations.map((d) => d.target)).toEqual(["orders2", "c"]);
    });
 
-   it("refuses a table its query or an ancestor reads by a bare name, and a .sql() source, with the fix", async () => {
+   it("refuses a .sql() source in an extract's reads, and records the tables they read for the binding to check", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `source: base is pg.table('orders') extend { dimension: big is amount > 1 }
@@ -310,8 +310,6 @@ query: again is pg.table('public.orders') -> { select: id }`,
 query: a_extract is base -> { select: * }
 #(extract) into="credible.b" freshness.window="1h"
 query: b_extract is pg.sql("SELECT * FROM orders") -> { select: * }
-#(extract) into="credible.c" freshness.window="1h"
-query: c_extract is pg.table('public.orders') -> { select: * }
 #(extract) into="credible.d" freshness.window="1h"
 query: d_extract is credible.table('customers') -> { select: * }
 `,
@@ -319,20 +317,20 @@ query: d_extract is credible.table('customers') -> { select: * }
       });
       expect(scan.findings).toEqual([
          {
-            code: "extract-table-unqualified",
-            modelPath: "m.malloy",
-            line: 2,
-            message:
-               "a_extract reads pg.table('orders'), which does not name its schema: an extract's table is named for the database its connection reaches, and a bare name resolves through the session (a search path, a user's own schema, a USE), so it could read another table under the same name. Fix: name the table with its schema, as pg.table('<schema>.orders')",
-         },
-         {
-            code: "extract-sql-source",
+            code: "extract-raw-sql",
             modelPath: "m.malloy",
             line: 4,
             message:
-               "b_extract reads pg.sql(…), whose tables an extract's table name cannot account for. Fix: read each table with pg.table('<schema>.<table>')",
+               "b_extract reads pg.sql(…), whose tables an extract's table name cannot account for: read each table with pg.table() instead",
          },
       ]);
+      // A connection the package extracts into is bound, and not recorded.
+      const a = scan.declarations.find((d) => d.queryName === "a_extract");
+      expect(a?.tableReads?.map((r) => [r.connection, r.path])).toEqual([
+         ["pg", "orders"],
+      ]);
+      const d = scan.declarations.find((x) => x.queryName === "d_extract");
+      expect(d?.tableReads).toEqual([]);
    });
 
    it("refuses an extract declared in a notebook, where it would never be bound", async () => {

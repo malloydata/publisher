@@ -486,6 +486,8 @@ export interface HttpErrorAnswer {
       refusalReason?: string;
       /** With `INDEX_SOURCE_UNBUILT`: why the source's table is not ready. */
       unbuiltReason?: IndexSourceUnbuiltReason;
+      /** With an `EXTRACT_*` reason: the extract that refused the query. */
+      extract?: ExtractUnavailableDetails;
       problems?: ReturnType<typeof toQueryTextProblem>[];
    };
 }
@@ -539,6 +541,8 @@ export function internalErrorToHttpError(
    if (refusalReason !== undefined) answer.json.refusalReason = refusalReason;
    const unbuiltReason = row.unbuiltReason?.(error);
    if (unbuiltReason !== undefined) answer.json.unbuiltReason = unbuiltReason;
+   const extract = row.extract?.(error);
+   if (extract !== undefined) answer.json.extract = extract;
    return headers ? { ...answer, headers } : answer;
 }
 
@@ -1752,6 +1756,24 @@ const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
  * succeeds once the state changes. Names the target as the model writes it
  * and the extract query, never a physical table.
  */
+/**
+ * The error body's `extract` with an `EXTRACT_*` reason (the extracts
+ * contract's `ExtractUnavailableDetails`): the extract that refused the
+ * query, and by reason, its refusing finding's code, or its age and the
+ * `freshness.max` in force. Never a physical table.
+ */
+export interface ExtractUnavailableDetails {
+   target: string;
+   queryName: string;
+   modelPath: string;
+   /** With `EXTRACT_REFUSED`: the refusing finding's code. */
+   findingCode?: string;
+   /** With `EXTRACT_EXPIRED`: when the table was built, when known. */
+   builtAt?: string;
+   /** With `EXTRACT_EXPIRED`: the `freshness.max` in force, in seconds. */
+   freshnessMaxSeconds?: number;
+}
+
 export class ExtractUnavailableError extends Error {
    get kind(): "extract_unavailable" {
       return "extract_unavailable";
@@ -1765,6 +1787,11 @@ export class ExtractUnavailableError extends Error {
       readonly declaredBy: { queryName: string; modelPath: string },
       /** Why, beyond the reason: a refusal's finding, a table's age. */
       readonly detail?: string,
+      /** The body's details by reason ({@link ExtractUnavailableDetails}). */
+      readonly facts: Pick<
+         ExtractUnavailableDetails,
+         "findingCode" | "builtAt" | "freshnessMaxSeconds"
+      > = {},
    ) {
       super(
          `${reason}: the extract into ${target} (query ${declaredBy.queryName} in ${declaredBy.modelPath}) cannot answer: ` +
@@ -1772,6 +1799,16 @@ export class ExtractUnavailableError extends Error {
             `Its readers are answered only from its own table, never from its origin or from another table of ${target.split(".")[0]}.`,
       );
       this.name = "ExtractUnavailableError";
+   }
+
+   /** The error body's `extract`. */
+   details(): ExtractUnavailableDetails {
+      return {
+         target: this.target,
+         queryName: this.declaredBy.queryName,
+         modelPath: this.declaredBy.modelPath,
+         ...this.facts,
+      };
    }
 }
 
@@ -2483,6 +2520,8 @@ export interface ErrorMapping<E> {
    reason?: ErrorReason | ((error: E) => ErrorReason | undefined);
    /** The HTTP body's `refusalReason`, beside `reason: MATERIALIZATION_REFUSED`. */
    refusalReason?: (error: E) => string | undefined;
+   /** The HTTP body's `extract`, beside an `EXTRACT_*` reason. */
+   extract?: (error: E) => ExtractUnavailableDetails | undefined;
    /** The HTTP body's `unbuiltReason`, beside `reason: INDEX_SOURCE_UNBUILT`. */
    unbuiltReason?: (error: E) => IndexSourceUnbuiltReason | undefined;
    /** Logged server-side by the HTTP mapping (unless the caller passed `log: false`). */
@@ -2932,6 +2971,10 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    extract_unavailable: {
       status: 409,
       reason: (error) => error.reason,
+      extract: (error) => error.details(),
+      // Raised as a query runs, never while its model is set up; were it,
+      // its reason is the caller's to read, not an internal fault.
+      mcpSetup: "resource",
       // Deferred, not broken: an extract answers only from its own table.
       mcp: {
          advice: "fixed",

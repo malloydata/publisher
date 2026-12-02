@@ -115,6 +115,8 @@ export interface ExtractEnvironment {
    destinations(): readonly ApiConnection[];
    /** The current generation of destination connections. */
    destinationConfig(): MalloyConfig;
+   /** The environment's root, which an identity names local paths relative to. */
+   root?: string;
 }
 
 /** The package a binder binds. */
@@ -182,6 +184,73 @@ function destinationFor(
 /** The extract tables whose predictions the current compile is inside. */
 const predictingNow = new AsyncLocalStorage<ReadonlySet<string>>();
 
+/**
+ * The parts a `.table()` path must name on a connection of `type`, and the
+ * name of those it may leave out otherwise: a default schema, project or
+ * database resolves through the session, which an extract's name does not
+ * cover.
+ */
+function partsRequired(type: string | undefined): {
+   parts: number;
+   part: string;
+   prefixes: string[];
+} {
+   switch (type) {
+      case "bigquery":
+         return {
+            parts: 3,
+            part: "project",
+            prefixes: ["<project>", "<dataset>"],
+         };
+      case "snowflake":
+         return {
+            parts: 3,
+            part: "database and schema",
+            prefixes: ["<database>", "<schema>"],
+         };
+      default:
+         return { parts: 2, part: "schema", prefixes: ["<schema>"] };
+   }
+}
+
+/**
+ * Why `queryName`'s `<connection>.table('<path>')` does not name its table in
+ * full for its connection's dialect, or undefined when it does. A file (a
+ * path or URL) names itself.
+ */
+function unqualifiedRead(
+   queryName: string,
+   connection: string,
+   path: string | undefined,
+   type: string | undefined,
+): string | undefined {
+   // A file names itself only in full: a URL, or an absolute path. A relative
+   // one resolves through the session's working directory and search path,
+   // which an extract's name does not cover.
+   if (path !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+      return undefined;
+   }
+   if (path !== undefined && /^(?:\/|[A-Za-z]:[\\/])/.test(path)) {
+      return undefined;
+   }
+   if (
+      path !== undefined &&
+      (/[/\\*]/.test(path) ||
+         /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
+   ) {
+      return `extract-table-unqualified: ${queryName} reads ${path} on ${connection} without naming its absolute path: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('<absolute path or URL of ${path}>')`;
+   }
+   const { parts, part, prefixes } = partsRequired(type);
+   const named = path?.split(".") ?? [];
+   if (path !== undefined && named.length >= parts) return undefined;
+   const shown = path ?? "<table>";
+   const qualified = [
+      ...prefixes.slice(0, Math.max(0, parts - Math.max(1, named.length))),
+      shown,
+   ].join(".");
+   return `extract-table-unqualified: ${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`;
+}
+
 /** A SQL string literal. */
 const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
@@ -199,12 +268,8 @@ interface ExtractTableFacts {
  * when present. Absent, the table's own comment and the catalog answer.
  */
 export interface ExtractManifestFacts {
-   /** When its data was read from the origin. */
+   /** When its data was read from the origin: the extract's age. */
    dataAsOf?: string;
-   /** When its table was built. */
-   builtAt?: string;
-   /** Its `freshness.max=`, in seconds, over the annotation's. */
-   freshnessMaxSeconds?: number;
 }
 
 /**
@@ -220,8 +285,6 @@ export function extractManifestFactsOf(
               {
                  tableName: string;
                  dataAsOf?: string;
-                 builtAt?: string;
-                 freshnessMaxSeconds?: number;
               }
            >
         >
@@ -233,13 +296,7 @@ export function extractManifestFactsOf(
    for (const entry of Object.values(entries ?? {})) {
       const name = entry.tableName.replace(/"/g, "").toLowerCase();
       if (name !== full && name !== short) continue;
-      return {
-         ...(entry.dataAsOf ? { dataAsOf: entry.dataAsOf } : {}),
-         ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
-         ...(entry.freshnessMaxSeconds !== undefined
-            ? { freshnessMaxSeconds: entry.freshnessMaxSeconds }
-            : {}),
-      };
+      return entry.dataAsOf ? { dataAsOf: entry.dataAsOf } : {};
    }
    return undefined;
 }
@@ -493,7 +550,7 @@ export class ExtractBoundConnection implements Connection {
       }
       if (!this.args.destination) {
          return {
-            error: `extract-destination-unreachable: ${declared} (${this.args.unreachable ?? "no destination"})`,
+            error: `extract-destination-unreachable: ${declared}: no storage destination builds extracts for ${this.args.name}: configure one over its catalog whose destinationSchema is not main or a schema ${this.args.name} reads`,
          };
       }
       const destination = await this.destinationConnection();
@@ -699,6 +756,7 @@ export class ExtractBoundConnection implements Connection {
       reason: ExtractUnavailableReason,
       target: BoundTarget,
       detail?: string,
+      facts?: ConstructorParameters<typeof ExtractUnavailableError>[4],
    ): ExtractUnavailableError {
       return new ExtractUnavailableError(
          reason,
@@ -708,6 +766,7 @@ export class ExtractBoundConnection implements Connection {
             modelPath: target.declaration.modelPath,
          },
          detail,
+         facts,
       );
    }
 
@@ -729,8 +788,11 @@ export class ExtractBoundConnection implements Connection {
          const target = this.targetByPhysical(physical)!;
          const fact = facts.get(physical);
          const refused = this.refusals.get(physical);
-         if (refused)
-            throw this.unavailable("EXTRACT_REFUSED", target, refused);
+         if (refused) {
+            throw this.unavailable("EXTRACT_REFUSED", target, refused, {
+               findingCode: refused.split(":")[0],
+            });
+         }
          if (!fact?.exists) throw this.unavailable("EXTRACT_NOT_BUILT", target);
          if (!fact.baseTable) {
             throw this.unavailable(
@@ -739,20 +801,17 @@ export class ExtractBoundConnection implements Connection {
                "its table is not a base table",
             );
          }
-         const manifest = this.args.manifestFacts(target.qualified);
+         // freshness.max comes from the declaration alone; no default.
          const max = target.declaration.freshnessMax;
-         // The host's manifest entry, when it carries one, decides the limit.
-         const limit =
-            manifest?.freshnessMaxSeconds ??
-            (max !== undefined ? freshnessWindowSeconds(max) : undefined);
-         if (limit === undefined) continue;
-         const shown = max ?? `${limit}s`;
+         if (max === undefined) continue;
+         const limit = freshnessWindowSeconds(max)!;
          const builtAt = await this.builtAt(target, destination, fact.comment);
          if (builtAt === undefined) {
             throw this.unavailable(
                "EXTRACT_EXPIRED",
                target,
-               `its table's age cannot be read, and freshness.max="${shown}" holds`,
+               `its table's age cannot be read, and freshness.max="${max}" holds`,
+               { freshnessMaxSeconds: limit },
             );
          }
          const ageSeconds = (Date.now() - builtAt.getTime()) / 1000;
@@ -760,7 +819,8 @@ export class ExtractBoundConnection implements Connection {
             throw this.unavailable(
                "EXTRACT_EXPIRED",
                target,
-               `built ${Math.round(ageSeconds)}s ago; freshness.max="${shown}"`,
+               `built ${Math.round(ageSeconds)}s ago; freshness.max="${max}"`,
+               { builtAt: builtAt.toISOString(), freshnessMaxSeconds: limit },
             );
          }
       }
@@ -802,7 +862,7 @@ export class ExtractBoundConnection implements Connection {
    /**
     * When an extract table was built, first found of:
     *
-    * - the host's manifest entry for it (`dataAsOf`, else `builtAt`), which a
+    * - the host's manifest entry for it (`dataAsOf`), which a
     *   control plane writes when it binds the table;
     * - the table's own comment, `{"publisherExtract":{"builtAt":"<ISO>"}}`,
     *   which its build writes in the transaction that creates it: durable,
@@ -822,7 +882,6 @@ export class ExtractBoundConnection implements Connection {
       const manifest = this.args.manifestFacts(target.qualified);
       const found =
          dateOf(manifest?.dataAsOf) ??
-         dateOf(manifest?.builtAt) ??
          dateOf(builtAtOfComment(comment)) ??
          (await this.createdAt(target.physical, destination));
       if (found) this.builtAtOf.set(target.physical, found);
@@ -1105,18 +1164,33 @@ export class ExtractBinder {
             // key keeps the extract's table (extract_connection_identity.ts).
             // One that does not resolve, or has none, is never hashed: the
             // address would move when it did.
-            const found = await this.base(c).then(
-               (conn) =>
-                  connectionIdentityOf(
-                     c,
-                     connectionConfigOf(conn) as ApiConnection | undefined,
-                  ),
-               (error: unknown) => ({
-                  missing: `connection ${c} does not resolve (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`,
+            const config = await this.base(c).then(
+               (conn) => ({
+                  config: connectionConfigOf(conn) as ApiConnection | undefined,
                }),
+               () => undefined,
             );
-            if ("missing" in found) missing.push(found.missing);
-            else identities[c] = found.identity;
+            const found = config
+               ? connectionIdentityOf(c, config.config, this.env.root)
+               : { missing: ["a configuration (it does not resolve)"] };
+            if ("missing" in found) {
+               const fields = found.missing.join(", ");
+               missing.push(
+                  `extract-connection-identity-incomplete: ${d.queryName} reads ${c}, whose configuration does not say which dataset it reaches (${fields}): an extract's table name hashes that, so set ${fields} on ${c}`,
+               );
+            } else {
+               identities[c] = found.identity;
+            }
+            for (const read of d.tableReads ?? []) {
+               if (read.connection !== c) continue;
+               const unqualified = unqualifiedRead(
+                  d.queryName,
+                  c,
+                  read.path,
+                  config?.config?.type,
+               );
+               if (unqualified) missing.push(unqualified);
+            }
          }
          const physical =
             missing.length > 0
@@ -1133,7 +1207,7 @@ export class ExtractBinder {
             qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${physical}`,
             ...(missing.length > 0
                ? {
-                    unaddressable: `extract-origin-identity: ${missing.join("; ")}`,
+                    unaddressable: missing.join("; "),
                  }
                : {}),
          });

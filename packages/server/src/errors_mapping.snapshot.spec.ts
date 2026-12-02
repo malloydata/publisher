@@ -573,6 +573,7 @@ const CASES: Array<[string, () => unknown]> = [
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
             "extract-type-unmapped: orders_extract selects tags (array)",
+            { findingCode: "extract-type-unmapped" },
          ),
    ],
    [
@@ -583,6 +584,7 @@ const CASES: Array<[string, () => unknown]> = [
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
             'built 7200s ago; freshness.max="1h"',
+            { builtAt: "2026-12-02T00:00:00.000Z", freshnessMaxSeconds: 3600 },
          ),
    ],
    [

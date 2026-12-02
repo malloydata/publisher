@@ -426,7 +426,9 @@ describe("a binding it refuses to make", () => {
       );
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const { errors } = await bound.fetchSchemaForTables({ t: "orders" }, {});
-      expect(errors.t).toContain("which credible itself reads");
+      expect(errors.t).toContain(
+         "extract-destination-unreachable: credible.orders: no storage destination builds extracts for credible: configure one over its catalog whose destinationSchema is not main or a schema credible reads",
+      );
    });
 
    it("fails, rather than waits, when an extract query reads its own target", async () => {
@@ -586,7 +588,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       expect(String((error as Error).message)).toContain("cannot be read");
    });
 
-   it("reads the age and freshness.max a host's manifest entry carries, over the annotation's", async () => {
+   it("measures the age from the host's manifest entry's dataAsOf, against the declaration's freshness.max", async () => {
       const binder = binderFor("manifested", dirOf("manifested", "1h"));
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const t = [...bound.boundTables][0];
@@ -596,8 +598,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             {
                e1: {
                   tableName: `extracts.${t}`,
-                  dataAsOf: new Date(Date.now() - 10_000).toISOString(),
-                  freshnessMaxSeconds: 5,
+                  dataAsOf: new Date(Date.now() - 7_200_000).toISOString(),
                },
             },
             qualified,
@@ -610,6 +611,15 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             (e: unknown) => e,
          );
       expect(errorReason(error)).toBe("EXTRACT_EXPIRED");
+      const body = internalErrorToHttpError(error as Error, {
+         log: false,
+      }).json;
+      expect(body.extract).toMatchObject({
+         target: "credible.manifested",
+         queryName: "manifested_extract",
+         freshnessMaxSeconds: 3600,
+      });
+      expect(body.extract?.builtAt).toBeDefined();
    });
 });
 
@@ -686,8 +696,10 @@ query: n_extract is gone.table('main.t') -> { select: * }
       );
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       const { errors } = await bound.fetchSchemaForTables({ t: "n" }, {});
-      expect(errors.t).toContain("extract-origin-identity");
-      expect(errors.t).toContain("connection gone does not resolve");
+      expect(errors.t).toContain(
+         "extract-connection-identity-incomplete: n_extract reads gone",
+      );
+      expect(errors.t).toContain("it does not resolve");
    });
 });
 
@@ -737,6 +749,120 @@ describe("what an extract-bound connection's statement check refuses", () => {
                "(WITH y AS (SELECT 1 AS a) SELECT * FROM y) UNION ALL (SELECT * FROM y)",
             )),
       ).toBe(true);
+   });
+});
+
+describe("the tables an extract may read, by dialect", () => {
+   const typed = (type: string) => {
+      const config = {
+         name: "src",
+         type,
+         postgresConnection: { host: "h", databaseName: "d" },
+         bigqueryConnection: { defaultProjectId: "p" },
+         snowflakeConnection: { account: "a", database: "d" },
+         duckdbConnection: {},
+      };
+      // Answers no table: a binding that names its tables in full gets as
+      // far as predicting, and fails there.
+      const fake = {
+         name: "src",
+         dialectName: "duckdb",
+         getDigest: () => "src",
+         fetchSchemaForTables: async (tables: Record<string, string>) => ({
+            schemas: {},
+            errors: Object.fromEntries(
+               Object.keys(tables).map((k) => [k, "no such table"]),
+            ),
+         }),
+         fetchSchemaForSQLStruct: async () => ({ error: "no" }),
+      };
+      return recordConnectionType(fake, type, {
+         config,
+      }) as unknown as Connection;
+   };
+   const errorFor = async (type: string, path: string) => {
+      const binder = new ExtractBinder(
+         {
+            packageName: `q_${type}`,
+            packagePath: writePackage(`q_${type}_${path.replace(/\W/g, "_")}`, {
+               "q.malloy": `#(extract) into="credible.q" freshness.window="1h"
+query: q_extract is src.table('${path}') -> { select: * }
+`,
+            }),
+         },
+         env,
+         async (n) => (n === "credible" ? managed : typed(type)),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      return (await bound.fetchSchemaForTables({ t: "q" }, {})).errors.t;
+   };
+
+   it("names a Postgres table's schema, a BigQuery table's project and a Snowflake table's database and schema, with the contract's wording", async () => {
+      expect(await errorFor("postgres", "orders")).toContain(
+         "extract-table-unqualified: q_extract reads orders on src without naming its schema: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<schema>.orders')",
+      );
+      expect(await errorFor("bigquery", "sales.orders")).toContain(
+         "reads sales.orders on src without naming its project: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<project>.sales.orders')",
+      );
+      expect(await errorFor("snowflake", "orders")).toContain(
+         "without naming its database and schema",
+      );
+      expect(await errorFor("snowflake", "orders")).toContain(
+         "src.table('<database>.<schema>.orders')",
+      );
+   });
+
+   it("refuses a relative file path, which resolves through the session's directory", async () => {
+      expect(await errorFor("duckdb", "data/orders.csv")).toContain(
+         "without naming its absolute path",
+      );
+      expect(await errorFor("duckdb", "orders.parquet")).toContain(
+         "without naming its absolute path",
+      );
+   });
+
+   it("binds a table named in full, or a file by URL or absolute path", async () => {
+      for (const [type, path] of [
+         ["postgres", "public.orders"],
+         ["bigquery", "p.sales.orders"],
+         ["snowflake", "D.S.ORDERS"],
+         ["duckdb", "s3://bucket/orders.parquet"],
+         ["duckdb", "/data/orders.parquet"],
+      ]) {
+         const error = await errorFor(type, path);
+         expect([type, path, error ?? ""]).not.toEqual(
+            expect.arrayContaining([expect.stringContaining("unqualified")]),
+         );
+      }
+   });
+
+   it("says which fields an incomplete identity lacks, with the contract's wording", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "incomplete",
+            packagePath: writePackage("incomplete", {
+               "q.malloy": `#(extract) into="credible.q" freshness.window="1h"
+query: q_extract is bq.table('p.sales.orders') -> { select: * }
+`,
+            }),
+         },
+         env,
+         async (n) =>
+            n === "credible"
+               ? managed
+               : (recordConnectionType({ name: "bq" } as object, "bigquery", {
+                    config: {
+                       name: "bq",
+                       type: "bigquery",
+                       bigqueryConnection: {},
+                    },
+                 }) as Connection),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
+      expect(errors.t).toContain(
+         "extract-connection-identity-incomplete: q_extract reads bq, whose configuration does not say which dataset it reaches (defaultProjectId): an extract's table name hashes that, so set defaultProjectId on bq",
+      );
    });
 });
 

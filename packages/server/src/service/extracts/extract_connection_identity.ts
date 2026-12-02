@@ -65,8 +65,8 @@ import { toPublicConnection } from "../connection_public_view";
 
 type ApiConnection = components["schemas"]["Connection"];
 
-/** A connection's identity, or what it lacks to have one. */
-export type ConnectionIdentity = { identity: string } | { missing: string };
+/** A connection's identity, or the fields it lacks to have one. */
+export type ConnectionIdentity = { identity: string } | { missing: string[] };
 
 /** `url` with no userinfo, query or fragment: where it points, never how it signs in. */
 export function withoutCredentials(url: string): string {
@@ -178,11 +178,27 @@ function attachmentIdentity(a: AttachedDatabase): unknown {
  * alias it attaches under) and each `USE`, in order. Read by statement, not
  * by value: a `CREATE SECRET` and its key never enter it.
  */
-export function setupSqlDatasets(setupSQL: string | undefined): string[] {
-   if (!setupSQL) return [];
+export function setupSqlDatasets(
+   setupSQL: string | undefined,
+   localRoot?: string,
+): { datasets: string[]; unread: string[] } {
+   if (!setupSQL) return { datasets: [], unread: [] };
    const out: string[] = [];
+   const unread: string[] = [];
    for (const raw of splitStatements(setupSQL)) {
       const statement = raw.trim();
+      // A setting can change which file a name reads (`file_search_path`,
+      // `home_directory`): only those known not to are read past; any other
+      // leaves the connection with no identity, never its raw value.
+      const setting =
+         /^(?:set|reset)\s+(?:(?:global|session|local)\s+)?([\w.]+)|^pragma\s+([\w.]+)/i.exec(
+            statement,
+         );
+      if (setting) {
+         const name = (setting[1] ?? setting[2] ?? "").toLowerCase();
+         if (!DATA_NEUTRAL_SETTINGS.has(name)) unread.push(name);
+         continue;
+      }
       const attach =
          /^attach\s+(?:database\s+)?(?:if\s+not\s+exists\s+)?(?:'((?:[^']|'')*)'|"((?:[^"]|"")*)"|(\S+))(?:\s+as\s+("?[\w$]+"?))?/i.exec(
             statement,
@@ -193,14 +209,50 @@ export function setupSqlDatasets(setupSQL: string | undefined): string[] {
             "'",
          );
          out.push(
-            `attach ${withoutCredentials(target)} as ${(attach[4] ?? "").toLowerCase()}`,
+            `attach ${localPath(withoutCredentials(target), localRoot)} as ${(attach[4] ?? "").toLowerCase()}`,
          );
          continue;
       }
       const use = /^use\s+([\w$."]+)/i.exec(statement);
       if (use) out.push(`use ${use[1].toLowerCase()}`);
    }
-   return out;
+   return { datasets: out, unread };
+}
+
+/**
+ * Settings that change how a session runs, never which file or table a name
+ * reads. A strict allowlist: any other `SET` in a DuckDB connection's
+ * `setupSQL` leaves it with no identity.
+ */
+const DATA_NEUTRAL_SETTINGS: ReadonlySet<string> = new Set([
+   "threads",
+   "worker_threads",
+   "memory_limit",
+   "max_memory",
+   "temp_directory",
+   "max_temp_directory_size",
+   "preserve_insertion_order",
+   "enable_progress_bar",
+   "enable_progress_bar_print",
+   "enable_object_cache",
+   "http_retries",
+   "http_timeout",
+]);
+
+/**
+ * A local path as every replica names it: relative to the environment's
+ * root (`localRoot`) when under it, so the identity does not carry the host's
+ * own directory layout. A URL, or a path outside the root, is kept.
+ */
+function localPath(target: string, localRoot: string | undefined): string {
+   if (!localRoot || /^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return target;
+   const root = localRoot.replace(/[\\/]+$/, "");
+   const normalized = target.replace(/\\/g, "/");
+   const rootNormalized = root.replace(/\\/g, "/");
+   return normalized === rootNormalized ||
+      normalized.startsWith(`${rootNormalized}/`)
+      ? `<root>${normalized.slice(rootNormalized.length)}`
+      : target;
 }
 
 /** `sql` split on `;` outside quotes and comments. */
@@ -265,32 +317,30 @@ function urlsWithoutCredentials(value: unknown): unknown {
 /** The types already warned about, so an unknown one logs once. */
 const warned = new Set<string>();
 
-/** Missing when any of `fields` is empty. */
+/** The empty ones of `fields`, when any is: the identity is incomplete without them. */
 function requires(
    fields: Record<string, unknown>,
-   type: string,
-   advice: string,
-): { missing: string } | undefined {
+   _type: string,
+   /** Why each is needed, for a reader of this module. */
+   _why: string,
+): { missing: string[] } | undefined {
    const empty = Object.entries(fields)
       .filter(([, v]) => v === undefined || v === null || v === "")
       .map(([k]) => k);
-   return empty.length > 0
-      ? {
-           missing: `a ${type} connection with no ${empty.join(" or ")} does not tell one dataset from another: ${advice}`,
-        }
-      : undefined;
+   return empty.length > 0 ? { missing: empty } : undefined;
 }
 
 /** The dataset-locating fields of `config`, by connection type, or what it lacks. */
 function locatingFields(
    config: ApiConnection,
-): { fields: unknown } | { missing: string } {
+   localRoot: string | undefined,
+): { fields: unknown } | { missing: string[] } {
    switch (config.type) {
       case "postgres": {
          const fields = postgresIdentity(config.postgresConnection);
          return (
             requires(
-               { host: fields.host, database: fields.database },
+               { host: fields.host, databaseName: fields.database },
                "postgres",
                "set its host and databaseName",
             ) ?? { fields }
@@ -383,19 +433,13 @@ function locatingFields(
          );
       }
       case "motherduck":
-         return {
-            missing:
-               "a motherduck connection's database is named per organization, and its organization is known only to its token, so an extract cannot tell one organization's database from another's: extract from the data's own warehouse, or attach the MotherDuck database to a duckdb connection by its md: URL",
-         };
+         // Its database is named per organization, which only its token knows.
+         return { missing: ["organization"] };
       case "ducklake": {
          const d = config.ducklakeConnection;
          const catalog = d?.catalog?.postgresConnection;
-         if (!catalog) {
-            return {
-               missing:
-                  "a ducklake connection whose catalog is not a Postgres database has no catalog identity this server can read: configure its catalog as a postgresConnection",
-            };
-         }
+         // A catalog this server can name only when it is a Postgres database.
+         if (!catalog) return { missing: ["catalog.postgresConnection"] };
          const fields = {
             dataPath: (d?.storage as { bucketUrl?: string } | undefined)
                ?.bucketUrl,
@@ -405,24 +449,37 @@ function locatingFields(
          return (
             requires(
                {
-                  "catalog host": catalog.host,
-                  "catalog databaseName": catalog.databaseName,
+                  "catalog.postgresConnection.host": catalog.host,
+                  "catalog.postgresConnection.databaseName":
+                     catalog.databaseName,
                },
                "ducklake",
                "set its catalog's host and databaseName",
             ) ?? { fields }
          );
       }
-      case "duckdb":
+      case "duckdb": {
+         const setup = setupSqlDatasets(
+            config.duckdbConnection?.setupSQL,
+            localRoot,
+         );
+         if (setup.unread.length > 0) {
+            return {
+               missing: setup.unread.map(
+                  (name) => `setupSQL without SET ${name}`,
+               ),
+            };
+         }
          return {
             fields: {
                name: config.name,
                attached: (config.duckdbConnection?.attachedDatabases ?? []).map(
                   attachmentIdentity,
                ),
-               setup: setupSqlDatasets(config.duckdbConnection?.setupSQL),
+               setup: setup.datasets,
             },
          };
+      }
       case "publisher":
          return {
             fields: {
@@ -464,12 +521,12 @@ function locatingFields(
 export function connectionIdentityOf(
    name: string,
    config: ApiConnection | undefined,
+   /** The environment's root, which local paths are named relative to. */
+   localRoot?: string,
 ): ConnectionIdentity {
    if (!config) return { identity: JSON.stringify(["unconfigured", name]) };
-   const located = locatingFields(config);
-   if ("missing" in located) {
-      return { missing: `connection ${name}: ${located.missing}` };
-   }
+   const located = locatingFields(config, localRoot);
+   if ("missing" in located) return { missing: located.missing };
    return {
       identity: JSON.stringify([config.type ?? "unknown", located.fields]),
    };
@@ -479,8 +536,11 @@ export function connectionIdentityOf(
 export function extractConnectionIdentity(
    name: string,
    config: ApiConnection | undefined,
+   localRoot?: string,
 ): string {
-   const found = connectionIdentityOf(name, config);
-   if ("missing" in found) throw new Error(found.missing);
+   const found = connectionIdentityOf(name, config, localRoot);
+   if ("missing" in found) {
+      throw new Error(`${name} lacks ${found.missing.join(", ")}`);
+   }
    return found.identity;
 }

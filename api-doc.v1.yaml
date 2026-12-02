@@ -6434,16 +6434,6 @@ components:
                 auto`."
             realization:
               $ref: "#/components/schemas/Realization"
-            builtAt:
-              type: string
-              format: date-time
-              description: When the table was built. On an extract's entry, its age when no `dataAsOf` says otherwise.
-            freshnessMaxSeconds:
-              type: integer
-              format: int64
-              description: "An extract's `freshness.max=`, in seconds: past it the extract's readers fail `EXTRACT_EXPIRED`, never
-                live. When present it takes the place of the annotation's; absent, the annotation's, and with none the last good
-                table serves however old. Read on an extract's entry only."
             columns:
               type: array
               description: The built table's columns.
