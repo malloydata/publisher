@@ -276,9 +276,9 @@ jobs:
   # ------------------------------------------------------ macOS and Windows ---
   #
   # The whole suite in one job per OS. Not on every PR: it took 28-32 minutes
-  # median per OS, up to 66, against 10-12 for the Linux split. It runs daily
-  # on main as a release gate (release.yml), and on a PR labelled
-  # `cross-platform` or on dispatch (cross-platform-nightly.yml).
+  # median per OS, up to 66, against 10-12 for the Linux split. It runs on
+  # main as it moves, as a release gate (release-gates.yml), and on a PR
+  # labelled `cross-platform` or on dispatch (cross-platform-nightly.yml).
   # Never on Credible's runners, which are Linux x64 only.
   cross_platform_test:
     name: >-

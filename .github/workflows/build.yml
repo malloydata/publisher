@@ -646,8 +646,8 @@ jobs:
 
   # The test suites, on Linux only, split into parallel groups behind one
   # required check, `Cross Platform Tests / Platform: (ubuntu-latest)`. macOS
-  # and Windows run daily on main as a release gate (release.yml), and on a PR
-  # labelled `cross-platform` (cross-platform-nightly.yml).
+  # and Windows run on main as it moves, as a release gate (release-gates.yml),
+  # and on a PR labelled `cross-platform` (cross-platform-nightly.yml).
   cross_platform_test:
     name: Cross Platform Tests
     uses: ./.github/workflows/cross-platform-tests.yml

@@ -13,11 +13,11 @@
 #                     the main-thread check) run on main as it moves, from
 #                     release-gates.yml, and mark each commit they test
 #                     (publisher/cross-platform, publisher/main-thread)
-#   daily, 07:00 UTC  the release: the newest commit
-#                     since the last release whose gate marks pass is tagged
-#                     and published to npm (publisher/npm), Docker
-#                     (publisher/docker) and a GitHub Release
-#                     (publisher/release)
+#   on its schedule   the release: the newest commit since the last release
+#                     whose gate marks pass is tagged and published to npm
+#                     (publisher/npm), Docker (publisher/docker) and a GitHub
+#                     Release (publisher/release). The schedule below is the
+#                     one place the cadence is set; nothing else assumes it
 #   hourly            the canary Docker image of main's head, when main moved
 #
 # Nothing on the merge path waits on a gate: a commit that fails one is passed
@@ -46,7 +46,7 @@ on:
       task:
         description: "What to run now"
         type: choice
-        # release: release now, from the marks already there, as the daily
+        # release: release now, from the marks already there, as a scheduled
         # run does. To gate a commit now, run release-gates.yml.
         options: [release, docker-canary]
         default: release

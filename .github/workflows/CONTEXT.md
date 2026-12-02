@@ -256,9 +256,9 @@ it is the merge base and not the tag.
   | Event | Jobs |
   |---|---|
   | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
-  | daily, 07:00 UTC | `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release`, from the marks `release-gates.yml` left |
+  | schedule (`0 7 * * *` today) | `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `docker-canary-plan`, `docker-canary` |
-  | `workflow_dispatch` | `release` (the daily chain, now) or `docker-canary` |
+  | `workflow_dispatch` | `release` (the scheduled chain, now) or `docker-canary` |
 
 The release chain:
 
@@ -281,7 +281,9 @@ The release chain:
   for the steps that finished.
 
 The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
-a dispatched release waits for the daily one instead of racing it. Canaries and the scheduled image
+a dispatched release waits for a scheduled one instead of racing it. The release's cadence is
+its cron alone: nothing in the chain assumes one run a day, so running it more often, or on each
+gate run's completion (`workflow_run` on `Release gates`), changes only the trigger. Canaries and the scheduled image
 job are outside it, and so are `main`'s gates, which run in `release-gates.yml`.
 
 **A job that installs dependencies holds no App token.** `canary` and `publish` run `bun install`

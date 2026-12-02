@@ -19,7 +19,7 @@ acting. This skill is the short list of what an agent is asked to do and how.
   release. Nothing has to be remembered for a change to ship.
 - A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check)
   run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
-  each commit they test with commit statuses; daily at 07:00 UTC the release tags the newest commit
+  each commit they test with commit statuses; on its schedule (`release.yml`) the release tags the newest commit
   since the last release whose marks pass and publishes `latest`, the Docker image and the GitHub
   Release from it.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
@@ -64,7 +64,7 @@ The note: what they will notice, what to do, where the docs are.
 ## A breaking change
 
 Open it into `main` with a `!` title and a `minor` changeset whose note is the migration step; the
-next daily release is a minor, with the break first in its notes. Split out anything in the PR that
+next release is a minor, with the break first in its notes. Split out anything in the PR that
 is not breaking (a fix, an additive field), so it is not read as part of the break.
 
 ## Ship now, or hold
