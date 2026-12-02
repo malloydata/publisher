@@ -242,7 +242,11 @@ describe("judgeExtractColumns", () => {
                            type: {
                               kind: "unmapped",
                               origin: "BIGNUMERIC",
-                              fix: { cast: '::"NUMERIC"', changesValues: true },
+                              fix: {
+                                 cast: '::"NUMERIC"',
+                                 changesValues: true,
+                                 note: "rounds to 9 decimal places at the origin",
+                              },
                            },
                         },
                      ],
@@ -260,7 +264,7 @@ describe("judgeExtractColumns", () => {
                query: "orders_extract",
                column: "items[].bn",
             },
-            why: 'an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin\'s SQL (::"NUMERIC"), or leave items out of the query',
+            why: 'an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin\'s SQL (::"NUMERIC"), or leave items out of the query; rounds to 9 decimal places at the origin',
             fix: [],
          }),
       ]);

@@ -269,7 +269,7 @@ export function judgeExtractColumns(
                    : [];
             const advice =
                t.fix && !top && !member
-                  ? `; no edit can cast a member inside an array: cast it in the origin's SQL (${t.fix.cast}), or leave ${column.name} out of the query`
+                  ? `; no edit can cast a member inside an array: cast it in the origin's SQL (${t.fix.cast}), or leave ${column.name} out of the query${t.fix.note ? `; ${t.fix.note}` : ""}`
                   : "";
             findings.push({
                code: "extract-type-unmapped",
