@@ -2,11 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 # The `Release` check: the PR title is a conventional commit title, a breaking
-# change goes only into a window/0.N branch, changesets parse and name real
-# packages, a breaking change goes only into a window/0.N branch when the
-# RELEASE_WINDOWS repository variable is "true", and a window lands on main
-# only once every break promised for its line is made or moved. RELEASING.md, "The Release check", is the prose;
-# scripts/release/check.mjs is the rule set.
+# change carries a changeset and never goes into a release branch, and
+# changesets parse and name real packages. RELEASING.md, "The Release check",
+# is the prose; scripts/release/check.mjs is the rule set.
 #
 # It holds no secret, so a PR from a fork gets the same check. On a merge-queue
 # entry it reads the queued PR's title and branch through the API with the
@@ -51,7 +49,6 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
           QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
           # gh-readonly-queue/<base>/pr-<number>-<base sha>
@@ -68,29 +65,22 @@ jobs:
             {
               echo "base=$QUEUE_BASE_SHA"
               echo "base_branch=${QUEUE_BASE_REF#refs/heads/}"
-              echo "head_branch=$(jq -r .head.ref pr.json)"
             } >> "$GITHUB_OUTPUT"
             jq -r .title pr.json > title.txt
           else
             {
               echo "base=$PR_BASE_SHA"
               echo "base_branch=$PR_BASE_REF"
-              echo "head_branch=$PR_HEAD_REF"
             } >> "$GITHUB_OUTPUT"
             printf '%s\n' "$PR_TITLE" > title.txt
           fi
 
       - name: Check
         env:
-          # "true" holds breaking changes to window/0.N branches; unset lets
-          # them into main (RELEASING.md, "Breaking changes").
-          RELEASE_WINDOWS: ${{ vars.RELEASE_WINDOWS }}
           BASE: ${{ steps.pr.outputs.base }}
           BASE_BRANCH: ${{ steps.pr.outputs.base_branch }}
-          HEAD_BRANCH: ${{ steps.pr.outputs.head_branch }}
         run: |
           node scripts/release/check.mjs \
             --base "$BASE" \
             --base-branch "$BASE_BRANCH" \
-            --head-branch "$HEAD_BRANCH" \
             --title "$(cat title.txt)"

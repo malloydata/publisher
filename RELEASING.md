@@ -9,9 +9,8 @@ Releases here are automatic. Every merge that changes shipped code publishes a p
 and every day the release tags the newest commit that passed the release gates and publishes it.
 A release is tags on a commit already on `main`: nothing is committed to make one, and no PR waits
 to merge. Nothing you can forget decides whether a change ships, and an optional changeset adds the
-story. A breaking change is declared in its PR and released as a minor, with its migration note;
-the repository can also hold breaking changes to a fixed six-week schedule. No step waits on a
-particular person: where a review or an approval is required, a maintainer or an agent acting for
+story. A breaking change is declared in its PR and released as a minor, with its migration note.
+No step waits on a particular person: where a review or an approval is required, a maintainer or an agent acting for
 one can give it.
 
 The short version:
@@ -19,8 +18,6 @@ The short version:
 - **Every push to `main` that changes shipped code publishes its own `canary` prerelease** to npm
   within minutes. A push is one PR, or the few the merge queue landed together, so a broken `canary`
   names the push that broke it. The `canary` Docker image follows at most hourly.
-- **The `next` channel is the next breaking release as it stands**, built nightly: `main` with every
-  pending breaking change switched on.
 - **Every merged change to shipped code is in the next release, and in its notes.** A release is a
   patch unless it is a breaking release, and the PR's conventional title (`feat:`, `fix:`, …) says
   where its entry goes in the notes.
@@ -33,12 +30,9 @@ The short version:
   that fails a gate is passed over; nothing on the merge path waits for a gate.
 - **The "Next release" issue** shows what the next release would publish, rewritten on every push.
   A `hold-release` label on it holds the release.
-- **A breaking change is a `!` PR with a migration note**, and the next release is a minor. With
-  **windows** switched on, breaking changes instead wait for a breaking release every six weeks,
-  behind an opt-in or a deprecation listed in `pending-breaks.json` until then.
-- **With windows on, the previous line gets security and critical fixes until the next breaking
-  release ships**, released from a `release/0.N.x` branch by the same workflow. With windows off,
-  only the current line is supported.
+- **A breaking change is a `!` PR with a migration note**, and the next release is a minor. Only
+  the current line is supported; a security or critical fix can still be released to the line just
+  before it, from a `release/0.N.x` branch, by the same workflow.
 - **The repository holds no version numbers and no changelog.** Package versions read `0.0.0-dev`;
   a release's versions come from its tags, and its notes live on its GitHub Release. Nobody creates
   a release tag by hand.
@@ -64,7 +58,6 @@ Everything in the repository counts as shipped except these paths, which cannot 
 - tests: `**/*.spec.*`, `**/*.test.*`, `**/tests/**`, `e2e/`, `hammer/`
 - CI and repository tooling: `.github/`, `.claude/`, `.changeset/`
 - repository docs: `docs/`, `changelog/`, and Markdown files at the top level
-- the registry of pending breaking changes, `pending-breaks.json`
 
 The rule runs that way round on purpose. A path nobody thought to classify, such as the
 `Dockerfile`, the root `bun.lock` or a new top-level directory, counts as shipped, so a mistake costs
@@ -83,7 +76,6 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 |---|---|---|---|---|---|
 | Canary | `canary` | `canary`, plus the exact version, at most hourly | No | npm: a merge to `main` changes shipped code. Docker: hourly, when `main` has moved | `0.19.5-canary.20261215183012.3f2a9c1` |
 | Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | Daily, from the newest commit whose release gates passed | `0.19.4` |
-| Next | `next` | `next`, plus the exact version | No | Nightly, while breaks are pending: `main` with the next breaking release's changes switched on, or a `window/0.N` branch once one exists | `0.20.0-next.20261215021500.3f2a9c1` |
 | Previous line | `release-0.18.x` | `0.18`, `0.18.12` | Yes, not marked latest | A fix merges to `release/0.18.x` and passes the gates ([fixes for older versions](#fixes-for-older-versions)) | `0.18.12` |
 
 A prerelease version is the version the next release will have, then the commit's merge time and its
@@ -98,16 +90,9 @@ build and a signature, so an hourly job publishes the newest `main` commit when 
 the last image. A canary image's tag is the same version string as the npm canary built from that
 commit.
 
-The `next` build is built nightly from the head of `main`, with a different default: every entry in
-`pending-breaks.json` for the next breaking release is switched on, as if each were opted into in
-`publisher.config.json`. An operator's own `behaviors` still override any single one. It is built
-only while breaks are pending. Once `window/0.N` exists, normally in the cycle's last week, `next` is
-built from that branch instead. The breaks already made there are simply part of the code, and any
-still pending are switched on the same way.
-
 Every version on npm is permanent; npm allows an unpublish only within 72 hours. Prereleases are
 cheap to publish and harmless to leave behind, because nothing installs them unless it asks for the
-`canary` or `next` tag or names an exact prerelease version.
+`canary` tag or names an exact prerelease version.
 
 ## Titles, levels and changesets
 
@@ -133,7 +118,7 @@ breaking, and where its entry goes in the notes.
 | `feat: …` | patch | Features | A new connection type, endpoint, MCP tool, response field, config key, or opt-in behavior; a deprecation |
 | `fix: …`, `perf: …` | patch | Fixes | A wrong status code corrected to match the docs; a faster query path |
 | `refactor: …`, `chore: …`, or any other type | patch | Other changes | A dependency bump; an internal restructuring |
-| Any type with `!`, such as `feat!: …` | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking). With windows on, allowed only into a `window/0.N` branch |
+| Any type with `!`, such as `feat!: …` | minor, breaking | Breaking changes, first | Defined [below](#what-counts-as-breaking) |
 
 The level only applies when the PR changes shipped code; a PR that touches only tests releases
 nothing. Choose the type by what users experience, not by how much code moved: a large refactor
@@ -149,16 +134,15 @@ the highest level among the PRs that changed shipped code since the last release
 | Merged since `0.19.4` | Next release |
 |---|---|
 | `fix:`, `feat:`, `chore(deps):` | `0.19.5`: one patch, however many PRs |
-| A `!` PR (with windows on, only through a `window/0.20` merge), plus anything else | `0.20.0` |
+| A `!` PR, plus anything else | `0.20.0` |
 | Only tests, CI or repository docs | No release |
 
 A release held for three days becomes one release.
 
 There is no separate build number. Each push's prerelease carries the version the next release
 would have, plus its merge time and commit hash: `0.19.5-canary.<time>.<hash>`, sorting above every
-earlier prerelease and below `0.19.5`. After `0.19.5` ships, the next one is `0.19.6-canary…`. A
-`next` build is always numbered for the next breaking release: `0.20.0-next.<time>.<hash>` throughout
-the 0.19 cycle.
+earlier prerelease and below `0.19.5`. After `0.19.5` ships, the next one is `0.19.6-canary…`, and
+after a `!` PR merges, `0.20.0-canary…`.
 
 `skills` and `create-malloy-package` follow the same rule on their own lines, counting only the PRs
 whose paths are theirs.
@@ -189,8 +173,8 @@ lists the schemas that own a table or a view. See
 - **The packages it names are added to the ones its paths imply.** A change whose code is in the
   server but whose effect is in the Console can name `@malloy-publisher/sdk` too. A changeset that
   names several packages still appears once in the notes.
-- **The level is `patch`**, or `minor` for a breaking change (with windows on, only a `window/0.N`
-  branch accepts one). `major` would make 1.0.0, so the `Release` check refuses it.
+- **The level is `patch`**, or `minor` for a breaking change. `major` would make 1.0.0, so the
+  `Release` check refuses it.
 - **A breaking change must carry one.** The note is the migration step, and the `Release` check
   refuses a `!` title without a changeset.
 
@@ -207,13 +191,9 @@ when:
 
 - the title is not a conventional commit title;
 - the title has `!` and the PR carries no changeset;
-- with windows on, the title is breaking, or a changeset is `minor`, and the PR is not into a
-  `window/0.N` branch (or that branch's own landing on `main`);
 - a changeset is `major`;
 - a PR into a `release/0.N.x` branch is breaking;
-- a changeset does not parse, or names a package that does not exist;
-- the PR is a window's landing on `main` while `pending-breaks.json` still promises a break for that
-  window's line ([below](#with-windows-on-breaking-releases-come-every-six-weeks)).
+- a changeset does not parse, or names a package that does not exist.
 
 Apart from a breaking change, nothing in it asks whether a changeset exists, because a missing one
 changes nothing about what ships.
@@ -224,7 +204,7 @@ changes nothing about what ships.
  your PR ──merge queue──▶ main ──┬──▶ canary job ──▶ npm @canary, mark publisher/canary,
   (title sets level,             │                   status comment on every PR in the push
    changeset optional)           ├──▶ "Next release" issue rewritten
-                                 │    hourly ──▶ Docker :canary    nightly ──▶ @next
+                                 │    hourly ──▶ Docker :canary
                                  │
                                  └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
                                       on the newest commit         publisher/main-thread
@@ -244,8 +224,7 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    would give it, and marks the commit `publisher/canary`. It keeps a release-status comment on every
    PR the push carries up to date: building when it starts, then the version it published, or the
    failure and its run link. The "Next release" issue is rewritten from the same plan. An hourly job
-   publishes the `canary` Docker image of the newest commit when `main` has moved, and a nightly job
-   publishes `next` while breaks are pending.
+   publishes the `canary` Docker image of the newest commit when `main` has moved.
 2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
    requests run it on Linux only) and the main-thread regression check against the anchor release.
    Each marks the commit it tested with a commit status, `publisher/cross-platform` and
@@ -310,79 +289,12 @@ Not breaking: additions, new warnings, new optional fields, a fix that makes beh
 the docs already said (say so in a changeset), and anything documented as **experimental**.
 Experimental surfaces can change in any release; that is what the label is for.
 
-### Windows: off or on
+### Landing a breaking change
 
-The `RELEASE_WINDOWS` repository variable decides how a breaking change reaches users. It is off
-(unset) by default.
-
-- **Off:** a breaking change is a PR into `main` with a `!` title and a changeset whose note is the
-  migration step. The next daily release is a minor, with the break first in its notes. Breaking
-  releases come whenever a break merges, so only the current line is supported.
-- **On (`RELEASE_WINDOWS` set to `true`):** breaking changes wait for a breaking release every six
-  weeks, as below. The `Release` check holds them to a `window/0.N` branch, and the previous line
-  gets security and critical fixes.
-
-Either way the version, the notes and every other part of a release work the same. Switching is a
-repository setting, not a code change. Turning windows on also needs a `v0.N` milestone with a due
-date; with windows off, the window job does nothing whatever milestones exist.
-
-### With windows on, breaking releases come every six weeks
-
-Each breaking release has a GitHub milestone, `v0.N`, whose due date is the release day. The milestone
-collects the pending breaks for that release. A window with nothing pending is skipped; there are no
-empty breaking releases.
-
-Between breaking releases, a breaking change lands in a form that breaks nothing:
-
-- **New behavior behind an opt-in, old default kept.** For example, a new `includeAll` argument
-  defaults to `false`. Operators who want the next breaking release's behavior now turn it on with
-  `"behaviors": { "include-all-default": true }` in `publisher.config.json`, or run `next`, which
-  has every pending break switched on.
-- **Or a deprecation.** The old thing keeps working and says it is going: a `Deprecation` response
-  header, a one-time log line, or a warning in the Console.
-
-Either way it is an ordinary patch-level PR, and it registers the break in `pending-breaks.json`:
-
-```json
-{
-  "id": "include-all-default",
-  "breaksIn": "0.20",
-  "summary": "`includeAll` defaults to true",
-  "adopt": "Set behaviors.include-all-default to true in publisher.config.json",
-  "tracking": "https://github.com/malloydata/publisher/issues/1234"
-}
-```
-
-The code that changes at the breaking release carries a `PENDING-BREAK(include-all-default)` comment,
-and so does any test that exists only to cover the old behavior. `bun run pending-breaks` lists the
-work for the next breaking release.
-
-The registry is enforced in two places:
-
-- `scripts/release/pending-breaks.spec.ts` holds every registered id to at least one
-  `PENDING-BREAK` marker in the code, and every marker to a registered id.
-- The `Release` check refuses `window/0.20`'s landing on `main` while an entry still names 0.20. Each
-  break promised for 0.20 is made in the window, or moved to 0.21 by editing its `breaksIn` with a
-  sentence in the PR saying why.
-
-### The window
-
-The window runs from the milestone's due date; the release App does the scheduled steps.
-
-1. **A week before the due date**, the App branches `window/0.N` from `main`. A maintainer can create
-   it earlier for a change that cannot sit behind an opt-in, such as a higher minimum Node.js
-   version or a breaking Malloy upgrade. Each break gets its own PR into `window/0.N` with a `!`
-   title. The PR flips the default or removes the deprecated path, deletes the registry entry and its
-   markers, and adds a changeset whose note is the migration step. From then on, `next` is built
-   from `window/0.N`, so by the due date `next` is the release exactly as it will ship.
-2. **`main` keeps releasing** patches as usual. Each day the App opens a PR merging `main` into
-   `window/0.N`, reviewed and merged like any other; one that conflicts goes to its author, a
-   maintainer or an agent, to resolve.
-3. **On the due date**, the App opens the PR merging `window/0.N` into `main` and turns on
-   auto-merge. Once it lands, the next release is `0.N.0`, its notes open with the migration notes,
-   and the next day's run releases it like any other once the gates pass on it. In its notes, each
-   break's changeset is credited to the window's landing PR, which is the commit that brings it to
-   `main`.
+A breaking change is a PR into `main` with a `!` title and a changeset whose note is the migration
+step: what stops working, and what to do instead. The next daily release is a minor, with the break
+first in its notes. Split anything in the PR that is not breaking, such as a fix or an additive field,
+into its own PR, so it ships as a patch and is not read as part of the break.
 
 ### Fixes for older versions
 
@@ -390,11 +302,9 @@ The window runs from the milestone's due date; the release App does the schedule
 moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases every day, so a fix always
 ships from `main`.
 
-**With windows on, the previous line gets security and critical fixes until the next breaking
-release ships.** When 0.20.0 releases, 0.19.x is supported until 0.21.0, which gives users one full
-cycle, six to twelve weeks, to migrate. Older lines get nothing. With windows off, a breaking release
-can follow any day, so only the current line is supported and the fix is to upgrade. A backport
-works like this:
+**Only the current line is supported.** A breaking release can follow any day, so the fix for an
+older line is to upgrade. For a security or critical fix, the maintainers can still release to the
+line just before the current one:
 
 1. The fix lands on `main` first.
 2. If `release/0.19.x` does not exist yet, run the `Release` workflow with the task
@@ -439,14 +349,12 @@ published. Each ref therefore has a ruleset that applies to admins too:
 | Ref | Who creates it | How it changes | Who deletes it |
 |---|---|---|---|
 | `main` | — | Squash-merged PRs through the merge queue only, with an approving review and every required check green on the PR and in the queue, including `Release`; no force push | Nobody |
-| `window/*` | The release GitHub App, on the milestone's schedule, or a maintainer | PRs only, with the same review and checks; no force push | The release GitHub App, once it has merged |
 | `release/0.*` | The release GitHub App, through the `release-branch` task, at the line's newest tag | PRs only, with the same review and checks; the `Release` check refuses breaking changes; no force push | Admins, once that line's support ends |
 | Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never | Never |
 
-- **Branch creation is restricted** because a push to `release/0.N.x` publishes and a `window/0.N`
-  branch lands on `main`. Only the release App creates a `release/` branch, and only at a release
-  tag, so no branch can look like a release line without being one. The release App or a
-  maintainer can create a `window/` branch, which reaches `main` only through a reviewed PR.
+- **Branch creation is restricted** because a push to `release/0.N.x` publishes. Only the release
+  App creates a `release/` branch, and only at a release tag, so no branch can look like a release
+  line without being one.
 - **Every PR needs one approving review.** A maintainer or a reviewing agent can give it; the
   reviewer is never the identity that opened the PR.
 - **Tags never move, and only the release App creates them.** A release tag is the release: it names
@@ -459,9 +367,8 @@ published. Each ref therefore has a ruleset that applies to admins too:
   and `release/0.*` can deploy to. npm accepts publishes from that workflow through trusted
   publishing. There is no npm token in this repository.
 - **Two GitHub Apps do the bot work, each installed on this repository only.** The **release App**
-  creates the tags and the GitHub Releases, opens the window's PRs and turns on their auto-merge,
-  and writes the release-status comment on each PR; it can write contents, pull requests and
-  workflows. The **CI evidence App** posts the marks and can write commit statuses and nothing else.
+  creates the tags, the GitHub Releases and the release branches, and writes the release-status
+  comment on each PR; it can write contents, pull requests and workflows. The **CI evidence App** posts the marks and can write commit statuses and nothing else.
   They are separate so the job that publishes cannot vouch for its own checks. The "Next release"
   issue is written by the workflow's own token. npm publishing, image signing and provenance use
   GitHub's OIDC tokens rather than either App.
@@ -497,11 +404,6 @@ the newest one.
 **`canary` broke. Which change did it?**
 The push in the version: each npm prerelease is one push to `main`, and its version ends in that
 commit's hash. Its status comment names every PR the push carried.
-
-**How do I try the next breaking release?**
-Install `@malloy-publisher/server@next`, or run `ms2data/malloy-publisher:next`. It is last night's
-`main` with every break planned for the next breaking release switched on. `bun run pending-breaks`
-lists them, and each entry's `adopt` line says what to change on your side.
 
 **I need a release now.**
 Run the `Release` workflow by hand with the task `release`: it releases the newest commit that
@@ -541,26 +443,19 @@ narrative, add a changeset in a follow-up PR that ends with `Covers #<your PR>`.
 
 **My PR's title had the wrong type.**
 The type only decides where the entry is grouped in the notes, unless it is breaking: that needs a
-changeset, and with windows on the `Release` check holds it to a window. A follow-up changeset can
-give the entry a better title and note before the release.
+changeset. A follow-up changeset can give the entry a better title and note before the release.
 
 **A note that already shipped is wrong.**
 Edit the GitHub Release. If users need to know about the correction, add a changeset that says so.
-
-**Why windows, and why every six weeks?**
-Windows batch breaking changes, so users migrate once a cycle instead of whenever a break merges.
-Six weeks is long enough for an opt-in to be tried and a deprecation to be noticed, and for one
-migration to be absorbed before the next, and short enough that no break waits more than a cycle.
-They are off by default; `RELEASE_WINDOWS` turns them on.
 
 **How do I stay on one line?**
 Use `@malloy-publisher/server@^0.19.0` on npm, or the `ms2data/malloy-publisher:0.19` Docker tag.
 Both take every patch and never cross into 0.20, including backports to the previous line.
 
 **I'm on the previous line and need a fix.**
-Open an issue that names the version. If it is a security or critical fix and your line is still
-supported, it is backported to `release/0.N.x` once it is fixed on `main`. Otherwise the fix is to
-upgrade.
+Open an issue that names the version. If it is a security or critical fix and your line is the one
+just before the current one, it may be backported to `release/0.N.x` once it is fixed on `main`.
+Otherwise the fix is to upgrade.
 
 **When is 1.0?**
 When the maintainers commit to Publisher's REST, MCP and configuration surfaces as stable. Note

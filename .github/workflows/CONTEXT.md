@@ -31,8 +31,8 @@ integration and scaffolder e2e suites. Its callers pick one of two shapes with i
 - **`macos_windows: true`**: the whole suite in one job per OS, `Platform: (macos-latest)` and
   `Platform: (windows-latest)`, as every leg ran before the split, with the Windows Defender, `D:`
   profile and time-zone handling it needs. Not run on PRs by default: each leg took 28-32 minutes
-  median, up to 66. `release.yml` runs it daily against `main`'s head as a release gate and marks
-  that commit with the result (see *Publishing*); `cross-platform-nightly.yml` runs it on a PR that
+  median, up to 66. `release-gates.yml` runs it on `main` as it moves, as a release gate, and marks
+  each commit it tests with the result (see *Publishing*); `cross-platform-nightly.yml` runs it on a PR that
   carries the `cross-platform` label (when it is added and on every push while it stays), and on
   `workflow_dispatch` against any ref. None of the others is a required check, which is what lets
   an unlabelled PR merge without them.
@@ -242,11 +242,7 @@ it is the merge base and not the tag.
 
 - **`release-check.yml`** is the `Release` check, on `pull_request` and `merge_group`, with no secret.
   `scripts/release/check.mjs` holds the rules: a conventional title; a breaking change carries a
-  changeset, never goes into `release/*`, and, when the `RELEASE_WINDOWS` repository variable is
-  `true`, goes only into a `window/0.N` branch or as that branch's landing; changesets that parse and
-  name real packages; and a window's landing refused while `pending-breaks.json` still promises a
-  break for its line. The variable is off (unset) by default, and `window.mjs` does nothing while it
-  is off.
+  changeset and never goes into `release/*`; and changesets that parse and name real packages.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
@@ -262,10 +258,9 @@ it is the merge base and not the tag.
   |---|---|
   | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
   | push to `release/0.*` | `gates` (`release-gates.yml`), `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release` |
-  | daily, 07:00 UTC | `window`, then the same chain as a push to `release/0.*` without `gates`, for `main`, from the marks `release-gates.yml` left |
+  | daily, 07:00 UTC | the same chain as a push to `release/0.*` without `gates`, for `main`, from the marks `release-gates.yml` left |
   | hourly | `docker-canary-plan`, `docker-canary` |
-  | nightly | `next` |
-  | `workflow_dispatch` | `daily`, `release` (from the marks already there), `release-branch` (create `release/<line>.x` at that line's newest tag), `docker-canary`, `next` or `window` |
+  | `workflow_dispatch` | `release` (the daily chain, now), `release-branch` (create `release/<line>.x` at that line's newest tag) or `docker-canary` |
 
 The release chain:
 
@@ -290,7 +285,7 @@ The release chain:
 
 The whole chain runs in one workflow-level `concurrency` group per branch (`release-chain-<ref>`), so
 a dispatched release waits for the daily one instead of racing it. Canaries and the scheduled image
-and `next` jobs are outside it, and so are `main`'s gates, which run in `release-gates.yml`.
+job are outside it, and so are `main`'s gates, which run in `release-gates.yml`.
 
 **A job that installs dependencies holds no App token.** `canary` and `publish` run `bun install`
 and the build, so they publish through npm's trusted publishing alone; the PR comments, tags,
@@ -326,11 +321,9 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 ### Secrets and identities
 
 - **The release App** (`vars.RELEASE_APP_CLIENT_ID`, `secrets.RELEASE_APP_PRIVATE_KEY`, in the
-  `release` environment) writes the tags, the GitHub Releases, the window's branches and PRs (a PR
-  made with `GITHUB_TOKEN` starts no workflow), turns on auto-merge, and writes the release-status
-  comments. It needs Contents, Pull requests and Workflows, read and write: GitHub refuses an App's
-  merge of a PR that changes `.github/workflows/` without Workflows, and the window's PRs carry
-  `main`'s workflow changes.
+  `release` environment) writes the tags, the GitHub Releases, the release branches and the
+  release-status comments. It needs Contents, Pull requests and Workflows, read and write: a release
+  branch is created at a commit whose `.github/workflows/` can differ from the default branch's.
 - **The CI evidence App** (`vars.CI_EVIDENCE_CLIENT_ID`, `secrets.CI_EVIDENCE_PRIVATE_KEY`, in the
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.

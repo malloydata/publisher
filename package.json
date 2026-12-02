@@ -70,8 +70,7 @@
     "generate:example-data": "node scripts/generate-example-data.mjs",
     "vendor:malloy-filter": "node scripts/vendor-malloy-filter.mjs",
     "docs:screenshots": "node scripts/capture-screenshots.mjs",
-    "docs:recordings": "node scripts/capture-recordings.mjs",
-    "pending-breaks": "node scripts/release/pending-breaks.mjs"
+    "docs:recordings": "node scripts/capture-recordings.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.1",

@@ -40,7 +40,6 @@ describe("isShipped", () => {
     "RELEASING.md",
     "CHANGELOG.md",
     "changelog/RELEASE_NOTES.md",
-    "pending-breaks.json",
   ])("does not ship %s", (path) => {
     expect(isShipped(path)).toBe(false);
   });

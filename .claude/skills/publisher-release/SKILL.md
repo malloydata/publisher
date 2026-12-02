@@ -1,6 +1,6 @@
 ---
 name: publisher-release
-description: Work with Malloy Publisher's release process - write a changeset or a PR title that releases correctly, see what the next release holds, ship a release now or hold one, land a breaking change through its window, backport a fix to the previous line, or recover a failed publish. Use when asked to release, cut a release, ship a version, publish Publisher to npm/Docker, write release notes, or decide whether a change is breaking.
+description: Work with Malloy Publisher's release process - write a changeset or a PR title that releases correctly, see what the next release holds, ship a release now or hold one, land a breaking change, backport a fix to the previous line, or recover a failed publish. Use when asked to release, cut a release, ship a version, publish Publisher to npm/Docker, write release notes, or decide whether a change is breaking.
 ---
 <!--
 Copyright (c) Credible Data Inc.
@@ -24,8 +24,7 @@ acting. This skill is the short list of what an agent is asked to do and how.
   Release from it.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
 - Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
-  The `RELEASE_WINDOWS` repository variable decides how breaks land: off (the default), a `!` PR
-  into `main`; `true`, only through a six-week `window/0.N` branch.
+  A breaking change is a `!` PR into `main` with its migration note, and the next release is a minor.
 - `package.json` versions read `0.0.0-dev`; there is no `CHANGELOG.md`. Nobody sets a version or
   creates a release tag by hand.
 
@@ -35,8 +34,7 @@ The squash commit is the PR title, and the release reads it. Conventional, alway
 
 - `feat(scope): …` for something new, `fix(scope): …` for a fix, `perf:`, `refactor:`, `chore:`,
   `docs:`, `test:`, `ci:`, `build:`, `style:`, `revert:` for the rest.
-- `!` before the colon only for a breaking change, always with a changeset. With windows on, only
-  into a `window/0.N` branch; the `Release` check refuses it anywhere else.
+- `!` before the colon only for a breaking change, always with a changeset.
 - Judge "breaking" by RELEASING.md's *What counts as breaking*: something that worked fails or
   behaves differently without the user changing anything. Read what the change does, not how big the
   diff is.
@@ -65,20 +63,9 @@ The note: what they will notice, what to do, where the docs are.
 
 ## A breaking change
 
-With windows off (`RELEASE_WINDOWS` unset), open it into `main` with a `!` title and a `minor`
-changeset whose note is the migration step; the next daily release is a minor. With windows on,
-land it so it breaks nothing, and register it:
-
-1. Ship the new behavior behind an opt-in (old default kept), or deprecate the old thing so it keeps
-   working and warns.
-2. Add an entry to `pending-breaks.json`: `id`, `breaksIn` (the next `0.N` line), `summary`, `adopt`,
-   `tracking`.
-3. Mark the code that changes at the breaking release, and any test that exists only for the old
-   behavior, with `PENDING-BREAK(<id>)`. `scripts/release/pending-breaks.spec.ts` fails without them.
-
-In the window (the App branches `window/0.N` a week before the `v0.N` milestone's due date), each
-break is a PR into `window/0.N` with a `!` title that flips the default or removes the old path,
-deletes the entry and its markers, and adds a `minor` changeset whose note is the migration step.
+Open it into `main` with a `!` title and a `minor` changeset whose note is the migration step; the
+next daily release is a minor, with the break first in its notes. Split out anything in the PR that
+is not breaking (a fix, an additive field), so it is not read as part of the break.
 
 ## Ship now, or hold
 
@@ -87,7 +74,8 @@ deletes the entry and its markers, and adds a `minor` changeset whose note is th
 - **Now, from what already passed:** run the `Release` workflow by hand with task `release`. It
   takes the newest commit whose `publisher/cross-platform` and `publisher/main-thread` statuses (from
   the CI evidence App, `malloy-publisher-ci-evidence[bot]`) are successes.
-- **Now, gating `main`'s head first:** task `daily` (about an hour for the macOS and Windows legs).
+- **Now, including a commit that has not been gated yet:** run `release-gates.yml` by hand on
+  `main` (about an hour for the macOS and Windows legs), then task `release`.
 - **Hold:** add the `hold-release` label to the "Next release" issue. Remove it to resume.
 - A commit's statuses are its record: which gates it passed, its canary, and which release published
   it.
@@ -122,7 +110,6 @@ versions, or re-tag to work around a failure.
 
 ## Check your work
 
-- `bun run test:scripts` runs the release scripts' specs, including the pending-breaks registry.
-- `node scripts/release/check.mjs --base origin/main --base-branch main --head-branch <branch> --title "<title>"`
-  runs the `Release` check locally.
-- `bun run pending-breaks` lists what the next breaking release owes.
+- `bun run test:scripts` runs the release scripts' specs.
+- `node scripts/release/check.mjs --base origin/main --base-branch main --title "<title>"` runs the
+  `Release` check locally.

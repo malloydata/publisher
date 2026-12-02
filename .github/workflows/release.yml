@@ -13,7 +13,7 @@
 #                     the main-thread check) run on main as it moves, from
 #                     release-gates.yml, and mark each commit they test
 #                     (publisher/cross-platform, publisher/main-thread)
-#   daily, 07:00 UTC  the window's steps, then the release: the newest commit
+#   daily, 07:00 UTC  the release: the newest commit
 #                     since the last release whose gate marks pass is tagged
 #                     and published to npm (publisher/npm), Docker
 #                     (publisher/docker) and a GitHub Release
@@ -21,7 +21,6 @@
 #   push to release/0.* the gates on that commit, then the same release, for
 #                     that branch's series
 #   hourly            the canary Docker image of main's head, when main moved
-#   nightly           `next`, while pending-breaks.json has entries
 #
 # Nothing on the merge path waits on a gate: a commit that fails one is passed
 # over, and the release takes the newest commit that passed. A tag that was
@@ -45,17 +44,16 @@ on:
     branches: [main, "release/0.*"]
   schedule:
     - cron: "7 * * * *"
-    - cron: "41 2 * * *"
     - cron: "0 7 * * *"
   workflow_dispatch:
     inputs:
       task:
         description: "What to run now"
         type: choice
-        # daily: window, release. release: release from the marks already
-        # there. release-branch: create release/<line>.x from that line's
+        # release: release now, from the marks already there, as the daily
+        # run does. release-branch: create release/<line>.x from that line's
         # newest tag. To gate a commit now, run release-gates.yml.
-        options: [daily, release, release-branch, docker-canary, next, window]
+        options: [release, release-branch, docker-canary]
         default: release
       line:
         description: "release-branch only: the previous line to branch, such as 0.19"
@@ -73,12 +71,12 @@ permissions: {}
 
 # One release at a time, from its plan to its last mark: a second run waits,
 # then finds the first one's tags and releases. Canaries and the scheduled
-# image and `next` jobs are not releases and stay out of it.
+# image job are not releases and stay out of it.
 concurrency:
   group: >-
     ${{ ((github.event_name == 'push' && github.ref_name != 'main')
       || github.event.schedule == '0 7 * * *'
-      || (github.event_name == 'workflow_dispatch' && (inputs.task == 'daily' || inputs.task == 'release')))
+      || (github.event_name == 'workflow_dispatch' && inputs.task == 'release'))
       && format('release-chain-{0}', github.ref_name) || format('run-{0}', github.run_id) }}
   cancel-in-progress: false
 
@@ -126,8 +124,7 @@ jobs:
             schedule)
               case "$SCHEDULE" in
                 "7 * * * *") task=docker-canary ;;
-                "41 2 * * *") task=next ;;
-                "0 7 * * *") task=daily ;;
+                "0 7 * * *") task=release ;;
               esac
               ;;
             workflow_dispatch)
@@ -138,7 +135,7 @@ jobs:
           # branch is gated here, in its own release chain.
           case "$task" in
             branch) gates=true; release=true ;;
-            daily|release) gates=false; release=true ;;
+            release) gates=false; release=true ;;
             *) gates=false; release=false ;;
           esac
           {
@@ -180,7 +177,7 @@ jobs:
         id: versions
         run: |
           set -euo pipefail
-          plan="$(node scripts/release/prerelease-versions.mjs --channel canary)"
+          plan="$(node scripts/release/prerelease-versions.mjs)"
           echo "$plan" | jq .
           echo "plan=$plan" >> "$GITHUB_OUTPUT"
           if [ "$(jq '.publish | length' <<<"$plan")" = "0" ]; then
@@ -749,7 +746,7 @@ jobs:
       - id: plan
         run: |
           set -euo pipefail
-          version="$(node scripts/release/prerelease-versions.mjs --channel canary \
+          version="$(node scripts/release/prerelease-versions.mjs \
             | jq -r 'if (.publish | index("@malloy-publisher/server")) then .versions["@malloy-publisher/server"] else empty end')"
           if [ -z "$version" ]; then
             echo "::notice title=Canary image::main has no unreleased shipped change"
@@ -807,65 +804,3 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           LINE: ${{ inputs.line }}
         run: node scripts/release/release-branch.mjs --line "$LINE"
-
-  window:
-    name: Breaking-release window
-    needs: route
-    if: needs.route.outputs.task == 'daily' || needs.route.outputs.task == 'window'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - name: Release App token
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-workflows: write
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          RELEASE_WINDOWS: ${{ vars.RELEASE_WINDOWS }}
-        run: node scripts/release/window.mjs
-
-  next:
-    name: Next breaking release
-    needs: route
-    if: needs.route.outputs.task == 'next'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - name: Pending breaks
-        run: |
-          set -euo pipefail
-          count="$(node -p 'require("./pending-breaks.json").length')"
-          if [ "$count" = "0" ]; then
-            echo "::notice title=next::No breaking changes are pending, so there is no next build to publish."
-            exit 0
-          fi
-          # The next build is main with each pending break switched on through
-          # the server's `behaviors` setting, which arrives with the first
-          # registered break. Until it does, a next build would be the canary
-          # under another name, so this refuses rather than publish one.
-          echo "::error title=next::pending-breaks.json has ${count} entries, but the server cannot yet switch a pending break on by default. Add the behaviors setting (the plan's first-break work item) before registering a break."
-          exit 1
