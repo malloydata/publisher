@@ -116,7 +116,8 @@ describe("the extracts contract", () => {
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");
             expect(field?.description).toContain("Absent means false");
-            expect(field?.description).toContain("Not emitted");
+            expect(field?.description).toContain("Not emitted by any");
+            expect(field?.description).toContain("builds extracts");
          }
          const extract = schemas.ExtractPlan;
          expect(keys(extract)).toEqual(
@@ -298,6 +299,7 @@ describe("the extracts contract", () => {
             "EXTRACT_NOT_BUILT",
             "EXTRACT_REFUSED",
             "EXTRACT_EXPIRED",
+            "EXTRACT_QUERY_NOT_RUNNABLE",
          ];
          if (name === "v0") {
             expect(schemas.Error.properties?.extract?.$ref).toBe(
@@ -332,6 +334,10 @@ describe("the extracts contract", () => {
             sorted(["modelPath", "queryName", "target"]),
          );
          expect(details.description).toContain("not retried");
+         // Only the build runs an extract query; a query rooted at it is refused.
+         expect(details.description).toContain(
+            "nor is `EXTRACT_QUERY_NOT_RUNNABLE`",
+         );
       });
    }
 
@@ -359,7 +365,25 @@ describe("the extracts contract", () => {
       const row =
          docs.split("\n").find((l) => l.startsWith("| MotherDuck |")) ?? "";
       expect(row).toContain("`extract-connection-identity-incomplete`");
-      expect(row).toContain("`organization`");
+      expect(row).toContain("unsupported as an extract origin");
+      const refusal =
+         docs
+            .split("\n")
+            .find((l) =>
+               l.startsWith("| `extract-connection-identity-incomplete`"),
+            ) ?? "";
+      expect(refusal).toContain(
+         "MotherDuck cannot be an extract origin yet, because Publisher cannot tell which organization its token reaches",
+      );
+      expect(refusal).not.toContain("MotherDuck names `organization`");
+   });
+
+   it("docs/extracts.md: the extract query runs only in its build", () => {
+      expect(docs).toContain("## The extract query runs only in its build");
+      expect(docs).toContain("`EXTRACT_QUERY_NOT_RUNNABLE`");
+      expect(docs).toContain(
+         "`neverLive`,\n  which is not emitted until phase 3 builds extracts",
+      );
    });
 
    it("docs/extracts.md carries phase 1's wording for its codes", () => {
@@ -383,7 +407,6 @@ describe("the extracts contract", () => {
       }
       const identity = row("extract-connection-identity-incomplete");
       for (const part of [
-         "MotherDuck names `organization`",
          "`catalog.postgresConnection`",
          "`a configuration (it does not resolve)`",
       ]) {

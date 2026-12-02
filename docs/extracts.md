@@ -27,6 +27,14 @@ serves). The destination must build into its own `destinationSchema`, never `mai
 managed connection reads. A package reads only its own extracts; `.sql()` and `sql_*` are refused
 on a connection a package extracts into.
 
+## The extract query runs only in its build
+
+Only the extract's build runs the extract query. A query rooted at it, whether REST `queryName`
+naming it, an ad-hoc `run: orders_extract -> …`, or MCP `execute_query`, is refused with a 409
+`EXTRACT_QUERY_NOT_RUNNABLE`, never run against the origin. Read the extract through its
+target's `.table()` instead. (A definition in the model that reads the extract query fails the
+load as `extract-query-referenced`; this is the same rule at query time.)
+
 ## The table's name
 
 Each extract's content address is `<target>__x<hash>`, and each build of it writes a new
@@ -55,7 +63,7 @@ fingerprinter reads:
 | Databricks | host, default catalog, default schema |
 | MySQL | host, port, database |
 | SQL Server | server and port, or instance; database |
-| MotherDuck | none it can read: a database name is chosen per organization, and the organization is known only to the token, so an extract reading MotherDuck is refused `extract-connection-identity-incomplete` naming `organization` |
+| MotherDuck | unsupported as an extract origin for now: a database name is chosen per organization, and Publisher cannot tell which organization a token reaches, so an extract reading MotherDuck is refused `extract-connection-identity-incomplete` with no field to set |
 | DuckLake | data path, metadata schema, the catalog database's host, port and name |
 | DuckDB | its name, and each attachment's identity (an Azure attachment's host, container and path, its SAS dropped) |
 | Other | its whole configuration, every secret field dropped |
@@ -232,7 +240,7 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | Code | Class | Message | Why | Fix |
 |---|---|---|---|---|
 | `extract-table-unqualified` | refusal | `<q> reads <table> on <conn> without naming its <part>: an extract's table name hashes the dataset <conn> reaches, never a default schema or search path, so name the table in full, as <conn>.table('<qualified>')` (`<part>` depends on the dialect: `schema` on Postgres and the others, `project` on BigQuery, `database and schema` on Snowflake; for a file read by a relative path it is `absolute path`, since a file read must be a URL or an absolute path) | `an extract that read whatever a session default points at could change its rows with no change to its name` | none |
-| `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` (`<missing fields>` lists the identity fields of [The table's name](#the-tables-name) the connection lacks, by kind: MotherDuck names `organization`; DuckLake without a Postgres catalog names `catalog.postgresConnection`; a connection that does not resolve gives `a configuration (it does not resolve)`) | `two different datasets would share one extract's table` | none |
+| `extract-connection-identity-incomplete` | refusal | `<q> reads <conn>, whose configuration does not say which dataset it reaches (<missing fields>): an extract's table name hashes that, so set <missing fields> on <conn>` (`<missing fields>` lists the identity fields of [The table's name](#the-tables-name) the connection lacks, by kind: DuckLake without a Postgres catalog names `catalog.postgresConnection`; a connection that does not resolve gives `a configuration (it does not resolve)`). MotherDuck has no field to set, so its message is instead `<q> reads <conn>, a MotherDuck connection: MotherDuck cannot be an extract origin yet, because Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads` | `two different datasets would share one extract's table` | none |
 | `extract-type-unmapped` | refusal | `<path> is <origin type> on <conn>; no DuckDB type holds it exactly` | `an extract must hold every value exactly` (a member under an array, a `<path>` containing `[]`: `an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query`, then the cast's own note when it has one, as `; rounds to 9 decimal places at the origin`) | a cast of the column, `requiresConfirmation` when it changes values; none when no cast is known, and none (`fix: []`) for a member under an array |
 | `extract-numeric-unconstrained` | refusal | `<path> is <reason> on <conn>; no DECIMAL of a fixed scale is sure to hold it` | `an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column` | a cast to a fixed DECIMAL, `requiresConfirmation: true`, its note varying with the cast: by default `::"numeric(p,9)"`-style, note `rounds to 9 decimal places at the origin; pick the scale the values need`; for a wide sum, `::"numeric(38,s)"`, note `keeps the column's scale; a sum past 38 digits cannot be held` |
 | `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'`; when unknown, `could not determine how <path> compares on <conn> (<reason>); confirm it is safe to compare exactly` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a byte-comparing type when one is known, then `add_bytewise` (always `requiresConfirmation`) |
@@ -263,7 +271,9 @@ listing each (`QueryPathExtract`): `target`, the table (`physicalTableName` / `t
 ### The `EXTRACT_*` errors
 
 A reader that cannot be answered fails 409 with `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or
-`EXTRACT_EXPIRED`, in the existing error body: v0 adds `extract`, and v1 carries the same object as
+`EXTRACT_EXPIRED`, and a query rooted at the extract query itself fails 409
+`EXTRACT_QUERY_NOT_RUNNABLE` ([above](#the-extract-query-runs-only-in-its-build)), each in the
+existing error body: v0 adds `extract`, and v1 carries the same object as
 `details` (`ExtractUnavailableDetails`).
 
 | Field | | Meaning |
@@ -274,12 +284,13 @@ A reader that cannot be answered fails 409 with `reason` `EXTRACT_NOT_BUILT`, `E
 
 **Retries.** `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` are worth one retry on another replica,
 which may hold a newer generation. `EXTRACT_REFUSED` belongs to the version itself and is not
-retried.
+retried, nor is `EXTRACT_QUERY_NOT_RUNNABLE`, which no replica answers.
 
 The message is
 `<reason>: the extract into <target> (query <q> in <file>) cannot answer: <phrase>[ (<detail>)]. Its readers are answered only from its own table, never from its origin or from another table of <connection>.`
-`<phrase>` is `it has no built table here yet`, `it was refused when the package loaded` or
-`its table is older than its freshness.max=`. `<detail>` is `<code>: <finding message>` for a
+`<phrase>` is `it has no built table here yet`, `it was refused when the package loaded`,
+`its table is older than its freshness.max=` or
+`its query runs only in its build; read it through its target's .table()`. `<detail>` is `<code>: <finding message>` for a
 refusal and `its rows are <n>s old; freshness.max="<max>"` for an expiry. Branch on `reason`,
 never on the message.
 
@@ -297,11 +308,15 @@ This contract is chosen here, and the phase PRs match it:
   `extract-type-unmapped` in phase 2's wording; the bound table named `<address>__g<generation>`;
   expiry measured from the entry's `dataAsOf`, with the `EXTRACT_EXPIRED` detail above and no
   "age cannot be read" case; `freshness.max` from the declaration only; the `extract` details on
-  the 409 body; and `EXTRACT_*` on MCP as the 409 it is, not an internal error.
+  the 409 body; `EXTRACT_*` on MCP as the 409 it is, not an internal error; and, for MotherDuck,
+  the message above (MotherDuck cannot be an extract origin yet) in place of "set organization on
+  <conn>", which names a field the connection does not have.
 - phase 2 (#2195): `requiresConfirmation` for `requires_confirmation`, the `add_bytewise` edit
   (carrying `value`) for `set_key`, the `extract-numeric-unconstrained` note that varies with its
   cast, and `extract-collation-order` as a package load warning line.
 - phase 3: `BuildInstruction.extract`, the write-once rule, `auto` mode's generation above both
   the manifest store and the destination listing, the manifest entry's `extract` with its required
   `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind.
-- phase 4: `extract-reader-stored` as worded above.
+- phase 4 (#2199): `extract-reader-stored` as worded above; `EXTRACT_QUERY_NOT_RUNNABLE` for
+  every query rooted at an extract query (REST `queryName`, ad-hoc `run:`, MCP); and `neverLive`,
+  which is not emitted until phase 3 builds extracts, so no release emits it before both land.
