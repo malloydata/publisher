@@ -35,6 +35,9 @@ import {
    ResponseUnserializableError,
    ServiceUnavailableError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceReplacingError,
+   DuckLakeCatalogUnavailableError,
+   DuckDBInstanceUnrecoverableError,
    UnconfiguredConnectionError,
 } from "../errors";
 import { fakeOf } from "../test_helpers/store_fakes";
@@ -200,6 +203,42 @@ describe("classifyToolError", () => {
          "PUBLISHER_POSTGRES_POOL_MAX",
       );
       expect(JSON.stringify(details.suggestions)).not.toContain("Malloy file");
+   });
+
+   it("homes each DuckDB instance refusal as fixed advice with its reason, never as an internal error", () => {
+      const draining = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckDBInstanceReplacingError(),
+      );
+      expect(draining.reason).toBe("CONNECTION_REPLACING");
+      expect(draining.message).toContain("temporarily unavailable");
+      expect(JSON.stringify(draining.suggestions)).toContain("Retry in a few");
+
+      const unrecoverable = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckDBInstanceUnrecoverableError(),
+      );
+      expect(unrecoverable.reason).toBe("CONNECTION_UNRECOVERABLE");
+      expect(unrecoverable.message).toContain("server restart");
+      expect(JSON.stringify(unrecoverable.suggestions)).toContain(
+         "retry it in a loop",
+      );
+      const lost = classifyToolError(
+         "op",
+         "env/pkg",
+         new DuckLakeCatalogUnavailableError("lake"),
+      );
+      expect(lost.reason).toBe("CONNECTION_REPLACING");
+      expect(lost.message).toContain("is not attached on its DuckDB instance");
+      expect(JSON.stringify(lost.suggestions)).toContain("Retry in a few");
+      for (const details of [draining, unrecoverable, lost]) {
+         expect(details.message).not.toContain("unexpected internal error");
+         expect(JSON.stringify(details.suggestions)).not.toContain(
+            "Malloy file",
+         );
+      }
    });
 
    it("keeps Malloy advice for a raw engine error", () => {

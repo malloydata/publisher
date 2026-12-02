@@ -8,12 +8,15 @@ import * as path from "path";
 import sinon from "sinon";
 
 import {
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    ModelCompilationError,
    PackageNotFoundError,
    ServiceUnavailableError,
 } from "../errors";
 import { Environment } from "./environment";
-import { Package } from "./package";
+import { Package, packageLoadFailureStatus } from "./package";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { parsePackageName } from "./identity";
@@ -794,5 +797,30 @@ describe("Package.status: serving and loading", () => {
          serving: true,
          loading: false,
       });
+   });
+});
+
+describe("packageLoadFailureStatus", () => {
+   it("labels a DuckDB instance being replaced, and one lost until a restart, apart from a short pool", () => {
+      expect(packageLoadFailureStatus(new DuckDBInstanceReplacingError())).toBe(
+         "connection_replacing",
+      );
+      // A load statement interrupted at a death: the refusal carries the cause.
+      expect(
+         packageLoadFailureStatus(
+            new DuckDBInstanceReplacingError({
+               cause: new Error("INTERRUPT Error: Interrupted!"),
+            }),
+         ),
+      ).toBe("connection_replacing");
+      expect(
+         packageLoadFailureStatus(new DuckLakeCatalogUnavailableError("lake")),
+      ).toBe("connection_replacing");
+      expect(
+         packageLoadFailureStatus(new DuckDBInstanceUnrecoverableError()),
+      ).toBe("connection_unrecoverable");
+      expect(
+         packageLoadFailureStatus(new ServiceUnavailableError("busy")),
+      ).toBe("pool_unavailable");
    });
 });
