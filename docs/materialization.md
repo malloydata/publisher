@@ -983,6 +983,17 @@ Freshness windows still apply at serve time. The cost is that a column change ma
 upstream could not be read is served across until a read sees it. A busy reload that keeps its
 models does the same.
 
+A manifest bind reads the columns of every table it binds. On a package that already serves stored
+tables, a read that fails on a transient database error stops the bind before it applies anything:
+the tables bound before keep serving, `manifestBindingStatus` reads `bind_failed`, and
+`boundManifestUri` and `boundManifestDigest` still name the manifest bound before, so a host that
+checks the digest sees the new build has not landed. The bind is tried again in the background with
+the same backoff and window as other transient work, and once the window passes `/status` reports it
+with `stale: true`, `transient: true`, `attempts` and `lastError`; the previous binding serves until
+a bind succeeds. A refusable bind (a version's `PUT …/manifest`, or a `PATCH` naming a
+`manifestLocation`) answers 503 `MANIFEST_BIND_FAILED` and applies nothing. A read that fails for
+any other reason binds as before: that table answers live and is read again.
+
 A stored table is still withdrawn on an unread upstream when the read fails for a permanent reason
 (a refused login, a revoked grant), and when a rebind kept a file whose recompile failed (most often
 a table it reads was dropped) and cannot read that file's upstream.

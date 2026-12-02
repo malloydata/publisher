@@ -3,6 +3,7 @@
 
 import { causeChain, hasDeterministicMarker } from "./driver_errors";
 import { ConnectionPoolExhaustedError, DatabaseBusyError } from "./errors";
+import type { ObservedColumns } from "./service/materialization/domain/types";
 
 /**
  * Whether a database error is transient: the database, or the path to it,
@@ -39,6 +40,7 @@ export function isTransientDatabaseError(error: unknown): boolean {
       if (verdict !== undefined) return verdict;
    }
    for (const current of chain) {
+      if (current instanceof TransientTableReadError) return true;
       if (current instanceof ConnectionPoolExhaustedError) return true;
       if (current instanceof DatabaseBusyError) {
          return isTransientDatabaseMessage(current.detail);
@@ -168,3 +170,46 @@ const TRANSIENT_MESSAGES = [
    /\(ECHECKOUTTIMEOUT\)/,
    /^Too many connections$/,
 ];
+
+/**
+ * A manifest bind stopped before it applied anything, because its read of
+ * the columns of the tables it binds failed on a transient database error.
+ * Each table's read reports `transient` itself, and only its message, so
+ * the driver's error is not at hand: this is transient by construction.
+ * Thrown only where a binding already serves, which keeps serving, as a
+ * refresh keeps the stored tables of an upstream it could not read; the
+ * bind is tried again (`Environment.bindManifest`).
+ */
+export class TransientTableReadError extends Error {
+   constructor(
+      /** The tables whose read failed transiently, by content address. */
+      readonly sourceEntityIds: readonly string[],
+      /** The last such read's error, as the read reported it (redacted). */
+      readonly detail: string | undefined,
+   ) {
+      super(
+         `The columns of ${sourceEntityIds.length} table(s) the build manifest binds could not be read now` +
+            (detail ? ` (${detail})` : "") +
+            ", so it was not bound; the tables bound before it keep serving",
+      );
+      this.name = "TransientTableReadError";
+   }
+}
+
+/**
+ * Throw {@link TransientTableReadError} when a bind's read of its tables
+ * (`observed`, by content address) left any unread on a transient error.
+ */
+export function refuseTransientlyUnread(
+   observed: ReadonlyMap<string, ObservedColumns> | undefined,
+): void {
+   if (!observed) return;
+   const unread = [...observed].flatMap(([id, o]) =>
+      "unread" in o && o.transient ? [{ id, detail: o.detail }] : [],
+   );
+   if (unread.length === 0) return;
+   throw new TransientTableReadError(
+      unread.map((u) => u.id),
+      unread[unread.length - 1].detail,
+   );
+}

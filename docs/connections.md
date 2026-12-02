@@ -649,7 +649,14 @@ for a Postgres restart or a managed database's failover.
   its previous binding (its files never change). A rebind before a run rewrites the tables
   several versions share takes the version out of service on any failure instead, so it never
   reads rows another definition built; it loads again, from the store, when next read.
-- A **manifest bind**: the package serves as it did (`bind_failed`).
+- A **manifest bind**: the package serves as it did (`bind_failed`). That includes a bind whose
+  read of the columns of the tables it binds fails on a transient error, on a package that
+  already serves stored tables: the bind applies nothing, so the tables bound before keep
+  serving rather than answering live, and the whole bind is tried again. A refusable bind
+  (`PUT …/versions/{version}/manifest`, or a `PATCH` naming a `manifestLocation`) answers 503
+  `MANIFEST_BIND_FAILED` instead, with nothing applied, and is the caller's to send again. With
+  nothing bound yet, the tables that were read bind, and the rest answer live until a read of
+  them succeeds.
 - A **refresh** (`?reload=true`, or a publish) that cannot read a table a stored source was
   built from, on a transient error: that stored table keeps serving, and the table is read
   again in the background (and at the next manifest bind or rebind). A read that finds its

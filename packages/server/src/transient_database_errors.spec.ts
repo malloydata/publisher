@@ -5,11 +5,14 @@ import { describe, expect, it } from "bun:test";
 import {
    ConnectionPoolExhaustedError,
    DatabaseBusyError,
+   ManifestBindFailedError,
    noFreeDatabaseSessionMessage,
 } from "./errors";
 import {
    isTransientDatabaseError,
    isTransientDatabaseMessage,
+   refuseTransientlyUnread,
+   TransientTableReadError,
 } from "./transient_database_errors";
 
 /** An Error as a driver raises it: a message and a `code`. */
@@ -297,5 +300,61 @@ describe("isTransientDatabaseError", () => {
       expect(isTransientDatabaseError(null)).toBe(false);
       expect(isTransientDatabaseError({ code: "53300" })).toBe(false);
       expect(isTransientDatabaseMessage(undefined)).toBe(false);
+   });
+
+   it("reads a bind's transient table read as transient, wrapped or not", () => {
+      const error = new TransientTableReadError(["t1"], "Too many connections");
+      expect(isTransientDatabaseError(error)).toBe(true);
+      expect(
+         isTransientDatabaseError(
+            new ManifestBindFailedError("s3://b/m.json", error, false),
+         ),
+      ).toBe(true);
+   });
+});
+
+describe("refuseTransientlyUnread", () => {
+   it("throws only for a table whose read failed transiently, naming each", () => {
+      expect(() => refuseTransientlyUnread(undefined)).not.toThrow();
+      expect(() =>
+         refuseTransientlyUnread(
+            new Map([
+               ["read", { columns: [{ name: "a", type: "number" }] }],
+               ["gone", { unread: "not_found" as const }],
+               [
+                  "denied",
+                  {
+                     unread: "catalog_query_failed" as const,
+                     detail: "permission denied",
+                  },
+               ],
+            ]),
+         ),
+      ).not.toThrow();
+      let thrown: unknown;
+      try {
+         refuseTransientlyUnread(
+            new Map([
+               ["read", { columns: [{ name: "a", type: "number" }] }],
+               [
+                  "busy",
+                  {
+                     unread: "catalog_query_failed" as const,
+                     detail: "sorry, too many clients already",
+                     transient: true as const,
+                  },
+               ],
+            ]),
+         );
+      } catch (error) {
+         thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(TransientTableReadError);
+      expect((thrown as TransientTableReadError).sourceEntityIds).toEqual([
+         "busy",
+      ]);
+      expect((thrown as Error).message).toContain(
+         "sorry, too many clients already",
+      );
    });
 });

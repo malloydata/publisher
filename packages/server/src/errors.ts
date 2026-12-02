@@ -175,6 +175,7 @@ export type ErrorReason =
    | "INDEX_SOURCE_UNBUILT"
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
+   // 503 when it failed on a transient database error: retry the same call.
    | "MANIFEST_BIND_FAILED"
    // 400: nothing is at the manifest location a request named; nothing of
    // it was applied, as with MANIFEST_BIND_FAILED.
@@ -1830,6 +1831,11 @@ export class ManifestBindFailedError extends Error {
       cause: unknown,
       readonly applied: boolean,
       readonly problem?: "not_found" | "invalid",
+      /**
+       * It failed on a transient database error (`isTransientDatabaseError`):
+       * 503, since the same manifest may bind in a moment.
+       */
+      readonly transient: boolean = false,
    ) {
       const detail = cause instanceof Error ? cause.message : String(cause);
       super(
@@ -2903,7 +2909,9 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             ? 400
             : error.problem === "invalid"
               ? 422
-              : 500,
+              : error.transient
+                ? 503
+                : 500,
       reason: (error) =>
          error.problem === "not_found"
             ? "MANIFEST_NOT_FOUND"

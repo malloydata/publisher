@@ -55,7 +55,11 @@ import {
    withPackageRelativeErrors,
 } from "../package_relative_text";
 import { redactPgSecrets } from "../pg_helpers";
-import { isTransientDatabaseError } from "../transient_database_errors";
+import {
+   isTransientDatabaseError,
+   refuseTransientlyUnread,
+   TransientTableReadError,
+} from "../transient_database_errors";
 import { TransientRetries, type TransientFailure } from "./transient_retry";
 import {
    mergeConnectionUpdate,
@@ -5413,6 +5417,24 @@ export class Environment {
          const hasDatabase = Object.keys(tableNameManifest).length > 0;
          const hadDatabase = pkg.materialization().hasBoundTableNameManifest();
 
+         // Over a binding that serves, a table whose columns a transient
+         // database error left unread stops the bind before it applies
+         // anything (TransientTableReadError): the tables bound before keep
+         // serving, as a refresh keeps the stored tables of an upstream it
+         // could not read, rather than answering live on the database that
+         // just refused a read; the bind is tried again (the catch). With
+         // nothing bound, there is nothing to keep: what was read binds.
+         const keepBoundOnTransientRead = hadDatabase || hadStorage;
+         // Read before the recompile, which applies the database tier, so a
+         // storage read that stops the bind stops it before anything moved.
+         const storageObserved =
+            hasStorage || hadStorage
+               ? await pkg
+                    .materialization()
+                    .readStorageColumns(storageEntries, this)
+               : undefined;
+         if (keepBoundOnTransientRead) refuseTransientlyUnread(storageObserved);
+
          // Recompile first: it is the only step that can throw, and the catch
          // reports "no manifest applied", which would be false if the new
          // storage bindings were already routing.
@@ -5420,18 +5442,17 @@ export class Environment {
             (hasDatabase || hadDatabase) &&
             (await pkg.reloadAllModels(tableNameManifest, {
                ifChanged: recompile === "if-changed",
+               refuseTransientlyUnread: keepBoundOnTransientRead,
             }));
          // No recompile, so read again here what a rebind reads again: the
          // upstream of a stored table withdrawn while it was unread.
          if (!(hasDatabase || hadDatabase))
             await pkg.rereadWithdrawnUpstreams();
 
-         if (hasStorage || hadStorage) {
+         if (storageObserved) {
             await pkg.materialization().bindCompiled({
                storage: storageEntries,
-               storageObserved: await pkg
-                  .materialization()
-                  .readStorageColumns(storageEntries, this),
+               storageObserved,
                storageSite: this,
             });
          }
@@ -5467,29 +5488,38 @@ export class Environment {
       } catch (err) {
          const timedOut =
             err instanceof Error && err.message.includes("Timed out after");
+         // Stopped before it applied anything: the tables bound before
+         // serve on, and a refused bind has nothing to restore.
+         const unapplied = err instanceof TransientTableReadError;
+         const transient = isTransientDatabaseError(err);
          recordManifestBind(timedOut ? "timeout" : "failure");
          logger.warn(
             onFailure === "refuse"
                ? "Failed to bind build manifest; refused"
-               : "Failed to bind build manifest; serving live",
+               : unapplied
+                 ? "Failed to bind build manifest; serving the tables bound before it"
+                 : "Failed to bind build manifest; serving live",
             {
                environmentName: this.environmentName,
                packageName,
                manifestLocation,
                timedOut,
+               transient,
                error: err instanceof Error ? err.message : String(err),
             },
          );
          if (onFailure === "refuse") {
             // Nothing at the location, or not a manifest, is the caller's to
-            // fix; only a fetch can find either.
+            // fix; only a fetch can find either. A transient failure answers
+            // 503: the same manifest may bind in a moment.
             throw new ManifestBindFailedError(
                manifestLocation,
                err,
-               applying,
+               applying && !unapplied,
                !applying && err instanceof ManifestUnusableError
                   ? err.problem
                   : undefined,
+               transient,
             );
          }
          pkg.materialization().markManifestBindFailed();
