@@ -225,6 +225,14 @@ describe("the extracts contract", () => {
          expect(text).toContain("[extract-collation-order] <message>");
          expect(text).toContain("`Package.warnings`");
          expect(text).toContain("`VersionStatus.warnings`");
+         // A warn-severity warning, never an ExtractFinding: the code is not an ExtractFindingCode.
+         expect(text.replace(/\s+/g, " ")).toContain(
+            "reaches the wire only as a package load warning of severity `warn`",
+         );
+         expect(schemas.ExtractFindingCode.enum).not.toContain(
+            "extract-collation-order",
+         );
+         expect(text).not.toContain("`info`");
       });
 
       it(`${name}: /status lists this replica's extracts per version`, () => {
@@ -279,6 +287,19 @@ describe("the extracts contract", () => {
             schemas.ExtractFinding.properties?.location?.properties?.line
                ?.description,
          ).toContain("0-based");
+         // Structured lines are 0-based; rendered <file>:<line>: text is 1-based.
+         expect(
+            schemas.ExtractFinding.properties?.location?.properties?.line?.description?.replace(
+               /\s+/g,
+               " ",
+            ),
+         ).toContain(
+            "Structured line fields are 0-based (LSP, as in Malloy, `/compile`, `compile_model` and v1 `Range`); rendered `<file>:<line>:` text is 1-based.",
+         );
+         // Every ExtractFinding is a refusal.
+         expect(schemas.ExtractFinding.properties?.severity?.enum).toEqual([
+            "error",
+         ]);
          expect(keys(schemas.ExtractFix)).toEqual(
             sorted(["requiresConfirmation", "note", "edits"]),
          );
@@ -295,7 +316,7 @@ describe("the extracts contract", () => {
             "set_query_column",
             "add_bytewise",
          ]);
-         // Only refusals and notices are ExtractFindings; declaration codes are load lines.
+         // Only refusals are ExtractFindings; declaration codes are load lines.
          expect(schemas.ExtractFindingCode.enum).not.toContain(
             "extract-not-query",
          );
@@ -667,11 +688,19 @@ describe("the extracts contract", () => {
          "keeps the column's scale; a sum past 38 digits cannot be held",
       );
       expect(docs).toContain("[extract-collation-order] <message>");
+      expect(docs.replace(/\s+/g, " ")).toContain(
+         "with severity `warn`: a `Package.warnings` entry in v0, a `VersionStatus.warnings` problem in v1",
+      );
+      expect(docs).not.toContain("severity `info`");
+      expect(docs.replace(/\s+/g, " ")).toContain(
+         "**Line numbers.** Structured line fields are 0-based (LSP, as in Malloy, `/compile`, `compile_model` and v1 `Range`)",
+      );
    });
 
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
+         "extract-collation-order",
          "extract-not-query",
          "extract-invalid",
          "extract-unknown-key",

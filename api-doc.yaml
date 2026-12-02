@@ -15222,36 +15222,29 @@ components:
         - extract-type-unmapped
         - extract-numeric-unconstrained
         - extract-collation-unacknowledged
-        - extract-collation-order
         - extract-origin-unreachable
         - extract-origin-unsupported
       description: |
         In development; not yet emitted by any release. The code of a
-        finding that refuses one extract alone (or, for an `info` one,
-        refuses nothing), as an `ExtractFinding` carries it. Each code's
-        class:
+        finding that refuses one extract alone, as an `ExtractFinding`
+        carries it. Every one is a refusal (`error`): the extract's readers
+        fail `EXTRACT_REFUSED`, and the rest of the package serves.
 
-        * refusal (`error`): `extract-table-unqualified`,
-          `extract-connection-identity-incomplete`, `extract-type-unmapped`,
-          `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
-          `extract-origin-unreachable`, `extract-origin-unsupported`. The
-          extract's readers fail `EXTRACT_REFUSED`; the rest of the package
-          serves.
-        * notice (`info`): `extract-collation-order`. Refuses nothing, and
-          is never a refusal's `finding`. It reaches the wire only as a
-          package load warning, the same line form as a declaration finding:
-          `<file>:<line>: [extract-collation-order] <message>`, 1-based line,
-          with `code` `extract-collation-order`, its file and the extract
-          query as subject (v0 a `Package.warnings` entry, v1 a
-          `VersionStatus.warnings` problem of severity `info`). It is never
-          an `ExtractFinding` object on any response.
+        `extract-collation-order` is not an `ExtractFindingCode`: it is a
+        notice, which refuses nothing and is never an `ExtractFinding`. It
+        reaches the wire only as a package load warning of severity `warn`,
+        in the same line form as a declaration finding:
+        `<file>:<line>: [extract-collation-order] <message>`, 1-based line,
+        with `code` `extract-collation-order`, its file and the extract query
+        as subject (v0 a `Package.warnings` entry, v1 a
+        `VersionStatus.warnings` problem).
 
         A declaration finding (`extract-not-query` and the rest
         docs/extracts.md lists) is not an `ExtractFinding`: it fails the
         package's load, reported only as the line `<file>:<line>: [<code>]
         <message>`, 1-based line, under "The package's #(extract)
         declarations cannot be bound:". An open set: a host treats a code it
-        does not know by the finding's `severity`.
+        does not know as a refusal.
 
     ExtractFinding:
       type: object
@@ -15271,8 +15264,8 @@ components:
           $ref: "#/components/schemas/ExtractFindingCode"
         severity:
           type: string
-          enum: [error, info]
-          description: "`error` refuses the extract; `info` refuses nothing."
+          enum: [error]
+          description: "Always `error`: every `ExtractFinding` refuses its extract. A notice is a package warning, never an `ExtractFinding`."
         location:
           type: object
           description: Where the finding is, in model names.
@@ -15282,7 +15275,11 @@ components:
               description: Version-relative path of the file.
             line:
               type: integer
-              description: 0-based line of the extract query's declaration, when known.
+              description: >-
+                0-based line of the extract query's declaration, when known.
+                Structured line fields are 0-based (LSP, as in Malloy,
+                `/compile`, `compile_model` and v1 `Range`); rendered
+                `<file>:<line>:` text is 1-based.
             query:
               type: string
               description: The extract query.

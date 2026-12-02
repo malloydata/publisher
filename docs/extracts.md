@@ -275,15 +275,20 @@ refusal that comes with a fix leaves that extract refused alone until the fix is
 | `extract-type-unmapped` | refusal | `<path> is <origin type> on <conn>; no DuckDB type holds it exactly` | `an extract must hold every value exactly` (a member under an array, a `<path>` containing `[]`: `an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin's SQL (<cast>), or leave <column> out of the query`, then the cast's own note when it has one, as `; rounds to 9 decimal places at the origin`) | a cast of the column, `requiresConfirmation` when it changes values; none when no cast is known, and none (`fix: []`) for a member under an array |
 | `extract-numeric-unconstrained` | refusal | `<path> is <reason> on <conn>; no DECIMAL of a fixed scale is sure to hold it` | `an extract stores a numeric as a DECIMAL of fixed precision and scale, which the origin does not give this column` | a cast to a fixed DECIMAL, `requiresConfirmation: true`, its note varying with the cast: by default `::"numeric(p,9)"`-style, note `rounds to 9 decimal places at the origin; pick the scale the values need`; for a wide sum, `::"numeric(38,s)"`, note `keeps the column's scale; a sum past 38 digits cannot be held` |
 | `extract-collation-unacknowledged` | refusal | `<path> <reason> on <conn>, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'`; when unknown, `could not determine how <path> compares on <conn> (<reason>); confirm it is safe to compare exactly` | `a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open` (unknown: `if it compares differently at the origin, a filter, a grouping, a join or an access gate over it can answer differently once extracted`) | a cast to a byte-comparing type when one is known, then `add_bytewise` (always `requiresConfirmation`) |
-| `extract-collation-order` | notice (`info`) | `<path> orders by <collation> on <conn>, by bytes extracted` | `equality is unchanged; order_by, min, max and range filters over it can differ` | none |
+| `extract-collation-order` | notice (a `warn` package warning, not an `ExtractFinding`) | `<path> orders by <collation> on <conn>, by bytes extracted` | `equality is unchanged; order_by, min, max and range filters over it can differ` | none |
 | `extract-origin-unreachable` | refusal | `<conn> could not describe <q>: <error>` | `an extract's types and collations are read from its origin; it never falls back to Malloy's own types` | none |
 | `extract-origin-unsupported` | refusal | `<conn> is a <dialect> connection; an extract reads from Postgres or BigQuery` | `an extract's columns are described from its origin, which this dialect cannot do yet` (MotherDuck: `MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads`) | none |
 
 A notice refuses nothing and is never a refusal's `finding`, nor an `ExtractFinding` object on any
 response. It is reported only as a package load warning, in the same line form as a declaration
 finding, `<file>:<line>: [extract-collation-order] <message>` with a 1-based line, carrying `code`
-`extract-collation-order`, its file and the extract query as subject: a `Package.warnings` entry in
-v0, a `VersionStatus.warnings` problem of severity `info` in v1.
+`extract-collation-order`, its file and the extract query as subject, with severity `warn`: a
+`Package.warnings` entry in v0, a `VersionStatus.warnings` problem in v1. Its code is not an
+`ExtractFindingCode`, and an `ExtractFinding`'s `severity` is always `error`.
+
+**Line numbers.** Structured line fields are 0-based (LSP, as in Malloy, `/compile`,
+`compile_model` and v1 `Range`): `ExtractFinding.location.line` is one. Rendered `<file>:<line>:`
+text, a load line or a warning line, is 1-based.
 
 Postgres `sum`, `min` and `max` over `numeric(p,s)` keep scale `s` with no cast; any other
 unconstrained numeric (a bare `numeric`, `avg`, column arithmetic) is
@@ -346,7 +351,9 @@ This contract is chosen here, and the phase PRs match it:
   the connection does not have.
 - phase 2 (#2195): `requiresConfirmation` for `requires_confirmation`, the `add_bytewise` edit
   (carrying `value`) for `set_key`, the `extract-numeric-unconstrained` note that varies with its
-  cast, and `extract-collation-order` as a package load warning line.
+  cast, `extract-collation-order` as a package load warning line of severity `warn` rather than an
+  `info` `ExtractFinding` (an `ExtractFinding` is `error` only), and a 0-based
+  `location.line`.
 - phase 3: `BuildInstruction.extract`, the write-once rule, `auto` mode's generation above both
   the manifest store and the destination listing, the manifest entry's `extract` with its required
   `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind; and
