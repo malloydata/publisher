@@ -67,6 +67,7 @@ import { hiddenAccess } from "../../governance/ir/compiled_model";
 import {
    describeKeyType,
    keyTypeProblem,
+   nativeKeyCast,
    type KeySide,
    type KeyType,
 } from "../../governance/ir/key_type";
@@ -781,7 +782,7 @@ function inlinedPathOf(
          map,
       );
       if (bound) return { reason: bound };
-      const typed = keyTypeRefusal(entry, next, true);
+      const typed = keyTypeRefusal(entry, next, true, dialect);
       if (typed) return { reason: typed };
       path.push(next);
    }
@@ -862,11 +863,13 @@ function inlineRefusal(
       map,
    );
    if (bound) return bound;
-   if (join.relationship !== "one") return keyTypeRefusal(name, join, false);
+   if (join.relationship !== "one") {
+      return keyTypeRefusal(name, join, false, dialect);
+   }
    const typed =
       join.keyColumn !== undefined
-         ? keyTypeRefusal(name, join, false)
-         : compositeKeyRefusal(name, join);
+         ? keyTypeRefusal(name, join, false, dialect)
+         : compositeKeyRefusal(name, join, dialect);
    if (typed) return typed;
    return (
       unprovenGroupingRefusal(name, join, dialect) ??
@@ -1140,6 +1143,7 @@ function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
 function compositeKeyRefusal(
    name: string,
    join: SourceJoin,
+   dialect: unknown,
 ): string | undefined {
    if (!("components" in join.keyComponents)) return undefined;
    const several = keyColumnsOf(join.keyComponents.components).length > 1;
@@ -1154,7 +1158,7 @@ function compositeKeyRefusal(
             "the expression as a dimension of this source and compare to that"
          );
       }
-      const typed = keyTypeRefusal(name, join, false, c);
+      const typed = keyTypeRefusal(name, join, false, dialect, c);
       if (typed) return typed;
    }
    return undefined;
@@ -1178,6 +1182,7 @@ function keyTypeRefusal(
    entry: string,
    join: SourceJoin,
    hop: boolean,
+   dialect: unknown,
    component?: {
       column: string;
       joined: KeyType | undefined;
@@ -1221,11 +1226,80 @@ function keyTypeRefusal(
            ? `two rows of ${name} its uniqueness check tells apart can match one source row`
            : `one row of ${name} can match two rows its pair table keeps apart`)
       : `so its ${one ? "uniqueness check" : "pair table"} cannot prove the two compare in one type`;
+   const ownSide = hop ? "the joined source before it" : "this source";
+   const advice =
+      "noWidth" in problem && problem.noWidth
+         ? noWidthAdvice(problem.noWidth, {
+              key,
+              keyColumn,
+              join,
+              label,
+              ownSide,
+              joined: sides.joined,
+              joining: type,
+              dialect,
+           })
+         : `Compare ${key} to a field of exactly its type, such as a dimension ` +
+           `of ${ownSide} that casts to it`;
    return (
       `${named} ${hop ? "has a condition that compares" : "whose condition compares"} ` +
       `${key} (${joinedType}) to ${other}, ${why}; the join answers live. ` +
-      `Compare ${key} to a field of exactly its type, such as a dimension ` +
-      `${hop ? "of the joined source before it" : "of this source"} that casts to it, to inline it`
+      `${advice}, to inline it`
+   );
+}
+
+/**
+ * The advice for a key equality whose number side records no width: which
+ * side, and the native cast (in the dialect's own type name) that records
+ * one. A `::number` cast never does, so it is never the advice. The joined
+ * side's width is declared in the joined source, which is where it is said.
+ */
+function noWidthAdvice(
+   noWidth: readonly ("joined" | "joining")[],
+   at: {
+      key: string;
+      keyColumn: string;
+      join: SourceJoin;
+      label: KeySide["label"];
+      ownSide: string;
+      joined: KeyType | undefined;
+      joining: KeyType | undefined;
+      dialect: unknown;
+   },
+): string {
+   const never = "which a `::number` cast never does";
+   const joinedSource = quotedName(
+      splitSourceID(at.join.sourceID ?? "")?.name ?? at.join.name,
+   );
+   const declare = `declare ${quotedName(at.keyColumn)} in ${joinedSource}`;
+   const named = (cast: string | undefined) =>
+      cast === undefined ? "" : `, \`::"${cast}"\``;
+   if (noWidth.includes("joined") && noWidth.includes("joining")) {
+      const cast = nativeKeyCast(undefined, at.dialect);
+      return (
+         `Neither side records a number width, ${never}: ${declare}, and ` +
+         `compare ${at.key} to a dimension of ${at.ownSide}, each through the ` +
+         `same native cast${cast ? `, such as \`::"${cast}"\`` : ""}`
+      );
+   }
+   if (noWidth.includes("joined")) {
+      return (
+         `The joined side ${at.key} records no number width, ${never}: ` +
+         `${declare} through a native cast to its type` +
+         named(nativeKeyCast(at.joining, at.dialect))
+      );
+   }
+   const other =
+      "field" in at.label
+         ? quotedName(at.label.field)
+         : "cast" in at.label
+           ? "The cast to number"
+           : "The expression";
+   return (
+      `${other} records no number width, ${never}: ` +
+      `compare ${at.key} to a dimension of ${at.ownSide} through a native ` +
+      `cast to its type` +
+      named(nativeKeyCast(at.joined, at.dialect))
    );
 }
 

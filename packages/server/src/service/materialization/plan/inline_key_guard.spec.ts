@@ -256,6 +256,67 @@ describe("inline= join_one key types", () => {
       );
    }
 
+   // A Malloy `::number` cast records no width, so a key it reads cannot be
+   // proven to compare in one type: the advice names the side that records
+   // none, and a native cast in the dialect's own type name, never
+   // `::number`.
+   const widthCases = [
+      [
+         "both sides cast to number",
+         "join_one: j is big_n on j.kn = kb_n\n  dimension: kb_n is kb::number",
+         "inline= names `j`, whose condition compares `j.kn` (number, of a " +
+            "width the model does not record) to `kb_n` (number, of a width " +
+            "the model does not record), so its uniqueness check cannot " +
+            "prove the two compare in one type; the join answers live. " +
+            "Neither side records a number width, which a `::number` cast " +
+            "never does: declare `kn` in `big_n`, and compare `j.kn` to a " +
+            "dimension of this source, each through the same native cast, " +
+            'such as `::"BIGINT"`, to inline it',
+      ],
+      [
+         "the joined side cast to number",
+         "join_one: j is big_n on j.kn = kb",
+         "inline= names `j`, whose condition compares `j.kn` (number, of a " +
+            "width the model does not record) to `kb` (number, bigint), so " +
+            "its uniqueness check cannot prove the two compare in one type; " +
+            "the join answers live. The joined side `j.kn` records no number " +
+            "width, which a `::number` cast never does: declare `kn` in " +
+            '`big_n` through a native cast to its type, `::"BIGINT"`, to ' +
+            "inline it",
+      ],
+      [
+         "this source's side cast to number",
+         "join_one: j is big on j.k = kb_n\n  dimension: kb_n is kb::number",
+         "inline= names `j`, whose condition compares `j.k` (number, bigint) " +
+            "to `kb_n` (number, of a width the model does not record), so " +
+            "its uniqueness check cannot prove the two compare in one type; " +
+            "the join answers live. `kb_n` records no number width, which a " +
+            "`::number` cast never does: compare `j.k` to a dimension of this " +
+            'source through a native cast to its type, `::"BIGINT"`, to ' +
+            "inline it",
+      ],
+   ] as const;
+   for (const [label, join, why] of widthCases) {
+      it(
+         `refuses ${label}, naming the side with no width and a native cast`,
+         async () => {
+            const { plans, refused } = await planOf(`
+${ARGS_AND_TYPES}
+source: big_n is big extend { dimension: kn is k::number }
+#(materialize) storage="lake" inline=["j"]
+source: orders is base extend {
+  primary_key: id
+  ${join}
+}
+`);
+            expect(plans).toEqual([]);
+            expect(refused[0].reason).toBe(why);
+            expect(refused[0].reason).not.toMatch(/casts to it, to inline/);
+         },
+         { timeout: 30000 },
+      );
+   }
+
    it(
       "refuses a join_many keyed across types, whose pair table takes each row of it to meet one parent key",
       async () => {

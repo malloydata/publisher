@@ -102,7 +102,15 @@ export function keyTypeProblem(
    joining: KeyType | undefined,
 ):
    | { problem: "unsupported" }
-   | { problem: "different"; proven: boolean }
+   | {
+        problem: "different";
+        proven: boolean;
+        /**
+         * The number sides that record no width (a `::number` cast records
+         * none), when that is why the two cannot be proven to agree.
+         */
+        noWidth?: ("joined" | "joining")[];
+     }
    | undefined {
    if (!joined || !SCALAR_KEY_TYPES.has(joined.type)) {
       return { problem: "unsupported" };
@@ -110,7 +118,19 @@ export function keyTypeProblem(
    const known = (t: KeyType | undefined): t is KeyType =>
       t !== undefined && (t.type !== "number" || t.numberType !== undefined);
    if (!known(joined) || !known(joining)) {
-      return { problem: "different", proven: false };
+      const noWidth = (
+         [
+            ["joined", joined],
+            ["joining", joining],
+         ] as const
+      )
+         .filter(([, t]) => t?.type === "number" && t.numberType === undefined)
+         .map(([side]) => side);
+      return {
+         problem: "different",
+         proven: false,
+         ...(noWidth.length > 0 ? { noWidth } : {}),
+      };
    }
    if (joined.type !== joining.type) {
       return { problem: "different", proven: true };
@@ -173,4 +193,31 @@ export function describeKeyType(t: KeyType): string {
    ]
       .filter((p) => p !== undefined)
       .join(", ");
+}
+
+/**
+ * The native type name a key's cast spells an integer width as, in the
+ * dialect's own words (`::"INT64"` on BigQuery, `::"bigint"` on Postgres):
+ * a cast to a native type records the width, which `::number` never does.
+ * A recorded native type is that type; a width with none is its dialect's
+ * name for it; no width at all is the dialect's bigint. Undefined for a
+ * fractional number, whose exact native type the model does not record.
+ */
+export function nativeKeyCast(
+   width: KeyType | undefined,
+   dialect: unknown,
+): string | undefined {
+   if (width?.rawType !== undefined) return width.rawType;
+   const numberType = width?.numberType ?? "bigint";
+   if (numberType !== "bigint" && numberType !== "integer") return undefined;
+   switch (dialect) {
+      case "standardsql":
+         return "INT64";
+      case "postgres":
+      case "trino":
+      case "presto":
+         return numberType;
+      default:
+         return numberType.toUpperCase();
+   }
 }

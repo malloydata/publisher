@@ -6,6 +6,7 @@ import {
    describeKeyType,
    joiningKeySide,
    keyTypeProblem,
+   nativeKeyCast,
    recordedKeyType,
 } from "./key_type";
 
@@ -94,10 +95,12 @@ describe("keyTypeProblem: whether a key's two sides compare in one type", () => 
       expect(keyTypeProblem(bigint, { type: "number" })).toEqual({
          problem: "different",
          proven: false,
+         noWidth: ["joining"],
       });
       expect(keyTypeProblem({ type: "number" }, bigint)).toEqual({
          problem: "different",
          proven: false,
+         noWidth: ["joined"],
       });
    });
    it("refuses a joined key outside the scalar key types", () => {
@@ -159,5 +162,59 @@ describe("describeKeyType", () => {
       expect(describeKeyType({ type: "sql native", rawType: "UUID" })).toBe(
          "sql native, UUID",
       );
+   });
+});
+
+describe("keyTypeProblem: which side records no number width", () => {
+   const number = { type: "number" };
+   const bigint = { type: "number", numberType: "bigint" };
+   it("names each number side a `::number` cast left without a width", () => {
+      expect(keyTypeProblem(number, number)).toEqual({
+         problem: "different",
+         proven: false,
+         noWidth: ["joined", "joining"],
+      });
+      expect(keyTypeProblem(number, bigint)).toEqual({
+         problem: "different",
+         proven: false,
+         noWidth: ["joined"],
+      });
+      expect(keyTypeProblem(bigint, number)).toEqual({
+         problem: "different",
+         proven: false,
+         noWidth: ["joining"],
+      });
+      // An expression whose type is not recorded has no width to name.
+      expect(keyTypeProblem(bigint, undefined)).toEqual({
+         problem: "different",
+         proven: false,
+      });
+   });
+});
+
+describe("nativeKeyCast: the native type a key's cast records a width with", () => {
+   it("spells an integer width in the dialect's own type name", () => {
+      const bigint = { type: "number", numberType: "bigint" };
+      const integer = { type: "number", numberType: "integer" };
+      expect(nativeKeyCast(bigint, "standardsql")).toBe("INT64");
+      expect(nativeKeyCast(bigint, "postgres")).toBe("bigint");
+      expect(nativeKeyCast(bigint, "duckdb")).toBe("BIGINT");
+      expect(nativeKeyCast(integer, "postgres")).toBe("integer");
+      expect(nativeKeyCast(integer, "duckdb")).toBe("INTEGER");
+   });
+   it("takes a recorded native type as it is, and a bigint for no width", () => {
+      expect(
+         nativeKeyCast(
+            { type: "number", numberType: "bigint", rawType: "INT64" },
+            "standardsql",
+         ),
+      ).toBe("INT64");
+      expect(nativeKeyCast(undefined, "standardsql")).toBe("INT64");
+      expect(nativeKeyCast(undefined, "duckdb")).toBe("BIGINT");
+   });
+   it("names none for a fractional number, whose native type is not recorded", () => {
+      expect(
+         nativeKeyCast({ type: "number", numberType: "float" }, "duckdb"),
+      ).toBeUndefined();
    });
 });
