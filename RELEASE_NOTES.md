@@ -27,7 +27,7 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 
 **Who is affected:** packages with a `#(rollup)` grain through a join, or an `inline=` join, whose joined dimensions carry docs or tags. **What to do:** nothing. More of their queries are answered from the stored tables.
 
-## [Unreleased] — boundManifestDigest says which manifest is bound, and a refused bind never reads as landed
+## [0.18.10] — boundManifestDigest says which manifest is bound, and a refused bind never reads as landed
 
 **[feature] `boundManifestDigest`: the sha256 of the bound manifest's bytes.** It is reported next to `boundManifestUri` in these places:
 
@@ -47,13 +47,13 @@ Now the undo binds the manifest the package had bound, from memory, recorded onl
 
 `manifestBindingStatus` was already reported `bound` only once queries serve from the new binding, since #2177. `boundManifestDigest` follows the same rule.
 
-## [Unreleased] — binding a manifest over a busy DuckLake catalog is fast, and an identical rebind is a no-op
+## [0.18.10] — binding a manifest over a busy DuckLake catalog is fast, and an identical rebind is a no-op
 
 **[fix] Binding a build manifest's `storage=` entries reads each DuckLake destination once, on one snapshot.** A bind reads each stored table's columns again, to hold it to the contract its build recorded. It sent two statements per table, each its own DuckLake transaction, and one of them read the table's definition through `duckdb_tables()`, which fetches the statistics of every table in the catalog. Each time a build committed anywhere in the catalog between two statements, the next one fetched the catalog again. Over a Postgres catalog that builds commit to, a manifest of 30 `storage=` entries took one to several minutes to bind, longer than a host's rebind request waits, while every replica sent thousands of catalog queries. Now each destination's tables are read inside one read-only transaction, with one `DESCRIBE` per table and one read of the session's collation setting: DuckLake refuses a collation in any table it stores, so no definition is read. The same bind now sends tens of catalog queries and takes about a second. What a bind reads is unchanged: the same columns, types and collations as before, held to the same contracts. A bind's read of its stored tables now ends within 30 seconds in all, besides each statement's own 15 seconds, even when the catalog stops answering. Past either bound the bind stops waiting for the statement and asks DuckDB to interrupt it. A catalog read blocked in Postgres may keep running until the catalog answers, and the read's session closes behind it then. Until it has, a later bind opens no new session on that destination, so a stalled catalog holds one blocked connection per destination per worker, not one per bind, and the worker warns, naming the destination, when that starts and again if it lasts five minutes: that destination's tables answer live and the retry reads them again. A table not read by then answers live and is read again by the bind's retry, as a table whose read fails always has. A statement that fails after its own bound no longer fails the reads queued behind it.
 
 **[fix] A rebind of the manifest a package already serves, with nothing changed, reads and commits nothing.** `PUT …/versions/{version}/manifest` with the location already bound, holding the same entries, used to read every stored table again and recompile every model's served copy. It now answers at once, with the same response a full bind gives. It binds in full whenever the location, the version or any field of any entry differs, or a storage destination those entries name is configured differently (a `PUT` of the environment that moves it to another catalog, data path or schema), and whenever anything moved since the last bind: another bind or a retry's commit, a reload, a re-derived plan, a table left unread, a table found incompatible, an upstream withdrawn while unread, or a source kept serving over an upstream a refresh could not read. A skipped rebind counts on `publisher_served_copy_bind_total{scope="manifest"}` as outcome `unchanged`. **What to do:** nothing.
 
-## [Unreleased] — reads served from one storage destination run concurrently
+## [0.18.10] — reads served from one storage destination run concurrently
 
 **[change] Statements over one DuckLake storage destination now run at the same time, up to a pool of sessions, instead of one after another.** Every package served from a destination shared one DuckDB session for it, and DuckDB runs one statement at a time per session, so a dashboard's stored reads queued: each waited for every read ahead of it, throughput stayed at one statement per service time however many arrived, and the CPU sat idle. A destination now keeps a pool of sessions on its one DuckDB instance (same memory limit, threads, attach and lockdown), and each read goes to the least busy. The sessions join the instance in the background after the first, so the first read waits no longer than before. Answers do not change. Environment connections, including an environment DuckLake connection, keep their one session.
 
@@ -70,7 +70,7 @@ Now the undo binds the manifest the package had bound, from memory, recorded onl
 
 **To restore the old behaviour**, set `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION=1`. To keep the image's previous native pool, set `UV_THREADPOOL_SIZE` to the container's CPU count.
 
-## [Unreleased] — a database out of sessions no longer takes a package out of service, or sends its stored sources live
+## [0.18.10] — a database out of sessions no longer takes a package out of service, or sends its stored sources live
 
 **[fix] A transient database error no longer takes a package or a version out of service; it is retried for about five minutes.** A transient error is one of these:
 
@@ -111,7 +111,7 @@ A host that marks a version as errored from `loadErrors` now sees nothing for a 
 
 **[docs] Size the Postgres pool for a small database.** Each Postgres connection holds at most `PUBLISHER_POSTGRES_POOL_MAX` sessions (default 5) per Publisher process, so the most it opens against one database is about that value times the pods serving the environment. **Keep pool size × pods under the database's connection limit**, less what its other clients use: a database with 25 connections is run out by five pods at the default. Lower the setting for such a database. Queries beyond the pool then wait in Publisher instead of being refused by the database. See [docs/connections.md](docs/connections.md#sizing-the-session-pool-for-a-small-database).
 
-## [Unreleased] — more BigQuery string queries serve from stored tables, declines say which field and why, and a warning names strings a stored table cannot compare
+## [0.18.10] — more BigQuery string queries serve from stored tables, declines say which field and why, and a warning names strings a stored table cannot compare
 
 **More string queries over a BigQuery `.sql()` source now serve from its stored table.** A `storage=` table compares strings byte for byte, so Publisher serves a query that groups, filters or orders by a string only when it can prove BigQuery compares that string the same way. For an `.sql()` source, or any source with a raw SQL expression, it used to prove that for the whole project: every project the SQL could read had to be read in full and hold no collated column anywhere, so one collated column elsewhere, or one project the connection's account could not read, sent every string query live and made the build record the strings `compare: none`.
 
@@ -123,7 +123,7 @@ The rule fails closed. A string is left unknown, and its queries answered live, 
 
 **New package warning `stored-strings-compare-unknown`.** A `storage=` table whose contract records all its string columns, or a string column of its source's primary key, compared `none` for a reason that is not a collation now carries a warning naming the source, its destination and the columns (five, and how many more), why, and what to do. Its `reason` is one of `dry_run_failed`, `dry_run_unverified`, `dry_run_incomplete`, `referenced_table_unread`, `referenced_table_unsupported`, `referenced_table_collated` and `contract_unread`, and it sets `sourceEntityId` and `sourceName`. A compile-scope `package` dry run lists it too, and marks the table's materialization summary row with a `stringsCompare` fact. It clears at the next bind or build that reads the strings.
 
-## [Unreleased] — statement_usage separates waiting for a DuckDB session from running
+## [0.18.10] — statement_usage separates waiting for a DuckDB session from running
 
 **[change] A `statement_usage` record on a DuckDB connection now says how much of its time was spent waiting.** DuckDB runs one statement at a time per session, and a storage destination is one session, so concurrent reads over one destination queue. Until now a record carried only `duration_ms`, which has always been the wait **plus** the run, so a queue looked like slow statements: under load a read's `duration_ms` grew with its place in the queue while the destination sat idle. Its meaning does not change, and its documentation now says so. New fields split it:
 
@@ -134,7 +134,7 @@ The rule fails closed. A string is left unknown, and its queries answered live, 
 
 The fields are left out of a record whose statement ran on no DuckDB connection. Statements run exactly as before. **For operators reading these logs:** a destination whose records show a large `gate_wait_ms`, a small `exec_ms` and a rising `session_in_flight` is queueing on its one session, not slow. The fields are listed in [docs/ducklake.md](docs/ducklake.md), under "Meter it".
 
-## [Unreleased] — through an import of an import, a computed-column `where:` and a query stage over an inline extension are served, and a gated source's verdict says why it answers live
+## [0.18.10] — through an import of an import, a computed-column `where:` and a query stage over an inline extension are served, and a gated source's verdict says why it answers live
 
 **[fix] Two more shapes over a stored query-shaped source are served through an import of an import, as through a direct import.** In `top.malloy` importing `mid.malloy`, which imports `base.malloy`, where `base is raw -> { group_by: region; aggregate: n is count() }` is persisted:
 
@@ -145,13 +145,13 @@ The answers do not change; they now come from the stored table.
 
 **[fix] A stored source with its own `#(access_filter)` reached through an import of an import names why it answers live.** Its queries in `top.malloy` are answered live, under its gate, because the served copy cannot graft the gate there. The serve verdict, which the path report, `get_context` and `/status` read, said `serves` with nothing in `notServedIn`; it now lists `top.malloy` with `inherited_gate`, as it does for any source whose gate the copy cannot graft. `inherited_gate` is now named in every model whose copy cannot graft the gate, last, beside any other reason that model's copy reports; before, a reason from elsewhere in the model's copy (a join left out across connections on an unrelated source, say) replaced it. On the database tier the query's path report named no table at all; it now names the stored table it did not read, `skipped` with `NOT_SERVED`, `code: served_copy` and `declineCode: served_copy_not_served`, as the `storage=` tier already did. Any query the served copy declines whole (a gate it cannot graft, or a query reading no re-rooted table) now names the nearest database table on its chain this way. **What to do:** nothing. To serve a gated source through an import of an import, import its declaring file directly.
 
-## [Unreleased] — a stored query-shaped source reached through an import of an import is served from its table
+## [0.18.10] — a stored query-shaped source reached through an import of an import is served from its table
 
 **[fix] A query-shaped `#@ persist` source is served from its stored table in a model that reaches it only through another file's import.** Malloy imports are not transitive: in `top.malloy` importing `mid.malloy`, which imports `base.malloy`, where `base is raw -> { group_by: … }` is persisted, `top.malloy` sees only what `mid.malloy` declares over `base` (`funnel is base extend { … }`, or a query stage `funnel is base -> { … }`). Every query in `top.malloy` on such a source answered live, though the table was built and current, with no package warning. Its serve verdict said `serves`, and the query's path report said `NOT_SERVED`, "no stored table is re-rooted in this model's served copy", or named no reason at all. The same source in `mid.malloy`, or in any file that imports `base.malloy`, was served. It now serves in `top.malloy` too, on the database tier and on a `storage=` destination. The answers do not change; they now come from the stored table instead of the warehouse. `#(materialize)` sources in this position were already served. A join across connections in one of the sources over `base` now sends only the queries that read that join live, as a direct import does; before, it sent every source over `base` in that model live.
 
 A stored source with its own `#(access_filter)` still answers live in `top.malloy`, though a direct import of `base.malloy` serves it; its serve verdict says so (see the section above). These still answer live however `base.malloy` is imported: a source the entry model declares under the same name itself, a table past its freshness window, and a column whose collation changed after the build. **What to do:** nothing. Keep any direct import of `base.malloy` you added to get its tables served; removing it can send the cases above live.
 
-## [Unreleased] — a stored query-shaped source's non-string column no longer sends a string-comparing scope live
+## [0.18.10] — a stored query-shaped source's non-string column no longer sends a string-comparing scope live
 
 ## [0.18.9] — a stored query-shaped source's non-string column no longer sends a string-comparing scope live
 
