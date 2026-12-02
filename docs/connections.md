@@ -639,9 +639,10 @@ Most of these are transient: the database out of sessions (`53300`), shutting do
 accepting them (`57P01`, `57P02`, `57P03`), a session lost (`08003`, `08006`, `ECONNRESET`),
 a connect refused or timed out (`08001`, `ECONNREFUSED`, a host such as `localhost` with
 several addresses included, `ETIMEDOUT`, `EAI_AGAIN`), no free session in this server's own
-pool, a DuckDB instance being replaced, or a lost DuckLake catalog. Work a transient error stops is tried again in the background, with backoff (2 s,
-doubling to at most 60 s apart), for about five minutes from the first failure: long enough
-for a Postgres restart or a managed database's failover.
+pool, a DuckDB instance being replaced, or a lost DuckLake catalog. Work a transient error
+stops is tried again in the background, with backoff (2 s, doubling to at most 60 s
+apart), for about five minutes from the first failure: long enough for a Postgres restart
+or a managed database's failover.
 
 - A package's **first load**: until the window passes it is a load not yet done, listed as
   not serving, with nothing in `loadErrors`.
