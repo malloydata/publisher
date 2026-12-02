@@ -186,7 +186,8 @@ export async function postgresNumericColumns(
          "Could not read a Postgres storage build's column types; the build fails rather than store a numeric column as DOUBLE",
          {
             code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-            errorCode: errorCodeOf(err),
+            // `code` is the warning's: the failure's code is secondary.
+            causeCode: errorCodeOf(err),
          },
       );
       // The cause keeps the driver's own error, which says whether a retry
@@ -251,7 +252,7 @@ export async function stageNumericColumns(
             "Storage build kept Postgres numeric columns as text: no DECIMAL holds their values exactly, so queries reading them are answered live",
             {
                code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-               table: context.table,
+               physicalTableName: context.table,
                columns: kept.map((k) => ({
                   column: k.column,
                   reason: k.reason,

@@ -15,6 +15,7 @@
  */
 
 import type { components } from "../../../api";
+import type { ComparisonDecline } from "./admission";
 
 /** A candidate's own account of why it did not answer (see the router's `Variant.explain`). */
 export interface VariantSkipExplanation {
@@ -32,6 +33,11 @@ export interface VariantSkipExplanation {
     * some of the tables the leg read rather than all of them.
     */
    tableIds?: readonly string[];
+   /**
+    * A comparison decline's account: the field of the queried source, how it
+    * compares, and why ({@link ComparisonDecline}), when its probe said.
+    */
+   comparison?: ComparisonDecline;
 }
 
 type SkipReason = components["schemas"]["SkipReason"];
@@ -45,13 +51,16 @@ type SkipReason = components["schemas"]["SkipReason"];
  *   the stored result answers (not a call of it, a refined call, or text that
  *   names beside the call a name the variant takes over).
  * - `rollup_row_level_gate`: a joined source's gate, which the rollup read through
- *   the join does not carry; `rollup_cross_connection`: a rollup in a storage
+ *   the join does not carry, or one admission says the answer does not keep;
+ *   `served_copy_row_level_gate`, `view_row_level_gate`,
+ *   `query_row_level_gate`: a gate admission says the leg's answer does not
+ *   keep, which query_serving.ts fails closed; `rollup_cross_connection`: a rollup in a storage
  *   destination, across from the query source.
  * - `rollup_stale`, `served_copy_stale`: the table the leg would read is past
  *   its freshness window, so the query's pin leaves it out.
- * - `view_storage_mode`, `query_storage_mode`: the stored result is a storage
- *   table, and `PERSIST_STORAGE_MODE` (write-only or off) reads none; the
- *   serve verdict's `storage_mode`.
+ * - `view_destination_missing`, `query_destination_missing`: the stored
+ *   result is a storage table, and no storage destination is configured to
+ *   read it.
  * - `served_copy_time_zone`: the query sets a timezone over a stored computed
  *   dimension; `served_copy_cross_connection`: the copy waits on a join
  *   across connections, or the query reads a join it leaves out across
@@ -61,8 +70,9 @@ type SkipReason = components["schemas"]["SkipReason"];
  * - `served_copy_count_semantics`: the query aggregates at the grain of a
  *   join the copy answers from stored columns (an inlined join_one), which
  *   only live's join computes. `served_copy_joined_annotations`: the query
- *   returns a field of such a join that the author annotated, whose notes
- *   its record cannot carry, so the table lacks the field as live returns it.
+ *   returns a field of such a join that the author annotated without its
+ *   notes (a view the copy compiled before its record was given them), so
+ *   the table lacks the field as live returns it.
  * - `served_copy_column_left_out`: the query reads a stored column the
  *   re-root leaves out of its table's type, since no cast reads what the
  *   table holds as the source declares it.
@@ -72,6 +82,23 @@ type SkipReason = components["schemas"]["SkipReason"];
  *   through the inlined join_many reads each parent off a flag over every
  *   pair row, so the table's rows are not the parents the query counts
  *   (see pair_flat_query.ts).
+ *
+ * Read admission's declines (serve/read_admission.ts, deciding by the pure
+ * `admitRead`), one row per leg and `AdmissionDecline`, before the gate and
+ * past it alike:
+ * - `<leg>_as_of_build_access`: an access decision (a gate, or a given that
+ *   selects rows) would read a table stored as of its build;
+ * - `<leg>_row_scope_inexact`, `<leg>_row_scope_comparison`: the source's
+ *   ungated `where:` reads a column a stored table does not hold exactly, or
+ *   does not compare as its source does;
+ * - `<leg>_filter_comparison`: the caller's own filters compare a string a
+ *   stored table does not compare as its source does (or are unread);
+ * - `<leg>_result_order_comparison`: the result orders or groups by a string
+ *   a stored table does not compare as its source does (or is unread).
+ *
+ * An access or row-scope decline is `ROW_LEVEL_GATE`, and a filter or result
+ * decline is `COMPARISON_SEMANTICS`; on the served copy every one keeps the
+ * documented `NOT_SERVED` with candidate code `served_copy`.
  */
 const DECLINES = {
    rollup_missing_field: { reason: "MISSING_FIELD" },
@@ -82,28 +109,76 @@ const DECLINES = {
    rollup_stale: { reason: "STALE" },
    rollup_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    rollup_cross_connection: { reason: "CROSS_CONNECTION" },
+   view_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    view_missing_field: { reason: "MISSING_FIELD" },
    view_shape_mismatch: { reason: "SHAPE_MISMATCH" },
    view_not_built: { reason: "NOT_BUILT" },
    view_stale: { reason: "STALE" },
-   view_storage_mode: { reason: "NOT_SERVED", code: "storage_mode" },
+   view_destination_missing: {
+      reason: "NOT_SERVED",
+      code: "destination_missing",
+   },
+   query_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    query_missing_field: { reason: "MISSING_FIELD" },
    query_shape_mismatch: { reason: "SHAPE_MISMATCH" },
    query_not_built: { reason: "NOT_BUILT" },
    query_stale: { reason: "STALE" },
-   query_storage_mode: { reason: "NOT_SERVED", code: "storage_mode" },
+   query_destination_missing: {
+      reason: "NOT_SERVED",
+      code: "destination_missing",
+   },
    served_copy_time_zone: { reason: "TIME_ZONE" },
    served_copy_cross_connection: { reason: "CROSS_CONNECTION" },
    served_copy_stale: { reason: "STALE" },
+   // A table withdrawn because an upstream it was built from could not be
+   // read: not known to be stale, so the serve verdict's own reason.
+   served_copy_upstream_unread: {
+      reason: "NOT_SERVED",
+      code: "upstream_unread",
+   },
+   rollup_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
+   view_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
+   query_upstream_unread: { reason: "NOT_SERVED", code: "upstream_unread" },
    // The same words as the serve verdict for a table the served copy does
    // not re-root; the `served-copy-not-served` warning says why.
    served_copy_not_served: { reason: "NOT_SERVED", code: "served_copy" },
    served_copy_opt_out: { reason: "OPTED_OUT" },
+   served_copy_row_level_gate: { reason: "ROW_LEVEL_GATE" },
    served_copy_count_semantics: { reason: "COUNT_SEMANTICS" },
    served_copy_joined_annotations: { reason: "MISSING_FIELD" },
    served_copy_column_left_out: { reason: "MISSING_FIELD" },
    served_copy_pair_shape: { reason: "COUNT_SEMANTICS" },
    served_copy_pair_parent_only: { reason: "COUNT_SEMANTICS" },
+   // Read admission's declines, by leg.
+   served_copy_as_of_build_access: {
+      reason: "NOT_SERVED",
+      code: "served_copy",
+   },
+   served_copy_row_scope_inexact: { reason: "NOT_SERVED", code: "served_copy" },
+   served_copy_row_scope_comparison: {
+      reason: "NOT_SERVED",
+      code: "served_copy",
+   },
+   served_copy_filter_comparison: { reason: "NOT_SERVED", code: "served_copy" },
+   served_copy_result_order_comparison: {
+      reason: "NOT_SERVED",
+      code: "served_copy",
+   },
+   rollup_as_of_build_access: { reason: "ROW_LEVEL_GATE" },
+   rollup_row_scope_inexact: { reason: "ROW_LEVEL_GATE" },
+   rollup_row_scope_comparison: { reason: "ROW_LEVEL_GATE" },
+   rollup_filter_comparison: { reason: "COMPARISON_SEMANTICS" },
+   rollup_result_order_comparison: { reason: "COMPARISON_SEMANTICS" },
+   view_as_of_build_access: { reason: "ROW_LEVEL_GATE" },
+   view_row_scope_inexact: { reason: "ROW_LEVEL_GATE" },
+   view_row_scope_comparison: { reason: "ROW_LEVEL_GATE" },
+   view_filter_comparison: { reason: "COMPARISON_SEMANTICS" },
+   view_result_order_comparison: { reason: "COMPARISON_SEMANTICS" },
+   query_as_of_build_access: { reason: "ROW_LEVEL_GATE" },
+   query_row_scope_inexact: { reason: "ROW_LEVEL_GATE" },
+   query_row_scope_comparison: { reason: "ROW_LEVEL_GATE" },
+   query_filter_comparison: { reason: "COMPARISON_SEMANTICS" },
+   query_result_order_comparison: { reason: "COMPARISON_SEMANTICS" },
 } as const satisfies Record<string, { reason: SkipReason; code?: string }>;
 
 type LegDeclineCode = keyof typeof DECLINES;
@@ -134,6 +209,8 @@ export class LegDecline extends Error {
    readonly members?: ReadonlyMap<string, LegDecline>;
    /** See {@link VariantSkipExplanation.tableIds}. */
    readonly tableIds?: readonly string[];
+   /** See {@link VariantSkipExplanation.comparison}. */
+   readonly comparison?: ComparisonDecline;
 
    constructor(
       readonly code: LegDeclineCode,
@@ -145,6 +222,7 @@ export class LegDecline extends Error {
          message?: string;
          members?: ReadonlyMap<string, LegDecline>;
          tableIds?: readonly string[];
+         comparison?: ComparisonDecline;
       } = {},
    ) {
       super(options.message ?? callerDetail ?? code);
@@ -154,6 +232,7 @@ export class LegDecline extends Error {
       if (options.tableIds && options.tableIds.length > 0) {
          this.tableIds = options.tableIds;
       }
+      if (options.comparison) this.comparison = options.comparison;
       const decline: { reason: SkipReason; code?: string } = DECLINES[code];
       this.reason = decline.reason;
       this.candidateCode = decline.code;
@@ -201,6 +280,7 @@ export function withMemberDeclines(
       shapeCheck: summary.shapeCheck,
       message: summary.message,
       members,
+      ...(summary.comparison ? { comparison: summary.comparison } : {}),
    });
 }
 
@@ -211,6 +291,7 @@ export function explanationOfDecline(
    const one = (d: LegDecline) => ({
       code: d.code,
       ...(d.callerDetail ? { callerDetail: d.callerDetail } : {}),
+      ...(d.comparison ? { comparison: d.comparison } : {}),
    });
    return {
       ...one(decline),

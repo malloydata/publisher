@@ -48,6 +48,10 @@ const PROBLEMS = {
    column_types: { reason: "column_types", sourceName: "s" },
    no_declaration: { reason: "no_declaration", sourceName: "s" },
    definition_not_parsed: { reason: "definition_not_parsed", sourceName: "s" },
+   refinement_left_as_written: {
+      reason: "refinement_left_as_written",
+      sourceName: "s",
+   },
    pair_join_not_found: { reason: "pair_join_not_found", sourceName: "s" },
    pair_not_compiled: { reason: "pair_not_compiled", sourceName: "s" },
    fields_not_carried: { reason: "fields_not_carried", sourceName: "s" },
@@ -124,6 +128,14 @@ const WARNINGS: Record<
          subject: "s",
          message:
             "This source's declaration could not be re-rooted on its table, so the served copy leaves it as written and it answers live.",
+      },
+   ],
+   refinement_left_as_written: [
+      {
+         code: "served-copy-not-served",
+         subject: "s",
+         message:
+            "This source is declared by refinement alone (`<base> extend { … }`), so its stored table holds its base chain's rows, and that chain applies something a read of the table would not: a `where:` or row-level gate that filters rows, an `#(authorize)` lock that decides who may query, or a base the served copy could not serve from its own table. So the served copy leaves it as written: its table is not read, and it answers from its base (that base's own table, where the served copy reads it, otherwise live). Declare it as a query (`<base> -> { select: * } extend { … }`), or move a filter into its own `extend`, to serve it from its table.",
       },
    ],
    pair_join_not_found: [
@@ -225,13 +237,14 @@ function warningsFor(problems: ServedCopyProblem[]) {
 }
 
 describe("the served copy's refusal codes", () => {
-   it("has fifteen reasons", () => {
+   it("has sixteen reasons", () => {
       expect(Object.keys(PROBLEMS)).toEqual([
          "compile_failed",
          "cross_connection_unbuilt",
          "column_types",
          "no_declaration",
          "definition_not_parsed",
+         "refinement_left_as_written",
          "pair_join_not_found",
          "pair_not_compiled",
          "fields_not_carried",
@@ -369,23 +382,44 @@ const S_ID = testSourceID("s", "pkg", "m.malloy");
  * (`s`, a `#(materialize)` one) has `storage=` written, or was placed in its
  * destination by the host with none written.
  */
-function warningsWithPlan(problems: ServedCopyProblem[], written: boolean) {
+function warningsWithPlan(
+   problems: ServedCopyProblem[],
+   written: boolean,
+   kind: "materialize" | "persist" = "materialize",
+) {
    const materialization = new PackageMaterialization({
       models: () =>
          new Map([["m.malloy", { servedCopyProblems: () => problems }]]),
       packageName: () => "pkg",
    } as unknown as PackageMaterializationOwner);
+   const storage = written ? { storage: "lake" } : {};
    Object.defineProperty(materialization.plan, "buildPlan", {
-      get: () => ({ graphs: [], sources: {} }),
+      get: () => ({
+         graphs: [],
+         sources:
+            kind === "persist"
+               ? {
+                    [S_ID]: {
+                       sourceName: "s",
+                       sourceID: S_ID,
+                       origin: "persist",
+                       annotationFields: storage,
+                    },
+                 }
+               : {},
+      }),
    });
    Object.defineProperty(materialization.plan, "materializePlans", {
-      get: () => ({
-         [S_ID]: {
-            sourceName: "s",
-            sourceID: S_ID,
-            persist: written ? { storage: "lake" } : {},
-         },
-      }),
+      get: () =>
+         kind === "materialize"
+            ? {
+                 [S_ID]: {
+                    sourceName: "s",
+                    sourceID: S_ID,
+                    persist: storage,
+                 },
+              }
+            : {},
    });
    return materialization.servedCopyWarnings().map((w) => w.message);
 }
@@ -418,5 +452,23 @@ describe("a cross-connection join's advice on a destination the host placed", ()
          "This source's join `j` reads a source the served copy reads from its storage destination, which this source's own connection cannot reach. Queries that use the join are answered live; the others are answered as before. To serve them too, store this source in the same destination.",
       ]);
       for (const m of messages) expect(m).not.toContain("storage=");
+   });
+});
+
+describe("a cross-connection join's advice on a stored source's kind", () => {
+   const stored = {
+      ...PROBLEMS.cross_connection_join,
+      storedSourceID: S_ID,
+   } satisfies ServedCopyProblem;
+
+   it("advises inline= on a #(materialize) source", () => {
+      const [message] = warningsWithPlan([stored], true, "materialize");
+      expect(message).toContain("inline the join (inline=)");
+   });
+
+   it("does not advise inline= on a #@ persist source, which cannot take it", () => {
+      expect(warningsWithPlan([stored], true, "persist")).toEqual([
+         "This source is stored in a destination its join `j` cannot reach: the joined source reads another connection. Queries that use the join are answered live; the others read the stored table. To serve them too, materialize the joined source into the same destination, or build this source in its own database (drop `storage=`).",
+      ]);
    });
 });

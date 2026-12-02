@@ -4,7 +4,7 @@
 /**
  * The build-time gate of a persisted view or named query, or an extension
  * table, planned over a `#(materialize)` pair table with its join put back
- * (plan/pair_reroot.ts):
+ * (text/pair_reroot.ts):
  * the re-root counts and sums each level of the path by that level's key, so
  * the build relies on the leaf's key being unique and never null on the leaf
  * source's rows. The build writing the pair table runs that check and

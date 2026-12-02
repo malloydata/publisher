@@ -79,11 +79,18 @@ export type FederatedSourceType = "bigquery" | "snowflake" | "postgres";
  * `handle` a passthrough table function needs to reach it —
  *  - bigquery: the resolved project id (`bigquery_query('<project>', '<sql>')`),
  *  - snowflake: the created secret name (`snowflake_query('<sql>', '<secret>')`),
- *  - postgres: the ATTACH alias (`postgres_query('<alias>', '<sql>')`).
+ *  - postgres: the ATTACH alias (`postgres_query('<alias>', '<sql>')`), a
+ *    fresh reserved name per federation, never the connection's name.
  */
 export interface FederatedHandle {
    handle: string;
    sourceType: FederatedSourceType;
+   /**
+    * An internal name the federation attached the source under, set when the
+    * handle is one: never shown to a user, so a message that echoes it is
+    * rewritten to the connection's name.
+    */
+   privateAlias?: string;
    /**
     * Releases what the federation holds outside the DuckDB session (the SSH
     * tunnel of a proxied Postgres source), which disposing the session does not
@@ -94,8 +101,10 @@ export interface FederatedHandle {
 
 /**
  * The source connection's configuration needed to federate it onto a build
- * session. `name` is a caller-supplied, already-safe base for the secret/alias
- * identifiers; the type-specific config carries the credentials.
+ * session. `name` is the connection's name: the base of a BigQuery or Snowflake
+ * secret's identifier, and what messages name. A Postgres source is attached
+ * under an alias of its own, never this name (federatedSourceAlias). The
+ * type-specific config carries the credentials.
  */
 export interface FederationConfig {
    name: string;
@@ -221,6 +230,47 @@ export interface Introspector {
       malloyConnection: Connection,
       tableNames?: string[],
    ): Promise<ApiTable[]>;
+   /**
+    * A table's stats, answered by another server: the `publisher` type
+    * forwards the connection resource's `stats` route to its remote
+    * connection. Absent on a direct connection, which Publisher's own
+    * catalog reads answer (`materialization/run/table_metadata_read.ts`).
+    */
+   tableStats?(
+      connection: ApiConnection,
+      schemaName: string,
+      tablePath: string,
+   ): Promise<ApiTableStats>;
+   /**
+    * A table's columns with their native types and collations, answered by
+    * another server: the `publisher` type reads its remote's table with
+    * `include=collations`. Absent on a direct connection.
+    */
+   tableCollations?(
+      connection: ApiConnection,
+      schemaName: string,
+      tablePath: string,
+   ): Promise<ForwardedCollations>;
+}
+
+/** A table's stats, as the API carries it. */
+export type ApiTableStats = components["schemas"]["TableStats"];
+
+/**
+ * The collation fields a table read with `include=collations` carries, as a
+ * proxy relays them from its remote (`method: "host"`).
+ */
+export interface ForwardedCollations {
+   method: "host";
+   asOf: string;
+   columns?: {
+      name: string;
+      nativeType: string;
+      collation?: string | null;
+      storedAsDouble?: boolean;
+   }[];
+   defaultCollation?: string | null;
+   collationUnsupported?: string;
 }
 
 /** One connection type's entry in the registry. */

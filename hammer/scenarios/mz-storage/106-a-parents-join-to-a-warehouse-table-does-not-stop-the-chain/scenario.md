@@ -26,8 +26,6 @@ answers live.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.pjw_orders
 
 | order_id:int | order_date:date | region_id:int | amount:num |
@@ -133,7 +131,7 @@ Expect:
 
 ## Warns
 
-cites: it reads 'region_name' from a table no stored upstream holds
+cites: it reads 'region_name' from a warehouse table that no upstream stored in its storage= destination holds
 
 ## Bind pjw
 

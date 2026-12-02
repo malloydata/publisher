@@ -23,10 +23,7 @@ import { tmpdir } from "os";
 import path from "path";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    rerootDeclaration,
    typeDeclaration,
@@ -35,7 +32,9 @@ import {
 import { flatPairQueryRefusal } from "../../../src/service/governance/ir/pair_flat_query";
 import {
    buildScenario,
+   columnsNamed,
    disposeScenarios,
+   expectLiveColumn,
    rowDifference,
    type R4Fixture,
    type Row,
@@ -155,7 +154,6 @@ source: carriers is duckdb.table('notes') extend {
 
 describe("R4: an inlined join_many, served flat from its pair table, answers equal to live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -572,7 +570,6 @@ source: flights_one is duckdb.table('flights') include {
 `;
 
 describe("R4: a pair table keeps the joined source's classifications", () => {
-   useMaterializationOn();
    afterAll(async () => {
       await disposeScenarios();
    });
@@ -591,26 +588,12 @@ describe("R4: a pair table keeps the joined source's classifications", () => {
       });
       expectPairServedVia(run, PATH_COUNTS);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
-      // A classified child field as an output: the record cannot carry its
-      // annotations onto the result, so live answers it, with them.
-      const out = await fixture.run({
-         name: "annotated output",
-         malloy:
-            "run: flights -> { group_by: segments.miles; aggregate: n is segments.count() }",
-         expectLive: true,
-      });
-      expect(out.servedVia).toBeUndefined();
-      expect(rowDifference(out.live, out.served)).toBeUndefined();
-      fixture.setBindings(fixture.bindings);
-      const { path } = await fixture.runAsIs(
-         "run: flights -> { group_by: segments.miles; aggregate: n is segments.count() }",
-      );
-      expect(path?.considered?.map((c) => c.reason)).toContain("MISSING_FIELD");
    });
 
-   // One check declines an annotated joined field returned as a column,
-   // whichever record of stored columns answers the join: the pair table's
-   // (an inlined join_many, one row per pair) and an inlined join_one's.
+   // An annotated joined field returned as a column is served with live's
+   // annotations, whichever record of stored columns answers the join: the
+   // pair table's (an inlined join_many, one row per pair) and an inlined
+   // join_one's. The record's field is given them before any query compiles.
    const legs = [
       [
          "an inlined join_many, one row per pair",
@@ -622,22 +605,21 @@ describe("R4: a pair table keeps the joined source's classifications", () => {
       ],
    ] as const;
    for (const [name, malloy] of legs) {
-      it(`answers an annotated joined field as a column live (MISSING_FIELD): ${name}`, async () => {
+      it(`serves an annotated joined field as a column, with live's annotations: ${name}`, async () => {
          const fixture = await buildScenario({
             files: { "m.malloy": classified },
             seedSql,
             materialize: true,
          });
          expect(await fixture.servedCopyProblems()).toEqual([]);
-         const run = await fixture.run({ name, malloy, expectLive: true });
-         expect(run.servedVia).toBeUndefined();
+         const run = await fixture.run({ name, malloy });
+         expect(run.servedVia).toBe("served_copy");
          expect(run.live.length).toBeGreaterThan(0);
          expect(rowDifference(run.live, run.served)).toBeUndefined();
-         fixture.setBindings(fixture.bindings);
-         const { path } = await fixture.runAsIs(malloy);
-         const reasons = path?.considered?.map((c) => c.reason);
-         expect(reasons).toContain("MISSING_FIELD");
-         expect(reasons).not.toContain("COUNT_SEMANTICS");
+         expectLiveColumn(run, "miles");
+         expect(
+            JSON.stringify(columnsNamed(run.liveSchema, "miles")),
+         ).toContain("#(classification)");
       });
    }
 });
@@ -693,7 +675,6 @@ source: flights_one is duckdb.table('flights') include {
 
 describe("R4: an inherited, render-tagged or inferred-class joined field", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": inherited },
@@ -707,25 +688,45 @@ describe("R4: an inherited, render-tagged or inferred-class joined field", () =>
 
    itLeavesNoServedCopyProblem(() => fixture);
 
-   const live = [
+   // Grouped with no count through the path, which the pair table answers
+   // live for its own reason (`expectPairServedVia`).
+   const withNotes = [
       [
          "a doc note inherited from the joined source's base",
-         "run: flights -> { group_by: segments.doubled; aggregate: n is segments.count() }",
+         "run: flights -> { group_by: id, segments.seg_id, segments.doubled }",
+         "doubled",
       ],
       [
          "a render tag (# label)",
-         "run: flights -> { group_by: segments.leg; aggregate: n is segments.count() }",
+         "run: flights -> { group_by: id, segments.leg }",
+         "leg",
       ],
       [
          "the field in a nest",
-         "run: flights -> { group_by: carrier; nest: legs is { group_by: segments.leg; aggregate: n is segments.count(); order_by: leg } }",
+         "run: flights -> { group_by: carrier; nest: legs is { group_by: segments.leg; order_by: leg } }",
+         "leg",
       ],
-      ["a view read by name", "run: flights -> by_leg"],
       [
          "the field in the first stage of two",
-         "run: flights -> { group_by: segments.leg; aggregate: n is segments.count() } -> { group_by: leg; aggregate: t is n.sum() }",
+         "run: flights -> { group_by: id, segments.leg } -> { group_by: leg; aggregate: t is count() }",
+         "leg",
       ],
    ] as const;
+   for (const [name, malloy, column] of withNotes) {
+      it(`serves it with live's annotations on the column: ${name}`, async () => {
+         const run = await fixture.run({ name, malloy });
+         expect(run.servedVia).toBe("served_copy");
+         expect(run.live.length).toBeGreaterThan(0);
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expectLiveColumn(run, column);
+         expect(JSON.stringify(columnsNamed(run.liveSchema, column))).toMatch(
+            /#\(doc\)|# label/,
+         );
+      });
+   }
+
+   // A view compiled into the copy before the notes reached the record.
+   const live = [["a view read by name", "run: flights -> by_leg"]] as const;
    for (const [name, malloy] of live) {
       it(`answers it live (MISSING_FIELD): ${name}`, async () => {
          const run = await fixture.run({ name, malloy, expectLive: true });
@@ -863,16 +864,14 @@ source: by_carrier_noted is duckdb.table('flights') extend {
 }
 `;
 
+// A gated storage= table is read past its gate only when the bind marks it,
+// which this harness does not run: every answer here is live's.
 describe("R4: a row-level gate on a pair source", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -901,24 +900,24 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("serves child measures under a gate that reads the child", async () => {
+   it("answers child measures under a gate that reads the child live", async () => {
       const run = await fixture.run({
          name: "child gate, child measures",
          malloy:
             "run: by_region -> { group_by: carrier; aggregate: seg_n, seg_w }",
          givens: { R: "east" },
       });
-      expectPairServedVia(run, PATH_COUNTS);
+      expect(run.servedVia).toBeUndefined();
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("serves parent and child measures under a gate on the parent", async () => {
+   it("answers parent and child measures under a gate on the parent live", async () => {
       const run = await fixture.run({
          name: "parent gate",
          malloy: mixed("by_carrier"),
          givens: { C: "AA" },
       });
-      expectPairServedVia(run, PATH_COUNTS);
+      expect(run.servedVia).toBeUndefined();
       expect(run.served.map((r) => r.carrier)).toEqual(["AA"]);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
@@ -947,13 +946,13 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(skipped?.detail).toMatch(/fans out the pair table's rows/);
    });
 
-   it("serves a source beside a join_many it does not inline, under a gate on the parent", async () => {
+   it("answers a source beside a join_many it does not inline, under a gate on the parent live", async () => {
       const run = await fixture.run({
          name: "parent gate beside a join_many",
          malloy: mixed("by_carrier_noted"),
          givens: { C: "AA" },
       });
-      expectPairServedVia(run, PATH_COUNTS);
+      expect(run.servedVia).toBeUndefined();
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });
@@ -992,7 +991,6 @@ source: plain is duckdb.table('flights') extend {
 
 describe("R4: a pair table the served copy cannot read flat", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": unreadable },
@@ -1070,7 +1068,6 @@ source: by_hub is duckdb.table('flights') extend {
 
 describe("R4: a one-hop pair table beside a join_one whose source joins many", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": hubModel },
@@ -1155,7 +1152,6 @@ const parentKeySeeds = {
 for (const [label, flights] of Object.entries(parentKeySeeds)) {
    describe(`R4: a one-hop pair table over ${label} is not built, and answers live`, () => {
       let fixture: R4Fixture;
-      useMaterializationOn();
       beforeAll(async () => {
          fixture = await buildScenario({
             files: { "m.malloy": keyedModel },
@@ -1205,7 +1201,6 @@ for (const [label, flights] of Object.entries(parentKeySeeds)) {
 // row past the cut-off comes first, so DuckDB's unordered row_number flags it.
 describe("R4: a one-hop pair table whose key repeats only past an upper-bound window is not built", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: {

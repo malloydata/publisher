@@ -9,6 +9,37 @@
  */
 
 /**
+ * Lower-cased substrings of a message that mark a failure as deterministic: a
+ * defect in the statement or the model, or a grant the connection lacks. Read
+ * before any transient or busy marker, so a defect whose message quotes a name
+ * or echoes SQL containing one (a `timeout` column, a relation named after an
+ * error) is still read as the defect it is.
+ */
+const DETERMINISTIC_MARKERS: readonly string[] = [
+   // Malloy and SQL compile defects.
+   "failed to compile",
+   "compilation error",
+   "syntax error",
+   "parser error",
+   // Postgres data exceptions (SQLSTATE class 22) by their own wording, for
+   // a build that carries the message without the code (a DuckDB passthrough
+   // of a Postgres query).
+   "invalid input syntax for type",
+   "division by zero",
+   "numeric field overflow",
+   "value too long for type",
+   // A grant the connection lacks; no retry acquires it.
+   "permission denied",
+   "access denied",
+];
+
+/** Whether `message` says the failure is deterministic ({@link DETERMINISTIC_MARKERS}). */
+export function hasDeterministicMarker(message: string): boolean {
+   const lower = message.toLowerCase();
+   return DETERMINISTIC_MARKERS.some((m) => lower.includes(m));
+}
+
+/**
  * Node's codes for a socket that could not connect or was cut. Postgres,
  * MySQL and Snowflake all surface these, on the error itself or on its `cause`.
  *
@@ -222,9 +253,10 @@ const MYSQL_AUTH_CODES = new Set(["ER_ACCESS_DENIED_ERROR"]);
  * for this kind of connection (18452). The server's own message rides along,
  * so the response says which. It is also what tedious raises when the login
  * exchange ends without an acknowledgement, which is still not a server that
- * is down.
+ * is down. EFEDAUTH is a Microsoft Entra sign-in the identity platform
+ * refused, such as a wrong client secret.
  */
-const SQLSERVER_AUTH_CODES = new Set(["ELOGIN"]);
+const SQLSERVER_AUTH_CODES = new Set(["ELOGIN", "EFEDAUTH"]);
 
 /**
  * Snowflake's login failures, as its server reports them in `code`: a wrong
@@ -238,9 +270,9 @@ const SNOWFLAKE_AUTH_CODES = new Set(["390100", "390144", "390195", "390318"]);
  * Whether `error` means the database rejected the connection's credentials.
  *
  * Read from the driver's fields on the error and its `cause` chain: a Postgres
- * SQLSTATE in class 28, mysql2's `ER_ACCESS_DENIED_ERROR`, tedious's `ELOGIN`,
- * a Snowflake login code, or the `BigQueryAuthenticationError` Malloy's
- * BigQuery driver raises for a rejected key or token.
+ * SQLSTATE in class 28, mysql2's `ER_ACCESS_DENIED_ERROR`, tedious's `ELOGIN` or
+ * `EFEDAUTH`, a Snowflake login code, or the `BigQueryAuthenticationError`
+ * Malloy's BigQuery driver raises for a rejected key or token.
  */
 export function isCredentialRejection(error: unknown): boolean {
    for (const current of causeChain(error)) {
@@ -253,6 +285,20 @@ export function isCredentialRejection(error: unknown): boolean {
          if (SNOWFLAKE_AUTH_CODES.has(value)) return true;
       }
       if (current.name === "BigQueryAuthenticationError") return true;
+      // tedious raises a refused Entra sign-in as an AggregateError holding
+      // the EFEDAUTH error and the identity platform's, which mssql keeps on
+      // originalError; the code is on a member, not on the chain.
+      if (current instanceof AggregateError) {
+         for (const member of current.errors) {
+            const memberCode = (member as { code?: unknown } | null)?.code;
+            if (
+               typeof memberCode === "string" &&
+               SQLSERVER_AUTH_CODES.has(memberCode)
+            ) {
+               return true;
+            }
+         }
+      }
    }
    return false;
 }

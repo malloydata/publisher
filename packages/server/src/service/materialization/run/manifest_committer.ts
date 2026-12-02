@@ -15,13 +15,10 @@
  */
 
 import { errorCodeOf } from "../../../error_code";
-import { storageWritable } from "../domain/placement";
 import { redactStorageUrls } from "../../../pg_helpers";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
-import { getPersistStorageMode } from "../../../config";
 import { logger } from "../../../logger";
-import { recordAutoLoadOutcome } from "../../../materialization_metrics";
-import { ResourceRepository } from "../../../storage/DatabaseInterface";
+import { recordAutoLoadOutcome, recordRebind } from "./run_telemetry";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName } from "../../identity";
 import { resolveEnvironmentId } from "../../resolve_environment";
@@ -32,7 +29,11 @@ import {
    storedServingEntries,
    SUPERSEDED_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationEnvironment, MaterializationHost } from "../host";
+import type {
+   MaterializationEnvironment,
+   MaterializationHost,
+   RunStore,
+} from "../host";
 import {
    BuildInstruction,
    BuildManifestResult,
@@ -123,7 +124,7 @@ export function notServed(step: string, loadError: string): Served {
 export class ManifestCommitter {
    constructor(
       private readonly deps: {
-         repository: () => ResourceRepository;
+         repository: () => RunStore;
          host: MaterializationHost;
          lifecycle: RunLifecycle;
          /**
@@ -140,7 +141,7 @@ export class ManifestCommitter {
       },
    ) {}
 
-   private get repository(): ResourceRepository {
+   private get repository(): RunStore {
       return this.deps.repository();
    }
 
@@ -319,6 +320,12 @@ export class ManifestCommitter {
                   ? { contract: entry.contract }
                   : {}),
                ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
+               // The stored tables its build read, as a load from the store
+               // binds them (manifest_loader.ts): read admission judges a
+               // column read through a query-shaped base by them.
+               ...(entry.builtFrom?.length
+                  ? { builtFrom: entry.builtFrom }
+                  : {}),
             };
          }
       }
@@ -552,9 +559,13 @@ export class ManifestCommitter {
             packageName,
             versionId,
             (reader) => this.boundEntries(environmentId, packageName, reader),
-            { onlyIfMoved: true },
+            // Its own run just committed: nothing rewrites its tables now,
+            // so a transient failure keeps it serving and retries.
+            { onlyIfMoved: true, keepServingOnTransient: true },
          );
+         recordRebind("store", "success");
       } catch (err) {
+         recordRebind("store", "failure");
          logger.warn("Failed to rebind a run's own version", {
             packageName,
             versionId,
@@ -572,9 +583,6 @@ export class ManifestCommitter {
     * caller has just bound itself. Best-effort per slot: answers whether
     * every slot rebound (or was taken out of service), so a caller can tell
     * that nothing loaded still reads what the store no longer names.
-    *
-    * Database is rebound regardless of `PERSIST_STORAGE_MODE` (it is not gated
-    * by the storage kill switch); storage= only when the tier is not `off`.
     */
    async rebindLoadedVersions(
       environmentName: string,
@@ -604,6 +612,7 @@ export class ManifestCommitter {
                  ? [] // A versioned package with nothing loaded: nothing to rebind.
                  : [undefined];
       } catch (err) {
+         recordRebind("store", "failure");
          logger.warn("Failed to rebind serve bindings", {
             packageName,
             code: errorCodeOf(err),
@@ -612,6 +621,8 @@ export class ManifestCommitter {
       }
       // Whether every slot now reads the store: a version that cannot be
       // rebound is taken out of service, which reads nothing old either.
+      // Never kept serving on a transient error here: a run may rewrite the
+      // shared tables it reads next.
       let rebound = true;
       for (const versionId of slots) {
          if (versionId !== undefined && versionId === exceptVersion) continue;
@@ -639,12 +650,8 @@ export class ManifestCommitter {
                      `rebind (package ${packageName})`,
                   );
                return {
-                  // Database: re-derive (or clear) regardless of mode.
                   database: tableNameManifest,
-                  // Storage=: only meaningful when the tier is not off.
-                  ...(storageWritable(getPersistStorageMode())
-                     ? { storage: storageEntries }
-                     : {}),
+                  storage: storageEntries,
                };
             });
          } catch (err) {
@@ -656,6 +663,7 @@ export class ManifestCommitter {
             );
          }
       }
+      recordRebind("store", rebound ? "success" : "failure");
       return rebound;
    }
 }

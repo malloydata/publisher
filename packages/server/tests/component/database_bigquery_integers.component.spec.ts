@@ -22,6 +22,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { BigQueryConnection } from "@malloydata/db-bigquery";
+import { bigqueryDryRunStandIn } from "../../src/test_helpers/bigquery_dry_run_stand_in";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { unrecordedAudit } from "../../src/service/access_record";
@@ -43,6 +44,11 @@ function standInBigQuery(name: string): Connection {
    // project-wide read runs in.
    Object.assign((connection as unknown as { bigQuery: object }).bigQuery, {
       getDatasets: async () => [[{ metadata: { location: "US" } }]],
+      // An `.sql()` source's strings are judged from a dry run: its SQL
+      // reads a table its own dataset's catalog lists, uncollated.
+      createQueryJob: bigqueryDryRunStandIn([
+         { project: "stand-in", dataset: "scratch", table: "by_k_table" },
+      ]),
    });
    Object.assign(connection, {
       getSQLBlockSchema: async () => ({
@@ -144,7 +150,7 @@ async function bindWithoutNativeSchema(
    nativeSchema?: { name: string; type: string }[],
 ) {
    restore = installSettings({
-      env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_PACKAGE_VERSIONING: "off" },
+      env: {},
    }).restore;
    work = fs.mkdtempSync(path.join(os.tmpdir(), "database-bq-int-"));
    const dir = path.join(work, "pkg");

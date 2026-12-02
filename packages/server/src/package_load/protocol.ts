@@ -41,12 +41,14 @@ import type {
    EligibilityRefusals,
    PackagePlan,
 } from "../service/materialization/domain/package_plan";
+import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import type { SQLSourceDef, TableSourceDef } from "@malloydata/malloy";
 import type {
    PackageMaterializationConfig,
    PackageScope,
 } from "../service/package_manifest";
 import type { PackageRetrievalSettings } from "../service/package_retrieval_settings";
+import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type { ModelEntitiesPlan } from "../service/entities/plan";
 import type {
@@ -57,6 +59,7 @@ import type {
    TargetContainer,
    TargetContainerReadings,
 } from "../service/materialization/domain/target_containers";
+import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
 
 /**
  * Version of this wire protocol. The worker stamps it on every
@@ -90,8 +93,20 @@ import type {
  *
  * 10: a served-copy compile's `virtualMap`
  * ({@link CompileServedCopyRequest.virtualMap}).
+ *
+ * 11: a build plan's findings (`WorkerBuildPlan.diagnostics`), in place of
+ * its `digestSkipped`, and each model's sent as collected
+ * ({@link WorkerPlanFindingsMessage}).
+ *
+ * 12: the skills walk ({@link LoadPackageRequest.readWorkflows}, which carries
+ * the bundled skills' names): the walk of the manifest's `skillSets` and
+ * `workflows`, read as one declaration, as wire data, or why it could not
+ * finish (`unavailable`), the declaration's refusal (`declarationRefusal`) and
+ * each listed file's `binary` flag ({@link WorkflowsRead}, `workflowsRead`);
+ * and the serving identity's `sourceContentSha`, which the worker hashes and
+ * ships whole. They replace `packageMetadata.workflows`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 10;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 12;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -111,6 +126,12 @@ export interface ConnectionMetadata {
     * thread recorded none.
     */
    connectionType?: string;
+   /**
+    * A `publisher` proxy's remote connection type, as the main thread
+    * recorded it (connection_type.ts, `remoteConnectionTypeOf`); absent for
+    * any other connection.
+    */
+   remoteConnectionType?: string;
    /** The schemas SQL on the connection may name; present only when it is configured `managed`. */
    managedSchemas?: string[];
    digest: string;
@@ -186,6 +207,15 @@ export interface LoadPackageRequest {
     * thread connection's. Absent, the load reads cached schemas.
     */
    refreshTimestamp?: number;
+   /**
+    * Walk the package's skill sets and workflows, and hash the files its
+    * serving identity covers, in this job (`workflowsRead`,
+    * `sourceContentSha`): the main thread then only adopts them. Set by the
+    * loads that install a package; every other job skips the walk. Carries the
+    * names of the skills this server bundles, which the walk flags a package
+    * skill of the same name against.
+    */
+   readWorkflows?: { bundledSkillNames: readonly string[] };
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -271,6 +301,11 @@ export interface SerializedModel {
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
 
+/** The package's skill sets and workflows as the worker walked them: what the serving identity installs, with no file left for the main thread to read. */
+export interface WorkflowsRead {
+   walk: PackageWorkflowsWire;
+}
+
 export interface LoadPackageResult {
    type: "load-package-result";
    requestId: string;
@@ -291,8 +326,10 @@ export interface LoadPackageResult {
       deprecatedManifestKeys?: DeprecatedManifestKey[];
       /** The manifest's `retrieval` block, validated, with prompt files read. */
       retrieval?: PackageRetrievalSettings;
-      /** The manifest's `agents` value, unvalidated: the main thread validates it and warns instead of throwing. */
-      agents?: unknown;
+      /** Findings with a code the manifest raised (a key an earlier release read). */
+      manifestFindings?: ApiPackageWarning[];
+      /** The manifest's workflows, read; present only for a job with `readWorkflows`. */
+      workflowsRead?: WorkflowsRead;
    };
    models: SerializedModel[];
    /** Whether the replacement path exactly matched an enumerated package file. */
@@ -310,6 +347,13 @@ export interface LoadPackageResult {
     * author's edit is never mistaken for one that failed on a dropped table.
     */
    fileDigests?: Record<string, string>;
+   /**
+    * The sha256 over what the package serves: each model's text this load's
+    * compile read (`UNREADABLE_SHA` for one it could not read), each file the
+    * walk read, and the declaration. Present only for a job with
+    * `readWorkflows`.
+    */
+   sourceContentSha?: string;
    /** Wall-clock ms inside the worker for the full package load. */
    loadDurationMs: number;
    /**
@@ -360,6 +404,18 @@ export interface WorkerLogMessage {
 }
 
 /**
+ * A load's build-plan findings, sent as each model's plan is collected, so
+ * a job that times out or fails, whose plan never comes back, keeps them
+ * (`unreturned_plan_findings.ts`). A plan that does come back carries them
+ * all again in `WorkerBuildPlan.diagnostics`, and these are dropped.
+ */
+export interface WorkerPlanFindingsMessage {
+   type: "plan-findings";
+   jobId: string;
+   diagnostics: PlanDiagnostic[];
+}
+
+/**
  * An unhandled promise rejection caught in the worker, reported so the main
  * thread logs it and counts it in `publisher_unhandled_rejection_total`. The
  * worker's own logger has no job context in a rejection listener (Bun's
@@ -383,15 +439,15 @@ export type WorkerBuildPlan =
         /** Its eligibility refusals are counted on it (`eligibilityRefused`). */
         packagePlan: PackagePlan<PackageAnnotationFinding>;
         durationMs: number;
-        /** Connections whose digest could not be read (see resolveConnectionDigests). */
-        digestSkipped: string[];
+        /** What the derivation found, for the main thread to log and count. */
+        diagnostics: PlanDiagnostic[];
      }
    | {
         ok: false;
         error: string;
         durationMs: number;
-        /** Connections whose digest could not be read before it failed. */
-        digestSkipped: string[];
+        /** What the derivation found before it failed. */
+        diagnostics: PlanDiagnostic[];
         /** Refusals counted before the derivation failed. */
         eligibilityRefused: EligibilityRefusals;
      };
@@ -658,5 +714,6 @@ export type WorkerToMainMessage =
    | TargetContainersRequest
    | ReadUrlRequest
    | WorkerLogMessage
+   | WorkerPlanFindingsMessage
    | WorkerUnhandledRejectionMessage
    | ReadyMessage;

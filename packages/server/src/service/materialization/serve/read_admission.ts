@@ -28,10 +28,13 @@ import { readsAGiven } from "../../governance/ir/compiled_model";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { extractRunQueryCall, extractRunViewCall } from "../../query_text";
 import {
+   type AdmissionDecline,
    admitRead,
    type AdmissionVerdict,
    type Comparison,
+   type ComparisonDecline,
    type ComparisonProbes,
+   type ComparisonWhy,
    mayAttempt,
    type ProbeRequest,
    type QueryFilterFacts,
@@ -40,17 +43,18 @@ import {
 } from "../domain/admission";
 import type { Binding, Snapshot } from "../domain/binding";
 import type { ColumnContract } from "../domain/column_contract";
-import type { GateSwitches, TableRead } from "../domain/gate_policy";
+import type { TableRead } from "../domain/gate_policy";
 import { LegDecline } from "../domain/leg_decline";
 import {
    gateColumnsExactOf,
    gateReadsOfQuery,
    queryFilterReadsOfQuery,
-} from "./gate_reads";
-import type { GateReads, ProbedTable } from "./gate_reads_types";
+} from "../reads/gate_reads";
+import type { GateReads, ProbedTable } from "../reads/gate_reads_types";
 import { type CollationLookup, collationLookup } from "./admission_lookup";
 import type { LegAnswer, LegKind, QueryFacts } from "./leg";
-import { type ResultReads, resultReadsOfQuery } from "./result_reads";
+import { givensRenderAsDouble } from "../domain/number_given_literal";
+import { type ResultReads, resultReadsOfQuery } from "../reads/result_reads";
 import { type QueryWalkSite, reportQueryWalk } from "./query_walks";
 
 import {
@@ -103,7 +107,6 @@ export class ReadAdmission {
 
    constructor(
       private readonly query: QueryFacts,
-      private readonly switches: GateSwitches,
       /** The bind the query was pinned to (its serving snapshot). */
       private readonly bind?: object,
       private readonly collation: CollationLookup = collationLookup,
@@ -113,7 +116,7 @@ export class ReadAdmission {
 
    /** Whether `leg` may be tried past an entry-point gate at all. */
    mayAttempt(leg: LegKind): boolean {
-      return mayAttempt(leg, this.switches);
+      return mayAttempt(leg);
    }
 
    /**
@@ -142,7 +145,13 @@ export class ReadAdmission {
               : tables;
       return {
          used: false,
-         decline: legDecline(leg, verdict.detail, tableIdsOf(declined)),
+         decline: legDecline(
+            leg,
+            verdict.reason,
+            verdict.detail,
+            tableIdsOf(declined),
+            verdict.comparison,
+         ),
       };
    }
 
@@ -170,7 +179,7 @@ export class ReadAdmission {
          probes: g.probes,
       };
       for (;;) {
-         const verdict = admitRead(leg, g.tables, facts, this.switches);
+         const verdict = admitRead(leg, g.tables, facts);
          if (verdict.admit !== "needs_probe") {
             return {
                verdict,
@@ -331,6 +340,10 @@ export class ReadAdmission {
       const judged = await this.gateColumnsOf(read, scopeReads);
       const reads =
          leg === "served" || leg === "rollup" ? await scopeReads() : undefined;
+      // Only a `storage=` table compares a given as its destination writes it.
+      const doubleNumberGiven =
+         read.some((t) => t.tier === "storage") &&
+         doubleNumberGivenOf(await scopeReads(), this.givens);
       const filters = await this.queryFilters(leg, answer);
       const result = await this.resultOrder(leg, answer);
       const readsAsOfBuild = [
@@ -355,6 +368,7 @@ export class ReadAdmission {
                   ? undefined
                   : { scoped: reads.scoped, gated: reads.gated },
             columnsListed: judged !== read,
+            ...(doubleNumberGiven ? { doubleNumberGiven } : {}),
             queryFilters: filters.facts,
             resultOrder: result.facts,
             ...(readsAsOfBuild
@@ -480,10 +494,15 @@ export class ReadAdmission {
       if (answer.rollupBaseSourceID !== undefined) {
          storedSources.add(answer.rollupBaseSourceID);
       }
+      const upstreams = builtOverSourceIDs(
+         tables,
+         this.bind as Snapshot | undefined,
+      );
       const reads = await resultReadsOfQuery(authorRunnable, storedIDs, {
          fromStage,
          ...(orderOnly !== undefined ? { orderOnly } : {}),
          storedSources,
+         ...(upstreams.size > 0 ? { upstreams } : {}),
       });
       if (reads === undefined) {
          return { facts: { applies: true, reads: "unread", tables }, tables };
@@ -524,7 +543,7 @@ export class ReadAdmission {
          ...(this.givens ? { givens: this.givens } : {}),
          ...(this.bind ? { bind: this.bind } : {}),
       };
-      const refusal =
+      const answered =
          request.side === "source"
             ? await this.collation.sourceRefusal({
                  authorRunnable: this.query.authorRunnable,
@@ -547,9 +566,13 @@ export class ReadAdmission {
       const probes: Partial<Record<Comparison, ComparisonProbes>> = {
          ...facts.probes,
       };
+      // A lookup answers text, or text with the comparison it declined on.
       probes[request.comparison] = {
          ...probes[request.comparison],
-         [request.side]: { refusal },
+         [request.side]:
+            answered === undefined || typeof answered === "string"
+               ? { refusal: answered }
+               : answered,
       };
       return { ...facts, probes };
    }
@@ -561,25 +584,135 @@ interface EntryRef {
    readonly sqlTarget: string | undefined;
 }
 
-/** The leg's own decline for an answer admission declined. */
+/** Each leg's decline code for each reason admission declines an answer. */
+const ADMISSION_DECLINE_CODES = {
+   served: {
+      as_of_build_access: "served_copy_as_of_build_access",
+      row_scope_inexact: "served_copy_row_scope_inexact",
+      row_scope_comparison: "served_copy_row_scope_comparison",
+      query_filter_comparison: "served_copy_filter_comparison",
+      result_order_comparison: "served_copy_result_order_comparison",
+   },
+   rollup: {
+      as_of_build_access: "rollup_as_of_build_access",
+      row_scope_inexact: "rollup_row_scope_inexact",
+      row_scope_comparison: "rollup_row_scope_comparison",
+      query_filter_comparison: "rollup_filter_comparison",
+      result_order_comparison: "rollup_result_order_comparison",
+   },
+   view: {
+      as_of_build_access: "view_as_of_build_access",
+      row_scope_inexact: "view_row_scope_inexact",
+      row_scope_comparison: "view_row_scope_comparison",
+      query_filter_comparison: "view_filter_comparison",
+      result_order_comparison: "view_result_order_comparison",
+   },
+   query: {
+      as_of_build_access: "query_as_of_build_access",
+      row_scope_inexact: "query_row_scope_inexact",
+      row_scope_comparison: "query_row_scope_comparison",
+      query_filter_comparison: "query_filter_comparison",
+      result_order_comparison: "query_result_order_comparison",
+   },
+} as const satisfies Record<
+   LegKind,
+   Record<Exclude<AdmissionDecline, "row_level_gate">, LegDecline["code"]>
+>;
+
+/**
+ * What the caller is told for each reason admission declines an answer:
+ * fixed text in the caller's terms ({@link admissionCallerDetail}), never a
+ * column, connection, table, dataset or project name. The verdict's own
+ * detail, which can quote the probes' reads (a stored column and its
+ * collation, a connection), is internal and goes to the logs only.
+ */
+const ADMISSION_CALLER_DETAIL = {
+   as_of_build_access:
+      "the query carries a gate or reads a given, and reads a table stored as of its build",
+   row_scope_inexact:
+      "the query's source scopes its rows by a column a stored table does not hold exactly",
+   row_scope_comparison:
+      "the query's source scopes its rows by a column a stored table does not compare as its source does",
+   query_filter_comparison:
+      "the query filters on a column a stored table does not compare as its source does",
+   result_order_comparison:
+      "the result orders or groups by a string a stored table does not compare as its source does",
+} as const satisfies Record<
+   Exclude<AdmissionDecline, "row_level_gate">,
+   string
+>;
+
+/**
+ * The leg's own decline for an answer admission declined, by why: the
+ * served copy and a rollup name the tables it declined for.
+ */
 function legDecline(
    leg: LegKind,
+   reason: Exclude<AdmissionDecline, "row_level_gate">,
    message: string,
    tableIds: string[],
+   comparison: ComparisonDecline | undefined,
 ): LegDecline {
+   const code = ADMISSION_DECLINE_CODES[leg][reason];
+   const detail = admissionCallerDetail(reason, comparison);
+   const named = comparison ? { comparison } : {};
    switch (leg) {
       case "served":
-         return new LegDecline("served_copy_not_served", message, { tableIds });
+         return new LegDecline(code, detail, { message, tableIds, ...named });
       case "rollup":
-         return new LegDecline("rollup_row_level_gate", message, {
+         return new LegDecline(code, detail, {
+            message,
             shapeCheck: true,
             tableIds,
+            ...named,
          });
       case "view":
-         return new LegDecline("view_missing_field", message);
       case "query":
-         return new LegDecline("query_missing_field", message);
+         return new LegDecline(code, detail, { message, ...named });
    }
+}
+
+/** Where each comparison decline names the field it declined over. */
+const ADMISSION_CALLER_FIELD = {
+   row_scope_comparison: (f: string) =>
+      `the query's source scopes its rows by ${f}, which a stored table does not compare as its source does`,
+   query_filter_comparison: (f: string) =>
+      `the query filters on ${f}, which a stored table does not compare as its source does`,
+   result_order_comparison: (f: string) =>
+      `the result orders or groups by ${f}, which a stored table does not compare as its source does`,
+} as const;
+
+/** Why a comparison declines, in the caller's terms, by its closed `why`. */
+const COMPARISON_WHY_TEXT: Readonly<Record<ComparisonWhy, string>> = {
+   strings_unread: "how its source compares the string could not be read",
+   collation_mismatch:
+      "its source compares the string under a collation the stored table does not keep",
+   caller_collate: "the query's own SQL sets a collation",
+};
+
+/**
+ * The caller's detail for a decline: {@link ADMISSION_CALLER_DETAIL}'s fixed
+ * text, and, for a comparison its probe accounted for, the field path of the
+ * queried source it compared (as the query names it, from the query's own
+ * reads) and why, by its closed {@link ComparisonWhy}. Never a column,
+ * connection, table, dataset or project name: the field is a model path,
+ * and the rest is fixed text.
+ */
+export function admissionCallerDetail(
+   reason: Exclude<AdmissionDecline, "row_level_gate">,
+   comparison: ComparisonDecline | undefined,
+): string {
+   if (comparison === undefined) return ADMISSION_CALLER_DETAIL[reason];
+   const why = COMPARISON_WHY_TEXT[comparison.why];
+   // malloy-text: a field path quoted in a caller's sentence, not Malloy
+   const field = `\`${comparison.field}\``;
+   const named =
+      comparison.field !== undefined && reason in ADMISSION_CALLER_FIELD
+         ? ADMISSION_CALLER_FIELD[
+              reason as keyof typeof ADMISSION_CALLER_FIELD
+           ](field)
+         : ADMISSION_CALLER_DETAIL[reason];
+   return `${named}: ${why}`;
 }
 
 /**
@@ -619,6 +752,35 @@ function tableIdsOf(tables: readonly TableRead[]): string[] {
    });
 }
 
+/**
+ * The sources (by `sourceID`) of the bound database tables that the database
+ * tables in `tables` record their builds read (each entry's `builtFrom`):
+ * the stored upstreams a column the result reads through a query-shaped
+ * base's pipeline may pass through, which the stored side then judges by
+ * that upstream's contract (`admission_lookup.ts`).
+ */
+function builtOverSourceIDs(
+   tables: readonly TableRead[],
+   snapshot: Snapshot | undefined,
+): Set<string> {
+   const addresses = new Set<string>();
+   for (const t of tables) {
+      if (t.tier !== "database") continue;
+      const handle = (t as { virtualHandle?: unknown }).virtualHandle;
+      if (typeof handle !== "string") continue;
+      for (const b of snapshot?.entries[handle]?.builtFrom ?? []) {
+         addresses.add(b.sourceEntityId);
+      }
+   }
+   const ids = new Set<string>();
+   if (addresses.size === 0) return ids;
+   for (const b of snapshot?.bindings ?? []) {
+      if (b.tier !== "database" || !addresses.has(b.virtualHandle)) continue;
+      for (const id of b.sourceIDs ?? []) ids.add(id);
+   }
+   return ids;
+}
+
 /** The sources (by `sourceID`) whose stored tables `tables` are. */
 function storedSourceIDs(tables: readonly TableRead[]): Set<string> {
    const ids = new Set<string>();
@@ -640,6 +802,9 @@ function storedSourceIDs(tables: readonly TableRead[]): Set<string> {
  * its build recorded it exact. Fail closed: a `storage=` table with no
  * contract, or whose gates cannot be read or name a column no table read
  * holds, keeps no gate.
+ *
+ * Whether a gate column holding an exact number is compared as a double is
+ * admission's (`ReadFacts.doubleNumberGiven`, {@link doubleNumberGivenOf}).
  */
 async function withRecordedGateColumns(
    tables: readonly TableRead[],
@@ -693,6 +858,28 @@ async function withRecordedGateColumns(
          gateColumnsExactRecorded: judged.length === 0,
       };
    });
+}
+
+/**
+ * Whether a value the gates and row scope compare would be written as a
+ * literal the `storage=` destination reads as a double
+ * (`ReadFacts.doubleNumberGiven`): the caller's value of a given they compare
+ * (every given, when the reads do not name them: the rows are also scoped by
+ * a `where:`), by `givensRenderAsDouble` (domain/number_given_literal.ts), or
+ * a number literal in their text.
+ */
+function doubleNumberGivenOf(
+   reads: GateReads | undefined,
+   givens: Readonly<Record<string, unknown>> | undefined,
+): boolean {
+   const names = reads?.givenNames;
+   const compared =
+      names === undefined
+         ? givens
+         : Object.fromEntries(
+              Object.entries(givens ?? {}).filter(([name]) => names.has(name)),
+           );
+   return givensRenderAsDouble(compared) || reads?.doubleLiteral === true;
 }
 
 /**

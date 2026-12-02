@@ -10,10 +10,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
    disposeScenarios,
@@ -59,7 +56,6 @@ source: aa_flights is flights extend {
 
 describe("R4: a persisted view answers its exact call, equal to live", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -240,118 +236,15 @@ source: ops is duckdb.table('fl') extend {
 }
 `;
 
-for (const gatedSwitch of [true, false]) {
-   describe(`R4: a persisted view on a gated source (gated sources ${gatedSwitch ? "on" : "off"})`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSwitch
-                  ? "true"
-                  : "false",
-            },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": gatedModel },
-            seedSql,
-            persistedViews: true,
-            database: ["ops__by_tenant__view"],
-         });
-      });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-
-      it("refuses a view that does not group by the access filter's field (question 3)", () => {
-         expect(fixture.viewRefusals.some((r) => r.includes("`tenant`"))).toBe(
-            true,
-         );
-      });
-
-      for (const tenant of ["t1", "t2"]) {
-         it(`grafts the gate on the view's table for ${tenant}, equal to live`, async () => {
-            const malloy = "run: ops -> by_tenant";
-            const run = await fixture.run({
-               name: tenant,
-               malloy,
-               givens: { TENANT: tenant },
-               expectLive: !gatedSwitch,
-            });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            console.log(
-               "ROWS",
-               JSON.stringify(run.live),
-               JSON.stringify(run.served),
-               run.servedFrom,
-            );
-            expect(run.served.length).toBeGreaterThan(0);
-            fixture.setBindings(fixture.bindings);
-            const result = await fixture.model.runQuery(
-               (
-                  await import("../../../src/service/access_record")
-               ).unrecordedAudit(),
-               { query: malloy, filterParams: {}, givens: { TENANT: tenant } },
-               (
-                  await import("../../../src/service/model_query_request")
-               ).QueryPrivileges.of({ bypassFilters: true }),
-            );
-            const view = result.path?.considered.find((c) => c.kind === "view");
-            if (gatedSwitch) {
-               expect(result.path?.servedBy.kind).toBe("view");
-            } else {
-               expect(view?.reason).toBe("ROW_LEVEL_GATE");
-            }
-         });
-      }
-
-      it("answers the refused view live", async () => {
-         const run = await fixture.run({
-            name: "refused",
-            malloy: "run: ops -> by_carrier",
-            givens: { TENANT: "t1" },
-            expectLive: true,
-         });
-         expect(rowDifference(run.live, run.served)).toBeUndefined();
-      });
-   });
-}
-
-// The routed re-proof compares the variant's whole gate set with live's:
-// a view declared on an extension carries its base's lock (inherited) and
-// its own access filter, both written on the variant, both re-proven.
-const twoGateModel = `##! experimental { givens }
-given: TENANT :: string is ""
-given: ROLE :: string is ""
-
-#(authorize) $ROLE = 'admin'
-source: base is duckdb.table('fl') extend {
-  measure: n is count()
-}
-
-#(access_filter) tenant = $TENANT
-source: ops is base extend {
-  #@ persist name="ops_by_tenant2"
-  view: by_tenant is { group_by: tenant, carrier; aggregate: n }
-}
-`;
-
-describe("R4: a persisted view on an extension with an inherited lock and its own filter", () => {
+describe("R4: a persisted view on a gated source", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
-         files: { "m.malloy": twoGateModel },
+         files: { "m.malloy": gatedModel },
          seedSql,
          persistedViews: true,
          database: ["ops__by_tenant__view"],
@@ -362,49 +255,52 @@ describe("R4: a persisted view on an extension with an inherited lock and its ow
       await disposeScenarios();
    });
 
+   it("refuses a view that does not group by the access filter's field (question 3)", () => {
+      expect(fixture.viewRefusals.some((r) => r.includes("`tenant`"))).toBe(
+         true,
+      );
+   });
+
    for (const tenant of ["t1", "t2"]) {
-      it(`answers ${tenant} from the view's table, equal to live`, async () => {
+      it(`answers ${tenant} live past the gate, equal to live`, async () => {
          const malloy = "run: ops -> by_tenant";
-         const givens = { TENANT: tenant, ROLE: "admin" };
-         const run = await fixture.run({ name: tenant, malloy, givens });
+         const run = await fixture.run({
+            name: tenant,
+            malloy,
+            givens: { TENANT: tenant },
+            expectLive: true,
+         });
          expect(rowDifference(run.live, run.served)).toBeUndefined();
+         console.log(
+            "ROWS",
+            JSON.stringify(run.live),
+            JSON.stringify(run.served),
+            run.servedFrom,
+         );
          expect(run.served.length).toBeGreaterThan(0);
-         for (const row of run.served) expect(row.tenant).toBe(tenant);
          fixture.setBindings(fixture.bindings);
          const result = await fixture.model.runQuery(
             (
                await import("../../../src/service/access_record")
             ).unrecordedAudit(),
-            { query: malloy, filterParams: {}, givens },
+            { query: malloy, filterParams: {}, givens: { TENANT: tenant } },
             (
                await import("../../../src/service/model_query_request")
             ).QueryPrivileges.of({ bypassFilters: true }),
          );
-         expect(result.path?.servedBy.kind).toBe("view");
+         const view = result.path?.considered.find((c) => c.kind === "view");
+         expect(view?.reason).toBe("ROW_LEVEL_GATE");
       });
    }
 
-   it("denies a caller the inherited lock refuses", async () => {
-      fixture.setBindings(fixture.bindings);
-      const outcome = await fixture.model
-         .runQuery(
-            (
-               await import("../../../src/service/access_record")
-            ).unrecordedAudit(),
-            {
-               query: "run: ops -> by_tenant",
-               filterParams: {},
-               givens: { TENANT: "t1", ROLE: "viewer" },
-            },
-            (
-               await import("../../../src/service/model_query_request")
-            ).QueryPrivileges.of({ bypassFilters: true }),
-         )
-         .then(
-            () => undefined,
-            (e: unknown) => e,
-         );
-      expect((outcome as Error)?.constructor?.name).toBe("AccessDeniedError");
+   it("answers the refused view live", async () => {
+      const run = await fixture.run({
+         name: "refused",
+         malloy: "run: ops -> by_carrier",
+         givens: { TENANT: "t1" },
+         expectLive: true,
+      });
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });
 
@@ -431,7 +327,6 @@ source: public_flights is flights include {
 
 describe("R4: a persisted view answers only on the source whose statement annotates it", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": declaringModel },
@@ -482,8 +377,11 @@ describe("R4: a persisted view answers only on the source whose statement annota
 
 // A row-level gate on a JOINED source the view reads is not the entry
 // point's: gates are never walked through joins (docs/row-level-access.md),
-// so live reads every row too, and the view's table answers, equal to live,
-// with the gated switch on or off.
+// so live reads every row too, and a view's table bound for it answers, equal
+// to live. This harness builds the table without the build plan's tier
+// check; the package's own plan refuses it, as every mechanism refuses a
+// frozen table over a gate it reaches
+// (persisted_result_joined_gate.component.spec.ts).
 const joinGatedModel = `##! experimental { givens }
 given: TENANT :: string is ""
 
@@ -500,53 +398,45 @@ source: ops is duckdb.table('fl') extend {
 }
 `;
 
-for (const gatedSwitch of [true, false]) {
-   describe(`R4: a persisted view reading a gated join (gated sources ${gatedSwitch ? "on" : "off"})`, () => {
-      let restore: () => void;
-      let fixture: R4Fixture;
-      beforeAll(async () => {
-         restore = installSettings({
-            env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
-               PUBLISHER_MATERIALIZE_GATED_SOURCES: gatedSwitch
-                  ? "true"
-                  : "false",
-            },
-         }).restore;
-         fixture = await buildScenario({
-            files: { "m.malloy": joinGatedModel },
-            seedSql,
-            persistedViews: true,
-            database: ["ops__by_joined_tenant__view"],
-         });
+describe("R4: a persisted view reading a gated join", () => {
+   let restore: () => void;
+   let fixture: R4Fixture;
+   beforeAll(async () => {
+      restore = installSettings({
+         env: {},
+      }).restore;
+      fixture = await buildScenario({
+         files: { "m.malloy": joinGatedModel },
+         seedSql,
+         persistedViews: true,
+         database: ["ops__by_joined_tenant__view"],
       });
-      afterAll(async () => {
-         restore();
-         await disposeScenarios();
-      });
-
-      for (const tenant of ["t1", "t2"]) {
-         it(`answers ${tenant} from the view's table, equal to live`, async () => {
-            const malloy = "run: ops -> by_joined_tenant";
-            const run = await fixture.run({
-               name: tenant,
-               malloy,
-               givens: { TENANT: tenant },
-            });
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-            fixture.setBindings(fixture.bindings);
-            const result = await fixture.model.runQuery(
-               (
-                  await import("../../../src/service/access_record")
-               ).unrecordedAudit(),
-               { query: malloy, filterParams: {}, givens: { TENANT: tenant } },
-               (
-                  await import("../../../src/service/model_query_request")
-               ).QueryPrivileges.of({ bypassFilters: true }),
-            );
-            expect(result.path?.servedBy.kind).toBe("view");
-         });
-      }
    });
-}
+   afterAll(async () => {
+      restore();
+      await disposeScenarios();
+   });
+
+   for (const tenant of ["t1", "t2"]) {
+      it(`answers ${tenant} from the view's table, equal to live`, async () => {
+         const malloy = "run: ops -> by_joined_tenant";
+         const run = await fixture.run({
+            name: tenant,
+            malloy,
+            givens: { TENANT: tenant },
+         });
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         fixture.setBindings(fixture.bindings);
+         const result = await fixture.model.runQuery(
+            (
+               await import("../../../src/service/access_record")
+            ).unrecordedAudit(),
+            { query: malloy, filterParams: {}, givens: { TENANT: tenant } },
+            (
+               await import("../../../src/service/model_query_request")
+            ).QueryPrivileges.of({ bypassFilters: true }),
+         );
+         expect(result.path?.servedBy.kind).toBe("view");
+      });
+   }
+});

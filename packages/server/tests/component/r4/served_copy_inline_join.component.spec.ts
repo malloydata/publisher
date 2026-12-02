@@ -15,17 +15,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { ModelDef } from "@malloydata/malloy";
 import { classificationFindingsBySource } from "../../../src/service/classification_findings";
-import {
-   installSettings,
-   useMaterializationOn,
-} from "../../../src/test_helpers/settings_env";
+import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    PackageMaterialization,
    type PackageMaterializationOwner,
 } from "../../../src/service/materialization/package_materialization";
 import {
    buildScenario,
+   columnsNamed,
    disposeScenarios,
+   expectLiveColumn,
    rowDifference,
    type R4Fixture,
 } from "./harness";
@@ -92,7 +91,6 @@ source: flights_wide is duckdb.table('flights') extend {
 
 describe("R4: an inlined join_one served from its stored columns", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
@@ -279,7 +277,6 @@ const keptModel = model.replace(
 
 describe("R4: an inlined join the record cannot stand in for is kept as written", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": keptModel },
@@ -339,7 +336,6 @@ const sameConnectionModel = keptModel
 
 describe("R4: an inlined join kept as written on one connection is warned", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": sameConnectionModel },
@@ -428,7 +424,6 @@ const findingsOf = (modelDef: unknown, source: string) =>
 
 describe("R4: a classified inlined join keeps its classes, and declines per query", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": classifiedModel("none", true) },
@@ -489,23 +484,43 @@ describe("R4: a classified inlined join keeps its classes, and declines per quer
       });
    }
 
-   const declined = [
+   // The record's field is given the joined field's notes before any query
+   // compiles, so the column comes back as live's.
+   const servedWithNotes = [
       [
          "a classified joined field as a column",
          "run: flights_wide -> { group_by: carriers.nickname; aggregate: flight_count }",
+         "nickname",
       ],
       [
          "a joined field classified none as a column",
          "run: flights_wide -> { group_by: carriers.region; aggregate: flight_count }",
-      ],
-      ["a view that returns one", "run: flights_wide -> by_nickname"],
-      [
-         "a nest of a view that returns one",
-         "run: flights_wide -> { group_by: nick; nest: by_nickname }",
+         "region",
       ],
       [
          "a select of one",
          "run: flights_wide -> { select: id, carriers.nickname }",
+         "nickname",
+      ],
+   ] as const;
+   for (const [name, malloy, column] of servedWithNotes) {
+      it(`serves ${name} from the table, with live's annotations on the column`, async () => {
+         const run = await fixture.run({ name, malloy });
+         expect(run.servedVia).toBe("served_copy");
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+         expectLiveColumn(run, column);
+         expect(JSON.stringify(columnsNamed(run.liveSchema, column))).toContain(
+            "#(classification)",
+         );
+      });
+   }
+
+   // A view compiled into the copy before the notes reached the record.
+   const declined = [
+      ["a view that returns one", "run: flights_wide -> by_nickname"],
+      [
+         "a nest of a view that returns one",
+         "run: flights_wide -> { group_by: nick; nest: by_nickname }",
       ],
    ] as const;
    for (const [name, malloy] of declined) {
@@ -524,7 +539,6 @@ describe("R4: a classified inlined join keeps its classes, and declines per quer
 
 describe("R4: a partly classified inlined join reports live's coverage, and stays served", () => {
    let fixture: R4Fixture;
-   useMaterializationOn();
    beforeAll(async () => {
       // `carriers.since` declares no class; no #(carries), so it loads.
       fixture = await buildScenario({
@@ -577,11 +591,7 @@ describe("R4: a row-level gate on an inlined join's field", () => {
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: {
-            PERSIST_STORAGE_MODE: "on",
-            PUBLISHER_MATERIALIZE: "true",
-            PUBLISHER_MATERIALIZE_GATED_SOURCES: "true",
-         },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: { "m.malloy": gatedModel },
@@ -595,14 +605,16 @@ describe("R4: a row-level gate on an inlined join's field", () => {
    });
 
    for (const regions of [["east"], ["east", "west"], []]) {
-      it(`answers [${regions.join(", ")}] from the table, with the gate's rows only`, async () => {
+      // The gate reads a field through the join, and a gated storage= table
+      // is read past its gate only when the bind marks it: live answers.
+      it(`answers [${regions.join(", ")}] live, with the gate's rows only`, async () => {
          const run = await fixture.run({
             name: regions.join(","),
             malloy:
                "run: flights_wide -> { group_by: carrier_region, carrier_nickname; aggregate: flight_count, total_distance }",
             givens: { REGIONS: regions },
          });
-         expect(run.servedVia).toBe("served_copy");
+         expect(run.servedVia).toBeUndefined();
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          for (const row of run.served) {
             expect(regions).toContain(row.carrier_region as string);

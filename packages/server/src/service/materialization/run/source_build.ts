@@ -30,8 +30,7 @@ import { logger } from "../../../logger";
 import {
    recordChainedStorageBuild,
    recordUpstreamReadUnchecked,
-} from "../../../materialization_metrics";
-import { getPersistStorageMode } from "../../../config";
+} from "./run_telemetry";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
 import {
    buildSQLOf,
@@ -86,7 +85,13 @@ import {
 } from "./database_column_read";
 import { readStoredEntries, type StoredTableSite } from "./stored_table_read";
 import { liveCollationsOf } from "./column_contract_capture";
-import type { BigQueryBuildUnread } from "../domain/collation";
+import { classifyBuildError } from "./build_failure_class";
+import {
+   type BigQueryBuildUnread,
+   bigqueryUnreadMayRead,
+   type Collation,
+} from "../domain/collation";
+import { splitSourceID } from "../domain/table_plans";
 
 /**
  * The persisted sources `persistSource` reads, from the author's model
@@ -362,8 +367,7 @@ function renderBuildSQL(
    reach: ReturnType<typeof persistedReach>,
    moved: MovedUpstreams,
 ) {
-   const isStorageBuild =
-      instructionTier(instruction, getPersistStorageMode()) === "storage";
+   const isStorageBuild = instructionTier(instruction) === "storage";
    // Warehouse-executed build SQL cannot see a storage upstream's
    // DuckDB/DuckLake table, so storage upstreams are excluded from the build
    // manifest, and a render that reads one inlines it.
@@ -477,7 +481,7 @@ function renderBuildSQL(
    // declare by the author's source it stands for, read from the
    // companion's own name for it or its declared name.
    const presentedMiss = (sourceID: string, name?: string) => {
-      for (const n of [name, sourceID.split("@")[0]]) {
+      for (const n of [name, splitSourceID(sourceID)?.name ?? sourceID]) {
          if (n === undefined) continue;
          const presented = presentedSourceName(n, planFacts);
          if (presented !== n) return presented;
@@ -796,12 +800,6 @@ export interface SourceBuildOptions {
    /** The default knows nothing; only test seams rely on it. */
    planFacts?: ChainedPlanFacts;
    /**
-    * Statements that drop this package's own leftover `name=` view at the
-    * table's name, run first in the build's own transaction (DuckDB,
-    * Postgres; leftover_name_views.ts).
-    */
-   replacesView?: string[];
-   /**
     * A `storage=` rollup's base stored in its destination, which the run
     * holds current and fresh enough (instructed_build.ts): the build groups
     * that table's rows in the destination, and reads the warehouse only
@@ -874,7 +872,6 @@ export async function buildSource(
       incremental,
       contentSourceEntityId,
       planFacts = NO_PLAN_FACTS,
-      replacesView,
       storedBase,
       storedInDestination,
       stringReads,
@@ -991,7 +988,6 @@ export async function buildSource(
          planFacts,
          lift,
          ...(extensionParent ? { extensionParent } : {}),
-         ...(replacesView ? { replacesView } : {}),
          ...(storedBase ? { storedBase } : {}),
          ...(storedInDestination ? { storedInDestination } : {}),
          ...(stringReads ? { stringReads } : {}),
@@ -1003,15 +999,14 @@ export async function buildSource(
             connection,
             buildSQL,
             environment.bigqueryBuildCompareBinary
-               ? () =>
-                    environment.bigqueryBuildCompareBinary!({
-                       connection,
-                       source: persistSource,
-                       sql: buildSQL,
-                       onUnread: (unread) =>
-                          logBigQueryBuildUnread(persistSource, unread),
-                    })
+               ? bigqueryReadOf(
+                    environment.bigqueryBuildCompareBinary,
+                    connection,
+                    persistSource,
+                    buildSQL,
+                 )
                : undefined,
+            (err) => classifyBuildError(err) === false,
          ),
       });
       return withExtensionReuse(built, planFacts, persistSource.sourceID);
@@ -1034,7 +1029,6 @@ export async function buildSource(
          sourceEntityId: contentSourceEntityId,
          ...(extensionParent ? { parent: extensionParent } : {}),
       }),
-      ...(replacesView ? { replacesView } : {}),
       ...(signal ? { signal } : {}),
    };
    const built = await DATABASE.build(request);
@@ -1181,6 +1175,47 @@ function suppliedAtWrongTier(
  * them, on every run. Names where the read looked (connection, project,
  * location, dataset, table) and a bounded reason, never a driver's text.
  */
+/**
+ * The BigQuery catalog read a `storage=` build's contract records its
+ * strings by: whether they compare byte-exact, or `unread` when the read
+ * failed in a way a rebuild may not ({@link bigqueryUnreadMayRead}), so
+ * the contract records its `none` as unread rather than read.
+ */
+function bigqueryReadOf(
+   read: NonNullable<BuildEnvironment["bigqueryBuildCompareBinary"]>,
+   connection: MalloyConnection,
+   source: PersistSource,
+   sql: string,
+): (
+   columns: string[],
+) => Promise<boolean | "unread" | ReadonlyMap<string, Collation>> {
+   return async (columns) => {
+      let mayRead = false;
+      const binary = await read({
+         connection,
+         source,
+         sql,
+         columns,
+         onUnread: (unread) => {
+            mayRead = bigqueryUnreadMayRead(unread);
+            logBigQueryBuildUnread(source, unread);
+         },
+      });
+      if (typeof binary === "boolean") {
+         return !binary && mayRead ? "unread" : binary;
+      }
+      // Column by column: a column it left out is unread when a rebuild may
+      // read it, else settled unknown.
+      const judged = new Map<string, Collation>();
+      for (const c of columns) {
+         const b = binary.get(c);
+         if (b !== undefined) judged.set(c, b ? "binary" : "unknown");
+         else if (!mayRead) judged.set(c, "unknown");
+      }
+      return judged;
+   };
+}
+
 export function logBigQueryBuildUnread(
    source: PersistSource,
    unread: BigQueryBuildUnread,
@@ -1192,9 +1227,12 @@ export function logBigQueryBuildUnread(
          connectionName: source.connectionName,
          reason: unread.reason,
          ...(unread.project !== undefined ? { project: unread.project } : {}),
-         location: unread.location ?? "per-dataset",
+         ...(unread.location !== undefined
+            ? { location: unread.location }
+            : {}),
          ...(unread.dataset !== undefined ? { dataset: unread.dataset } : {}),
          ...(unread.table !== undefined ? { table: unread.table } : {}),
+         ...(unread.projectReadDenied ? { projectReadDenied: true } : {}),
          ...(unread.tableType !== undefined
             ? { tableType: unread.tableType }
             : {}),

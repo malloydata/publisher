@@ -60,7 +60,7 @@ const COMPILE_DESCRIPTION = `Compile-check Malloy without running a query; use i
 - environmentName, packageName, modelPath: required. source: required at append/file, optional at package. Caller source may not declare #(authorize) or #(access_filter) outside prose.
 
 ## Response
-{ status: "success"|"error", diagnostics: [{ severity, message, code, model, line, character, endLine, endCharacter, replacement }], sql? }. Positions are 0-based; model is the package-relative file it points at (possibly existing content, not your source). status is "error" only if an error-severity diagnostic exists; errors also appear in a plain text block.`;
+{ status: "success"|"error", diagnostics: [{ severity, message, code, model, line, character, endLine, endCharacter, replacement }], sql?, materializationSummary? }. Positions are 0-based; model is the package-relative file it points at (possibly existing content, not your source). status is "error" only if an error-severity diagnostic exists; errors also appear in a plain text block.`;
 
 /** The flattened diagnostic shape this tool returns. */
 type CompileDiagnostic = {
@@ -186,6 +186,9 @@ export function registerCompileTool(
                status: result.status,
                diagnostics,
                ...(result.sql !== undefined && { sql: result.sql }),
+               ...(result.materializationSummary !== undefined && {
+                  materializationSummary: result.materializationSummary,
+               }),
             };
 
             // isError so the agent does not treat the model as valid, with a

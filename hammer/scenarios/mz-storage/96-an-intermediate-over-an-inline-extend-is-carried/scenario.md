@@ -22,8 +22,6 @@ table.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.iie_orders
 
 | order_id:int | region_id:int | amount:num |

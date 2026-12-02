@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -15,7 +14,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "all_rollup@<hammer>/hbi/hbi.malloy": "persist",
       "scoped_rollup@<hammer>/hbi/hbi.malloy": "persist"

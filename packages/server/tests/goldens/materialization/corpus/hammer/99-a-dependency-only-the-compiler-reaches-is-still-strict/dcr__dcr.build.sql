@@ -74,3 +74,74 @@ SELECT
 FROM built.daily as base
  LEFT JOIN built.counts AS c_0
   ON base."order_date"=c_0."order_date"
+
+-- generated files
+
+-- ==== <hammer>/dcr/dcr.malloy (text 1 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.dcr_orders')
+
+                            
+source: counts is orders -> {
+  group_by: order_date
+  aggregate: order_count is count()
+}
+
+                           
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+} extend {
+  join_one: c is counts on order_date = c.order_date
+}
+
+                                         
+source: rollup is daily -> {
+  aggregate:
+    grand_total is total_amount.sum()
+    orders is c.order_count.sum()
+}
+
+#@ persist name="dcr_counts"
+source: counts__persist is counts
+
+#@ persist name="dcr_daily"
+source: daily__persist is daily
+
+#@ persist name="dcr_rollup" storage=lake
+source: rollup__persist is rollup
+
+-- ==== <hammer>/dcr/dcr.malloy (text 2 of 2)
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.dcr_orders')
+
+#@ persist name="dcr_counts"
+source: counts is orders -> {
+  group_by: order_date
+  aggregate: order_count is count()
+}
+
+#@ persist name="dcr_daily"
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total_amount is amount.sum()
+} extend {
+  join_one: c is counts on order_date = c.order_date
+}
+
+                                         
+source: rollup is daily -> {
+  aggregate:
+    grand_total is total_amount.sum()
+    orders is c.order_count.sum()
+}
+
+#@ persist name="dcr_daily"
+source: daily__persist is daily
+
+#@ persist name="dcr_rollup" storage=lake
+source: rollup__persist is rollup

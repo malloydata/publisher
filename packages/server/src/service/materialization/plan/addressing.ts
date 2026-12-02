@@ -9,7 +9,6 @@
  * hashed with. The one place an address is computed.
  */
 
-import { storageWritable } from "../domain/placement";
 import type {
    BuildManifest,
    BuildTarget,
@@ -18,10 +17,7 @@ import type {
    UnbuildableSource,
 } from "@malloydata/malloy";
 import { makeDigest } from "@malloydata/malloy";
-import {
-   getPersistAddressIncludesDestination,
-   getPersistStorageMode,
-} from "../../../config";
+import { getPersistAddressIncludesDestination } from "../../../config";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { tableNamesMeet } from "../domain/table_name";
 import {
@@ -29,8 +25,8 @@ import {
    deriveAnnotationFields,
 } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
-import { notesDeclarePersist } from "./declaration";
-import { reachableSourceIDs } from "../text/source_map";
+import { tableOwnerOf } from "./declaration";
+import { targetUpstreams } from "./table_reads";
 import { sourceReads } from "../../governance/ir/source_reads";
 import {
    type UpstreamSchemaReadings,
@@ -53,7 +49,7 @@ function sourceBuildOf(
    for (const target of build.targets) {
       for (const source of target.sources) {
          order.push(source.sourceID);
-         dependsOn[source.sourceID] = upstreamsOf(source, target);
+         dependsOn[source.sourceID] = targetUpstreams(source, target);
       }
    }
    // Malloy reports an unbuildable source without the tables it reads.
@@ -63,40 +59,6 @@ function sourceBuildOf(
       dependsOn[source.sourceID] = [];
    }
    return { connectionName: build.connectionName, order, dependsOn };
-}
-
-/**
- * The upstream sources `source` reads, of those its target depends on. Malloy
- * groups same-SQL sources into one target and gives each target the union of
- * its sources' upstream targets, so a target's dependency holds every source
- * of the upstream target: a database twin and its `storage=` twin alike. Each
- * upstream target is narrowed to the sources `source`'s own definition reaches
- * ({@link reachableSourceIDs}); an upstream target none of whose sources it is
- * seen to reach keeps every source, so an edge is never lost to a walk that
- * could not read the definition.
- */
-function upstreamsOf(source: PersistSource, target: BuildTarget): string[] {
-   const reached = reachedBy(source);
-   return target.dependsOn.flatMap((upstream) => {
-      const ids = upstream.sources.map((s) => s.sourceID);
-      if (reached === undefined) return ids;
-      const read = ids.filter((id) => reached.has(id));
-      return read.length > 0 ? read : ids;
-   });
-}
-
-/** The sourceIDs `source`'s definition reaches, or undefined when unreadable. */
-function reachedBy(source: PersistSource): Set<string> | undefined {
-   try {
-      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
-      if (def === undefined || def === null) return undefined;
-      return reachableSourceIDs(
-         [def],
-         plannedModelDefOf(source as { _model?: { _modelDef?: unknown } }),
-      );
-   } catch {
-      return undefined;
-   }
 }
 
 /**
@@ -169,6 +131,29 @@ export function isUnkeyable(source: PersistSource): boolean {
 }
 
 /**
+ * Give `source`, a source the planner reads in its own model's compile, the
+ * build target a generated companion's build source for it came back with,
+ * or the reason that compile could not key it: as {@link plannedSources}
+ * registers the sources Malloy's own walk returns, so {@link buildTargetOf}
+ * and {@link isUnkeyable} answer for it. Its address is computed from the
+ * target's SQL, so it is the address the build source would have.
+ */
+export function attachBuildTarget(
+   source: PersistSource,
+   attached: { target: BuildTarget } | { unkeyable: string },
+): void {
+   const forced = forcedUnkeyable?.(source);
+   const built = forced !== undefined ? { unkeyable: forced } : attached;
+   if ("target" in built) {
+      buildTargets.set(source, built.target);
+      unkeyable.delete(source);
+   } else {
+      unkeyable.set(source, built.unkeyable);
+      buildTargets.delete(source);
+   }
+}
+
+/**
  * Test doubles' chosen addresses, keyed by their TARGET. A fake target names
  * the address its fixture asserts, where a real one is hashed; a source with a
  * destination folded into its address still folds it over the chosen one (see
@@ -176,6 +161,29 @@ export function isUnkeyable(source: PersistSource): boolean {
  * `test_helpers/materialization_test_fixtures`, never on a real target.
  */
 const testAddresses = new WeakMap<BuildTarget, string>();
+
+/**
+ * A test seam: a source this names is attached as one Malloy could not key,
+ * with the problem it returns, wherever its build target is attached, so a
+ * spec can prove that one unkeyable source of a shape nobody has found yet
+ * never fails a whole run. Undefined (the default) forces nothing.
+ *
+ * It forces the run's compile only, not the plan's. So a forced source whose
+ * SQL is identical to a sibling's makes the plan and the run address that
+ * sibling differently (the {@link foldDistinctTableNames} fold drops), which
+ * yields an orphan table and a NOT_BUILT sibling that production cannot produce.
+ * Give a forced source SQL of its own.
+ */
+let forcedUnkeyable:
+   | ((source: PersistSource) => string | undefined)
+   | undefined;
+
+/** See {@link forcedUnkeyable}. For tests only; pass undefined to clear it. */
+export function forceUnkeyableForTests(
+   force: ((source: PersistSource) => string | undefined) | undefined,
+): void {
+   forcedUnkeyable = force;
+}
 
 /** See {@link testAddresses}. For test fixtures only. */
 export function setTestAddressForTarget(
@@ -290,55 +298,6 @@ export function renameBuildSourceIDs(
          ]),
       ),
    };
-}
-
-/**
- * `builds` with an edge from each downstream, a persisted view's or named
- * query's build source or a rollup (`kind` `view` or `rollup`), to every
- * planned table its definition reaches ({@link reachedBy}). Their companions
- * are compiled over the author's files with the source-level `#@` lines
- * blanked, so Malloy's own targets name no upstream for them; the edges say
- * what their rows are computed from, which a run orders by
- * (`sourcesInDependencyOrder`) and a host walks for a rerun's upstream
- * closure. An upstream is a table of another kind: nothing reads a view's or
- * a rollup's table. A definition that cannot be read adds no edge.
- */
-export function withDownstreamEdges(
-   builds: readonly SourceBuild[],
-   tables: Readonly<
-      Record<string, { kind: string; source: PersistSource } | undefined>
-   >,
-): SourceBuild[] {
-   const upstreamIDs = new Set(
-      Object.entries(tables).flatMap(([id, table]) =>
-         table && table.kind !== "view" && table.kind !== "rollup" ? [id] : [],
-      ),
-   );
-   const edges = new Map<string, string[]>();
-   const edgesOf = (sourceID: string): string[] => {
-      let found = edges.get(sourceID);
-      if (found !== undefined) return found;
-      const table = tables[sourceID];
-      const reached =
-         table && (table.kind === "view" || table.kind === "rollup")
-            ? reachedBy(table.source)
-            : undefined;
-      found = [...(reached ?? [])]
-         .filter((id) => id !== sourceID && upstreamIDs.has(id))
-         .sort();
-      edges.set(sourceID, found);
-      return found;
-   };
-   return builds.map((build) => {
-      let changed = false;
-      const dependsOn: Record<string, string[]> = {};
-      for (const [sourceID, reads] of Object.entries(build.dependsOn)) {
-         const added = edgesOf(sourceID).filter((id) => !reads.includes(id));
-         if (added.length > 0) changed = true;
-         dependsOn[sourceID] = added.length > 0 ? [...reads, ...added] : reads;
-      }
-      return changed ? { ...build, dependsOn } : build;
-   });
 }
 
 /** `build` without the sourceIDs `drop` names, wherever they appear. */
@@ -487,14 +446,11 @@ export function compilerBuildId(
 /**
  * The storage destination folded into `source`'s address, or undefined: the
  * destination it declares with `storage=`, when
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on and
- * `PERSIST_STORAGE_MODE` is not `off` (off, `storage=` is inert and the source
- * builds in the database tier). Undefined for every database source, so turning the
+ * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on. Undefined for every database source, so turning the
  * switch on moves no database address.
  */
 export function addressDestination(source: PersistSource): string | undefined {
    if (!getPersistAddressIncludesDestination()) return undefined;
-   if (!storageWritable(getPersistStorageMode())) return undefined;
    try {
       return declaredStorage(source);
    } catch {
@@ -553,20 +509,33 @@ function declarationOf(source: PersistSource): string {
 }
 
 /**
- * Whether `source` writes its own `#@ persist` declaration, rather than
- * inheriting its base's (an extension). A source whose annotation cannot be
- * read counts as declaring.
+ * Whether `source` writes its own `#@` declaration rather than only
+ * inheriting its base's (an extension), by the one ownership rule
+ * (`tableOwnerOf`): own on either shape. A source whose notes cannot be read
+ * or attributed does not declare.
  */
 export function declaresOwnPersist(source: PersistSource): boolean {
    try {
-      const own = source.annotation;
-      if (!own) return true;
-      return notesDeclarePersist([
-         ...(own.blockNotes ?? []),
-         ...(own.notes ?? []),
-      ]);
+      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
+      if (!def || typeof def !== "object") return false;
+      const modelDef = plannedModelDefOf(
+         source as { _model?: { _modelDef?: unknown } },
+      ) as { contents?: unknown } | undefined;
+      const contents =
+         modelDef?.contents && typeof modelDef.contents === "object"
+            ? (modelDef.contents as Record<string, unknown>)
+            : {};
+      const owner = tableOwnerOf(
+         def as Parameters<typeof tableOwnerOf>[0],
+         contents,
+      );
+      return (
+         owner === "persist" ||
+         owner === "not_materializable" ||
+         owner === "both"
+      );
    } catch {
-      return true;
+      return false;
    }
 }
 
@@ -633,6 +602,48 @@ export function planAddresses(plan: {
       }
    }
    return addresses;
+}
+
+/**
+ * The content address of `source`, planned at `sourceID`, as its plan
+ * recorded it ({@link PlanAddresses}): the address a build, a key check or
+ * a manifest lookup keys the table by. A plan that recorded none (one a spec
+ * assembles), a table it could not address, a source that is not the table
+ * planned at `sourceID`, or a `target` other than that table's own is
+ * addressed here, as {@link computeSourceEntityId} addresses it over `target`
+ * (absent, the compile's own lookup), so a failure throws its own error.
+ */
+export function plannedAddressOf(
+   plan: {
+      tables: Readonly<
+         Record<
+            string,
+            { source: PersistSource; target?: BuildTarget } | undefined
+         >
+      >;
+      connectionDigests: Record<string, string>;
+      tableFolds?: TableFolds;
+      upstreamSchemas?: UpstreamSchemaReadings;
+      addresses?: PlanAddresses;
+   },
+   sourceID: string,
+   source: PersistSource,
+   target?: BuildTarget,
+): string {
+   const table = plan.tables[sourceID];
+   const planned =
+      table?.source === source &&
+      (target === undefined || target === table.target)
+         ? plan.addresses?.[sourceID]
+         : undefined;
+   if (typeof planned === "string") return planned;
+   return computeSourceEntityId(
+      source,
+      plan.connectionDigests,
+      target,
+      plan.tableFolds,
+      plan.upstreamSchemas,
+   );
 }
 
 /**
@@ -831,12 +842,9 @@ export function foldDistinctTableNames(
 
 /**
  * The storage destination a source builds into, "" for its own warehouse:
- * its `storage=`, unless `PERSIST_STORAGE_MODE` is `off`, where a `storage=`
- * source is not built at all (it is skipped and served live), so it is no
- * twin of anything. An unreadable annotation reads as database.
+ * its `storage=`. An unreadable annotation reads as database.
  */
 function storedTierOf(source: PersistSource): string {
-   if (!storageWritable(getPersistStorageMode())) return "";
    try {
       return declaredStorage(source)?.trim() ?? "";
    } catch {

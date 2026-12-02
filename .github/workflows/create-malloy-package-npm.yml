@@ -281,7 +281,7 @@ jobs:
             printf '%s\n' "$USAGE" | sed 's/^/[server] /'
             # assertSupportedNodeVersion() runs at server.ts:100, BEFORE
             # parseArgs at :212, so `--help` exits non-zero on a Node below the
-            # server's floor. Today this job pins Node 24 and the floor is 20, so
+            # server's floor. Today this job pins Node 24 and the floor is 24, so
             # it cannot fire — but when the floor rises past the pinned Node the
             # failure looks nothing like its cause, and "cannot confirm --host"
             # would send someone to the wrong file.
@@ -307,7 +307,18 @@ jobs:
             echo "::error title=Server pin::@malloy-publisher/server@${SERVER_VERSION} no longer documents --host as an option taking a value (usage above). Every workspace this scaffolder generates passes --host, and the server binds 0.0.0.0 on an unknown flag without a word — so publishing this would silently expose generated workspaces on every interface. Fix startCommandFor in scaffold.ts before releasing."
             exit 1
           fi
-          echo "::notice title=Server pin::@malloy-publisher/server@${SERVER_VERSION} still documents --host"
+          # The generated boot also passes --root, and the alternate-port boot
+          # --mcp-port. A server that does not read them warns and boots from
+          # the working directory on the default MCP port, so the briefing's
+          # port-override command would not move it.
+          for flag in --root --mcp-port; do
+            if ! grep -qE "^[[:space:]]+${flag}[[:space:]]+<[^>]+>[[:space:]]{2,}[^[:space:]]" <<<"$USAGE"; then
+              printf '%s\n' "$USAGE" | sed 's/^/[server] /'
+              echo "::error title=Server pin::@malloy-publisher/server@${SERVER_VERSION} does not document ${flag} as an option taking a value (usage above). Every workspace this scaffolder generates passes --root, and its port-override command passes --mcp-port. Fix startCommandFor and withAlternatePorts in scaffold.ts before releasing."
+              exit 1
+            fi
+          done
+          echo "::notice title=Server pin::@malloy-publisher/server@${SERVER_VERSION} still documents --host, --root and --mcp-port"
 
   publish:
     name: Publish to NPM

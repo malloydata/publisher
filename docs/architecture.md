@@ -138,8 +138,8 @@ and **report**: the caps, the metrics, the access record and the path report, al
 
 **The build path.** A package's load plans it: the load worker compiles each model and plans it in
 `plan/`, which reads each declaration once (`declaration.ts`), plans and compiles each generated
-companion (`#(materialize)` sources, persisted views, rollups), walks the v1 `#@ persist` sources, and
-classifies each planned table's gate where its model compiled. The result is one **table plan** per
+companion (`#(materialize)` sources, persisted views, rollups, and one per file for its `#@ persist`
+sources), and classifies each planned table's gate where its model compiled. The result is one **table plan** per
 table (`TablePlan`, in `domain/table_plans.ts`), its **kind** (`persist`, `materialize`, `pair`,
 `rollup` or `view`, a persisted named query's table being a `view`'s) fixed by the planner that made
 it, so nothing downstream derives it; a
@@ -180,7 +180,8 @@ flowchart TB
 The facade (`package_materialization.ts`) is the one door to all of it for `Package` and
 `Environment`. Its surface is wide (mostly one accessor or one warning list per method, plus the
 binding and whether a host owns the version), its header says so, and a spec lists every public
-member so the surface only shrinks.
+member, so each one added or removed is a reviewed change. The list has grown; nothing makes it
+shrink.
 
 The module's [README](../packages/server/src/service/materialization/README.md) has the glossary, and
 each layer's README lists its modules and what reads them.

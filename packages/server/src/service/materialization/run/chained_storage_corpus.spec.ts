@@ -28,10 +28,12 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    Runtime,
+   type Model as MalloyModel,
    type PersistSource,
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
+import { overlayKey } from "../../overlay_key";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -54,7 +56,7 @@ import {
    projectToStoredColumns,
 } from "../plan/build_plan";
 import { declaredStorage } from "../plan/persist_source_fields";
-import { reachPersisted } from "../text/source_map";
+import { reachPersisted, SourceMap } from "../text/source_map";
 import { authorModelLiftContext } from "../text/author_model";
 import type { ManifestEntry } from "../domain/types";
 import { chainedPlanFacts } from "./build_upstreams";
@@ -85,12 +87,21 @@ afterAll(async () => {
 /**
  * The model's files on disk, so the author-model reads a build makes by
  * `location.url` find them: a fixture's already are; a hammer scenario's are
- * written under a scratch directory. Returns the package root and the entry.
+ * written under a scratch directory. Returns the package root (a hammer
+ * scenario's directory), the entry, and every model of the package.
  */
-function onDisk(model: CorpusModel): { root: string; entry: string } {
+function onDisk(model: CorpusModel): {
+   root: string;
+   entry: string;
+   models: string[];
+} {
    const entryPath = fileURLToPath(model.entry);
    if (!model.entry.startsWith(HAMMER_URL)) {
-      return { root: path.dirname(entryPath), entry: entryPath };
+      return {
+         root: path.dirname(entryPath),
+         entry: entryPath,
+         models: [entryPath],
+      };
    }
    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chained-corpus-"));
    scratch.push(dir);
@@ -101,7 +112,14 @@ function onDisk(model: CorpusModel): { root: string; entry: string } {
    }
    const rel = model.entry.slice(HAMMER_URL.length);
    const entry = path.join(dir, rel);
-   return { root: path.dirname(entry), entry };
+   const scenario = rel.split("/")[0];
+   // Every model of the scenario's package, planned as a load plans them.
+   const models = [...model.files.keys()]
+      .filter((url) => url.startsWith(`${HAMMER_URL}${scenario}/`))
+      .filter((url) => url.endsWith(".malloy"))
+      .map((url) => path.join(dir, url.slice(HAMMER_URL.length)))
+      .sort();
+   return { root: path.join(dir, scenario), entry, models };
 }
 
 async function lake(
@@ -203,39 +221,82 @@ function errorOutcome(err: unknown): string {
       .replace(/\/[^\s'"]*\/persist-corpus-[A-Za-z0-9]+/g, "<corpus>");
 }
 
-/** Plan one model and stack every chained `storage=` source in it. */
-async function chainedRows(model: CorpusModel): Promise<ChainedRow[]> {
-   const { root, entry } = onDisk(model);
-   const base = pathToFileURL(root + "/");
+/** Plan one model file of the package into `parts`; returns its model. */
+async function planModel(
+   model: CorpusModel,
+   root: string,
+   base: URL,
+   file: string,
+   parts: ReturnType<typeof emptyBuildPlanParts>,
+): Promise<MalloyModel> {
+   const connections = () =>
+      new FixedConnectionMap(
+         new Map([...model.connections]),
+         [...model.connections.keys()][0],
+      );
    const runtime = new Runtime({
       urlReader: {
          readURL: async (url: URL) => fs.readFileSync(url, "utf8"),
       },
-      connections: new FixedConnectionMap(
-         new Map([...model.connections]),
-         [...model.connections.keys()][0],
-      ),
+      connections: connections(),
    });
-   const materializer = runtime.loadModel(pathToFileURL(entry), {
+   const materializer = runtime.loadModel(pathToFileURL(file), {
       importBaseURL: base,
    });
-   const parts = emptyBuildPlanParts();
-   let malloyModel: Awaited<ReturnType<typeof materializer.getModel>>;
+   const malloyModel = await materializer.getModel();
    await collectModelBuildPlan(parts, {
-      modelPath: path.relative(root, entry),
+      modelPath: path.relative(root, file),
       packagePath: root,
       materializer,
-      malloyModel: (malloyModel = await materializer.getModel()),
+      malloyModel,
       runtime,
-      getRuntime: async () => ({ runtime, importBaseURL: base }),
+      // A generated companion is served from its overlay, as a load serves it.
+      getRuntime: async (overlay) => ({
+         runtime: new Runtime({
+            urlReader: {
+               readURL: async (url: URL) =>
+                  overlay.get(overlayKey(url)) ?? fs.readFileSync(url, "utf8"),
+            },
+            connections: connections(),
+         }),
+         importBaseURL: base,
+      }),
    });
+   return malloyModel;
+}
+
+/** Plan one model and stack every chained `storage=` source in it. */
+async function chainedRows(model: CorpusModel): Promise<ChainedRow[]> {
+   const { root, entry, models } = onDisk(model);
+   const base = pathToFileURL(root + "/");
+   const parts = emptyBuildPlanParts();
+   let malloyModel: MalloyModel | undefined;
+   // The whole package, as a load plans it: a source is planned in the file
+   // that declares it, whichever model imports it.
+   // A sibling that does not compile is its own model's failure, not this one's.
+   for (const file of models) {
+      if (file === entry) {
+         malloyModel = await planModel(model, root, base, file, parts);
+         continue;
+      }
+      await planModel(model, root, base, file, parts).catch(() => undefined);
+   }
+   if (!malloyModel) throw new Error(`${model.label}: the entry did not plan`);
+   const reachable = SourceMap.of(malloyModel._modelDef);
+
+   // A generated companion is served from its overlay, as a load serves it.
    const digests = Object.fromEntries(
       [...model.connections.keys()].map((n) => [n, `${n}-digest`]),
    );
-   const facts = chainedPlanFacts(parts.tables, digests, undefined, undefined);
+   const facts = chainedPlanFacts({
+      tables: parts.tables,
+      connectionDigests: digests,
+   });
 
    // Each storage= source, with what it reaches.
+   // Each storage= source the entry model reaches, as v1 walked each model.
    const storage = Object.entries(sourcesIn(parts)).flatMap(([id, source]) => {
+      if (!reachable.node(id)) return [];
       let destination: string | undefined;
       try {
          destination = declaredStorage(source);
@@ -272,7 +333,7 @@ async function chainedRows(model: CorpusModel): Promise<ChainedRow[]> {
       chainBuildText: (request: ChainBuildRequest) =>
          chainBuildText(request, {
             modelPath: path.relative(root, entry),
-            modelDef: malloyModel._modelDef,
+            modelDef: malloyModel!._modelDef,
             context: [root, {} as never, {}],
          }) ?? { declined: "no model declares the downstream" },
    };
@@ -396,7 +457,7 @@ describe.skipIf(process.platform === "win32")(
          "keep every chained source's address, outcome and stored schema",
          async () => {
             const { restore } = installSettings({
-               env: { PERSIST_STORAGE_MODE: "on" },
+               env: {},
             });
             try {
                const hammer = await hammerModels();

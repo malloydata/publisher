@@ -51,6 +51,11 @@ function parse(result: { content: Array<{ resource: { text: string } }> }) {
 // optional `calls` array records the `reload` flag of every getPackage call.
 // The reload receipt (`servedRevision`, `sourceContentSha`) is the package's
 // serving state, so the stub serves it from the same record.
+/** The facade a reloaded copy answers its materialization summary from. */
+function materializationOf(summary?: unknown) {
+   return () => ({ materializationSummary: () => summary });
+}
+
 function operationalOf(metadata: Record<string, unknown>) {
    return {
       servedRevision: metadata.servedRevision,
@@ -61,6 +66,7 @@ function operationalOf(metadata: Record<string, unknown>) {
 function storeReturning(
    metadata: Record<string, unknown>,
    calls?: boolean[],
+   summary?: unknown,
 ): Partial<EnvironmentStore> {
    return {
       getEnvironment: async () =>
@@ -72,6 +78,7 @@ function storeReturning(
                return {
                   getPackageMetadata: () => metadata,
                   getOperationalFields: () => operationalOf(metadata),
+                  materialization: materializationOf(summary),
                } as never;
             },
          }) as never,
@@ -105,6 +112,7 @@ function storeWithInstallLocation(installed: Record<string, unknown>): {
                   return {
                      getPackageMetadata: () => installed,
                      getOperationalFields: () => operationalOf(installed),
+                     materialization: materializationOf(),
                   } as never;
                },
             }) as never,
@@ -290,7 +298,10 @@ describe("reload_package tool", () => {
                   resolve: async () => ({ versionId: "1.0.0" }),
                }),
                getPackage: async () =>
-                  ({ getOperationalFields: () => ({}) }) as never,
+                  ({
+                     getOperationalFields: () => ({}),
+                     materialization: materializationOf(),
+                  }) as never,
                describePackage: async () => ({
                   name: "ecommerce",
                   versionId: "1.0.0",
@@ -305,6 +316,30 @@ describe("reload_package tool", () => {
          message: VERSION_RELOAD_UNCHANGED,
          name: "ecommerce",
       });
+   });
+
+   it("carries the materialization summary when the package materializes anything", async () => {
+      const summary = {
+         mode: "local",
+         counts: { built: 0, awaiting_build: 1, refused: 0, failed: 0 },
+         items: [
+            {
+               name: "orders",
+               kind: "materialize",
+               sourceID: "orders@orders.malloy",
+               tier: "database",
+               mode: "local",
+               state: "awaiting_build",
+               serves: "serves",
+            },
+         ],
+      };
+      const handler = captureHandler(
+         storeReturning({ name: "ecommerce" }, undefined, summary),
+      );
+      expect(parse(await handler(args)).materializationSummary).toEqual(
+         summary,
+      );
    });
 
    it("never echoes the package location back to the caller", async () => {

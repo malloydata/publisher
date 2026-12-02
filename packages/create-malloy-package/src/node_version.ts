@@ -8,7 +8,7 @@
  * manifest, and the server's `node_version_check.spec.ts` pins that manifest to
  * the server's constant, so none of them can drift without a test failing.
  */
-export const MIN_NODE_MAJOR = 20;
+export const MIN_NODE_MAJOR = 24;
 
 export const REQUIRED_NODE_RANGE = `>=${MIN_NODE_MAJOR}`;
 

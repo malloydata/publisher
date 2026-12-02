@@ -27,3 +27,29 @@ SELECT
 FROM public.rfs_orders as base
 GROUP BY 1
 ORDER BY 1 desc NULLS LAST
+
+-- generated files
+
+-- ==== <hammer>/rfs/rfs.malloy
+##! experimental.persistence
+##! experimental.persistence
+
+source: orders is orders_pg.table('public.rfs_orders')
+
+                                        
+source: daily is orders -> {
+  group_by: order_date
+  aggregate: total is amount.sum()
+}
+
+                                         
+source: weekly is orders -> {
+  group_by: order_date
+  aggregate: orders_count is count()
+}
+
+#@ persist name="rfs_daily" storage=lake
+source: daily__persist is daily
+
+#@ persist name="rfs_weekly" storage=lake
+source: weekly__persist is weekly

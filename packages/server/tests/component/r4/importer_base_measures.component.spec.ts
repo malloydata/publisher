@@ -119,7 +119,7 @@ for (const shape of SHAPES) {
 
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          await freshLoadPool();
          loader = await loadFixture({ ...shape.files, "trips.csv": TRIPS });
@@ -157,9 +157,7 @@ for (const shape of SHAPES) {
 
       it("raises no served-copy problem in any model", () => {
          const warnings = (
-            (fixture?.pkg.getPackageMetadata().warnings ?? []) as {
-               code?: string;
-            }[]
+            fixture?.pkg.getPackageMetadata().warnings ?? []
          ).filter((w) => w.code === "served-copy-not-served");
          expect(warnings).toEqual([]);
          for (const model of shape.via) {

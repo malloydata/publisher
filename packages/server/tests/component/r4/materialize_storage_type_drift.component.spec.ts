@@ -187,7 +187,7 @@ for (const tier of TIERS) {
       let fixture: R4Fixture;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          fixture = await buildScenario({
             files: {
@@ -317,7 +317,7 @@ describe("R4 (storage=): a #(materialize) table whose inlined join's column type
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: {
@@ -362,22 +362,25 @@ source: flights_wide is duckdb.table('flights') extend {
       await disposeScenarios();
    });
 
-   it("a record field has no cast: the source is not re-rooted", async () => {
-      expect(await fixture.servedCopyProblems()).toEqual([
-         { sourceName: "flights_wide", reason: "column_types" },
-      ]);
+   it("a record field has no cast: the column is left out, and the source re-rooted", async () => {
+      expect(await fixture.servedCopyProblems()).toEqual([]);
    });
 
-   for (const malloy of [
-      "run: flights_wide -> { aggregate: m is carriers.fee.max() }",
-      "run: flights_wide -> { group_by: id; aggregate: c is count(); order_by: id }",
-   ]) {
-      it(`answers live, equal to live: ${malloy}`, async () => {
-         const run = await fixture.run({ name: malloy, malloy });
-         expect(rowDifference(run.live, run.served)).toBeUndefined();
-         expect(run.servedFrom).not.toBe("storage");
-      });
-   }
+   it("answers a query reading the drifted column live, equal to live", async () => {
+      const malloy =
+         "run: flights_wide -> { aggregate: m is carriers.fee.max() }";
+      const run = await fixture.run({ name: malloy, malloy, expectLive: true });
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+      expect(run.servedFrom).not.toBe("storage");
+   });
+
+   it("serves a query that does not read it, equal to live", async () => {
+      const malloy =
+         "run: flights_wide -> { group_by: id, carriers.code; aggregate: c is count(); order_by: id }";
+      const run = await fixture.run({ name: malloy, malloy });
+      expect(rowDifference(run.live, run.served)).toBeUndefined();
+      expect(run.servedFrom).toBe("storage");
+   });
 });
 
 describe("R4 (rollup database): a rollup table whose column types drifted", () => {
@@ -385,7 +388,7 @@ describe("R4 (rollup database): a rollup table whose column types drifted", () =
    let fixture: R4Fixture;
    beforeAll(async () => {
       restore = installSettings({
-         env: { PERSIST_STORAGE_MODE: "on", PUBLISHER_MATERIALIZE: "true" },
+         env: {},
       }).restore;
       fixture = await buildScenario({
          files: {
@@ -468,7 +471,7 @@ describe.skipIf(!POSTGRES_URL)(
       let pg: PostgresConnection;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PERSIST_STORAGE_MODE: "off", PUBLISHER_MATERIALIZE: "true" },
+            env: {},
          }).restore;
          pg = new PostgresConnection({
             name: "pg",

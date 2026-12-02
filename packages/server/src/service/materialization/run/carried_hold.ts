@@ -61,7 +61,7 @@ export async function deriveHoldingCarried<
    for (const sourceEntityId of unverified) {
       logger.warn(
          "An incremental table a delta would advance was not read before the run, so the run reseeds it rather than write into a table it could not check",
-         { packageName, sourceEntityId, reasonCode: "contract_unverified" },
+         { packageName, sourceEntityId, reason: "contract_unverified" },
       );
    }
    if (moved.size === 0 && unverified.length === 0) return derived;

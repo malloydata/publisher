@@ -177,9 +177,11 @@ const MZ_TEXT = /^service\/materialization\/text(\/|$)/;
 const MZ_PLAN = /^service\/materialization\/plan(\/|$)/;
 const MZ_RUN = /^service\/materialization\/run(\/|$)/;
 const MZ_SERVE = /^service\/materialization\/serve(\/|$)/;
+const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
 const MZ_FACADE = new Set([
    "service/materialization/index.ts",
+   "service/materialization/binding_lifecycle.ts",
    "service/materialization/package_materialization.ts",
    "service/materialization/package_warnings.ts",
    "service/materialization/plan_lifecycle.ts",
@@ -203,6 +205,17 @@ const TEXT_MAY_IMPORT = (m) =>
    m === "service/model_runtime" ||
    // The one Malloy lexer core, shared with the caller-text reader.
    m === "service/malloy_lexer_core";
+// What the read walkers lean on besides domain/ and governance/ir: the
+// authorize grammar's routes, the gate classifier, and the query-text and
+// Malloy-text readers.
+const READS_MAY_IMPORT = (m) =>
+   MZ_DOMAIN.test(m) ||
+   /^service\/governance\/ir(\/|$)/.test(m) ||
+   m === "service/authorize_routes" ||
+   m === "service/gate_classification" ||
+   m === "service/query_text" ||
+   m === "service/malloy_lexer_core" ||
+   m === "service/malloy_text";
 const IMPORT_DIRECTION_RULES = [
    {
       id: "R1",
@@ -256,6 +269,14 @@ const IMPORT_DIRECTION_RULES = [
          "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory) and malloy_lexer_core.ts",
    },
    {
+      id: "R11",
+      from: (f) => MZ_READS.test(f),
+      to: (m) => !MZ_READS.test(m) && !READS_MAY_IMPORT(m),
+      allowTypeImports: false,
+      message:
+         "materialization/reads/ walks the compiled IR for what an expression reads: it imports only domain/, governance/ir, authorize_routes.ts, gate_classification.ts, query_text.ts, malloy_lexer_core.ts and malloy_text.ts",
+   },
+   {
       id: "R7",
       from: (f) => MZ_PLAN.test(f),
       to: (m) => MZ_RUN.test(m) || MZ_SERVE.test(m) || m === "service/model",
@@ -299,6 +320,15 @@ const IMPORT_DIRECTION_RULES = [
          "telemetry is emitted from run/, the facade and the query pipeline only: return a value and let the shell log or count it",
    },
    {
+      id: "H7",
+      from: (f) =>
+         MZ_RUN.test(f) && f !== "service/materialization/run/run_telemetry.ts",
+      to: (m) => m === "materialization_metrics",
+      allowTypeImports: true,
+      message:
+         "run/ counts through run/run_telemetry.ts alone: import the recorder from there",
+   },
+   {
       id: "H6",
       from: (f) =>
          MZ_PLAN.test(f) ||
@@ -308,7 +338,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => m === "config",
       allowTypeImports: true,
       message:
-         "plan/, serve/, domain/ and text/ read no setting: the shell reads the switches once (domain/switches.ts) and passes them down",
+         "plan/, serve/, domain/ and text/ read no setting: the shell reads each setting once and passes it down",
    },
 ];
 export const IMPORT_DIRECTION_ALLOWLIST = {

@@ -8,9 +8,10 @@
 
 import { INDEX_MODEL_NAME, normalizeModelPath } from "../constants";
 import { PackageManifestError } from "../errors";
-
-const FRESHNESS_FALLBACKS = ["live", "stale_ok", "fail"] as const;
-export type FreshnessFallback = (typeof FRESHNESS_FALLBACKS)[number];
+import {
+   type FreshnessFallback,
+   isFreshnessFallback,
+} from "./materialization/domain/freshness";
 
 /**
  * Package-level Malloy Persistence scope, applied to every persist source and
@@ -221,12 +222,7 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    if (typeof window === "string") {
       freshness.window = window;
    }
-   if (
-      typeof fallback === "string" &&
-      (FRESHNESS_FALLBACKS as readonly string[]).includes(fallback)
-   ) {
-      freshness.fallback = fallback as FreshnessFallback;
-   }
+   if (isFreshnessFallback(fallback)) freshness.fallback = fallback;
    return freshness;
 }
 

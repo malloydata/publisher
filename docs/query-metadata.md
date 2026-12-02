@@ -9,7 +9,7 @@ Every query Publisher sends arrives at the backend looking like every other one.
 
 It is observability only. It never affects results, and it is excluded from connection fingerprints and build identity, so changing a property never re-addresses or rebuilds anything.
 
-**Off by default.** Set `PUBLISHER_QUERY_METADATA=on` to attach anything at all; until you do, statements go out exactly as Malloy compiles them and `queryCorrelationId` comes back null. This release ships the feature dark — it is the rare change that touches every statement the server sends, and on the backends that carry the bag as a comment it changes the statement text, so a deployment should turn it on having read what it does rather than discover it in a query log.
+**Off by default.** Set `PUBLISHER_QUERY_METADATA_ENABLED=on` to attach anything at all; until you do, statements go out exactly as Malloy compiles them and `queryCorrelationId` comes back null. This release ships the feature dark — it is the rare change that touches every statement the server sends, and on the backends that carry the bag as a comment it changes the statement text, so a deployment should turn it on having read what it does rather than discover it in a query log.
 
 ## What the backend sees
 
@@ -38,19 +38,19 @@ Publisher attaches its own context to every statement, so attribution needs no m
 | `class`                  | `interactive`, `materialize`, `index` or `ops`                                                   |
 | `environment`, `package` | where the query came from                                                                        |
 | `model`                  | the model a query ran against                                                                    |
-| `source`                 | the persist source a build was materializing                                                     |
+| `source`                 | the source a build was materializing                                                             |
 | `trigger`, `run_id`      | what started a build, and which run it belongs to (also the run whose tables a drop is retiring) |
 | `query_id`               | identifies this one query; the response hands it back (see below)                                |
 
 Context wins over a property of the same name: a _declaration_ cannot label the statements it describes as a build, and nothing can supply its own `query_id`.
 
-The context names are also **reserved against a model-side declaration** — a package block, a model file or a `#@ persist` annotation. Context only overwrites a name it has a value for, and a served query has no `source`, `trigger` or `run_id`; without the reservation a declaration of one would stamp it on interactive traffic, where it reads in the warehouse's own history exactly like a build. A declared context name is dropped and metered (`reason=reserved_name`) rather than applied, and reported at publish so it arrives as a message rather than a counter tick.
+The context names are also **reserved against a model-side declaration** — a package block, a model file or a source's `#@ queryMetadata` line. Context only overwrites a name it has a value for, and a served query has no `source`, `trigger` or `run_id`; without the reservation a declaration of one would stamp it on interactive traffic, where it reads in the warehouse's own history exactly like a build. A declared context name is dropped and metered (`reason=reserved_name`) rather than applied, and reported at publish so it arrives as a message rather than a counter tick.
 
 The connection default and the per-request bag are **not** covered, which is deliberate and pre-existing: a request setting `queryClass` is a caller describing its own call, and narrowing either is a compatibility decision of its own. The reservation covers the layer that describes _someone else's_ statements — a model-side declaration rides every query against that source, including queries its author never sees.
 
 Everything except `query_id` is a property of the unit of work rather than of the individual call, so a repeated query produces the same values. `query_id` is per call by definition, which on a backend with no native tag mechanism makes the statement text unique and so bypasses an exact-text result cache. That is the deliberate cost of being able to find one query again.
 
-`PUBLISHER_QUERY_METADATA=off`, the default, attaches nothing at all — including caller-supplied properties. Leave it off for a deployment that wants its statements left exactly as Malloy compiles them, or if you would rather have the result cache than the correlation id.
+`PUBLISHER_QUERY_METADATA_ENABLED=off`, the default, attaches nothing at all — including caller-supplied properties. Leave it off for a deployment that wants its statements left exactly as Malloy compiles them, or if you would rather have the result cache than the correlation id.
 
 ## Declaring your own properties
 
@@ -62,7 +62,12 @@ Most specific wins, property by property:
 4. **Source** — `#@ queryMetadata.<name>="<value>"`.
 5. **Request** — `queryMetadata` on a query or SQL request, plus `queryClass` to set `class`.
 
-**Any source can be tagged, not only a persisted one.** `queryMetadata` is a sibling of `persist` in the `#@` namespace rather than a key inside it, so layer 4 applies to a source that is never materialized — its tags ride every query that reads it.
+`queryClass` is attribution, with one exception: a model query of class `index` on a source that
+declares a stored table of its own is answered only from that table, and refused with 409
+`INDEX_SOURCE_UNBUILT` while none is ready, rather than scanning the warehouse
+([api-overview](api-overview.md)).
+
+**Any source can be tagged, not only a materialized one.** `#@ queryMetadata` is a line of its own rather than a key inside `#(materialize)`, so layer 4 applies to a source that is never materialized — its tags ride every query that reads it.
 
 **The `materialization.` spelling is deprecated at layers 2 and 3.** `materialization.queryMetadata` in `publisher.json`, `## materialization.queryMetadata.*` in a model file, and `materialization.queryMetadata` on the package API all still work. None was ever a build-only setting: the properties ride served queries too, so declaring them inside the build-policy block described a scope the feature does not have and sent authors hunting through build settings for a way to label their traffic.
 
@@ -86,7 +91,8 @@ The package API carries both homes for as long as the old one is supported: `que
 ## queryMetadata.surface="marts"
 
 // one source, overriding `tier` and inheriting `team` and `surface`
-#@ persist name="order_rollup" queryMetadata.tier="platinum"
+#(materialize) name="order_rollup"
+#@ queryMetadata.tier="platinum"
 source: order_rollup is orders -> { aggregate: revenue is sum(amount) }
 ```
 

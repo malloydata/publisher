@@ -3,9 +3,8 @@
 
 /**
  * g-mixed for rollups (question 14): a gated query source reads an UNGATED
- * joined source's `#(rollup)` rollup through its join (A7), with the
- * gated-sources switch off, on the database tier and in a `storage=`
- * destination alike.
+ * joined source's `#(rollup)` rollup through its join (A7), on the database
+ * tier and in a `storage=` destination alike.
  *
  * The branch answers past the gate only when the gate reads the query
  * source's own plain columns (none through a join), the joined base is
@@ -71,12 +70,22 @@ function model(storage: boolean): string {
 given: CARRIER :: string
 given: ROLE :: string
 given: BASE :: string
+given: KIND :: string
 
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
   #(rollup) grain=["flight_id"]${S}
   #(rollup) grain=["flight_id", "kind"]${S}
   measure: seg_miles is miles.sum()
+}
+
+// A joined base that re-applies a given-reading term at read (its rollup's
+// read-time term), ungated.
+source: kinded_segments is duckdb.table('segs_raw') extend {
+  primary_key: seg_id
+  where: kind = $KIND
+  #(rollup) grain=["flight_id", "kind"]${S}
+  measure: kind_miles is miles.sum()
 }
 
 source: crew is duckdb.table('crew_raw') extend {
@@ -109,6 +118,24 @@ ${stored}source: by_crew_base is duckdb.sql("SELECT id, carrier FROM flights_raw
   measure: flight_count is count()
 }
 
+// A gate over a measure: denied to every caller, live and served alike, so
+// no rollup is ever reached past it.
+#(access_filter) flight_count > 0
+${stored}source: measure_gated is duckdb.sql("SELECT id, carrier FROM flights_raw") extend {
+  primary_key: id
+  join_many: segments on segments.flight_id = id
+  measure: flight_count is count()
+}
+
+// A plain own-column gate over a base that re-applies a read-time term:
+// never answered from that base's rollup.
+#(access_filter) carrier = $CARRIER
+${stored}source: kinded_flights is duckdb.sql("SELECT id, carrier FROM flights_raw") extend {
+  primary_key: id
+  join_many: kinded_segments on kinded_segments.flight_id = id
+  measure: flight_count is count()
+}
+
 // A gate over a computed dimension: never answered from the rollup.
 #(access_filter) lower_carrier = $CARRIER
 ${stored}source: computed_flights is duckdb.sql("SELECT id, carrier, distance FROM flights_raw") extend {
@@ -122,9 +149,14 @@ ${stored}source: computed_flights is duckdb.sql("SELECT id, carrier, distance FR
 
 type Givens = Record<string, GivenValue>;
 
-const AA: Givens = { CARRIER: "AA", ROLE: "admin", BASE: "AA" };
-const BB: Givens = { CARRIER: "BB", ROLE: "viewer", BASE: "BB" };
-const NOBODY_ROWS: Givens = { CARRIER: "ZZ", ROLE: "admin", BASE: "ZZ" };
+const AA: Givens = { CARRIER: "AA", ROLE: "admin", BASE: "AA", KIND: "p" };
+const BB: Givens = { CARRIER: "BB", ROLE: "viewer", BASE: "BB", KIND: "q" };
+const NOBODY_ROWS: Givens = {
+   CARRIER: "ZZ",
+   ROLE: "admin",
+   BASE: "ZZ",
+   KIND: "p",
+};
 const NOBODY: Givens = {};
 
 interface Case {
@@ -181,6 +213,13 @@ const CASES: Case[] = [
       callers: [AA, BB, NOBODY_ROWS],
    },
    {
+      name: "an own-column gate over a base that re-applies a read-time term",
+      malloy:
+         "run: kinded_flights -> { group_by: carrier; aggregate: kinded_segments.kind_miles, flight_count }",
+      rollup: false,
+      callers: ALLOWED,
+   },
+   {
       name: "a gate over a computed dimension",
       malloy:
          "run: computed_flights -> { group_by: carrier; aggregate: segments.seg_miles }",
@@ -189,11 +228,7 @@ const CASES: Case[] = [
    },
 ];
 
-const G3_ONLY = {
-   PERSIST_STORAGE_MODE: "on",
-   PUBLISHER_MATERIALIZE: "true",
-   PUBLISHER_MATERIALIZE_GATED_SOURCES: "false",
-};
+const G3_ONLY = {};
 
 for (const storage of [false, true]) {
    const tier = storage ? "storage=" : "database";
@@ -289,10 +324,18 @@ for (const storage of [false, true]) {
          });
       }
 
-      it("denies a caller with no givens, and one a lock refuses, exactly as live", async () => {
+      it("denies a caller with no givens, one a lock refuses, and every caller of a gate over a measure, exactly as live", async () => {
          for (const [malloy, givens] of [
             ["run: flights -> { aggregate: segments.seg_miles }", NOBODY],
             ["run: locked_flights -> { aggregate: segments.seg_miles }", BB],
+            [
+               "run: measure_gated -> { group_by: carrier; aggregate: segments.seg_miles }",
+               AA,
+            ],
+            [
+               "run: measure_gated -> { group_by: carrier; aggregate: segments.seg_miles }",
+               BB,
+            ],
          ] as const) {
             const out = await both(malloy, givens);
             expect(out.run).toBeUndefined();
@@ -326,6 +369,57 @@ for (const storage of [false, true]) {
          }
          expect(out.run.servedBy?.kind).toBe("rollup");
          expect(out.run.served.map((r) => r.carrier)).toEqual(["BB"]);
+      });
+
+      // Three layers keep a join branch off a base that re-applies a
+      // given-reading term: the branch's planning refuses it (refusalOf),
+      // the pre-proof past the entry point's gate declines it
+      // (joinGateDecline), and govern() denies what gets through. With the
+      // first lifted (the test seam), the gated parent's answer must be
+      // live's, declined by the second.
+      it("past the gate, declines a base that re-applies a read-time term, so the answer is live's", async () => {
+         const { allowGivenTermJoinsForTests } = await import(
+            "../../../src/service/materialization/serve/join_rollup"
+         );
+         const forget = () => {
+            (
+               fixture.model as unknown as {
+                  rollupVariants: { planMemo?: unknown };
+               }
+            ).rollupVariants.planMemo = undefined;
+         };
+         const QUERY =
+            "run: kinded_flights -> { group_by: carrier; aggregate: kinded_segments.kind_miles, flight_count }";
+         const restoreSeam = allowGivenTermJoinsForTests();
+         forget();
+         try {
+            for (const givens of ALLOWED) {
+               const out = await both(QUERY, givens);
+               if (out.run === undefined) {
+                  throw new Error(`live: ${out.live}; served: ${out.served}`);
+               }
+               expect(out.run.servedBy?.kind).not.toBe("rollup");
+               expect(
+                  rowDifference(out.run.live, out.run.served),
+               ).toBeUndefined();
+               // Declined by the gate pre-proof, not a later check.
+               fixture.setBindings(fixture.bindings);
+               const served = await fixture.runAsIs(QUERY, givens);
+               expect(
+                  (served.path?.considered ?? [])
+                     .filter((c) => c.kind === "rollup")
+                     .map((c) => [c.reason, c.detail]),
+               ).toEqual([
+                  [
+                     "ROW_LEVEL_GATE",
+                     "the query's source has an access rule this rollup cannot apply",
+                  ],
+               ]);
+            }
+         } finally {
+            restoreSeam();
+            forget();
+         }
       });
 
       if (storage) {

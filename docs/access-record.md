@@ -57,7 +57,7 @@ which count decisions with no identity attached.
 | `rowCount`, `durationMs`, `executionTimeMs`, `servedFrom` | What came back and how.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `scannedBytes`                                            | Warehouse bytes the query scanned, where the backend reports them inline (BigQuery today). Absent is not zero.                                                                                                                                                                                                                                                                                                                                                                                             |
 | `shape`                                                   | The query's workload shape, with every literal replaced: the source, the view the request named, the dimensions and measures of its first stage, the fields its `where:` reads, its filter expressions with each value as `?`, its time zone, and a `key` two runs of the same question share. See [the workload log](#the-workload-log).                                                                                                                                                                  |
-| `path`                                                    | What answered the query, from its [path report](materialization.md#which-table-answered-a-query-the-path-report): `servedBy` (`kind`, the `origin` and `tier` of the table that answered, the `tableId` that answered, and `via: "served_copy"` when the served copy answered) and `considered` (each table's `tableId`, `kind`, `outcome`, skip `reason`, and the serve verdict's `code` on a `NOT_SERVED` skip). Absent when the query answered live with nothing considered, or when no report could be assembled; `pathUnavailable` tells the two apart. A `code` is kept only when it is a plain lower-case code. |
+| `path`                                                    | What answered the query, from its [path report](materialization.md#which-table-answered-a-query-the-path-report): `servedBy` (`kind`, the `origin` and `tier` of the table that answered, the `tableId` that answered, and `via: "served_copy"` when the served copy answered) and `considered` (each table's `tableId`, `kind`, `outcome`, skip `reason`, the serve verdict's `code` on a `NOT_SERVED` skip, the declining leg's own `declineCode` on a skip a leg declined, such as `served_copy_filter_comparison`, and, for a string comparison it declined, its `comparison`: the `field` path of the queried source, `compare` (`unread`, `none`, `equality`) and `why` (`strings_unread`, `collation_mismatch`, `caller_collate`)). Absent when the query answered live with nothing considered, or when no report could be assembled; `pathUnavailable` tells the two apart. A `code` or `declineCode` is kept only when it is a plain lower-case code, and a `comparison` only when its `compare` and `why` are listed values and its `field` is a plain path; the report's free-text `detail` is never kept. |
 | `pathUnavailable`                                         | `true` when the query answered but its path report could not be assembled, so an absent `path` means unknown rather than live with nothing considered. Absent otherwise.                                                                                                                                                                                                                                                                                                                                   |
 | `connection`                                              | The connection a raw SQL request ran against. Raw SQL records no `modelPath`, `source`, `gates` or `fieldsRead`.                                                                                                                                                                                                                                                                                                                                                                                           |
 | `caller`                                                  | The value of the request header the deployment names (below), verbatim. Absent when the request carried none. The MCP routes carry it too.                                                                                                                                                                                                                                                                                                                                                                 |
@@ -85,8 +85,7 @@ The record is written through the server's logger at `info`, as JSON when the lo
 mode, under the message `Access record`, so it lands wherever the operator already ships logs.
 The same facts are set as attributes on the active span (`publisher.access.*`), so a trace shows
 the decision beside the query. Retention, integrity and tamper evidence are the log store's;
-Publisher writes and forgets, unless the opt-in [workload log store](#the-workload-log) is on, which
-keeps a bounded local copy for workload analysis and is not an audit store.
+Publisher writes and forgets.
 
 ## The workload log
 
@@ -106,28 +105,8 @@ out are one shape. `complete` is `false` when a field could not be placed as a d
 measure, and `nested` is `true` when the stage nests a query, inline or a named view; the nest is
 not in the shape, and a nested view is not counted as a dimension.
 
-The records go to the log either way. To keep them locally as well, set
-`PUBLISHER_WORKLOAD_LOG_STORE=on` ([configuration.md](configuration.md)): each record is written to
-the `workload_log` table of Publisher's own metadata database (`publisher.db`), with columns for
-what the workload is read by (time, environment, package, model, source, shape key, served-from,
-outcome, duration, rows, scanned bytes) and the whole record as JSON. The store keeps the record as
-logged with two exceptions. The values of `#(secure)` givens are dropped, and their names stay in
-`givenNames`: those values are the caller's verified attributes, which an audit line carries on
-purpose and a workload store has no use for. And the error text has every quoted string and number
-replaced by `?`, since a driver's error quotes the statement back, and a row filter built from a
-secure given is a literal in it. It keeps 30 days and at most a million rows by default
-(`PUBLISHER_WORKLOAD_LOG_RETENTION_DAYS`, `PUBLISHER_WORKLOAD_LOG_MAX_ROWS`), pruning at most once a
-minute. Writes are buffered and flushed every two seconds, off the query path, in multi-row
-inserts; a failed write drops its batch, logs a warning and counts in
-`publisher_workload_log_dropped_total`, and never fails a query. At most 10,000 records are held
-waiting for a write, and past that the oldest are dropped and counted the same way. A graceful
-shutdown (SIGTERM) writes what is buffered; a process that dies loses at most the last interval's
-records. Like the rest of
-`publisher.db`, the table is wiped by `--init`.
-
-The store holds what the record holds: query shapes, field paths, caller identities and error
-text with its literals redacted. Treat `publisher.db` as you treat the log store it duplicates. Publisher still authenticates
-no one, so `caller` is only what the gateway in front of it set.
+The records go to the log and nowhere else: a workload analysis reads them from wherever the log is
+shipped. Publisher keeps no local copy of them.
 
 Materialization v2's path report (which stored variants the router considered for a query, and why
 each was skipped) will attach to the record as `path` when it lands; the store keeps whatever the

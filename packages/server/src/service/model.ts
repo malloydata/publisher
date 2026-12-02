@@ -22,6 +22,7 @@ import {
 } from "../materialization_metrics";
 import type { QueryServingHost } from "./query_serving";
 import { makeLegs, PersistedQueryServe } from "./materialization/serve/leg";
+import { SourceMap } from "./materialization/text/source_map";
 import {
    ModelServing,
    settledCompileError,
@@ -45,8 +46,6 @@ import {
    NotQueryableError,
    OffSurfaceError,
 } from "../errors";
-import { getMaterializeEnabled, getPersistStorageMode } from "../config";
-import { storageServes } from "./materialization/domain/placement";
 import {
    renderTagFindingsCache,
    renderTagFindingsKey,
@@ -61,6 +60,7 @@ import {
    EMPTY_SNAPSHOT,
    makeSnapshot,
    pin,
+   pinDeclared,
    type Pinned,
    type Snapshot,
 } from "./materialization/domain/binding";
@@ -104,6 +104,7 @@ import {
    deprecatedPersistAnnotations,
    type DeprecatedPersistAnnotation,
 } from "./deprecated/persist_annotations";
+import { preaggregateLines } from "./materialization/plan/preaggregate_synonym";
 import { filterPublisherOwnedRenderLogs } from "./report_manifest";
 import {
    docCommentTitleAndDescription,
@@ -140,10 +141,6 @@ import {
    type QueryMetadata,
 } from "./query_metadata";
 import {
-   validateModelPreaggregation,
-   type PreaggregateViolation,
-} from "./materialization/plan/preaggregation_validation";
-import {
    QueryGovernor,
    REQUEST_CHAIN_MAX_NAMES,
    type GovernorHost,
@@ -179,6 +176,7 @@ import {
 } from "./materialization/serve/storage_bindings";
 import type { MaterializePlan } from "./materialization/domain/table_plans";
 import { RollupVariantServe } from "./materialization/serve/rollup_variants";
+import type { CapabilityRound } from "./materialization/domain/collation";
 import {
    planSourceRollups,
    rollupGateEnforcedAtRead,
@@ -305,11 +303,6 @@ export const RENDER_TAG_CODE = "render-tag";
  */
 export const RENDER_TAG_CHECK_FAILED_CODE = "render-tag-check-failed";
 
-/** The one empty result {@link Model.preaggregateViolations} hands back, so its
- *  identity contract holds on the branch that never reaches the memo. */
-const NO_PREAGGREGATE_VIOLATIONS: readonly Readonly<PreaggregateViolation>[] =
-   Object.freeze([]);
-
 /** What a {@link Model} is built from; only the first four are always known. */
 export interface ModelState {
    packageName: string;
@@ -391,6 +384,7 @@ export class Model {
               load: (query: string) => QueryMaterializer;
               connection: (name: string) => Promise<Connection>;
               givens?: Record<string, unknown>;
+              round?: CapabilityRound;
            },
         ) => Promise<void>)
       | undefined;
@@ -440,9 +434,8 @@ export class Model {
    /** Sources already reported as served live for a name clash. */
    private readonly shadowedSourcesLogged = new Set<string>();
    /**
-    * The `#@ persist` view leg: a router candidate only when
-    * `materialize.enabled` is on and a source this model sees persists a
-    * view.
+    * The `#@ persist` view leg: a router candidate only when a source this
+    * model sees persists a view.
     */
    private persistedViews = new PersistedViewServe({
       modelPath: () => this.modelPath,
@@ -454,8 +447,8 @@ export class Model {
       planModelPersistedQueries,
    });
    /**
-    * The `#@ persist` named-query leg: a router candidate only when
-    * `materialize.enabled` is on and this model sees a persisted query.
+    * The `#@ persist` named-query leg: a router candidate only when this
+    * model sees a persisted query.
     */
    private persistedQueries = new PersistedQueryServe(
       {
@@ -478,9 +471,8 @@ export class Model {
       | Parameters<ServedCopyServe["setContext"]>
       | undefined;
    /**
-    * The rollup leg: a router candidate when this model sees a rollup; a
-    * `#(rollup)` one is read only with `materialize.enabled` on, a v1
-    * `#@ preaggregate` one either way.
+    * The rollup leg: a router candidate when this model sees a rollup,
+    * `#(rollup)` or its synonym `#@ preaggregate`.
     */
    private rollupVariants = new RollupVariantServe({
       modelPath: () => this.modelPath,
@@ -554,10 +546,6 @@ export class Model {
    /** Memo for {@link getDeclaredSourceQueryMetadata}. */
    private declaredSourceQueryMetadataMemo:
       | { sourceName: string; queryMetadata: QueryMetadata }[]
-      | undefined;
-   /** Memo for {@link preaggregateViolations}. */
-   private preaggregateViolationsMemo:
-      | readonly Readonly<PreaggregateViolation>[]
       | undefined;
    /**
     * Curation, query boundary, sibling resolution and freshness, decided by
@@ -735,8 +723,10 @@ export class Model {
       if (!this.modelDef) return [];
       // Read per package request, and the model never changes: walk it once.
       return (this.deprecatedPersistAnnotationsMemo ??=
-         deprecatedPersistAnnotations(this.modelDef, (url) =>
-            this.declaredHere(url),
+         deprecatedPersistAnnotations(
+            this.modelDef,
+            (url) => this.declaredHere(url),
+            preaggregateLines,
          ));
    }
 
@@ -2588,29 +2578,6 @@ export class Model {
    }
 
    /**
-    * Every `#@ preaggregate` declaration in this model that cannot take effect.
-    *
-    * Read off `modelDef.contents`, so it reaches even a source nothing
-    * references. Returned rather than thrown so the Package can report every
-    * bad declaration at once.
-    *
-    * Memoized: `/status` reaches this for every package on every poll, and a
-    * reload replaces the `Model`. Callers share one array, so it is `readonly`
-    * down to the element (by type, not a per-element freeze).
-    */
-   public preaggregateViolations(): readonly Readonly<PreaggregateViolation>[] {
-      // Shared, so the identity contract holds for a failed compile too.
-      if (!this.modelDef) return NO_PREAGGREGATE_VIOLATIONS;
-      if (this.preaggregateViolationsMemo === undefined) {
-         this.preaggregateViolationsMemo = validateModelPreaggregation(
-            this.modelDef.contents as Record<string, unknown>,
-            this.modelDef.modelID,
-         );
-      }
-      return this.preaggregateViolationsMemo;
-   }
-
-   /**
     * Compile-time renderer-tag validation, run on the main thread: the
     * renderer mutates DOM globals at import, which would destabilize the
     * pure-CPU package-load worker.
@@ -3029,15 +2996,12 @@ export class Model {
    }
 
    /**
-    * The storage destinations a leg may read through: none unless the
-    * storage tier serves (`PERSIST_STORAGE_MODE=on`). Every leg (served
-    * copy, rollup, persisted view, persisted query) reads it here, so under
-    * `write-only` and `off` none answers from a storage table.
+    * The storage destinations a leg may read through: none until the owning
+    * package sets them. Every leg (served copy, rollup, persisted view,
+    * persisted query) reads it here.
     */
    private servingDestinationConfig(): (() => MalloyConfig) | undefined {
-      return storageServes(getPersistStorageMode())
-         ? this.serveDestinationConfig
-         : undefined;
+      return this.serveDestinationConfig;
    }
 
    /** Set the storage destinations, pushed by the owning package. */
@@ -3089,14 +3053,13 @@ export class Model {
    }
 
    /**
-    * Whether the router may try the persisted-view leg: a model file, the
-    * materialize switch on, and a persisted view on a source it sees.
+    * Whether the router may try the persisted-view leg: a model file, and a
+    * persisted view on a source it sees.
     */
    private persistedViewsEnabled(): boolean {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         getMaterializeEnabled() &&
          this.persistedViews.hasViews()
       );
    }
@@ -3109,7 +3072,6 @@ export class Model {
       return (
          this.modelType === "model" &&
          !this.isNotebook() &&
-         getMaterializeEnabled() &&
          this.persistedQueries.hasQueries()
       );
    }
@@ -3123,7 +3085,6 @@ export class Model {
    public persistedViewBuilds(): (PersistedResultOf & {
       buildSourceID: string;
    })[] {
-      if (!getMaterializeEnabled()) return [];
       return [
          ...this.persistedViews.plans().map((p) => ({
             buildSourceID: p.buildSourceID,
@@ -3143,8 +3104,7 @@ export class Model {
    /**
     * Whether the router may try the served copy: a model file. It reads a
     * database table on the source's own connection, and a storage table
-    * only while `PERSIST_STORAGE_MODE=on` (its host withholds the
-    * destinations otherwise). Warnings and the compile at bind follow the
+    * through the destinations its host sets. Warnings and the compile at bind follow the
     * same rule, so a package never warns about a copy that is not routed.
     */
    private servedCopyEnabled(): boolean {
@@ -3168,13 +3128,13 @@ export class Model {
    /**
     * Read this model's tables now, so their warnings exist before any query:
     * the stored columns' types, and, when it is enabled, the served copy's
-    * compile.
+    * compile. `round` is as {@link refreshStringCapabilities} takes it.
     */
-   public async prepareServedCopy(): Promise<void> {
+   public async prepareServedCopy(round?: CapabilityRound): Promise<void> {
       // Each source's chain, for the path report: recorded once per
       // compile, so a query looks its source's up.
       this.sourceChains();
-      await this.refreshStringCapabilities();
+      await this.refreshStringCapabilities(round);
       const snapshot = this.servingSnapshot();
       await this.prepareServedCopyOver(snapshot);
       await this.recordScopeFactsOver(snapshot);
@@ -3195,9 +3155,12 @@ export class Model {
     * keep it with the model's runtime, for read admission's lookups
     * (`serve/source_capability.ts`). Every bind commit calls it, so a
     * collation altered in the warehouse is seen at the next bind. Never
-    * throws; a model with no compile reads nothing.
+    * throws; a model with no compile reads nothing. `round` shares the
+    * package's sessions and answers with its other models' reads.
     */
-   public async refreshStringCapabilities(): Promise<void> {
+   public async refreshStringCapabilities(
+      round?: CapabilityRound,
+   ): Promise<void> {
       const refresh = this.stringCapabilityReader;
       const materializer = this.modelMaterializer;
       const load =
@@ -3219,6 +3182,7 @@ export class Model {
             load,
             connection: (name) => runtime.connections.lookupConnection(name),
             givens: placeholderGivens(this.givens),
+            ...(round ? { round } : {}),
          });
       } catch (err) {
          logger.warn(
@@ -3297,6 +3261,18 @@ export class Model {
     * freshness edge, until the commit at that edge recompiles it, a table
     * whose window lapsed is left out by its recorded window.
     */
+   /**
+    * The stored-source ancestors this model reaches only as the declared base
+    * of a source it names, in a file it does not import, each with the named
+    * sources built on it: what a reach over this model's own compile misses.
+    */
+   public declaredAncestors(): ReadonlyMap<string, readonly string[]> {
+      const modelDef = this.getModelDef();
+      return modelDef
+         ? this.servedCopy.declaredAncestorReach(SourceMap.of(modelDef))
+         : new Map();
+   }
+
    public servedCopySourceIDs():
       | ReadonlySet<string>
       | "uncompiled"
@@ -3326,12 +3302,53 @@ export class Model {
    }
 
    /**
+    * The sources this model's served copy re-roots, or serves through a
+    * re-rooted base, whose row-level gate it cannot graft, so their queries
+    * are declined and answered live, by author `sourceID` (empty when off or
+    * not yet compiled).
+    */
+   public servedCopyGateDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.gateDeclinedSourceIDs();
+   }
+
+   /**
+    * The sources whose presence on a query's chain makes this model's served
+    * copy decline it (opted out of persist, or exposing an uncarried field),
+    * by author `sourceID` (empty when off or not yet compiled).
+    */
+   public servedCopyChainDeclinedIDs(): ReadonlySet<string> {
+      if (!this.servedCopyEnabled()) return new Set();
+      return this.servedCopy.chainDeclinedSourceIDs();
+   }
+
+   /**
+    * Whether this model's served copy would decline a query on the source of
+    * this name for a row-level gate it cannot graft (false when off or not
+    * yet compiled).
+    */
+   public servedCopyGateDeclinesSource(name: string): boolean {
+      if (!this.servedCopyEnabled()) return false;
+      return this.servedCopy.gateDeclinesSource(name);
+   }
+
+   /**
     * Why this model's served copy leaves sources unserved, as its last
     * committed compile found: empty when off.
     */
    public servedCopyProblems(): readonly ServedCopyProblem[] {
       if (!this.servedCopyEnabled()) return [];
       return this.servedCopy.problems();
+   }
+
+   /**
+    * Whether this model's served copy judged before and must compile again
+    * to be the copy queries read now: an invalidation dropped it, or the
+    * tables moved since. Verdicts read its last judgment meanwhile, so the
+    * package compiles it again at once (`recompileServedCopies`).
+    */
+   public servedCopyStale(): boolean {
+      return this.servedCopyEnabled() && this.servedCopy.isStale();
    }
 
    /** Drop every compiled leg (the destinations or the model changed). */
@@ -3479,6 +3496,8 @@ export class Model {
            rerooted: ReadonlySet<string>;
            throughBase: ReadonlySet<string>;
            gateDeclined: ReadonlySet<string>;
+           gateDeclinesSource: (name: string) => boolean;
+           chainDeclined: ReadonlySet<string>;
            problems: readonly ServedCopyProblem[];
         }
       | undefined
@@ -3493,8 +3512,7 @@ export class Model {
          return undefined;
       }
       const destinations = this.serveDestinationConfig;
-      // Declared from the plan, never read, so no window applies.
-      const pinned = pin(makeSnapshot(bindings), new Date(0));
+      const pinned = pinDeclared(makeSnapshot(bindings));
       const copy = new ServedCopyServe({
          managedTablePathRefusal,
          sameCatalogTablesReadable,
@@ -3503,7 +3521,7 @@ export class Model {
          // Compile-only, as the view preview: a destination's catalog need
          // not exist before the first build.
          serveDestinationConfig: () =>
-            destinations && storageServes(getPersistStorageMode())
+            destinations
                ? () => compileOnlyDestinationConfig(destinations())
                : undefined,
          pinned: () => pinned,
@@ -3514,6 +3532,8 @@ export class Model {
          rerooted: copy.rerootedSourceIDs() ?? new Set<string>(),
          throughBase: copy.servedThroughBaseSourceIDs(),
          gateDeclined: copy.gateDeclinedSourceIDs(),
+         gateDeclinesSource: (name: string) => copy.gateDeclinesSource(name),
+         chainDeclined: copy.chainDeclinedSourceIDs(),
          problems: copy.problems(),
       };
    }
@@ -3539,7 +3559,7 @@ export class Model {
          this.servedCopyContext[0],
       ).kept;
       if (stored.length === 0) return out;
-      const pinned = pin(makeSnapshot(stored), new Date(0));
+      const pinned = pinDeclared(makeSnapshot(stored));
       // A throwaway served copy over these bindings, compile-only: before the
       // first build a DuckLake destination's catalog does not exist yet, and
       // the dialect must not depend on reaching it.
@@ -3641,12 +3661,9 @@ export class Model {
             "malloy.package": this.packageName,
             "malloy.model.path": this.modelPath,
          },
-         async (span) => {
-            const result = await this.serving.run(audit, request, privileges);
-            if (result.servedFrom)
-               span.setAttribute("publisher.served_from", result.servedFrom);
-            return result;
-         },
+         // How it was served is set on the span by the pipeline, under
+         // the query metrics' names (model_serving.ts querySpanAttributes).
+         () => this.serving.run(audit, request, privileges),
       );
    }
 

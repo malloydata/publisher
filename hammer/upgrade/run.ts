@@ -91,7 +91,8 @@ const KNOWN_DIFFERENCES = {
  *   `--mcp_port`, `--init` and `PERSIST_STORAGE_MODE`, and ignore the derived
  *   names (`--root`, `--mcp-port`, `--initialize-storage`,
  *   `PUBLISHER_PERSIST_STORAGE_MODE`). Which a release reads is asked of its
- *   `--help`.
+ *   `--help`. A released server is told to serve `storage=` by the name
+ *   it reads; this tree always does and reads neither.
  * - `servedFrom` on the released server: some releases report no tier for a
  *   database table, so before the upgrade a stored answer is proven by its
  *   rows (the data changed after the build) and `servedFrom` is checked only
@@ -425,12 +426,20 @@ async function main(): Promise<void> {
             configPath,
             port,
             mcpPort,
-            mode: "on",
             init,
             extraEnv: {
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_NO_MCP_CONFIG: "1",
-               ...(legacy ? { PERSIST_STORAGE_MODE: "on" } : {}),
+               // A released server predates materialization and storage
+               // serving always on, so it is told to, by the names it reads;
+               // this tree reads none of them.
+               ...(released
+                  ? {
+                       PUBLISHER_MATERIALIZE: "true",
+                       [legacy
+                          ? "PERSIST_STORAGE_MODE"
+                          : "PUBLISHER_PERSIST_STORAGE_MODE"]: "on",
+                    }
+                  : {}),
             },
             logFile: path.join(workdir, `${label}.log`),
             ...(released

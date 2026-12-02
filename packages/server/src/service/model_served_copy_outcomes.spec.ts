@@ -47,7 +47,7 @@ describe("prepareServedCopy's bind counts", () => {
       await harness.shutdown();
    });
    const count = (labels: Record<string, string>) =>
-      harness.collectCounter("publisher_served_copy_bind_total", labels);
+      harness.collectCounter("publisher_served_copy_outcome_total", labels);
 
    it("counts a re-rooted source with two kept inline joins once, as partial", async () => {
       await prepare(
@@ -72,7 +72,6 @@ describe("prepareServedCopy's bind counts", () => {
       expect(await count({ outcome: "partial" })).toBe(0);
       expect(
          await count({
-            scope: "source",
             outcome: "declined",
             reason: "reroot_not_compiled",
          }),

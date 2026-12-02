@@ -121,7 +121,7 @@ for (const placement of ["database", "storage"] as const) {
       let fixture: R4Fixture;
       beforeAll(async () => {
          restore = installSettings({
-            env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          fixture = await buildScenario({
             files: {

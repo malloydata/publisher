@@ -24,8 +24,6 @@ instruct, so no host build of it can be dispatched, let alone succeed.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.owr_orders
 
 | order_id:int | order_date:date | region_id:int | amount:num |
@@ -82,7 +80,7 @@ Expect:
 
 ## Warns
 
-cites: it reads the source warehouse (regions) through 'daily_regional'
+cites: it reads 'regions' from the warehouse through 'daily_regional'
 
 ## Build (orchestrated, pkg=owr)
 

@@ -43,7 +43,6 @@ import { settings } from "../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { readQueryFieldReads } from "./classification";
 import { readPreparedQuery } from "./governance/ir/prepared_query";
-import { accessRecordSink } from "./access_record_sink";
 import { workloadShapeOf, type WorkloadShape } from "./workload_shape";
 
 const MAX_RECORDED_ERROR_CHARS = 2000;
@@ -328,6 +327,49 @@ interface AccessPathCandidate {
    reason?: string;
    /** The serve verdict's reason on a `NOT_SERVED` skip, when the report gives one. */
    code?: string;
+   /** The declining leg's own code on a skip (`served_copy_filter_comparison`). */
+   declineCode?: string;
+   /**
+    * A comparison decline's account: the model path it compared (as the
+    * record's `fields` list paths), and two coded values. Never free text.
+    */
+   comparison?: { field?: string; compare: string; why: string };
+}
+
+/** The `compare` values a path report's comparison names; anything else drops it. */
+const COMPARES = new Set(["unread", "none", "equality"]);
+
+/** The `why` values a path report's comparison names; anything else drops it. */
+const COMPARISON_WHYS = new Set([
+   "strings_unread",
+   "collation_mismatch",
+   "caller_collate",
+]);
+
+/** A field path the record keeps: dotted identifiers, bounded. */
+const SAFE_FIELD = /^[^\s`'"\\]{1,256}$/;
+
+/**
+ * A candidate's comparison as the record keeps it: coded `compare` and
+ * `why` from their closed lists, and a field path; anything else is
+ * dropped whole, so free text never reaches the log.
+ */
+function recordedComparison(
+   comparison:
+      | { field?: unknown; compare?: unknown; why?: unknown }
+      | undefined,
+): AccessPathCandidate["comparison"] | undefined {
+   if (comparison === undefined) return undefined;
+   const { field, compare, why } = comparison;
+   if (typeof compare !== "string" || !COMPARES.has(compare)) return undefined;
+   if (typeof why !== "string" || !COMPARISON_WHYS.has(why)) return undefined;
+   if (
+      field !== undefined &&
+      (typeof field !== "string" || !SAFE_FIELD.test(field))
+   ) {
+      return undefined;
+   }
+   return { ...(field !== undefined ? { field } : {}), compare, why };
 }
 
 /** The access record's copy of a query's path report: see `AccessRecord.path`. */
@@ -344,9 +386,20 @@ interface AccessPath {
       tier?: "database" | "storage";
       tableId?: string;
       via?: "served_copy";
+      /**
+       * How that table came to be: `simulated` for a table simulated
+       * materialization predicted, never built, whose rows came from live.
+       * Such an answer is never a stored hit.
+       */
+      mode?: string;
+      /** What the answer was measured on: `table`, or `live`. */
+      measuredOn?: "table" | "live";
    };
    considered: AccessPathCandidate[];
 }
+
+/** The modes a path report's `mode` names; anything else is dropped. */
+const MODES = new Set(["simulated", "local", "draft", "published"]);
 
 /** The mechanisms a path report's `origin` names; anything else is dropped. */
 const ORIGINS = new Set(["persist", "materialize", "view", "query", "rollup"]);
@@ -360,7 +413,7 @@ const ORIGINS = new Set(["persist", "materialize", "view", "query", "rollup"]);
  * common case in a package with nothing materialized: that copy would say no
  * more than `servedFrom` and would add bytes to every record.
  */
-/** The shape of a verdict code the record keeps (`storage_mode`, `unreachable`). */
+/** The shape of a verdict code the record keeps (`destination_missing`, `unreachable`). */
 const SAFE_CODE = /^[a-z_]+$/;
 
 export function accessPathOf(report: {
@@ -370,6 +423,8 @@ export function accessPathOf(report: {
       tier?: string;
       tableId?: string;
       via?: string;
+      mode?: string;
+      measuredOn?: string;
    };
    considered: readonly {
       tableId: string;
@@ -377,6 +432,8 @@ export function accessPathOf(report: {
       outcome: string;
       reason?: string;
       code?: string;
+      declineCode?: string;
+      comparison?: { field?: string; compare?: string; why?: string };
    }[];
 }): AccessPath | undefined {
    if (report.servedBy.kind === "live" && report.considered.length === 0) {
@@ -401,6 +458,16 @@ export function accessPathOf(report: {
          ...(report.servedBy.via === "served_copy"
             ? { via: "served_copy" as const }
             : {}),
+         // Coded values only. The SQL that read the table (`tableSql`) is
+         // left out: a gate's given values are literals in it.
+         ...(report.servedBy.mode !== undefined &&
+         MODES.has(report.servedBy.mode)
+            ? { mode: report.servedBy.mode }
+            : {}),
+         ...(report.servedBy.measuredOn === "table" ||
+         report.servedBy.measuredOn === "live"
+            ? { measuredOn: report.servedBy.measuredOn }
+            : {}),
       },
       considered: report.considered.map((c) => ({
          tableId: c.tableId,
@@ -412,6 +479,12 @@ export function accessPathOf(report: {
          ...(c.code !== undefined && SAFE_CODE.test(c.code)
             ? { code: c.code }
             : {}),
+         ...(c.declineCode !== undefined && SAFE_CODE.test(c.declineCode)
+            ? { declineCode: c.declineCode }
+            : {}),
+         ...((comparison) => (comparison ? { comparison } : {}))(
+            recordedComparison(c.comparison),
+         ),
       })),
    };
 }
@@ -438,6 +511,13 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
    status: number;
    durationMs: number;
    servedFrom?: string | null;
+   /**
+    * `simulated`: the table `servedFrom` names was predicted by simulated
+    * materialization and never built, so the rows, latency and cost came
+    * from live. Such an answer is never a stored hit, so a workload analysis
+    * reading the log must not count it as one. Absent otherwise.
+    */
+   mode?: "simulated";
    executionTimeMs?: number;
    /**
     * Warehouse bytes the query scanned, where the backend reports them inline
@@ -469,8 +549,6 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
  */
 export function emitAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
-   // The workload log's local store, when it is on; it never throws.
-   accessRecordSink()?.add(record);
    const span = trace.getActiveSpan();
    if (!span) return;
    span.setAttributes({
@@ -514,6 +592,8 @@ export interface QueryAudit {
    summary?: QueryAccessSummary;
    version?: string;
    servedFrom?: string | null;
+   /** See {@link AccessRecord.mode}. */
+   mode?: "simulated";
    executionTimeMs?: number;
    scannedBytes?: number;
    path?: AccessPath;
@@ -620,6 +700,7 @@ export async function withAccessRecord<T>(
       ...(audit.servedFrom !== undefined
          ? { servedFrom: audit.servedFrom }
          : {}),
+      ...(audit.mode ? { mode: audit.mode } : {}),
       ...(audit.executionTimeMs !== undefined
          ? { executionTimeMs: audit.executionTimeMs }
          : {}),

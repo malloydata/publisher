@@ -9,12 +9,12 @@
 
 import {
    findingSeverity,
-   MATERIALIZATION_STORAGE_MODE_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    ROLLUP_NOT_BUILT_CODE,
    type PackageAnnotationFinding,
 } from "../annotation_reader";
 import { rollupLabel } from "./domain/rollup_measures";
+import type { StringsUnknownReason } from "./domain/collation";
 import { SQL_EMBED_FIX } from "./domain/source_decline";
 import { components } from "../../api";
 import { PACKAGE_MANIFEST_NAME } from "../../constants";
@@ -25,11 +25,7 @@ import type {
    RefusalNotices,
    RefusedRollup,
 } from "./domain/package_plan";
-import {
-   loadGateText,
-   preaggregateGateLines,
-   refusalCodeOf,
-} from "./plan/load_gate_text";
+import { loadGateText, refusalCodeOf } from "./plan/load_gate_text";
 import { DUCKLAKE_DATA_INLINING_ON } from "../dialects/ducklake_inlining";
 import { CronEvaluator } from "./run/cron_evaluator";
 import type { Binding } from "./domain/binding";
@@ -139,7 +135,7 @@ export function loadVerdictOfPlan(
       | "modelGateLines"
       | "persistedViews"
    >,
-   judgement: { enforceCollisions: boolean; versionScoped: boolean },
+   judgement: { versionScoped: boolean },
 ): { refusals: string[]; warnings: ApiPackageWarning[] } {
    const refusals = loadGateText(outcome, judgement)
       .split("\n")
@@ -281,6 +277,32 @@ export function unprovenGenerationWarnings(
             `it by delta again.`,
       };
    });
+}
+
+/** The warning on a package whose manifest simulated materialization left unbound. */
+const SIMULATION_MANIFEST_BOUND_CODE = "simulation-manifest-bound";
+
+/**
+ * The one warning on a package or version whose `manifestLocation` simulated
+ * materialization left unbound and unfetched (`skipped`): it serves live
+ * here, whatever the host's manifest binds. The location is not quoted: it
+ * can carry a signed URL's secrets.
+ */
+export function simulationManifestWarnings(
+   skipped: boolean,
+): ApiPackageWarning[] {
+   if (!skipped) return [];
+   return [
+      {
+         code: SIMULATION_MANIFEST_BOUND_CODE,
+         severity: "warn",
+         message:
+            `This package names a manifestLocation, which binds a host's build manifest, ` +
+            `but simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), so the manifest is ` +
+            `neither fetched nor bound and the package serves live. Restart without simulation ` +
+            `(--no-materialize-simulate) to serve from the host's tables.`,
+      },
+   ];
 }
 
 /**
@@ -649,68 +671,6 @@ export function asOfBuildWarnings(
 }
 
 /**
- * Warnings for `storage=` sources the serve path is not honoring, per
- * PERSIST_STORAGE_MODE: `off` ignores the annotation, `write-only` builds but
- * does not route. `on` warns nothing. A source whose table is also bound,
- * and fresh, in its own database is answered from that table, and the
- * warning says so.
- */
-export function storageWarnings(
-   plan: BuildPlan | null,
-   mode: string,
-   /** Whether a table of this content address is bound and fresh in its own database. */
-   databaseFresh: (sourceEntityId: string) => boolean = () => false,
-): ApiPackageWarning[] {
-   if (mode === "on" || !plan?.sources) return [];
-   const warnings: ApiPackageWarning[] = [];
-   for (const source of Object.values(plan.sources)) {
-      const storage = source.annotationFields?.storage?.trim();
-      if (!storage) continue;
-      // A rollup is named by its base source and grain (what the author
-      // typed), never its generated name; the grain is a SET, sorted on the
-      // wire. In the default `off` mode this is the only signal.
-      const rollup = source.preaggregate;
-      const at = rollup
-         ? `Measures of \`${rollup.baseSourceName}\` pre-aggregated at grain ` +
-           `(${rollup.grainDimensions.join(", ")}) declare `
-         : "";
-      const fromDatabase =
-         !!source.sourceEntityId && databaseFresh(source.sourceEntityId);
-      const message = fromDatabase
-         ? `${rollup ? at : "declares "}storage="${storage}", but ` +
-           `PERSIST_STORAGE_MODE is ${mode}, so no query reads the storage ` +
-           `table. Queries are answered from its table in the source's own ` +
-           `database, which is bound and fresh.`
-         : rollup
-           ? mode === "off"
-              ? `${at}storage="${storage}", but PERSIST_STORAGE_MODE is off, so ` +
-                `the rollup is not built. Queries that would have used it are ` +
-                `answered from \`${rollup.baseSourceName}\` instead — correct, ` +
-                `but unaccelerated.`
-              : `${at}storage="${storage}", and the rollup is built, but ` +
-                `PERSIST_STORAGE_MODE is write-only, so the serve path does not ` +
-                `route to it. Queries are answered from ` +
-                `\`${rollup.baseSourceName}\` — correct, but unaccelerated.`
-           : mode === "off"
-             ? `declares storage="${storage}" but PERSIST_STORAGE_MODE is off; ` +
-               `the annotation is ignored and the source is served live from ` +
-               `its own warehouse.`
-             : `is materialized into storage "${storage}" but ` +
-               `PERSIST_STORAGE_MODE is write-only; the serve path is not ` +
-               `routed to the materialized table (served live).`;
-      warnings.push({
-         model: source.modelPath ?? "",
-         subject: rollup ? rollup.baseSourceName : source.name,
-         message,
-         code: MATERIALIZATION_STORAGE_MODE_CODE,
-         reason: "storage_mode",
-         severity: "warn",
-      });
-   }
-   return warnings;
-}
-
-/**
  * Warnings for a model whose served copy leaves sources unserved: it did not
  * compile, a join it moved across connections reads a source that is not
  * stored, or a source could not be re-rooted. Those sources answer live.
@@ -742,6 +702,9 @@ export function servedCopyWarnings(
       );
       for (const p of problems) {
          const subject = p.sourceName ? { subject: p.sourceName } : {};
+         // A left-out source keys on `sourceID`; a cross-connection join's
+         // stored side, which still serves, on `storedSourceID`.
+         const stored = p.sourceID ?? p.storedSourceID;
          warnings.push({
             model: modelPath,
             ...subject,
@@ -751,9 +714,9 @@ export function servedCopyWarnings(
             message: servedCopyProblemMessage(
                p,
                keptInline.has(`${p.sourceName}\u0000${p.join}`),
-               p.sourceID === undefined || !takesInline
+               takesInline === undefined || stored === undefined
                   ? true
-                  : takesInline(p.sourceID),
+                  : takesInline(stored),
                writesStorage ? writesStorage(p, modelPath) : true,
             ),
          });
@@ -960,20 +923,6 @@ export function persistencePolicyWarnings(
 }
 
 /**
- * REJECTION lines for invalid `#@ preaggregate` declarations, each with its
- * code, strict at publish AND load: an ignored declaration would show correct
- * numbers and no acceleration, with no one told. A valid declaration Publisher
- * cannot build is refused alone (`rollup-not-built`).
- */
-export function formatInvalidPreaggregatePolicy(models: Models): string {
-   return [...models]
-      .flatMap(([modelPath, model]) =>
-         preaggregateGateLines(modelPath, model.preaggregateViolations()),
-      )
-      .join("\n");
-}
-
-/**
  * The compiler's own reasons in a compile error, as `: <reason>; <reason>.`:
  * each diagnostic's message without its file and source excerpt, so a package
  * warning names why without the server's paths. A reason that names a
@@ -1047,10 +996,6 @@ function nativeSchemaMissingMessage(n: NativeSchemaNotice): string {
 }
 
 /**
- * A caller-safe sentence for why a served copy leaves a source unserved. The
- * compiler's own message stays in the logs: it can name the destination alias.
- */
-/**
  * A dropped storage table's problem, said of the source the database table
  * now serves: the reason, then that the served copy reads its database table
  * instead of leaving the source as written.
@@ -1066,6 +1011,10 @@ function fellBackMessage(message: string): string {
       : `${head}${instead}`;
 }
 
+/**
+ * A caller-safe sentence for why a served copy leaves a source unserved. The
+ * compiler's own message stays in the logs: it can name the destination alias.
+ */
 function servedCopyProblemMessage(
    problem: ServedCopyProblem,
    inlinedButKept = false,
@@ -1128,6 +1077,8 @@ function servedCopyProblemReasonMessage(
             );
          }
          return "This source's declaration could not be re-rooted on its table, so the served copy leaves it as written and it answers live.";
+      case "refinement_left_as_written":
+         return "This source is declared by refinement alone (`<base> extend { … }`), so its stored table holds its base chain's rows, and that chain applies something a read of the table would not: a `where:` or row-level gate that filters rows, an `#(authorize)` lock that decides who may query, or a base the served copy could not serve from its own table. So the served copy leaves it as written: its table is not read, and it answers from its base (that base's own table, where the served copy reads it, otherwise live). Declare it as a query (`<base> -> { select: * } extend { … }`), or move a filter into its own `extend`, to serve it from its table.";
       case "pair_join_not_found":
          return "This source inlines a join_many that is not declared on its own in its own trailing `extend` (a source it is built from declares it, or its `join_many:` statement declares other joins too), so its pair table cannot be read with the join as a record and the served copy leaves it as written.";
       case "pair_not_compiled":
@@ -1225,6 +1176,146 @@ function servedCopyProblemReasonMessage(
             SQL_EMBED_FIX.sql_embed_bare
          );
    }
+}
+
+/**
+ * The code of the warning for a stored table whose string columns, or a key
+ * string column, its contract records compared `none` for a reason that is
+ * not a collation ({@link storedStringsCompareUnknownWarnings}).
+ */
+export const STORED_STRINGS_COMPARE_UNKNOWN_CODE =
+   "stored-strings-compare-unknown";
+
+/**
+ * Why a stored table's strings compare unknown, as the warning's `reason`
+ * carries it: a BigQuery bind's dry-run gap ({@link StringsUnknownReason}),
+ * or `contract_unread` when only the table's build could not read it.
+ */
+export type StoredStringsUnknownReason =
+   | StringsUnknownReason
+   | "contract_unread";
+
+/** What the warning says of each reason: why, and what to do. */
+const STRINGS_UNKNOWN_TEXT: Readonly<
+   Record<StoredStringsUnknownReason, { why: string; fix: string }>
+> = {
+   dry_run_failed: {
+      why: "a BigQuery dry run of its source's SQL failed when it was bound (a rate limit, or the connection's account lacks `bigquery.jobs.create`)",
+      fix: "Let the connection's account run dry-run jobs (`bigquery.jobs.create`); the next bind reads them again.",
+   },
+   dry_run_unverified: {
+      why: "the connection's BigQuery dry runs did not report a known collation (`COLLATE('a', 'und:ci')`) as one, so a column reported under none proves nothing there",
+      fix: "Check the connection's BigQuery client and region; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
+   },
+   dry_run_incomplete: {
+      why: "a BigQuery dry run of its source's SQL could not say all it reads (setup SQL on the connection, a script, 50 or more tables, a persistent function, or a column the dry run does not name)",
+      fix: "Remove the connection's setup SQL, or read fewer tables and no persistent function in the source's SQL; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
+   },
+   referenced_table_unread: {
+      why: "the catalog of a table its source's SQL reads could not be read in that table's own dataset",
+      fix: "Let the connection's account read the `INFORMATION_SCHEMA` of each dataset the source's SQL reads; the next bind reads it again.",
+   },
+   referenced_table_unsupported: {
+      why: "a table its source's SQL reads is a wildcard table or not a base table (an external table, a materialized view), whose catalog carries no column collation to prove",
+      fix: "Read base tables in the source's SQL; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
+   },
+   referenced_table_collated: {
+      why: "a table its source's SQL reads holds a collated column",
+      fix: "Remove the collation from the tables the source reads; or drop `storage=` to build the table in BigQuery, which keeps BigQuery's own comparison.",
+   },
+   contract_unread: {
+      why: "its build could not read how its source compares them",
+      fix: "Rebuild it once that read can complete.",
+   },
+};
+
+/** Most columns a warning names before it counts the rest. */
+const NAMED_COLUMNS = 5;
+
+/**
+ * One warning per stored (`storage=`) table whose contract records every
+ * string column (but those the bind knows are collated), or a string column
+ * of its source's primary key, compared `none` for a reason that is not a
+ * collation: its build could not read
+ * them (`compareFrom: unread`), or the bind's read of its source left them
+ * unknown (`gap`). A destination compares strings byte for byte, so every
+ * query that groups, filters or orders by them is answered live. A column
+ * known to be collated is never the reason, and never a project name.
+ */
+export function storedStringsCompareUnknownWarnings(
+   tables: readonly {
+      sourceEntityId: string;
+      sourceName: string;
+      modelPath?: string;
+      destinationName: string;
+      contract: {
+         columns: readonly {
+            name: string;
+            collation: string | null;
+            compare: string;
+            compareFrom?: string;
+         }[];
+      };
+      /** The source's primary key column, when it declares one. */
+      primaryKey?: string;
+      /** Why the bind's read of the source left its strings unknown. */
+      gap?: StringsUnknownReason;
+      /**
+       * The columns the bind's dry run knows are collated: known, never
+       * "not known", so never listed or counted.
+       */
+      collated?: readonly string[];
+   }[],
+): ApiPackageWarning[] {
+   const out: ApiPackageWarning[] = [];
+   for (const t of tables) {
+      const known = new Set(t.collated ?? []);
+      const strings = t.contract.columns.filter(
+         (c) => c.collation !== null && !known.has(c.name),
+      );
+      if (strings.length === 0) continue;
+      const unknown = strings.filter(
+         (c) =>
+            c.compare === "none" &&
+            (c.compareFrom === "unread" || t.gap !== undefined),
+      );
+      const key = unknown.find((c) => c.name === t.primaryKey);
+      if (unknown.length === 0) continue;
+      if (unknown.length < strings.length && key === undefined) continue;
+      const reason: StoredStringsUnknownReason = t.gap ?? "contract_unread";
+      const text = STRINGS_UNKNOWN_TEXT[reason];
+      // malloy-text: column names quoted in a warning's sentence, not Malloy
+      const shown = (
+         unknown.length < strings.length && key ? [key] : unknown
+      ).map((c) => `\`${c.name}\``);
+      const named =
+         shown.length > NAMED_COLUMNS
+            ? `${shown.slice(0, NAMED_COLUMNS).join(", ")} and ${shown.length - NAMED_COLUMNS} more`
+            : shown.join(", ");
+      const which =
+         unknown.length < strings.length
+            ? `its key string column ${named}`
+            : shown.length === 1
+              ? `its string column ${named}`
+              : `its string columns ${named}`;
+      const effect =
+         reason === "contract_unread"
+            ? "Its own queries may still read the table, but a `storage=` table built over it refuses them."
+            : "A storage destination compares strings byte for byte, so every query that groups, filters or orders by them is answered live; queries on its other columns still read the table.";
+      out.push({
+         ...(t.modelPath ? { model: t.modelPath } : {}),
+         subject: t.sourceName,
+         code: STORED_STRINGS_COMPARE_UNKNOWN_CODE,
+         reason,
+         sourceEntityId: t.sourceEntityId,
+         sourceName: t.sourceName,
+         severity: "warn",
+         message:
+            `\`${t.sourceName}\` is stored in \`${t.destinationName}\`, but how its source compares ${which} is not known: ${text.why} (${reason}). ` +
+            `${effect} ${text.fix}`,
+      });
+   }
+   return out;
 }
 
 /** The code of the warning for a bound database table the bind could not read. */

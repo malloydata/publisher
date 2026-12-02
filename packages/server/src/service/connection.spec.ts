@@ -2374,6 +2374,89 @@ describe("connection integration tests", () => {
          );
 
          it(
+            "should read a .sql() source's schema with a session from the pool, under its cap",
+            async () => {
+               if (!hasPostgresCredentials()) {
+                  console.log(
+                     "Skipping: PostgreSQL credentials not configured",
+                  );
+                  return;
+               }
+
+               class OneSessionShortWait extends EnvironmentPooledPostgresConnection {
+                  protected poolLimits() {
+                     return { max: 1, connectionTimeoutMillis: 200 };
+                  }
+                  schemaReadClient() {
+                     return this.getClient();
+                  }
+               }
+               const connection = new OneSessionShortWait({
+                  name: "pg_sql_schema",
+                  host: process.env.POSTGRES_TEST_HOST,
+                  port: parseInt(process.env.POSTGRES_TEST_PORT || "5432"),
+                  username: process.env.POSTGRES_TEST_USER,
+                  password: process.env.POSTGRES_TEST_PASSWORD,
+                  databaseName: process.env.POSTGRES_TEST_DATABASE,
+               });
+               const sqlRef = (selectStr: string) =>
+                  ({
+                     connection: "pg_sql_schema",
+                     selectStr,
+                  }) as Parameters<
+                     EnvironmentPooledPostgresConnection["fetchSchemaForSQLStruct"]
+                  >[0];
+               try {
+                  const pool = await connection.getPool();
+                  // A free pool: the read takes one of its sessions and
+                  // destroys it after.
+                  const read = await connection.fetchSchemaForSQLStruct(
+                     sqlRef("SELECT 1 AS a, 'x'::text AS b"),
+                     {},
+                  );
+                  expect(read.error).toBeUndefined();
+                  expect(
+                     (
+                        read.structDef as { fields: { name: string }[] }
+                     ).fields.map((f) => f.name),
+                  ).toEqual(["a", "b"]);
+                  expect(pool.totalCount).toBe(0);
+                  // Any other member of the read's client is the pooled
+                  // session's own, not a stub.
+                  const client = await connection.schemaReadClient();
+                  await client.connect();
+                  expect(
+                     typeof (client as unknown as { processID?: unknown })
+                        .processID,
+                  ).toBe("number");
+                  expect(client.listenerCount("error")).toBeGreaterThan(0);
+                  expect((await client.query("SELECT 1 AS one")).rows).toEqual([
+                     { one: 1 },
+                  ]);
+                  await client.end();
+                  expect(pool.totalCount).toBe(0);
+                  // Its one session taken: the read waits for it, and gives up
+                  // as any pooled query does, rather than opening one more.
+                  const holding = connection.runSQL(
+                     "SELECT row_to_json(t) AS row FROM (SELECT pg_sleep(2)::text AS s) t",
+                  );
+                  await new Promise((resolve) => setTimeout(resolve, 100));
+                  const waited = await connection.fetchSchemaForSQLStruct(
+                     sqlRef("SELECT 2 AS c"),
+                     {},
+                  );
+                  expect(waited.error).toContain(
+                     "has no free database session",
+                  );
+                  await holding;
+               } finally {
+                  await connection.close();
+               }
+            },
+            { timeout: 30000 },
+         );
+
+         it(
             "should apply a direct connection's statementTimeoutMilliseconds on the database",
             async () => {
                if (!hasPostgresCredentials()) {
@@ -3127,6 +3210,45 @@ describe("connection integration tests", () => {
             expect(attach).toBeDefined();
             expect(attach).toContain('AS "Evil_db"');
             expect(attach).not.toContain(leakedPassword);
+         });
+
+         // A config that predates the API's refusal still loads; the attach
+         // loop skips a database type's entry under a reserved catalog name
+         // rather than ATTACH it, and keeps attaching the others.
+         it("never ATTACHes an attached database under a catalog name DuckDB reserves", async () => {
+            const sql: string[] = [];
+            sinon
+               .stub(DuckDBConnection.prototype, "runSQL")
+               .callsFake(async (query: string) => {
+                  sql.push(query);
+                  return { rows: [], totalRows: 0, runStats: {} } as never;
+               });
+            const postgres = (name: string) => ({
+               name,
+               type: "postgres" as const,
+               postgresConnection: {
+                  connectionString: "postgres://u@127.0.0.1:1/db",
+               },
+            });
+
+            await testConnectionConfig({
+               name: "probe_duckdb",
+               type: "duckdb",
+               duckdbConnection: {
+                  attachedDatabases: [
+                     postgres("System"),
+                     postgres("temp"),
+                     postgres("warehouse"),
+                  ],
+               },
+            });
+            const attaches = sql.filter((q) => q.startsWith("ATTACH"));
+            expect(attaches.some((q) => /AS "(System|temp)"/.test(q))).toBe(
+               false,
+            );
+            expect(attaches.some((q) => q.includes('AS "warehouse"'))).toBe(
+               true,
+            );
          });
 
          it("hands libpq require, not no-verify, in an attached database's raw connectionString", async () => {
@@ -3953,6 +4075,28 @@ describe("redactTestFailure", () => {
          config,
       );
       expect(out).not.toContain("token-sentinel-1va1w7");
+   });
+
+   it("removes a SQL Server service principal's client secret", () => {
+      // A clientSecret has no recognizable shape, so only the value pass,
+      // keyed on `secret` in the field name, can remove it.
+      const CLIENT_SECRET = "Xq8~entra-client-secret-sentinel-4hb4";
+      const out = redactTestFailure(
+         `AADSTS7000215: Invalid client secret provided: ${CLIENT_SECRET} for app client-1`,
+         {
+            name: "fabric",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "ws.datawarehouse.fabric.microsoft.com",
+               authentication: "azure-service-principal",
+               tenantId: "tenant-1",
+               clientId: "client-1",
+               clientSecret: CLIENT_SECRET,
+            },
+         },
+      );
+      expect(out).not.toContain(CLIENT_SECRET);
+      expect(out).toContain("client-1");
    });
 
    it("leaves a failure carrying no credential untouched", () => {

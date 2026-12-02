@@ -18,8 +18,6 @@ built source stays stale (snapshot) while the unbuilt one reflects the mutation.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.mspb_orders
 
 | order_id:int | order_date:date | region:text | amount:num |

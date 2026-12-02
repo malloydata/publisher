@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { components } from "../api";
+import { BadRequestError } from "../errors";
 import { assembleEnvironmentConnections } from "./connection_config";
 import {
    PUBLIC_FIELDS_BY_INLINE_PATH,
@@ -39,7 +40,7 @@ const KNOWN_SECRET_FIELDS: Readonly<Record<string, readonly string[]>> = {
    TrinoConnection: ["password", "peakaKey"],
    DatabricksConnection: ["token", "oauthClientSecret"],
    MysqlConnection: ["password"],
-   SqlserverConnection: ["password"],
+   SqlserverConnection: ["password", "clientSecret"],
    DuckdbConnection: ["setupSQL"],
    MotherDuckConnection: ["accessToken"],
    DucklakeConnection: [],
@@ -569,6 +570,31 @@ describe("withheldFields", () => {
       expect(allStrings(view)).not.toContain(SENTINEL);
    });
 
+   it("withholds a SQL Server service principal's client secret and keeps its identity fields", () => {
+      const view = toPublicConnection({
+         name: "fabric",
+         type: "sqlserver",
+         sqlserverConnection: {
+            server: "ws.datawarehouse.fabric.microsoft.com",
+            database: "lake",
+            authentication: "azure-service-principal",
+            tenantId: "tenant-1",
+            clientId: "client-1",
+            clientSecret: SENTINEL,
+         },
+      } as ApiConnection);
+
+      expect(view.withheldFields).toEqual(["sqlserverConnection.clientSecret"]);
+      expect(allStrings(view)).not.toContain(SENTINEL);
+      expect(view.sqlserverConnection).toEqual({
+         server: "ws.datawarehouse.fabric.microsoft.com",
+         database: "lake",
+         authentication: "azure-service-principal",
+         tenantId: "tenant-1",
+         clientId: "client-1",
+      });
+   });
+
    it("is absent when the connection holds no credential", () => {
       const view = toPublicConnection({
          name: "pg",
@@ -946,6 +972,174 @@ describe("mergeConnectionUpdate", () => {
       expect(sf.password).toBe("newpw");
       expect(sf.privateKey).toBeUndefined();
       expect(sf.privateKeyPass).toBeUndefined();
+   });
+
+   it.each([
+      {
+         from: "a SQL login",
+         stored: { user: "u", password: "OLD-PASS" },
+         patch: {
+            authentication: "azure-service-principal",
+            tenantId: "t",
+            clientId: "c",
+            clientSecret: "new-secret",
+         },
+         dropped: "password",
+         kept: ["clientSecret", "new-secret"],
+      },
+      {
+         from: "a service principal",
+         stored: {
+            authentication: "azure-service-principal",
+            tenantId: "t",
+            clientId: "c",
+            clientSecret: "OLD-SECRET",
+         },
+         patch: { authentication: "sql", user: "u", password: "new-pass" },
+         dropped: "clientSecret",
+         kept: ["password", "new-pass"],
+      },
+   ])(
+      "drops the stored SQL Server secret when switching from $from",
+      ({ stored, patch, dropped, kept }) => {
+         const merged = mergeConnectionUpdate(
+            {
+               name: "ms",
+               type: "sqlserver",
+               sqlserverConnection: { server: "h", ...stored },
+            } as ApiConnection,
+            {
+               sqlserverConnection: { server: "h", ...patch },
+            } as Partial<ApiConnection>,
+         );
+         const ms = merged.sqlserverConnection as Record<string, unknown>;
+         expect(ms[kept[0]]).toBe(kept[1]);
+         expect(ms[dropped]).toBeUndefined();
+      },
+   );
+
+   it("keeps the stored SQL Server client secret on an edit that leaves it blank", () => {
+      const merged = mergeConnectionUpdate(
+         {
+            name: "ms",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "h",
+               authentication: "azure-service-principal",
+               tenantId: "t",
+               clientId: "c",
+               clientSecret: "SECRET",
+            },
+         } as ApiConnection,
+         {
+            sqlserverConnection: {
+               server: "h2",
+               authentication: "azure-service-principal",
+               tenantId: "t",
+               clientId: "c",
+            },
+         } as Partial<ApiConnection>,
+      );
+      expect(
+         (merged.sqlserverConnection as Record<string, unknown>).clientSecret,
+      ).toBe("SECRET");
+   });
+
+   describe("a SQL Server service principal edited without its authentication", () => {
+      const stored = {
+         name: "fabric",
+         type: "sqlserver",
+         sqlserverConnection: {
+            server: "ws.datawarehouse.fabric.microsoft.com",
+            port: 1433,
+            database: "lake",
+            authentication: "azure-service-principal",
+            tenantId: "t",
+            clientId: "c",
+            clientSecret: "SECRET",
+            encrypt: true,
+         },
+      } as ApiConnection;
+
+      it("refuses the Console-shaped update, which would make it a SQL login", () => {
+         // What EditConnectionDialog sent: name, type and only the fields its
+         // form renders, with `user` typed in because the form requires it and
+         // no authentication, tenantId or clientId.
+         const consoleUpdate = {
+            name: "fabric",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "ws.datawarehouse.fabric.microsoft.com",
+               port: 1433,
+               database: "lake",
+               user: "someone",
+               encrypt: true,
+            },
+         } as Partial<ApiConnection>;
+         expect(() => mergeConnectionUpdate(stored, consoleUpdate)).toThrow(
+            BadRequestError,
+         );
+         expect(() => mergeConnectionUpdate(stored, consoleUpdate)).toThrow(
+            /service principal.*authentication "sql" with user and password/s,
+         );
+      });
+
+      it("accepts an update that names either method", () => {
+         const keep = mergeConnectionUpdate(stored, {
+            sqlserverConnection: {
+               server: "h2",
+               authentication: "azure-service-principal",
+               tenantId: "t",
+               clientId: "c",
+            },
+         } as Partial<ApiConnection>);
+         expect(keep.sqlserverConnection?.authentication).toBe(
+            "azure-service-principal",
+         );
+         const toSql = mergeConnectionUpdate(stored, {
+            sqlserverConnection: {
+               server: "h2",
+               authentication: "sql",
+               user: "u",
+               password: "pw",
+            },
+         } as Partial<ApiConnection>);
+         expect(toSql.sqlserverConnection?.authentication).toBe("sql");
+         expect(
+            (toSql.sqlserverConnection as Record<string, unknown>).clientSecret,
+         ).toBeUndefined();
+      });
+
+      it("accepts an update that leaves sqlserverConnection out, or round-trips a read", () => {
+         expect(
+            mergeConnectionUpdate(stored, { name: "fabric" })
+               .sqlserverConnection?.authentication,
+         ).toBe("azure-service-principal");
+         const roundTrip = mergeConnectionUpdate(
+            stored,
+            toPublicConnection(stored),
+         );
+         expect(
+            (roundTrip.sqlserverConnection as Record<string, unknown>)
+               .clientSecret,
+         ).toBe("SECRET");
+      });
+
+      it("does not refuse a SQL login edited without authentication", () => {
+         const merged = mergeConnectionUpdate(
+            {
+               name: "ms",
+               type: "sqlserver",
+               sqlserverConnection: { server: "h", user: "u", password: "p" },
+            } as ApiConnection,
+            {
+               sqlserverConnection: { server: "h2", user: "u" },
+            } as Partial<ApiConnection>,
+         );
+         expect(
+            (merged.sqlserverConnection as Record<string, unknown>).password,
+         ).toBe("p");
+      });
    });
 
    it("does not resurrect an s3 secret when the patch switches storage to gcs", () => {

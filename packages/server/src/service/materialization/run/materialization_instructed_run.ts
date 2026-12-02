@@ -15,7 +15,6 @@
  * The checks throw before any table is touched.
  */
 
-import { instructsUnwritableDestination } from "../domain/placement";
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
    BadRequestError,
@@ -23,6 +22,8 @@ import {
    TableOwnershipError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
+   UpstreamContractInsufficientError,
+   UpstreamContractUnreadError,
 } from "../../../errors";
 import { logger } from "../../../logger";
 import type {
@@ -34,7 +35,7 @@ import type {
 import {
    recordSharedAddressInstructions,
    recordTableCollision,
-} from "../../../materialization_metrics";
+} from "./run_telemetry";
 import type {
    BuildInstruction,
    ManifestEntry,
@@ -42,15 +43,11 @@ import type {
    SourceFailure,
 } from "../domain/types";
 import { errMessage } from "../../../utils";
-import {
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
-} from "../../../config";
 import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
 import {
    addressSQL,
-   computeSourceEntityId,
    declaredStorage,
+   plannedAddressOf,
    type RunPlan,
 } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
@@ -348,6 +345,16 @@ export function indexInstructions(
    return { bySourceID, bySourceEntityId, ...(planned ? { planned } : {}) };
 }
 
+/** What a run addresses a planned table from ({@link plannedAddressOf}). */
+type AddressedPlan = Pick<
+   RunPlan,
+   | "tables"
+   | "connectionDigests"
+   | "tableFolds"
+   | "upstreamSchemas"
+   | "addresses"
+>;
+
 /**
  * The instruction that applies to one persist source, or undefined when the
  * run has nothing to build for it.
@@ -355,9 +362,7 @@ export function indexInstructions(
 export function resolveInstruction(
    index: InstructionIndex,
    persistSource: PersistSource,
-   connectionDigests: RunPlan["connectionDigests"],
-   tableFolds?: RunPlan["tableFolds"],
-   upstreamSchemas?: RunPlan["upstreamSchemas"],
+   plan: AddressedPlan,
 ): ResolvedInstruction | undefined {
    // sourceID first, so the caller's sourceEntityId scheme stays opaque; the
    // sourceEntityId lookup is the fallback for instructions without one.
@@ -370,17 +375,15 @@ export function resolveInstruction(
    // refused sibling the caller never asked to build) must be skipped, not
    // examined, or its 422 aborts the whole run.
    //
-   // computeSourceEntityId throws for a free-parameter or given source, which
-   // the wire build plan omits, so no caller can hold an id for it. Treat the
-   // throw as "no match" rather than abort every other instructed source.
+   // A free-parameter or given source has no address, and the wire build
+   // plan omits it, so no caller can hold an id for it. Treat the throw as
+   // "no match" rather than abort every other instructed source.
    let sourceEntityId: string;
    try {
-      sourceEntityId = computeSourceEntityId(
+      sourceEntityId = plannedAddressOf(
+         plan,
+         persistSource.sourceID,
          persistSource,
-         connectionDigests,
-         undefined,
-         tableFolds,
-         upstreamSchemas,
       );
    } catch {
       return undefined;
@@ -436,18 +439,13 @@ export function planRefusalOf(
  * replaced, and nothing restores it: the failure path reclaims storage tables
  * only, and even a reclaimed one cannot restore the rows it overwrote.
  *
- * Not host-only: collisions are always warn-only at load whatever
- * PERSIST_COLLISION_ENFORCE says (see loadPackage), so a package with a
- * model-declared collision can still reach this build. Refused unless that
- * setting is `false` (it is on by default).
+ * Not host-only: a host's instructions can put two definitions on one table
+ * that the model does not, so this build refuses them itself.
  */
 export function assertNoTableCollisions(
    builds: RunPlan["builds"],
-   tables: RunPlan["tables"],
-   connectionDigests: RunPlan["connectionDigests"],
+   plan: AddressedPlan,
    index: InstructionIndex,
-   tableFolds?: RunPlan["tableFolds"],
-   upstreamSchemas?: RunPlan["upstreamSchemas"],
 ): void {
    // Keyed by the table segment on its connection or destination: `main.t`
    // and `t` may be one table, as the plan's collision check reads them
@@ -476,16 +474,13 @@ export function assertNoTableCollisions(
       }
    };
    for (const build of builds) {
-      for (const persistSource of sourcesInBuildOrder(build, tables)) {
+      for (const { sourceID, source: persistSource } of sourcesInBuildOrder(
+         build,
+         plan.tables,
+      )) {
          let address: string;
          try {
-            address = computeSourceEntityId(
-               persistSource,
-               connectionDigests,
-               undefined,
-               tableFolds,
-               upstreamSchemas,
-            );
+            address = plannedAddressOf(plan, sourceID, persistSource);
          } catch {
             // getSQL() throws for a source the eligibility gate is about to
             // refuse with a clean 422. That refusal is the build loop's to
@@ -539,7 +534,7 @@ export function assertNoTableCollisions(
          sourceNames: [c.first, c.second],
       });
    }
-   if (collisions.length > 0 && getPersistCollisionEnforce()) {
+   if (collisions.length > 0) {
       const detail = collisions
          .map(
             (c) =>
@@ -571,16 +566,6 @@ export function assertInstructedDestinationWritable(
    instruction: BuildInstruction,
    compiled: RunPlan,
 ): void {
-   if (instructsUnwritableDestination(instruction, getPersistStorageMode())) {
-      throw new BadRequestError(
-         `Source '${persistSource.name}' was instructed to build into ` +
-            `storage destination '${instruction.destination}', but ` +
-            `PERSIST_STORAGE_MODE is off, so no destination can be ` +
-            `written. Refusing rather than building the table into the ` +
-            `source warehouse instead.`,
-      );
-   }
-
    // The source DECLARES `storage=` but the instruction carries no
    // destination (org not enabled, resolution failed, field omitted).
    // Unchecked, `isStorageBuild` is false in buildOneSource and the source is
@@ -773,8 +758,14 @@ export function recordInstructedBuildFailure(
       // A bounded code beside the prose, for a refusal a client branches on.
       ...(buildErr instanceof TableOwnershipError ||
       buildErr instanceof ContractCaptureFailedError ||
-      buildErr instanceof SchemaIncompatibleError
+      buildErr instanceof SchemaIncompatibleError ||
+      buildErr instanceof UpstreamContractInsufficientError ||
+      buildErr instanceof UpstreamContractUnreadError
          ? { code: buildErr.code }
+         : {}),
+      ...(buildErr instanceof UpstreamContractInsufficientError ||
+      buildErr instanceof UpstreamContractUnreadError
+         ? { staleUpstreams: [...buildErr.staleUpstreams] }
          : {}),
    };
    // Deprecated mirror into `entries` for consumers that read the failure

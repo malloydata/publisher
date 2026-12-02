@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The plan-time build of a `storage=` persisted view or named query over
- * upstreams stored in its own destination: the text it compiles there, with
+ * The plan-time build of a `storage=` persisted view, named query or
+ * `#@ persist` source over upstreams stored in its own destination: the text it compiles there, with
  * each upstream re-rooted on a stand-in of its table as the served copy
  * re-roots it (`chainBuildText`, handed in as a port), compiled against a
  * stand-in for the destination that has DuckDB's dialect and no table. The
@@ -25,11 +25,12 @@ import type {
    ChainBuildRequest,
    PlanChainBuildText,
 } from "../domain/chain_build";
-import type {
-   MaterializePlan,
-   PersistedQueryPlan,
-   PersistedViewPlan,
-   StoredInDestination,
+import {
+   pairLeafContractKeys,
+   type MaterializePlan,
+   type PersistedQueryPlan,
+   type PersistedViewPlan,
+   type StoredInDestination,
 } from "../domain/table_plans";
 import { compileInMemory } from "../text/generated_files";
 import {
@@ -38,6 +39,7 @@ import {
 } from "../text/read_text";
 import { SourceMap } from "../text/source_map";
 import { plannedSources } from "./addressing";
+import { isQueryShaped } from "./declaration";
 import { reachedUpstreams } from "./downstream_upstreams";
 import { destinationStandIn } from "./materialize_compile";
 
@@ -88,7 +90,8 @@ export async function compileStorageOverStored(args: {
       const destination = c.plan.storage;
       if (destination === undefined || c.root === undefined) continue;
       // An extension of a stored source reads its base's table: the base,
-      // a query, is the upstream re-rooted.
+      // a `#@ persist` source the persist leg owns (a query or a `.sql()`
+      // source), is the upstream re-rooted.
       // A `#(materialize)` upstream planned as a table is one too, unless
       // it is the parent an extension table reached here builds over: the
       // extension's table is read, not its parent's.
@@ -96,9 +99,7 @@ export async function compileStorageOverStored(args: {
       const reached = reachedUpstreams(c.root, args.modelDef, map).filter(
          (u) =>
             u.storage === destination &&
-            (materialized[u.sourceID] !== undefined ||
-               (map.node(u.sourceID)?.def as { type?: unknown } | undefined)
-                  ?.type === "query_source"),
+            (!u.materialize || materialized[u.sourceID] !== undefined),
       );
       const parents = new Set(
          reached.flatMap((u) => {
@@ -109,18 +110,20 @@ export async function compileStorageOverStored(args: {
       const upstreams = reached.filter((u) => !parents.has(u.sourceID));
       if (upstreams.length === 0) continue;
       // A pair table holds a row per pair of its inlined join_many, not one
-      // per row of its source: the stand-in would be read as the source's
-      // rows, and a count over it would count pairs. An extension of a pair
-      // parent is built over the parent's table, so it is refused the same.
-      const pair = upstreams.find((u) =>
-         overPairTable(u.sourceID, materialized),
+      // per row of its source: its text re-roots it with its join put back
+      // (text/pair_reroot.ts), one row per parent, as a database view over
+      // it is built. An extension table of a pair parent, built over the
+      // parent's table, is not yet built over in its destination.
+      const overPair = upstreams.find((u) =>
+         overPairParent(u.sourceID, materialized),
       );
       out.set(
          c.plan.buildSourceID,
-         pair
+         overPair
             ? {
                  refused:
-                    `its upstream '${pair.name}' is a pair table, one row ` +
+                    // Its table is built over its parent's pair table.
+                    `its upstream '${overPair.name}' is a pair table, one row ` +
                     `per pair of an inlined join_many, which a view or ` +
                     `query is not yet built over in its destination`,
               }
@@ -131,17 +134,17 @@ export async function compileStorageOverStored(args: {
 }
 
 /**
- * Whether `sourceID`'s `#(materialize)` table is a pair table, or is built
- * over one through its `buildsOver` chain (an extension of a pair parent,
- * whose own plan declares no pair).
+ * Whether `sourceID`'s `#(materialize)` table is built over a pair table
+ * through its `buildsOver` chain (an extension of a pair parent, whose own
+ * plan declares no pair). A pair table itself is not.
  */
-function overPairTable(
+function overPairParent(
    sourceID: string,
    materialized: Readonly<Record<string, MaterializePlan>>,
 ): boolean {
-   const seen = new Set<string>();
+   const seen = new Set<string>([sourceID]);
    for (
-      let id: string | undefined = sourceID;
+      let id: string | undefined = materialized[sourceID]?.buildsOver?.sourceID;
       id !== undefined && !seen.has(id);
       id = materialized[id]?.buildsOver?.sourceID
    ) {
@@ -168,12 +171,84 @@ async function compileOne(args: {
    boundStorageColumns?: BoundStorageColumns;
    materializePlans?: Readonly<Record<string, MaterializePlan>>;
 }): Promise<StorageOverStored> {
+   if (args.authorName === undefined) {
+      return {
+         refused: "its run target is written inline, not a source by name",
+      };
+   }
+   const companionURL = persistedViewCompanionHref(
+      pathToFileURL(args.modelFile).href,
+   );
+   const companion = generatePersistedResultFile(
+      args.views,
+      args.queries,
+      path.basename(args.modelPath),
+   );
+   if (companion === undefined) {
+      return { refused: "its build file could not be written" };
+   }
+   // A view's source, or a query's run target (absent: none to judge the
+   // zone by, so every zone-dependent upstream declines).
+   const runTarget = args.plan.sourceID;
+   return compileOverStandIns(
+      args,
+      {
+         sourceID: runTarget ?? args.plan.buildSourceID,
+         name: args.plan.buildSourceName,
+      },
+      {
+         authorName: args.authorName,
+         ...(args.keepAlso ? { keepAlso: args.keepAlso } : {}),
+         companion: { url: companionURL, text: companion },
+      },
+   );
+}
+
+/**
+ * A `storage=` `#@ persist` source's build over the `#(materialize)` tables
+ * in its own destination that its query reads (`upstreams`): the text it
+ * compiles there, each upstream re-rooted on a stand-in of its table, or why
+ * it has none. The source itself is the build source: its own `#@ persist`
+ * line is kept in the text, so the stand-in compile plans it by name.
+ */
+export async function compilePersistOverStored(args: {
+   modelDef: unknown;
+   modelPath: string;
+   source: PersistSource;
+   destination: string;
+   upstreams: readonly { sourceID: string; name: string }[];
+   chainBuildText?: PlanChainBuildText;
+   boundStorageColumns?: BoundStorageColumns;
+   materializePlans?: Readonly<Record<string, MaterializePlan>>;
+}): Promise<StorageOverStored> {
+   return compileOverStandIns(
+      { ...args, map: SourceMap.of(args.modelDef) },
+      { sourceID: args.source.sourceID, name: args.source.name },
+   );
+}
+
+/**
+ * {@link compileOne}'s compile, for any downstream: the upstreams' stand-ins,
+ * the text `chainBuildText` writes over them, and its compile against a
+ * stand-in destination, with the downstream's planned source in it.
+ */
+async function compileOverStandIns(
+   args: {
+      modelDef: unknown;
+      modelPath: string;
+      map: SourceMap;
+      destination: string;
+      upstreams: readonly { sourceID: string; name: string }[];
+      chainBuildText?: PlanChainBuildText;
+      boundStorageColumns?: BoundStorageColumns;
+      materializePlans?: Readonly<Record<string, MaterializePlan>>;
+   },
+   downstream: ChainBuildRequest["downstream"],
+   view?: ChainBuildRequest["view"],
+): Promise<StorageOverStored> {
    const why = (refused: string): StorageOverStored => ({ refused });
    if (!args.chainBuildText) {
       return why("no served copy writes its text over its stored upstreams");
-   }
-   if (args.authorName === undefined) {
-      return why("its run target is written inline, not a source by name");
    }
    const standIns: StoredInDestination["upstreams"][number][] = [];
    for (const [i, u] of args.upstreams.entries()) {
@@ -188,30 +263,22 @@ async function compileOne(args: {
             `its upstream '${u.name}' is not a query whose output columns a stored table holds`,
          );
       }
+      // A pair table is read with its join put back: its build relies on
+      // the leaf key checks the table's build recorded (pair_leaf_gate.ts).
+      const plan = args.materializePlans?.[u.sourceID];
+      const leafKeys =
+         plan && (plan.pair || plan.pairBlocks)
+            ? pairLeafContractKeys(plan)
+            : [];
       standIns.push({
          sourceID: u.sourceID,
          handle: `publisher_stand_in_${i}`,
          columns,
+         ...(leafKeys.length > 0 ? { pairLeafKeys: leafKeys } : {}),
       });
    }
-   const companionURL = persistedViewCompanionHref(
-      pathToFileURL(args.modelFile).href,
-   );
-   const companion = generatePersistedResultFile(
-      args.views,
-      args.queries,
-      path.basename(args.modelPath),
-   );
-   if (companion === undefined)
-      return why("its build file could not be written");
-   // A view's source, or a query's run target (absent: none to judge the
-   // zone by, so every zone-dependent upstream declines).
-   const runTarget = args.plan.sourceID;
    const request: ChainBuildRequest = {
-      downstream: {
-         sourceID: runTarget ?? args.plan.buildSourceID,
-         name: args.plan.buildSourceName,
-      },
+      downstream,
       destination: { name: args.destination, schema: "main" },
       upstreams: args.upstreams.map((u, i) =>
          standInUpstream({
@@ -222,11 +289,7 @@ async function compileOne(args: {
             columns: standIns[i].columns,
          }),
       ),
-      view: {
-         authorName: args.authorName,
-         ...(args.keepAlso ? { keepAlso: args.keepAlso } : {}),
-         companion: { url: companionURL, text: companion },
-      },
+      ...(view ? { view } : {}),
    };
    const text = args.chainBuildText(request, {
       modelPath: args.modelPath,
@@ -266,10 +329,10 @@ async function compileOne(args: {
             ),
          },
       };
-   } catch (error) {
-      return why(
-         `it does not compile there (${error instanceof Error ? error.message : String(error)})`,
-      );
+   } catch {
+      // The compiler's text names the server's files, so it is never put in
+      // a reason a caller reads.
+      return why("its build over their tables does not compile there");
    }
 }
 
@@ -308,7 +371,8 @@ export function storedColumnsOf(
    def: unknown,
 ): { name: string; type: string }[] | undefined {
    const d = def as { type?: unknown; fields?: unknown } | undefined;
-   if (d?.type !== "query_source" || !Array.isArray(d.fields)) return undefined;
+   // A query's or a `.sql()` source's output: what its table holds.
+   if (!isQueryShaped(d) || !Array.isArray(d?.fields)) return undefined;
    const out: { name: string; type: string }[] = [];
    for (const f of d.fields as {
       name?: unknown;

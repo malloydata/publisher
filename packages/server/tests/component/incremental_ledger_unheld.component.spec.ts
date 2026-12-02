@@ -178,7 +178,7 @@ describe.skipIf(!POSTGRES_URL)(
          warehouse = `unheld_wh_${token}`;
          catalog = `unheld_lake_${token}`;
          restore = installSettings({
-            env: { PUBLISHER_MATERIALIZE: "true", PERSIST_STORAGE_MODE: "on" },
+            env: {},
          }).restore;
          await freshLoadPool();
          ({ root, db, repo } = await openTempStorage("unheld-", {

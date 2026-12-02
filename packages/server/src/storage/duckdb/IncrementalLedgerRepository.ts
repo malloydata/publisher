@@ -139,20 +139,16 @@ export class IncrementalLedgerRepository {
       );
    }
 
-   /**
-    * Forget every boundary tagged with a package, for when that package is
-    * deleted. Best-effort because the package is not part of the key: the tag
-    * names whoever last advanced a row, so a table shared across versions keeps
-    * its boundary if another version wrote it last. That costs at most one seed.
-    */
-   async deleteByPackage(
+   /** Whether any boundary is tagged with a package (see deleteByPackage). */
+   async hasAnyForPackage(
       environmentId: string,
       packageName: string,
-   ): Promise<void> {
-      await this.db.run(
-         "DELETE FROM incremental_ledger WHERE environment_id = ? AND package_name = ?",
+   ): Promise<boolean> {
+      const row = await this.db.get<{ one: number }>(
+         "SELECT 1 AS one FROM incremental_ledger WHERE environment_id = ? AND package_name = ? LIMIT 1",
          [environmentId, packageName],
       );
+      return row !== null;
    }
 }
 

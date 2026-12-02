@@ -30,7 +30,7 @@
  *
  * Every table is built for real (database on the source's own connection,
  * `storage=` into a DuckDB destination `lake`), so the snapshot must be a
- * DuckDB copy of the data. `PERSIST_STORAGE_MODE` is `on` throughout.
+ * DuckDB copy of the data.
  */
 
 import type { GivenValue } from "@malloydata/malloy";
@@ -75,13 +75,6 @@ export interface CutoverRow {
    /** For a difference or an error: where (a row and column, a field), never a value. */
    detail?: string;
 }
-
-const MODES = {
-   cutover: {
-      PERSIST_STORAGE_MODE: "on",
-      PUBLISHER_MATERIALIZE: "false",
-   },
-} as const;
 
 /** Classify a stored answer against live. */
 export function classify(
@@ -155,7 +148,7 @@ export async function runV1CutoverConformance(args: {
    const cutover = await runPackageCase({
       package: args.package,
       queries: args.queries,
-      settings: () => installSettings({ env: { ...MODES.cutover } }).restore,
+      settings: () => installSettings({}).restore,
       freshPool: true,
       bindOptions: { includeRollups: true },
       serve: (fixture, q) => fixture.run(q.model, q.malloy, q.givens),

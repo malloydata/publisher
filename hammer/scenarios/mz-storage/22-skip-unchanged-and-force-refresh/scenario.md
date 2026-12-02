@@ -21,8 +21,6 @@ rebuild with forceRefresh → the query shows the NEW numbers.
 
 ## Publisher
 
-- PERSIST_STORAGE_MODE: on
-
 ## Data orders_pg.sk_orders
 
 | order_id:int | order_date:date | amount:num |

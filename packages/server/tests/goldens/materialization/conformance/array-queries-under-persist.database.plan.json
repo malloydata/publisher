@@ -9,12 +9,11 @@
           "cart_totals@<pkg>/m.malloy": []
         },
         "order": [
-          "cart_totals@<pkg>/m.malloy",
-          "cart_rows@<pkg>/m.malloy"
+          "cart_rows@<pkg>/m.malloy",
+          "cart_totals@<pkg>/m.malloy"
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "cart_rows@<pkg>/m.malloy": "persist",
       "cart_totals@<pkg>/m.malloy": "persist"
@@ -45,11 +44,11 @@
           [
             {
               "dependsOn": [],
-              "sourceID": "cart_totals@<pkg>/m.malloy"
+              "sourceID": "cart_rows@<pkg>/m.malloy"
             },
             {
               "dependsOn": [],
-              "sourceID": "cart_rows@<pkg>/m.malloy"
+              "sourceID": "cart_totals@<pkg>/m.malloy"
             }
           ]
         ]
@@ -113,9 +112,9 @@
         "preaggregate": null,
         "queryMetadata": null,
         "refresh": null,
-        "sourceEntityId": "131306c8b9be0ddadfbb34a5dbe0b7554c1d3ebf27c2c572eac40b1caccd1031",
+        "sourceEntityId": "f734c3563b12fd25b86140398e9bcb346743a0084a7084114939be168e329271",
         "sourceID": "cart_totals@<pkg>/m.malloy",
-        "sql": "sha256:4ddc3dd945b05bda"
+        "sql": "sha256:b9865eadd5421a05"
       }
     }
   }

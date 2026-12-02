@@ -12,7 +12,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "raw_direct@<pkg>/m.malloy": "persist"
     },

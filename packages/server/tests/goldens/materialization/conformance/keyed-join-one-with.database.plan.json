@@ -14,22 +14,8 @@
           "cust@<pkg>/m.malloy",
           "order_facts@<pkg>/m.malloy"
         ]
-      },
-      {
-        "connectionName": "duckdb",
-        "dependsOn": {
-          "cust@<pkg>/m.malloy": [],
-          "order_facts@<pkg>/m.malloy": [
-            "cust@<pkg>/m.malloy"
-          ]
-        },
-        "order": [
-          "cust@<pkg>/m.malloy",
-          "order_facts@<pkg>/m.malloy"
-        ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "cust@<pkg>/m.malloy": "persist",
       "order_facts@<pkg>/m.malloy": "persist"
@@ -54,23 +40,6 @@
   "loadWarnings": [],
   "wirePlan": {
     "graphs": [
-      {
-        "connectionName": "duckdb",
-        "nodes": [
-          [
-            {
-              "dependsOn": [],
-              "sourceID": "cust@<pkg>/m.malloy"
-            },
-            {
-              "dependsOn": [
-                "cust@<pkg>/m.malloy"
-              ],
-              "sourceID": "order_facts@<pkg>/m.malloy"
-            }
-          ]
-        ]
-      },
       {
         "connectionName": "duckdb",
         "nodes": [

@@ -14,7 +14,6 @@
 
 import type { PackageAnnotationFinding } from "../annotation_reader";
 import { components } from "../../api";
-import { getPersistCollisionEnforce } from "../../config";
 import { errorCodeOf } from "../../error_code";
 import { BuildPlanRefreshingError } from "../../errors";
 import { logger } from "../../logger";
@@ -34,11 +33,14 @@ import type {
    RefusedRollup,
    SourceEligibility,
 } from "./domain/package_plan";
+import { computeLoadPlan } from "./plan/build_plan_compile";
 import {
-   computeLoadPlan,
    recordEligibilityRefusals,
-   reportDigestSkipped,
-} from "./plan/build_plan_compile";
+   recordOmissions,
+   reportPlanDiagnostics,
+} from "./run/run_telemetry";
+import { observeUnreturnedPlanFindings } from "../../package_load/unreturned_plan_findings";
+import type { PlanDiagnostic } from "./domain/plan_diagnostic";
 import {
    incrementalPolicySourcesOf,
    loadGateText,
@@ -47,7 +49,15 @@ import type { IncrementalPolicySource } from "./plan/incremental_policy";
 import type { MaterializePlan } from "./domain/table_plans";
 import type { IncrementalDeclaration } from "./domain/incremental";
 import type { BuildPlan } from "./domain/types";
+import type { TargetContainer } from "./domain/target_containers";
 import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
+
+// A worker load that failed or timed out never returns its plan; the
+// findings it sent as it collected them are logged here, as a returned
+// plan's are.
+observeUnreturnedPlanFindings((diagnostics, packageName) =>
+   reportPlanDiagnostics(diagnostics, packageName),
+);
 
 type ApiPackage = components["schemas"]["Package"];
 
@@ -57,7 +67,7 @@ type ApiPackage = components["schemas"]["Package"];
  * enough for an ordinary package's recompile, short enough that a caller's
  * own timeout never fires first.
  */
-const BUILD_PLAN_REFRESH_WAIT_MS = 10_000;
+export const BUILD_PLAN_REFRESH_WAIT_MS = 10_000;
 
 /** What a {@link PlanLifecycle} reads of the package that holds it. */
 interface PlanLifecycleOwner {
@@ -106,6 +116,15 @@ interface PlanRecord {
    withdrawnUnread: ReadonlySet<string>;
    /** See PackagePlan.stringCapabilityReads. */
    stringCapabilityReads: Readonly<Record<string, string>>;
+   /** See PackagePlan.missingContainers. */
+   missingContainers: Readonly<Record<string, TargetContainer>>;
+   /** See PackagePlan.connectionDigests: the connections the plan resolved. */
+   connectionDigests: Readonly<Record<string, string>>;
+   /**
+    * Each planned rollup's base, by the rollup's sourceID; null when the
+    * compiler named none. Read by the plan's `indexes`.
+    */
+   rollupBases: Readonly<Record<string, string | null>>;
 }
 
 /** A record holding nothing: no plan, both eligibilities unknown. */
@@ -128,6 +147,9 @@ const EMPTY_RECORD: PlanRecord = {
    withdrawn: new Set(),
    withdrawnUnread: new Set(),
    stringCapabilityReads: {},
+   missingContainers: {},
+   connectionDigests: {},
+   rollupBases: {},
 };
 
 /**
@@ -228,6 +250,14 @@ export class PlanLifecycle {
    get compilerKeys(): Record<string, string> {
       return this.serving().compilerKeys;
    }
+   /** See PackagePlan.connectionDigests. */
+   get connectionDigests(): Readonly<Record<string, string>> {
+      return this.serving().connectionDigests;
+   }
+   /** Each planned rollup's base, by its sourceID (see PlanRecord). */
+   get rollupBases(): Readonly<Record<string, string | null>> {
+      return this.serving().rollupBases;
+   }
    get annotationFindings(): PackageAnnotationFinding[] {
       return this.serving().annotationFindings;
    }
@@ -273,6 +303,13 @@ export class PlanLifecycle {
     */
    get stringCapabilityReads(): Readonly<Record<string, string>> {
       return this.serving().stringCapabilityReads;
+   }
+   /**
+    * The containers the plan in force refused sources for, by sourceID
+    * (PackagePlan.missingContainers).
+    */
+   get missingContainers(): Readonly<Record<string, TargetContainer>> {
+      return this.serving().missingContainers;
    }
    /** See PackagePlan.asOfBuild. */
    get asOfBuild(): Readonly<Record<string, AsOfBuildSource>> {
@@ -431,22 +468,32 @@ export class PlanLifecycle {
       workerPlan: LoadPackageOutcome["buildPlan"],
    ): Promise<PlanRecord | undefined> {
       const start = performance.now();
+      // What this thread's derivation finds, kept here so a derivation that
+      // throws still reports what it found before.
+      const found: PlanDiagnostic[] = [];
+      let reported = false;
       try {
-         // A derivation's refusals and skipped digests are reported once,
-         // here, whichever thread derived it, a failed one's included.
+         // A derivation's refusals and findings are reported once, here,
+         // whichever thread derived it, a failed one's included.
          const derived = workerPlan
             ? workerPlan
             : {
                  ok: true as const,
-                 ...(await computeLoadPlan(this.owner.buildPlanPackage)),
+                 ...(await computeLoadPlan(
+                    this.owner.buildPlanPackage,
+                    undefined,
+                    found,
+                 )),
               };
          recordEligibilityRefusals(
             derived.ok
                ? derived.packagePlan.eligibilityRefused
                : derived.eligibilityRefused,
          );
-         reportDigestSkipped(derived.digestSkipped);
+         reported = true;
+         reportPlanDiagnostics(derived.diagnostics, this.owner.packageName());
          if (!derived.ok) throw new Error(derived.error);
+         recordOmissions(derived.packagePlan.plan);
          const record = this.recordOf(derived.packagePlan);
          recordBuildPlanComputeDuration(
             workerPlan ? workerPlan.durationMs : performance.now() - start,
@@ -454,14 +501,14 @@ export class PlanLifecycle {
          );
          return record;
       } catch (err) {
+         if (!reported) {
+            reportPlanDiagnostics(found, this.owner.packageName());
+         }
          recordBuildPlanComputeFailed();
-         logger.warn(
-            `Failed to compute build plan for package ${this.owner.packageName()}`,
-            {
-               packageName: this.owner.packageName(),
-               code: errorCodeOf(err),
-            },
-         );
+         logger.warn("Failed to compute build plan", {
+            packageName: this.owner.packageName(),
+            code: errorCodeOf(err),
+         });
          return undefined;
       }
    }
@@ -496,6 +543,9 @@ export class PlanLifecycle {
          withdrawn: new Set(this.heldWithdrawn),
          withdrawnUnread: new Set(this.heldWithdrawnUnread),
          stringCapabilityReads: outcome.stringCapabilityReads ?? {},
+         missingContainers: outcome.missingContainers ?? {},
+         connectionDigests: outcome.connectionDigests,
+         rollupBases: rollupBasesOf(outcome.tables),
       };
    }
 
@@ -554,16 +604,22 @@ export class PlanLifecycle {
     * waiters are released only by a refresh that started after the latest
     * edit. Resolves true when the plan was derived, false when it failed;
     * a failure keeps the last good record for serving ({@link PlanState}).
+    * With `keepOnFailure`, a failure leaves the plan in force exactly as it
+    * was: a re-derivation nothing invalidated (a run's plan found a refusal
+    * the warehouse no longer gives) improves on a plan that still holds, so
+    * its failure must not make the package's plan unavailable.
     */
    refresh(
       derive: () => Promise<LoadPackageOutcome["buildPlan"]>,
       {
          retryFailed = false,
          isStale,
+         keepOnFailure = false,
       }: {
          retryFailed?: boolean;
          /** Whether the package serves an older model than its files. */
          isStale?: () => boolean;
+         keepOnFailure?: boolean;
       } = {},
    ): Promise<boolean> {
       const run = this.refreshChain.then(async () => {
@@ -581,7 +637,6 @@ export class PlanLifecycle {
             // this package's, so the re-derivation fails and no run builds it.
             const invalid = workerPlan?.ok
                ? loadGateText(workerPlan.packagePlan, {
-                    enforceCollisions: getPersistCollisionEnforce(),
                     versionScoped: this.versionOwnsTables(),
                  })
                : "";
@@ -601,8 +656,15 @@ export class PlanLifecycle {
             workerPlan = failedPlan(errMessage(err));
          }
          const record = await this.derive(workerPlan);
-         this.refreshFailedTransiently = !record && poolFailed;
-         if (record) {
+         if (
+            !record &&
+            keepOnFailure &&
+            this.connectionsChangedSinceDerived.size === 0
+         ) {
+            // As it was. A connection edit marked since takes the failure
+            // as its own refresh would, below.
+         } else if (record) {
+            this.refreshFailedTransiently = false;
             this.connectionsChangedSinceDerived.clear();
             this.state = {
                current: record,
@@ -611,6 +673,7 @@ export class PlanLifecycle {
                failed: false,
             };
          } else {
+            this.refreshFailedTransiently = poolFailed;
             const { lastGood } = this.state;
             this.state = {
                current: null,
@@ -695,12 +758,25 @@ export class PlanLifecycle {
    }
 }
 
+/** Each rollup table's base, by the rollup's sourceID. */
+function rollupBasesOf(
+   tables: PackagePlan["tables"],
+): Record<string, string | null> {
+   const bases: Record<string, string | null> = {};
+   for (const [sourceID, table] of Object.entries(tables)) {
+      if (table.rollup) {
+         bases[sourceID] = table.rollup.baseSourceID ?? null;
+      }
+   }
+   return bases;
+}
+
 function failedPlan(error: string): LoadPackageOutcome["buildPlan"] {
    return {
       ok: false,
       error,
       durationMs: 0,
-      digestSkipped: [],
+      diagnostics: [],
       eligibilityRefused: {},
    };
 }

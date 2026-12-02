@@ -264,8 +264,6 @@ class Fixture {
    async open(model: string): Promise<void> {
       this.restore = installSettings({
          env: {
-            PUBLISHER_MATERIALIZE: "true",
-            PERSIST_STORAGE_MODE: this.tier.storage ? "on" : "off",
             PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
          },
       }).restore;
@@ -505,7 +503,7 @@ for (const tier of databaseTiers) {
          third = await f.build({});
          seedsInThird.push(...f.seeds.slice(beforeThird));
          await f.pkg.reloadAllModels(
-            f.pkg.materialization().boundDatabaseEntries() ?? {},
+            f.pkg.materialization().boundTables().boundDatabaseEntries() ?? {},
          );
          judgedAfterThird = f.pkg
             .materialization()
@@ -999,7 +997,10 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          await step(["ev", "ext_rr"], []);
          await f.insert(SECOND);
          // No manifest is bound on this worker: a host binds, not a run.
-         boundBeforeSecond = f.pkg.materialization().boundDatabaseEntries();
+         boundBeforeSecond = f.pkg
+            .materialization()
+            .boundTables()
+            .boundDatabaseEntries();
          await step(["ev", "ext_rr"], echoed());
          heldAfterSecond = (await f.stored(entryNamed(runs[1], "ext_rr")![1]))
             .ids;
@@ -1214,7 +1215,10 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          // No manifest is bound on this worker: only the echoed key proves
          // which parent build the extension last read.
          expect(
-            Object.keys(f.pkg.materialization().boundDatabaseEntries() ?? {}),
+            Object.keys(
+               f.pkg.materialization().boundTables().boundDatabaseEntries() ??
+                  {},
+            ),
          ).toEqual([]);
          expect(entryNamed(second, "ev")![1].refresh).toBe("delta");
          const ext = entryNamed(second, "ext_rr")![1];
@@ -1401,7 +1405,10 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          expect(entryNamed(runs[1], "ext_rr")).toBeUndefined();
          // Nothing bound, and a store that records no run but its own.
          expect(
-            Object.keys(f.pkg.materialization().boundDatabaseEntries() ?? {}),
+            Object.keys(
+               f.pkg.materialization().boundTables().boundDatabaseEntries() ??
+                  {},
+            ),
          ).toEqual([]);
          expect(ext(2).refresh).toBe("delta");
          expect(seedsWithLedger).toEqual([]);
@@ -1534,8 +1541,7 @@ source: ext_amt is ev extend { dimension: big is amt > 5 }
                5,
                sumOf([...FIRST, ...TIED]),
             ]);
-            const warnings = ((await f.pkg.getPackageMetadata()).warnings ??
-               []) as { code?: string; subject?: string }[];
+            const warnings = (await f.pkg.getPackageMetadata()).warnings ?? [];
             const keyWarnings = warnings.filter(
                (w) => w.code === "persist-incremental-merge-key-not-unique",
             );

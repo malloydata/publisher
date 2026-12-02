@@ -1,5 +1,4 @@
 {
-  "droppedPersistSources": [],
   "internal": {
     "annotationFindings": [],
     "builds": [
@@ -15,7 +14,6 @@
         ]
       }
     ],
-    "droppedPersistSources": [],
     "kinds": {
       "big_orders@<hammer>/ufw/ufw.malloy": "persist",
       "north_orders@<hammer>/ufw/ufw.malloy": "persist"

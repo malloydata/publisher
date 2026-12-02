@@ -70,7 +70,9 @@
 
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
-import type { RollupVariantPlan } from "../domain/table_plans";
+import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";
+import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
+import { splitSourceID, type RollupVariantPlan } from "../domain/table_plans";
 import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
    QueryLevelFacts,
@@ -113,13 +115,16 @@ export function allowGivenTermJoinsForTests(): () => void {
  * The branches a join of the query's source offers: the join's rollups,
  * each with why it cannot be used, if it cannot. `sourceFilterReads` holds
  * the joins the source's own `where:` reads; `parentPrimaryKey` is the query
- * source's declared primary key, if it has one.
+ * source's declared primary key, if it has one; `declarationOf` gives a
+ * joined source's own definition by its sourceID, whose parameters' defaults
+ * its rollup was built at (none: a join with arguments is refused).
  */
 export function joinRollupBranches(
    joins: readonly SourceJoin[],
    plansByBase: ReadonlyMap<string, readonly RollupVariantPlan[]>,
    sourceFilterReads: ReadonlySet<string>,
    parentPrimaryKey: string | undefined,
+   declarationOf: (sourceID: string) => unknown = () => undefined,
 ): { branch: JoinRollupBranch; refusal?: JoinRollupRefusal }[] {
    const out: { branch: JoinRollupBranch; refusal?: JoinRollupRefusal }[] = [];
    for (const join of joins) {
@@ -145,7 +150,13 @@ export function joinRollupBranches(
                ? keyRepeatRefusal(join, parentPrimaryKey)
                : {}),
             // The condition's own refusal, when it has one, is the reason given.
-            ...refusalOf(join, plan, joins, sourceFilterReads),
+            ...refusalOf(
+               join,
+               plan,
+               joins,
+               sourceFilterReads,
+               declarationOf(join.sourceID),
+            ),
          });
       }
    }
@@ -181,6 +192,7 @@ function refusalOf(
    plan: RollupVariantPlan,
    joins: readonly SourceJoin[],
    sourceFilterReads: ReadonlySet<string>,
+   declaration: unknown,
 ): { refusal?: JoinRollupRefusal } {
    const refuse = (
       code: JoinRollupRefusal["code"],
@@ -215,6 +227,10 @@ function refusalOf(
          `\`${name}\` is not joined on one field of each side, so its rollup's rows cannot stand in for its rows`,
       );
    }
+   const bound = boundArgumentsDetail(join, declaration);
+   if (bound) return refuse("rollup_count_semantics", bound);
+   const typed = keyTypeDetail(join);
+   if (typed) return refuse("rollup_count_semantics", typed);
    if (!plan.grainDimensions.includes(join.keyColumn)) {
       return refuse(
          "rollup_grain_too_coarse",
@@ -250,6 +266,81 @@ function refusalOf(
       );
    }
    return {};
+}
+
+/** A name as a refusal message shows it, in backticks. */
+function quotedName(name: string): string {
+   return "`" + name + "`";
+}
+
+/**
+ * Why a join that invokes its source with arguments other than its
+ * declaration's defaults (`segs(k is 'q')`) cannot read that source's rollup,
+ * or undefined: the rollup was built over the source as declared, so at
+ * those defaults, and its rows are not the rows the join reads. The variant
+ * joins the rollup by name, so it cannot pass the arguments on. The rule
+ * `inline=` applies to a join (`argumentsOtherThanDefaults`).
+ */
+function boundArgumentsDetail(
+   join: SourceJoin,
+   declaration: unknown,
+): string | undefined {
+   const bound = argumentsOtherThanDefaults(join.arguments, declaration);
+   if (bound.length === 0) return undefined;
+   const named = splitSourceID(join.sourceID ?? "")?.name ?? join.name;
+   const params = bound.map(quotedName).join(", ");
+   return (
+      `\`${join.name}\` joins \`${named}\` with arguments (${params}), and the ` +
+      `rollup of \`${named}\` was built over it as declared, at its default ` +
+      "arguments, so its rows are not the rows the join reads; the join " +
+      "answers live. Remove the arguments to read the join from its rollup"
+   );
+}
+
+/**
+ * Why a join whose key sides may not compare in one type cannot read the
+ * joined source's rollup, or undefined. The rollup holds one row per value
+ * of its key column in that column's own type; the join's `=` meets the
+ * same rows live only when the query source's side has exactly that type
+ * ({@link keyTypeProblem}, the rule `inline=` applies). Otherwise the
+ * warehouse converts one side first, and the parent rows two values the
+ * rollup keeps apart meet, or one rollup row meets, are not live's.
+ */
+function keyTypeDetail(join: SourceJoin): string | undefined {
+   const { keyColumn, keySides: sides } = join;
+   if (keyColumn === undefined || sides === undefined) return undefined;
+   const problem = keyTypeProblem(sides.joined, sides.joining.type);
+   if (!problem) return undefined;
+   const key = `\`${join.name}.${keyColumn}\``;
+   const joinedType = sides.joined
+      ? describeKeyType(sides.joined)
+      : "of no recorded type";
+   if (problem.problem === "unsupported") {
+      return (
+         `\`${join.name}\` is keyed on ${key} (${joinedType}), which is not a ` +
+         "string, number, boolean, date, timestamp or timestamptz, the types " +
+         "a rollup's key is proven for, so the join answers live. Key it on " +
+         "a column of one of those types to read the join from its rollup"
+      );
+   }
+   const { label, type } = sides.joining;
+   const other =
+      "field" in label
+         ? `\`${label.field}\` (${type ? describeKeyType(type) : "of no recorded type"})`
+         : "cast" in label
+           ? `a cast to ${type ? describeKeyType(type) : label.cast}`
+           : "an expression whose type the model does not record";
+   const why = problem.proven
+      ? "so the warehouse converts one to the other's type before comparing, " +
+        "and a row of its rollup, grouped in its key's own type, can meet " +
+        "source rows the join does not"
+      : "so its rollup cannot be shown to meet the rows the join does";
+   return (
+      `\`${join.name}\` compares ${key} (${joinedType}) to ${other}, ${why}; ` +
+      "the join answers live. Join on fields of exactly one type, such as " +
+      "a dimension that casts one side to the other's type, to read the " +
+      "join from its rollup"
+   );
 }
 
 /**

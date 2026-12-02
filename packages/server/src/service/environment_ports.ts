@@ -97,7 +97,10 @@ export interface StatusReader {
 /** Environment CRUD, for the environment routes. */
 export interface EnvironmentAdmin extends EnvironmentCatalog {
    addEnvironment(environment: ApiEnvironment): Promise<Environment>;
-   updateEnvironment(environment: ApiEnvironment): Promise<Environment>;
+   updateEnvironment(
+      environmentName: string,
+      payload: ApiEnvironment,
+   ): Promise<Environment>;
    deleteEnvironment(environmentName: string): Promise<Environment | undefined>;
 }
 
@@ -107,10 +110,11 @@ export interface PackageAdmin extends PackageLookup, ConfigFreezeReader {
       environmentName: string,
       packageName: string,
    ): Promise<void>;
+   /** Returns the ids of the versions it deleted (see deletePackage). */
    deletePackageFromDatabase(
       environmentName: string,
       packageName: string,
-   ): Promise<void>;
+   ): Promise<string[]>;
    downloadPackageInto(
       environmentName: string,
       packageName: string,

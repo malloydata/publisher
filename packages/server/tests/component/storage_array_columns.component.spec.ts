@@ -31,6 +31,7 @@
 
 import { BigQuery } from "@google-cloud/bigquery";
 import { BigQueryConnection } from "@malloydata/db-bigquery";
+import { bigqueryDryRunStandIn } from "../../src/test_helpers/bigquery_dry_run_stand_in";
 import { DuckDBConnection as MalloyDuckDBConnection } from "@malloydata/db-duckdb";
 import { MalloyConfig } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
@@ -274,8 +275,6 @@ describe.skipIf(process.platform === "win32")(
       beforeAll(async () => {
          restore = installSettings({
             env: {
-               PERSIST_STORAGE_MODE: "on",
-               PUBLISHER_MATERIALIZE: "true",
                PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true",
             },
          }).restore;
@@ -314,12 +313,37 @@ describe.skipIf(process.platform === "win32")(
             spyOn(BigQuery.prototype, "getDatasets").mockImplementation(
                (async () => [[{ metadata: { location: "US" } }]]) as never,
             ),
+            // An `.sql()` source's strings are judged from a dry run: it
+            // stands in as reading one uncollated table, which its own
+            // dataset's catalog lists.
+            spyOn(BigQuery.prototype, "createQueryJob").mockImplementation(
+               bigqueryDryRunStandIn([
+                  { project: "stand-in", dataset: "scratch", table: "rows_t" },
+               ]) as never,
+            ),
             // Live BigQuery answers nothing, and counts that it was asked.
             // The collation probe's catalog reads answer no collated
             // column, and are not live reads of the source.
             spyOn(BigQueryConnection.prototype, "runSQL").mockImplementation(
                async (sql: string) => {
                   if (!/INFORMATION_SCHEMA/.test(sql)) liveBigQueryReads++;
+                  // The dry run's referenced table, in its dataset's own
+                  // catalog: a base table with no collated column.
+                  if (
+                     /`scratch`\.INFORMATION_SCHEMA\.TABLES UNION ALL/.test(sql)
+                  ) {
+                     return {
+                        rows: [
+                           {
+                              table_name: "rows_t",
+                              table_type: "BASE TABLE",
+                              path: "",
+                              collation_name: "",
+                           },
+                        ],
+                        totalRows: 1,
+                     } as never;
+                  }
                   return { rows: [], totalRows: 0 } as never;
                },
             ),

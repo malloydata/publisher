@@ -46,6 +46,7 @@ import {
    servableContract,
 } from "../domain/column_contract";
 import {
+   isZonedTimestamp,
    spelledNativeType,
    storedColumnsOfOutput,
    storedMalloyType,
@@ -125,16 +126,14 @@ export function bindStorageEntries(args: {
    // another definition (another version's, an earlier edit's, an older
    // release's), so it is declined and that source serves live.
    const own: Record<string, ManifestEntry> = {};
+   const eligible = new Set(eligibility?.eligible ?? []);
+   const planned = (entry: ManifestEntry) =>
+      !plan ||
+      !entry.sourceName ||
+      sourceIDsFor(entry.sourceName, entry.sourceEntityId).length > 0;
    for (const [key, entry] of Object.entries(args.entries)) {
-      if (
-         !plan ||
-         !entry.sourceName ||
-         sourceIDsFor(entry.sourceName, entry.sourceEntityId).length > 0
-      ) {
-         own[key] = entry;
-      } else {
-         otherDefinition.push(entry.sourceName);
-      }
+      if (planned(entry)) own[key] = entry;
+      else if (entry.sourceName) otherDefinition.push(entry.sourceName);
    }
    const derived = deriveServeBindings(
       own,
@@ -142,7 +141,6 @@ export function bindStorageEntries(args: {
       args.destinationSchema,
       sourceIDsFor,
    );
-   const eligible = new Set(eligibility?.eligible ?? []);
    const keptTables = keptTableAddresses(
       eligibility?.gateKept,
       (id) => plan?.sources?.[id]?.sourceEntityId,
@@ -395,16 +393,17 @@ export function deriveDatabaseServeBindings(args: {
    /** Whether the bind admits a planned source (positive eligibility). */
    eligible: (sourceID: string) => boolean;
    /**
-    * A v1 `#@ persist` source's stored columns derived
+    * A `#@ persist` source's stored columns derived
     * from its compiled output, for a table whose build captured no schema;
-    * undefined when it cannot be derived. Absent, no v1 source is bound.
+    * undefined when it cannot be derived. Absent, no `#@ persist` source is
+    * bound.
     */
-   v1Schema?: (sourceID: string) => StoredColumn[] | undefined;
+   persistSchema?: (sourceID: string) => StoredColumn[] | undefined;
    /**
-    * Planned sources that are not v1 `#@ persist` sources of the author's
-    * (a persisted view's generated build source), never bound as v1.
+    * Planned sources that are not `#@ persist` sources of the author's
+    * (a persisted view's generated build source), never bound as one.
     */
-   notV1?: (sourceID: string) => boolean;
+   notPersist?: (sourceID: string) => boolean;
 }): Binding[] {
    const { entries, planSources, materializePlans } = args;
    if (!entries) return [];
@@ -412,7 +411,8 @@ export function deriveDatabaseServeBindings(args: {
    for (const [sourceID, source] of Object.entries(planSources)) {
       const plan = materializePlans[sourceID];
       if (isRollupOrigin(source.origin)) continue;
-      if (!plan && (!args.v1Schema || args.notV1?.(sourceID))) continue;
+      if (!plan && (!args.persistSchema || args.notPersist?.(sourceID)))
+         continue;
       // A `storage=` table is bound from the storage manifest, never here.
       if (
          plan?.persist.storage !== undefined ||
@@ -432,8 +432,8 @@ export function deriveDatabaseServeBindings(args: {
          : // What its build captured, else what its compiled output derives
            // (a table built before the capture).
            entry.schema?.length
-           ? entry.schema
-           : args.v1Schema?.(sourceID);
+           ? withNestedNative(entry.schema, entry.nativeSchema, source.dialect)
+           : args.persistSchema?.(sourceID);
       if (!schema?.length) continue;
       // Built on another connection than the plan names (a manifest from
       // another configuration): not this source's table.
@@ -486,9 +486,6 @@ export function deriveDatabaseServeBindings(args: {
    return bindings;
 }
 
-/** A captured zoned timestamp's spelling (`storedColumnsOfOutput`). */
-const ZONED_TIMESTAMP = /^(TIMESTAMP WITH TIME ZONE|TIMESTAMPTZ)$/i;
-
 /**
  * A database `#(materialize)` table's columns: the plan's, typed as Malloy
  * declares them (a truncation's `DATE`, which the warehouse may hold as a
@@ -506,9 +503,31 @@ function plannedWithCaptured(
    return [
       ...planned,
       ...(captured ?? []).filter(
-         (c) => !named.has(c.name) && ZONED_TIMESTAMP.test(c.type.trim()),
+         (c) => !named.has(c.name) && isZonedTimestamp(c.type),
       ),
    ];
+}
+
+/**
+ * A v1 table's captured columns, with each nested (list or record) column
+ * its catalog names that the capture lacks, spelled from its native type
+ * (`spelledNativeType`): a BigQuery table built while its capture left
+ * nests out still holds its `ARRAY<…>` and `STRUCT<…>` columns. A column
+ * whose native type has no nested spelling stays out.
+ */
+function withNestedNative(
+   captured: StoredColumn[],
+   nativeSchema: readonly { name: string; type: string }[] | undefined,
+   dialect: string | undefined,
+): StoredColumn[] {
+   if (!nativeSchema?.length || !dialect) return captured;
+   const named = new Set(captured.map((c) => c.name.toLowerCase()));
+   const nested = (capturedOfNative(nativeSchema, dialect) ?? []).filter(
+      (c) =>
+         !named.has(c.name.toLowerCase()) &&
+         (/\]\s*$/.test(c.type) || /^\s*STRUCT\s*\(/i.test(c.type)),
+   );
+   return nested.length === 0 ? captured : [...captured, ...nested];
 }
 
 /**
@@ -554,7 +573,9 @@ function capturedOfNative(
  * faithful stored spelling is left out ({@link storedColumnsOfOutput}), so
  * the served copy finds it missing and that source serves live.
  */
-export function v1StoredColumnsOf(def: unknown): StoredColumn[] | undefined {
+export function persistStoredColumnsOf(
+   def: unknown,
+): StoredColumn[] | undefined {
    const d = def as
       | {
            fields?: unknown[];
@@ -594,8 +615,6 @@ export function v1StoredColumnsOf(def: unknown): StoredColumn[] | undefined {
 export interface UnreadTable {
    sourceEntityId: string;
    reason: UnreadReason;
-   /** The driver's message, secrets redacted: for the log alone. */
-   detail?: string;
 }
 
 /**
@@ -681,7 +700,6 @@ export function applyObservedColumns(args: {
          unread.push({
             sourceEntityId: id,
             reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
          });
          left.add(id);
          continue;
@@ -852,7 +870,6 @@ export function holdStorageToContracts(args: {
          unread.push({
             sourceEntityId: id,
             reason: read.unread,
-            ...(read.detail !== undefined ? { detail: read.detail } : {}),
          });
          left.add(id);
          continue;

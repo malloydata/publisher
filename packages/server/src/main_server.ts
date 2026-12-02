@@ -15,6 +15,7 @@ import type express from "express";
 import * as http from "http";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { CONFIGURATION_DOCS_URL } from "./constants";
 import { CompileController } from "./controller/compile.controller";
 import { ConnectionController } from "./controller/connection.controller";
 import { DatabaseController } from "./controller/database.controller";
@@ -42,8 +43,6 @@ import {
    getMaterializationSchedulerConfig,
    getMemoryGovernorConfig,
    isDuckDBMemoryLimitDisabled,
-   getPersistCollisionEnforce,
-   getPersistStorageMode,
    getQueryMetadataMode,
    isPackageInlineFieldsEnabled,
    embeddingStartupNotices,
@@ -53,6 +52,7 @@ import { setRetrievalConfig } from "./retrieval/config";
 import { checkHeapConfiguration } from "./heap_check";
 import { meterQuerySlots, QuerySlots } from "./query_concurrency";
 import { RetrievalRegistry } from "./retrieval/registry";
+import { nativePoolSize } from "./service/statement_timing";
 import { RetrievalService } from "./retrieval/service";
 import { QueryUseCase } from "./usecases/query";
 import { getModelForQuery } from "./mcp/handler_utils";
@@ -69,9 +69,14 @@ import { observePackageStates } from "./package_state_metrics";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
+import {
+   simulationActive,
+   simulationWatchFailure,
+   simulationWatchRefusal,
+} from "./service/simulation";
+import type { Environment } from "./service/environment";
 import { MaterializationService } from "./service/materialization/run/materialization_service";
 import { PackageMemoryGovernor } from "./service/package_memory_governor";
-import { startWorkloadLogFromSettings } from "./service/workload_log_store";
 import { ThemeStore } from "./service/theme_store";
 import { createAdminApp } from "./routes/admin";
 import { CatalogAdmin, catalogAdminConfig } from "./service/catalog_admin";
@@ -79,6 +84,7 @@ import { createMainApp } from "./routes/main_app";
 import { createMcpApp } from "./routes/mcp";
 import type { AppServices } from "./app_services";
 import { externalEnv, type Settings } from "./settings";
+import { initFailedLine } from "./pg_helpers";
 import { acceptBundledExperimentalDialects } from "./service/experimental_dialects";
 
 /** The settings the root reads directly; the config getters it calls read the installed ones. */
@@ -111,10 +117,39 @@ export interface RunningServers {
 }
 
 /**
+ * The ready gate a simulating server boots behind: every watched environment
+ * loaded, and watch mode running for the first. A failure prints
+ * PUBLISHER_INIT_FAILED, never PUBLISHER_READY, and exits 1.
+ */
+async function startSimulationWatch(
+   watched: readonly string[],
+   environments: ReadonlyMap<string, Environment>,
+   watchModeController: WatchModeController,
+): Promise<void> {
+   let failure = simulationWatchRefusal(watched, [...environments.keys()]);
+   if (failure === undefined) {
+      const first = watched[0];
+      try {
+         await watchModeController.ensureWatching(
+            first,
+            environments.get(first),
+         );
+      } catch (error) {
+         failure = simulationWatchFailure(first, error);
+      }
+   }
+   if (failure === undefined) return;
+   logger.error(failure);
+   process.stderr.write(initFailedLine(failure));
+   process.exit(1);
+}
+
+/**
  * Start the standalone materialization scheduler, or return null when
  * `PUBLISHER_LOCAL_MATERIALIZATION_SCHEDULER` is off (the default, so an
- * orchestrated deployment never runs it). A function so tests can drive the
- * real env-var path; buildApp calls it once.
+ * orchestrated deployment never runs it), or when simulated materialization
+ * is on, which makes no materialization write. A function so tests can drive
+ * the real env-var path; buildApp calls it once.
  */
 export function startMaterializationSchedulerFromEnv(
    store: EnvironmentStore,
@@ -122,6 +157,12 @@ export function startMaterializationSchedulerFromEnv(
 ): MaterializationScheduler | null {
    const config = getMaterializationSchedulerConfig();
    if (!config) return null;
+   if (simulationActive()) {
+      logger.warn(
+         "The materialization scheduler is enabled but does not start: simulated materialization is on (PUBLISHER_MATERIALIZE_SIMULATE), and it makes no materialization write.",
+      );
+      return null;
+   }
    const scheduler = new MaterializationScheduler(store, service, config);
    scheduler.start();
    return scheduler;
@@ -139,23 +180,28 @@ function prometheusMetricsHandler() {
 }
 
 /**
+ * What every boot that loads packages does first, the server's and check
+ * mode's alike: read the settings whose getters throw on an invalid value, so
+ * a typo fails startup instead of later requests (package metadata,
+ * publishes, and for the query-metadata mode every query and build); and,
+ * before any compile on this thread, accept the bundled experimental
+ * dialects, without which a package load on the main thread would refuse a
+ * SQL Server model.
+ */
+export function prepareBoot(): void {
+   getQueryMetadataMode();
+   isPackageInlineFieldsEnabled();
+   acceptBundledExperimentalDialects();
+}
+
+/**
  * Build the main server from `settings`: validate the boot settings (a bad
  * value throws here, before anything binds), log the posture it boots with,
  * build the environment store and every service once, wire the store's hooks,
  * and build the REST, MCP and admin apps over those instances. Binds nothing.
  */
 export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
-   // These getters throw on an invalid value. Read once at boot so a typo fails
-   // startup instead of later requests: package metadata, publishes, and (for the
-   // query-metadata mode) every query and build.
-   getPersistStorageMode();
-   getPersistCollisionEnforce();
-   getQueryMetadataMode();
-   isPackageInlineFieldsEnabled();
-
-   // Before any compile on this thread: a connection-test, an MCP compile or a
-   // package load on the main thread would otherwise refuse a SQL Server model.
-   acceptBundledExperimentalDialects();
+   prepareBoot();
 
    const PUBLISHER_PORT = settings.get("port");
    const PUBLISHER_HOST = settings.get("host");
@@ -218,7 +264,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             "process sizes its memory_limit from the container independently, so " +
             "their combined budget exceeds it and the process can be OOM-killed " +
             "while each instance believes it is within budget. See " +
-            "docs/configuration.md.",
+            `${CONFIGURATION_DOCS_URL}#environment-variables--cli-flags`,
       );
    } else {
       logger.info(
@@ -226,6 +272,15 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
    }
+   // Every blocking DuckDB call waits on this one process-wide pool, so it
+   // caps how many statements run at once across every instance.
+   logger.info(
+      `Native worker pool: ${nativePoolSize()} (UV_THREADPOOL_SIZE=${
+         externalEnv("UV_THREADPOOL_SIZE") ?? "unset"
+      }, GOMAXPROCS=${externalEnv("GOMAXPROCS") ?? "unset"}, ${
+         process.versions.bun ? "Bun" : "Node"
+      })`,
+   );
    // Retrieval and embedding settings are resolved once at boot, so a bad value
    // fails loudly with its fix rather than on the first question. The provider
    // getters read them back from module state. Logs name the host, never the key.
@@ -267,13 +322,8 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       );
    } else if (retrievalConfig?.llm) {
       logger.warn(
-         `retrieval.llm names provider "${retrievalConfig.llm.provider}" but LLM_API_KEY is not set, so every LLM feature is off. ` +
-            `Fix: set LLM_API_KEY in the server's environment.`,
-      );
-   }
-   if (retrievalConfig?.indexing?.maxEntities !== undefined) {
-      logger.warn(
-         "retrieval.indexing.maxEntities in publisher.config.json no longer does anything: the search index has no entity cap. Fix: remove the key.",
+         `retrieval.llm names provider "${retrievalConfig.llm.provider}" but PUBLISHER_RETRIEVAL_LLM_API_KEY is not set, so every LLM feature is off. ` +
+            `Fix: set PUBLISHER_RETRIEVAL_LLM_API_KEY in the server's environment.`,
       );
    }
    const memoryGovernorConfig = getMemoryGovernorConfig();
@@ -368,6 +418,19 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       () => materializationService.reclaimer.reclaimArchivedVersions(),
       () => undefined,
    );
+   // Under simulation, every watched environment must have loaded and watch
+   // mode must be running before the server reads as ready: otherwise it
+   // would serve, authoring nothing. A failure exits with
+   // PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
+   if (simulationActive()) {
+      environmentStore.setReadyGate((environments) =>
+         startSimulationWatch(
+            settings.get("watchEnvironments"),
+            environments,
+            watchModeController,
+         ),
+      );
+   }
    // Every hook is installed: open storage and load the environments.
    void environmentStore.start();
 
@@ -376,9 +439,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       environmentStore,
       materializationService,
    );
-   // The workload log's local store, when PUBLISHER_WORKLOAD_LOG_STORE=on; it
-   // buffers until storage opens. Its timer is unref'd.
-   startWorkloadLogFromSettings(environmentStore.storageManager);
    const themeStore = new ThemeStore(
       environmentStore.storageManager,
       SERVER_ROOT,
@@ -439,7 +499,9 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const adminApp =
       ADMIN_PORT === null
          ? null
-         : createAdminApp(ADMIN_CATALOGS, watchModeController);
+         : createAdminApp(ADMIN_CATALOGS, watchModeController, undefined, () =>
+              environmentStore.getLoadProblems(),
+           );
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();
 
@@ -480,7 +542,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                      ", ",
                   )}); watch mode auto-reloads one at a time. Watching "${
                      watchEnvList[0]
-                  }". The others are mounted in place (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH value) to silence this.`,
+                  }". The others are mounted in place (their source is live) but will not auto-reload. Pass a single --watch-env (or one PUBLISHER_WATCH_ENVIRONMENTS value) to silence this.`,
                );
             }
             const envName = watchEnvList[0];
@@ -491,6 +553,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
                   `Watch mode active for environment "${envName}" (in-place mount, source-edit live reload).`,
                );
             } catch (error) {
+               // Under simulation the ready gate started it, or exited.
                logger.error(
                   `Failed to start watch mode for environment "${envName}"`,
                   { error },
@@ -503,7 +566,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          MCP_HOST,
          function (this: import("net").Server) {
             // The bind address, deliberately not resolveClientHost, and the port
-            // read back rather than MCP_PORT: `--mcp_port 0` binds an ephemeral one.
+            // read back rather than MCP_PORT: `--mcp-port 0` binds an ephemeral one.
             const boundPort = logListening(
                "MCP server",
                this,
@@ -554,7 +617,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       );
       mcpServer.on(
          "error",
-         fatalListenError("MCP", MCP_PORT, "--mcp_port", mainServer),
+         fatalListenError("MCP", MCP_PORT, "--mcp-port", mainServer),
       );
 
       longTimeouts(mcpServer);
@@ -572,7 +635,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       if (adminServer) {
          adminServer.on(
             "error",
-            fatalListenError("Admin", ADMIN_PORT!, "--admin_port", mainServer),
+            fatalListenError("Admin", ADMIN_PORT!, "--admin-port", mainServer),
          );
          longTimeouts(adminServer, settings.get("admin.requestTimeoutMs"));
       }

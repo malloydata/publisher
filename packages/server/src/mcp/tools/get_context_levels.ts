@@ -18,7 +18,7 @@
 
 import { InvalidArgumentError } from "../../errors";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
-import { FCJ_MAX_CHARS } from "../../retrieval/search/pages";
+import { FCJ_MAX_CHARS } from "../../constants";
 import type { GetContextParams, ScopedParams } from "./get_context_request";
 import type { PackageInfo } from "../../retrieval/model/types";
 import { oneLineSummary } from "../../retrieval/model/package_entities";
@@ -277,16 +277,23 @@ export async function resolveLevel(
       };
    };
 
-   const refuseOffset = (level: string): LevelOutcome | undefined =>
-      params.offset
+   /** `offset` or `entity_offset` on a listing that is returned whole: refused, not ignored. */
+   const refuseOffset = (level: string): LevelOutcome | undefined => {
+      const sent = params.offset
+         ? "offset"
+         : params.entity_offset
+           ? "entity_offset"
+           : undefined;
+      return sent
          ? {
               kind: "error",
               ...(environment ? { environment } : {}),
               error: new InvalidArgumentError(
-                 `Invalid offset: a listing of ${level} is not paged; it is returned whole. Fix: drop \`offset\`.`,
+                 `Invalid ${sent}: a listing of ${level} is not paged; it is returned whole. Fix: drop \`${sent}\`.`,
               ),
            }
          : undefined;
+   };
 
    /**
     * List `env`'s packages. `report` is the environments whose failures the

@@ -5,13 +5,15 @@ import { describe, expect, it } from "bun:test";
 import {
    compatible,
    contractColumn,
+   contractDefect,
    contractDigest,
    declaredMoves,
    deriveContract,
    keyCheckPassed,
    parseContract,
-   weakestStringCompare,
+   weakestStringVerdict,
    contractKeyName,
+   type ColumnContract,
    keyUniquenessOfContract,
 } from "./column_contract";
 
@@ -210,7 +212,7 @@ describe("deriveContract", () => {
          deriveContract({
             tier: "storage",
             stored: stored([name]),
-            stackedOn: "equality",
+            stackedOn: { compare: "equality", from: "read" },
          }).columns[0].compare,
       ).toBe("equality");
    });
@@ -311,16 +313,53 @@ describe("deriveContract", () => {
    });
 });
 
-describe("weakestStringCompare", () => {
+describe("contractDefect", () => {
+   it("names the check a contract failed, and nothing for one the reader reads", () => {
+      expect(contractDefect(undefined)).toBe("it is absent");
+      expect(contractDefect(null)).toBe("it is absent");
+      expect(contractDefect("{not json")).toBe(
+         "it is text that does not parse as JSON",
+      );
+      expect(contractDefect([one])).toBe("it is an array, not an object");
+      expect(contractDefect(3)).toBe("it is a number, not an object");
+      expect(contractDefect({ columns: [] })).toBe("it has no version (`v`)");
+      expect(contractDefect({ ...one, v: "1" })).toBe(
+         "its version (`v`) is a string, not a number",
+      );
+      expect(contractDefect({ ...one, v: null })).toBe(
+         "its version (`v`) is null, not a number",
+      );
+      expect(contractDefect({ ...one, v: {} })).toBe(
+         "its version (`v`) is an object, not a number",
+      );
+      expect(contractDefect({ ...one, v: [1] })).toBe(
+         "its version (`v`) is an array, not a number",
+      );
+      expect(contractDefect(one)).toBeUndefined();
+      expect(contractDefect(JSON.stringify(one))).toBeUndefined();
+      // Exactly when the reader reads none.
+      for (const raw of [undefined, "{x", [one], { columns: [] }, one]) {
+         expect(contractDefect(raw) === undefined).toBe(
+            parseContract(raw) !== undefined,
+         );
+      }
+   });
+});
+
+describe("weakestStringVerdict's compare", () => {
+   const weakest = (contracts: (ColumnContract | undefined)[]) =>
+      weakestStringVerdict(
+         contracts.map((contract) => ({ contract, sourceEntityId: "" })),
+      ).compare;
    it("is the weakest string compare, none for a missing contract", () => {
       const exact = parseContract(one)!;
       const equality = parseContract({
          ...one,
          columns: [{ ...one.columns[0], compare: "equality" }],
       })!;
-      expect(weakestStringCompare([exact])).toBe("exact");
-      expect(weakestStringCompare([exact, equality])).toBe("equality");
-      expect(weakestStringCompare([exact, undefined])).toBe("none");
+      expect(weakest([exact])).toBe("exact");
+      expect(weakest([exact, equality])).toBe("equality");
+      expect(weakest([exact, undefined])).toBe("none");
    });
 });
 

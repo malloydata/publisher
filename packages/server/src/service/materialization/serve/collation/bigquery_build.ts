@@ -4,54 +4,74 @@
 /**
  * The build side of BigQuery collation: whether a `storage=` build's
  * warehouse SQL reads only strings compared byte-exact, from the catalog
- * reads of the tables it reads. Read once per build, never on a query's path.
+ * reads of the tables it reads, or, for author SQL, column by column from a
+ * dry run of the build's SQL. Read once per build, never on a query's path.
  */
 
 import type { Connection, PersistSource } from "@malloydata/malloy";
-import type { BigQueryBuildUnread } from "../../domain/collation";
+import {
+   BINARY_COLLATION,
+   type BigQueryBuildUnread,
+   stringsUnknownReason,
+} from "../../domain/collation";
 import { sourceReads } from "../../../governance/ir/source_reads";
 import { type CatalogIO, catalogIO } from "./catalog_io";
 import {
    BigQueryCatalog,
+   columnKey,
+   MAX_DATASET_READS,
    type PlacedTable,
    placeTable,
-   sqlProjects,
+   type ResultCollations,
    TABLE_TYPES,
+   withJobContext,
 } from "./bigquery";
 
 /**
- * Most distinct datasets a build reads each dataset's own catalog of. A
- * build reading more is judged by the project-wide region reads instead,
- * two queries per project and region however many datasets it reads.
- */
-const MAX_BUILD_DATASET_READS = 20;
-
-/**
  * Whether a `storage=` build's warehouse SQL on BigQuery reads only strings
- * compared byte-exact: `sql`, the build of `source`, reading the tables its
- * definition reads, judged from the catalog ({@link bigqueryCollatedPaths}),
- * complete or not at all. Each dataset those tables are in is read in its
- * own `INFORMATION_SCHEMA`, which a dataset's READER may read, up to
- * {@link MAX_BUILD_DATASET_READS} of them; a source whose tables are not
- * known up front (author SQL, which may read any dataset), or one reading
- * more datasets, is read project-wide in each region, which needs the
- * project's `bigquery.tables.list`. False whenever a
- * read fails or is incomplete: the build's column contract then records its
- * strings compared `none`, which fails closed. Each such false tells
- * `onUnread` why and where ({@link BigQueryBuildUnread}), since a contract
- * recorded `none` refuses every `storage=` table built over it that compares
- * those strings.
+ * compared byte-exact: `sql`, the build of `source`. A source whose tables
+ * are known up front is judged from the catalog of the tables its
+ * definition reads ({@link bigqueryCollatedPaths}), complete or not at all,
+ * as one answer for every column. The project-wide region views are read
+ * first (which needs the project's `bigquery.tables.list`); when they are
+ * refused the caller (a dataset-scoped account), or read whole but prove
+ * nothing of the tables (more collated datasets than one read proves, or a
+ * table the project-wide read does not list), each dataset those tables are
+ * in is read in its own `INFORMATION_SCHEMA` instead, which a dataset's
+ * READER may read, up to {@link MAX_DATASET_READS} of them.
+ *
+ * Author SQL, which may read any table, is judged column by column
+ * ({@link bigqueryBuildColumns}): the map answers, for each of `columns`
+ * (`sql`'s output columns), true when it compares byte-exact, false when a
+ * read settled that it does not, and leaves out a column it could not judge.
+ *
+ * Each false, and each column left out, tells `onUnread` why and where
+ * ({@link BigQueryBuildUnread}): the build's column contract then records
+ * the strings compared `none`, which fails closed and refuses every
+ * `storage=` table built over it that compares them.
  */
 export async function bigqueryBuildCompareBinary(args: {
    connection: Connection;
    source: PersistSource;
    sql: string;
+   /** `sql`'s string output columns, which author SQL is judged by. */
+   columns?: readonly string[];
    /** Told why, when a read failed or saw too little (the caller logs it). */
    onUnread?: (unread: BigQueryBuildUnread) => void;
-   /** {@link MAX_BUILD_DATASET_READS}, which a spec lowers. */
+   /** {@link MAX_DATASET_READS}, which a spec lowers. */
    datasetReadLimit?: number;
-}): Promise<boolean> {
+}): Promise<boolean | ReadonlyMap<string, boolean>> {
    const io = catalogIO(args.connection);
+   const tables = sourceReads(args.source);
+   if (tables === undefined) {
+      return bigqueryBuildColumns({
+         io,
+         connectionName: args.source.connectionName,
+         sql: args.sql,
+         columns: args.columns ?? [],
+         onUnread: args.onUnread,
+      });
+   }
    let read: Awaited<ReturnType<typeof bigqueryCollatedPaths>>;
    try {
       read = await bigqueryCollatedPaths({
@@ -59,40 +79,78 @@ export async function bigqueryBuildCompareBinary(args: {
          io,
          connectionName: args.source.connectionName,
          sql: args.sql,
-         tables: sourceReads(args.source),
-         datasetReadLimit: args.datasetReadLimit ?? MAX_BUILD_DATASET_READS,
+         tables,
+         datasetReadLimit: args.datasetReadLimit ?? MAX_DATASET_READS,
       });
    } catch {
       read = { known: false, unread: { reason: "read_failed" } };
    }
    if (!read.known) {
-      args.onUnread?.(withJob(read.unread, io));
+      args.onUnread?.(withJobContext(read.unread, io));
       return false;
    }
    return read.collated.size === 0;
 }
 
-/** `unread` with the connection's project and location where it names none. */
-function withJob(
-   unread: BigQueryBuildUnread,
-   io: CatalogIO,
-): BigQueryBuildUnread {
-   let job: { projects: string[]; location: string | undefined } = {
-      projects: [],
-      location: undefined,
-   };
+/**
+ * How each of `columns`, output columns of author SQL `sql`, compares, from
+ * one dry run of `sql` (`BigQueryCatalog.resultCollations`): true when the
+ * connection's canary passed, the result schema names no collation for it,
+ * and every table the dry run references holds no collated column; false
+ * when the schema names a collation for it, or a referenced table holds a
+ * collated column (settled: a rebuild reads the same); left out when the
+ * dry run could not say (it failed, a script, setup SQL, too many tables, a
+ * routine, a column not in the schema, a referenced table's catalog unread).
+ * A `COLLATE` in `sql` needs no blanket refusal here: the dry run resolves
+ * it into the result schema.
+ */
+async function bigqueryBuildColumns(args: {
+   io: CatalogIO;
+   connectionName: string | undefined;
+   sql: string;
+   columns: readonly string[];
+   onUnread?: (unread: BigQueryBuildUnread) => void;
+}): Promise<ReadonlyMap<string, boolean>> {
+   const { io, columns } = args;
+   let read: ResultCollations;
    try {
-      job = io.jobContext();
+      read = await new BigQueryCatalog(
+         new Map(),
+         io,
+         args.connectionName,
+      ).resultCollations(
+         args.sql,
+         columns.map((c) => [c]),
+      );
    } catch {
-      // Nothing more to name.
+      args.onUnread?.(withJobContext({ reason: "read_failed" }, io));
+      return new Map();
    }
-   const project = unread.project ?? job.projects[0];
-   return {
-      ...unread,
-      ...(project !== undefined ? { project } : {}),
-      ...(job.location !== undefined ? { location: job.location } : {}),
-   };
+   const out = new Map<string, boolean>();
+   const settled = read.gap === "referenced_table_collated";
+   for (const c of columns) {
+      const identity = read.identities.get(columnKey([c]));
+      if (identity !== undefined) out.set(c, identity === BINARY_COLLATION);
+      else if (settled) out.set(c, false);
+   }
+   if (read.gap !== undefined) {
+      args.onUnread?.(
+         withJobContext({ reason: stringsUnknownReason(read.gap) }, io),
+      );
+   } else if ([...out.values()].some((binary) => !binary)) {
+      args.onUnread?.(withJobContext({ reason: "collate_in_sql" }, io));
+   }
+   return out;
 }
+
+/** The collated column paths read, or unknown with what did not read. */
+type CollatedPaths =
+   | { known: false; unread: BigQueryBuildUnread }
+   | {
+        known: true;
+        collated: ReadonlyMap<string, ReadonlySet<string>>;
+        catalog: BigQueryCatalog;
+     };
 
 /**
  * The collated column paths of the tables BigQuery `sql` reads, from the
@@ -104,31 +162,35 @@ async function bigqueryCollatedPaths(args: {
    io: CatalogIO;
    connectionName: string | undefined;
    sql: string;
-   tables: ReturnType<typeof sourceReads>;
+   tables: NonNullable<ReturnType<typeof sourceReads>>;
    datasetReadLimit: number;
-}): Promise<
-   | { known: false; unread: BigQueryBuildUnread }
-   | {
-        known: true;
-        collated: ReadonlyMap<string, ReadonlySet<string>>;
-        catalog: BigQueryCatalog;
-     }
-> {
+}): Promise<CollatedPaths> {
+   // The catalog, once made: an unread whose project's project-wide read
+   // was refused the caller for want of a permission says so
+   // (`projectReadDenied`), which a rebuild does not change. A bare 403, or
+   // a refusal of another project, does not.
+   let catalog: BigQueryCatalog | undefined;
    const unknown = (unread: BigQueryBuildUnread) =>
-      ({ known: false, unread }) as const;
+      ({
+         known: false,
+         unread: catalog?.projectReadRefused(unread.project)
+            ? { ...unread, projectReadDenied: true as const }
+            : unread,
+      }) as const;
    const { sql, tables, connectionName } = args;
    // The table being read, for a read that throws.
    let at: Omit<BigQueryBuildUnread, "reason"> = {};
    try {
       if (/\bcollate\b/i.test(sql))
          return unknown({ reason: "collate_in_sql" });
-      const catalog = new BigQueryCatalog(args.reads, args.io, connectionName);
-      const { job } = catalog;
+      catalog = new BigQueryCatalog(args.reads, args.io, connectionName);
+      const cat = catalog;
+      const { job } = cat;
       if (job.projects.length === 0) {
          return unknown({ reason: "no_job_project" });
       }
       const placed: PlacedTable[] = [];
-      for (const t of tables ?? []) {
+      for (const t of tables) {
          // A table on another connection is not this query's to place.
          if (
             connectionName !== undefined &&
@@ -148,7 +210,7 @@ async function bigqueryCollatedPaths(args: {
          where: Omit<BigQueryBuildUnread, "reason" | "project"> = {},
       ): Promise<BigQueryBuildUnread | undefined> => {
          for (const project of projects) {
-            const d = await catalog.collatedDatasets(project);
+            const d = await cat.collatedDatasets(project);
             if (d === undefined) {
                return { reason: "project_unread", project, ...where };
             }
@@ -158,23 +220,17 @@ async function bigqueryCollatedPaths(args: {
          }
          return undefined;
       };
-      if (tables === undefined) {
-         const projects = new Set([...job.projects, ...sqlProjects(sql)]);
-         const why = await unclean(projects);
-         return why
-            ? unknown(why)
-            : { known: true, collated: new Map(), catalog };
-      }
-      // Every table known: each dataset's own catalog, which a dataset's
-      // READER may read, unlike the project-wide region views.
-      if (new Set(placed.map((t) => t.dataset)).size <= args.datasetReadLimit) {
+      // Every table known and the project-wide region views refused the
+      // caller (a dataset-scoped account): each dataset's own catalog,
+      // which a dataset's READER may read.
+      const perDataset = async (): Promise<CollatedPaths> => {
          const collated = new Map<string, Set<string>>();
          for (const t of placed) {
             const where = { dataset: t.datasetName, table: t.name };
             at = { project: t.projects[0], ...where };
             let listed: Awaited<ReturnType<BigQueryCatalog["datasetTables"]>>;
             try {
-               listed = await catalog.datasetTables(t.dataset);
+               listed = await cat.datasetTables(t.dataset);
             } catch {
                return unknown({ reason: "dataset_unread", ...at });
             }
@@ -194,68 +250,90 @@ async function bigqueryCollatedPaths(args: {
             }
             addCollated(collated, datasetTable.collated);
          }
-         return { known: true, collated, catalog };
-      }
-      const types = await catalog.tableTypes(placed);
-      // A failed or denied read answers live; only a project with no region
-      // to read is read dataset by dataset.
-      if (types === undefined) {
-         return unknown({
-            reason: "table_types_unread",
-            project: placed[0]?.projects[0],
-         });
-      }
-      const collated = new Map<string, Set<string>>();
-      for (const t of placed) {
-         const where = { dataset: t.datasetName, table: t.name };
-         at = { project: t.projects[0], ...where };
-         if (types !== "no_region") {
-            // Coverage, by table: the project-wide read must see it.
-            const type = t.projects
-               .map((p) => types.get(`${p}.${t.datasetName}.${t.name}`))
-               .find((x) => x !== undefined);
-            if (type === undefined) {
-               return unknown({ reason: "table_not_listed", ...at });
-            }
-            if (!TABLE_TYPES.has(type)) {
-               const why = await unclean(t.projects, {
-                  ...where,
-                  tableType: type,
-               });
-               if (why) return unknown(why);
-               continue;
-            }
-            let inCollated = false;
-            for (const p of t.projects) {
-               const d = await catalog.collatedDatasets(p);
-               if (d === undefined) {
-                  return unknown({
-                     reason: "project_unread",
-                     ...at,
-                     project: p,
-                  });
-               }
-               if (d.has(t.datasetName)) inCollated = true;
-            }
-            if (!inCollated) continue;
-         }
-         const datasetTable = (await catalog.datasetTables(t.dataset)).get(
-            t.name,
-         );
-         // Coverage, by table: the dataset's read must see it, as a table.
-         if (
-            datasetTable === undefined ||
-            !TABLE_TYPES.has(datasetTable.type)
-         ) {
+         return { known: true, collated, catalog: cat };
+      };
+      const regionWide = async (): Promise<CollatedPaths> => {
+         const types = await cat.tableTypes(placed);
+         // A failed read answers live (a refused one is read per dataset
+         // instead, below); only a project with no region to read is read
+         // dataset by dataset here.
+         if (types === undefined) {
             return unknown({
-               reason: "dataset_table_not_listed",
-               ...at,
-               ...(datasetTable ? { tableType: datasetTable.type } : {}),
+               reason: "table_types_unread",
+               project: cat.tableTypesFailedOn ?? placed[0]?.projects[0],
             });
          }
-         addCollated(collated, datasetTable.collated);
+         const collated = new Map<string, Set<string>>();
+         for (const t of placed) {
+            const where = { dataset: t.datasetName, table: t.name };
+            at = { project: t.projects[0], ...where };
+            if (types !== "no_region") {
+               // Coverage, by table: the project-wide read must see it.
+               const type = t.projects
+                  .map((p) => types.get(`${p}.${t.datasetName}.${t.name}`))
+                  .find((x) => x !== undefined);
+               if (type === undefined) {
+                  return unknown({ reason: "table_not_listed", ...at });
+               }
+               if (!TABLE_TYPES.has(type)) {
+                  const why = await unclean(t.projects, {
+                     ...where,
+                     tableType: type,
+                  });
+                  if (why) return unknown(why);
+                  continue;
+               }
+               let inCollated = false;
+               for (const p of t.projects) {
+                  const d = await cat.collatedDatasets(p);
+                  if (d === undefined) {
+                     return unknown({
+                        reason: "project_unread",
+                        ...at,
+                        project: p,
+                     });
+                  }
+                  if (d.has(t.datasetName)) inCollated = true;
+               }
+               if (!inCollated) continue;
+            }
+            const datasetTable = (await cat.datasetTables(t.dataset)).get(
+               t.name,
+            );
+            // Coverage, by table: the dataset's read must see it, as a table.
+            if (
+               datasetTable === undefined ||
+               !TABLE_TYPES.has(datasetTable.type)
+            ) {
+               return unknown({
+                  reason: "dataset_table_not_listed",
+                  ...at,
+                  ...(datasetTable ? { tableType: datasetTable.type } : {}),
+               });
+            }
+            addCollated(collated, datasetTable.collated);
+         }
+         return { known: true, collated, catalog: cat };
+      };
+      const wide = await regionWide();
+      // The project-wide read refused the caller, or read whole but could
+      // prove nothing of these tables (too many collated datasets, or a
+      // table it does not list): each dataset's own read proves them on its
+      // own. A failed or transient read is not retried this way.
+      const structural =
+         !wide.known &&
+         (wide.unread.reason === "table_not_listed" ||
+            (wide.unread.reason === "project_unread" &&
+               cat.projectReadOverflowed(wide.unread.project)));
+      if (
+         !wide.known &&
+         (cat.projectReadDenied || structural) &&
+         new Set(placed.map((t) => t.dataset)).size <= args.datasetReadLimit
+      ) {
+         at = {};
+         return await perDataset();
       }
-      return { known: true, collated, catalog };
+      return wide;
    } catch {
       return unknown({ reason: "read_failed", ...at });
    }

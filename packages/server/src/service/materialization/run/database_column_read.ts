@@ -24,6 +24,7 @@
 
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
+import { isTransientDatabaseError } from "../../../transient_database_errors";
 import { errMessage } from "../../../utils";
 import { foldedTablePathParts, tablePathParts } from "../../quoting";
 import { connectionTypeOf } from "../../connection_type";
@@ -38,18 +39,21 @@ import type {
 } from "../domain/types";
 import {
    compatible,
+   dialectReadsCollations,
    parseContract,
    spelledType,
 } from "../domain/column_contract";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
-import type { TableCollations } from "../domain/collation";
+import {
+   ducklakeTableCollations,
+   type TableCollations,
+} from "../domain/collation";
 import {
    type CatalogBatch,
    type CatalogTable,
    collationCatalogBatches,
    nativeTypeCatalogBatches,
-   readsCollations,
 } from "./warehouse_sql";
 
 /**
@@ -57,7 +61,7 @@ import {
  * and answer live: the manifest fetch's bound (`environment.ts`), since both
  * run before a package serves.
  */
-const BIND_READ_TIMEOUT_MS = 15_000;
+export const BIND_READ_TIMEOUT_MS = 15_000;
 
 /** Catalog queries in flight at once, across a bind's connections. */
 const BIND_READ_CONCURRENCY = 4;
@@ -118,7 +122,7 @@ export function withCollations(
       const own = collations.get(t.key);
       if (own) {
          out.set(t.key, { ...read, collations: own });
-      } else if (read.dialect && readsCollations(read.dialect)) {
+      } else if (dialectReadsCollations(read.dialect) === true) {
          out.set(t.key, {
             unread: "catalog_query_failed",
             detail: "its column collations did not read",
@@ -128,6 +132,41 @@ export function withCollations(
       }
    }
    return out;
+}
+
+/**
+ * One table's columns, or why they did not read, and its collations, as the
+ * bind reads them over `connection`, the engine that holds it: the read a
+ * build's column contract captures from (`column_contract_capture.ts`) and
+ * the connection resource's column metadata answers from
+ * (`table_metadata_read.ts`), so the two cannot disagree. `collations` is
+ * absent when they did not read, or the engine's are not read. Never throws.
+ */
+export async function readOneTable(
+   connection: ReadConnection,
+   tableName: string,
+   /** See {@link readTableColumns}'s `asDescribed`. */
+   asDescribed = false,
+): Promise<{
+   columns: ObservedColumns;
+   collations: TableCollations | undefined;
+}> {
+   const one = [{ key: "t", connectionName: "c", tableName }];
+   const open = async () => connection;
+   // One after the other: one connection runs one statement at a time.
+   const columns = await readTableColumns({
+      tables: one,
+      connection: open,
+      ...(asDescribed ? { asDescribed } : {}),
+   });
+   const collations = await readTableCollations({
+      tables: one,
+      connection: open,
+   });
+   return {
+      columns: columns.get("t") ?? { unread: "not_read" },
+      collations: collations.get("t"),
+   };
 }
 
 /**
@@ -166,6 +205,12 @@ export async function readTableColumns(args: {
    concurrency?: number;
    /** Overrides {@link BIND_READ_TIMEOUT_MS} (a test's). */
    timeoutMs?: number;
+   /**
+    * When the whole read must end (epoch ms): a statement gets at most the
+    * time left, and one not started by then is not sent, its tables unread
+    * (`timed_out`). Absent: each statement has only its own bound.
+    */
+   deadline?: number;
 }): Promise<Map<string, ObservedColumns>> {
    const pathParts = args.foldUnquoted ? foldedTablePathParts : tablePathParts;
    const out = new Map<string, ObservedColumns>();
@@ -188,8 +233,11 @@ export async function readTableColumns(args: {
          connection = await args.connection(name);
       } catch (err) {
          const detail = redactConnectionSecrets(errMessage(err));
+         const transient = isTransientDatabaseError(err)
+            ? { transient: true as const }
+            : {};
          for (const id of ids) {
-            out.set(id, { unread: "connection_failed", detail });
+            out.set(id, { unread: "connection_failed", detail, ...transient });
          }
          continue;
       }
@@ -216,16 +264,26 @@ export async function readTableColumns(args: {
          ? new Set<string>()
          : await ducklakeTablesOf(connection, batches);
       for (const batch of batches) {
-         tasks.push(() =>
-            readBatch(
+         tasks.push(() => {
+            const timeoutMs = timeLeft(
+               args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
+               args.deadline,
+            );
+            if (timeoutMs === undefined) {
+               for (const key of batch.keys) {
+                  out.set(key, { unread: "timed_out", detail: OUT_OF_TIME });
+               }
+               return Promise.resolve();
+            }
+            return readBatch(
                connection,
                dialect,
                ducklake,
                batch,
-               args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
+               timeoutMs,
                out,
-            ),
-         );
+            );
+         });
       }
    }
    await runBounded(tasks, args.concurrency ?? BIND_READ_CONCURRENCY);
@@ -251,6 +309,8 @@ export async function readTableCollations(args: {
    concurrency?: number;
    /** Overrides {@link BIND_READ_TIMEOUT_MS} (a test's). */
    timeoutMs?: number;
+   /** See {@link readTableColumns}'s; a read not sent leaves its collations unknown. */
+   deadline?: number;
 }): Promise<Map<string, TableCollations>> {
    const out = new Map<string, TableCollations>();
    const byConnection = new Map<string, typeof args.tables>();
@@ -277,6 +337,11 @@ export async function readTableCollations(args: {
       }
       for (const batch of collationCatalogBatches(parts, dialect)) {
          tasks.push(async () => {
+            const timeoutMs = timeLeft(
+               args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
+               args.deadline,
+            );
+            if (timeoutMs === undefined) return;
             try {
                const result = await withTimeout(
                   runAsInternalStatement(batch.sql, () =>
@@ -284,7 +349,7 @@ export async function readTableCollations(args: {
                         rowLimit: NATIVE_SCHEMA_ROW_LIMIT,
                      }),
                   ),
-                  args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
+                  timeoutMs,
                );
                for (const [key, read] of batch.collationsOf(
                   result.rows as Record<string, unknown>[],
@@ -536,7 +601,20 @@ async function readBatch(
          err instanceof CatalogReadTimeout
             ? "timed_out"
             : "catalog_query_failed";
-      for (const key of batch.keys) out.set(key, { unread, detail });
+      // A read that ran out of time while this server's own pool for the
+      // connection was full waited on a session, not on the database: its
+      // budget is shorter than the pool's wait, so it ends as a timeout.
+      const poolFull =
+         err instanceof CatalogReadTimeout &&
+         (connection as { poolSaturated?: () => boolean }).poolSaturated?.() ===
+            true;
+      const transient =
+         poolFull || isTransientDatabaseError(err)
+            ? { transient: true as const }
+            : {};
+      for (const key of batch.keys) {
+         out.set(key, { unread, detail, ...transient });
+      }
       return;
    }
    const columns = batch.columnsOf(rows);
@@ -581,9 +659,72 @@ async function readBatch(
    }
 }
 
+/**
+ * The collations of `storage=` tables in a DuckLake catalog, by key, for
+ * each of `columns` that read: what {@link readTableCollations} reads from
+ * their definitions, without reading them. DuckLake refuses a collation in
+ * a table it stores ({@link ducklakeTableCollations}), so every column
+ * compares under the reading session's `default_collation`, the one
+ * statement this sends. `duckdb_tables()` is not read: over a DuckLake
+ * catalog it fetches the statistics of every table in the catalog, two
+ * catalog queries a table, and again at every snapshot a commit elsewhere
+ * moved: once per bound table, that was thousands of catalog queries a
+ * bind. A read that fails, times out or is out of time leaves every
+ * table's collations unknown, as a failed definition read does.
+ */
+export async function readDuckLakeCollations(args: {
+   connection: ReadConnection;
+   columns: ReadonlyMap<string, ObservedColumns>;
+   timeoutMs?: number;
+   deadline?: number;
+}): Promise<Map<string, TableCollations>> {
+   const out = new Map<string, TableCollations>();
+   const read = [...args.columns]
+      .filter(([, o]) => !("unread" in o))
+      .map(([key]) => key);
+   const timeoutMs = timeLeft(
+      args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
+      args.deadline,
+   );
+   if (read.length === 0 || timeoutMs === undefined) return out;
+   try {
+      const result = await withTimeout(
+         runAsInternalStatement(DEFAULT_COLLATION_SQL, () =>
+            args.connection.runSQL(DEFAULT_COLLATION_SQL),
+         ),
+         timeoutMs,
+      );
+      const row = (result.rows as Record<string, unknown>[])[0];
+      const collations = ducklakeTableCollations(row?.dc);
+      for (const key of read) out.set(key, collations);
+   } catch {
+      // Unread: the collations stay unknown.
+   }
+   return out;
+}
+
+const DEFAULT_COLLATION_SQL =
+   "SELECT current_setting('default_collation') AS dc";
+
+/** Why a table a read never sent a statement for is unread. */
+const OUT_OF_TIME = "the bind's read of its tables ran out of time";
+
+/**
+ * The bound a statement gets: `ms`, cut to what is left before `deadline`;
+ * undefined when nothing is left.
+ */
+function timeLeft(
+   ms: number,
+   deadline: number | undefined,
+): number | undefined {
+   if (deadline === undefined) return ms;
+   const left = deadline - Date.now();
+   return left > 0 ? Math.min(ms, left) : undefined;
+}
+
 /** An array type as a catalog names it: `DATE[]`, `integer[3]`, `ARRAY<INT64>`. */
 /** A catalog read that outlived its bound. */
-class CatalogReadTimeout extends Error {
+export class CatalogReadTimeout extends Error {
    constructor(ms: number) {
       super(`the catalog read timed out after ${ms}ms`);
    }

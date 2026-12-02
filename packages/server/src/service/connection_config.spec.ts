@@ -14,6 +14,7 @@ import {
    assembleEnvironmentConnections,
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
+   validateReservedAttachNames,
    storageDestinationFile,
    destinationFileNameRefusal,
    storageDestinationRoot,
@@ -118,6 +119,84 @@ describe("assembleEnvironmentConnections — sqlserver", () => {
             ]),
          ).toThrow(`invalid sqlserverConnection.port ${JSON.stringify(port)}`);
       }
+   });
+
+   it("passes a Microsoft Entra service principal through to the connector", () => {
+      const { pojo } = assembleEnvironmentConnections([
+         {
+            name: "fabric",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "abc.datawarehouse.fabric.microsoft.com",
+               database: "lakehouse",
+               authentication: "azure-service-principal",
+               tenantId: "tenant",
+               clientId: "client",
+               clientSecret: "secret",
+            },
+         },
+      ]);
+      expect(pojo.connections["fabric"]).toMatchObject({
+         is: "sqlserver",
+         server: "abc.datawarehouse.fabric.microsoft.com",
+         authentication: "azure-service-principal",
+         tenantId: "tenant",
+         clientId: "client",
+         clientSecret: "secret",
+      });
+   });
+
+   it("rejects a service principal connection missing a credential, naming it", () => {
+      expect(() =>
+         assembleEnvironmentConnections([
+            {
+               name: "fabric",
+               type: "sqlserver",
+               sqlserverConnection: {
+                  server: "h",
+                  authentication: "azure-service-principal",
+                  tenantId: "tenant",
+                  clientId: "",
+               },
+            },
+         ]),
+      ).toThrow(/missing clientId, clientSecret/);
+   });
+
+   it.each(["azure-default", "azure-msi", "azure-access-token", "ntlm"])(
+      "refuses %s authentication, which would sign in as the host or pass a raw token",
+      (authentication) => {
+         expect(() =>
+            assembleEnvironmentConnections([
+               {
+                  name: "ms",
+                  type: "sqlserver",
+                  sqlserverConnection: {
+                     server: "h",
+                     authentication,
+                  } as never,
+               },
+            ]),
+         ).toThrow(/unsupported sqlserverConnection.authentication/);
+      },
+   );
+
+   it("reads a blank authentication as a SQL login", () => {
+      const { pojo } = assembleEnvironmentConnections([
+         {
+            name: "ms",
+            type: "sqlserver",
+            sqlserverConnection: {
+               server: "h",
+               user: "u",
+               password: "p",
+               authentication: "" as never,
+            },
+         },
+      ]);
+      expect(
+         (pojo.connections["ms"] as { authentication?: string }).authentication,
+      ).toBeUndefined();
    });
 
    it("rejects a sqlserver connection without its config block", () => {
@@ -1890,7 +1969,7 @@ describe("assembleEnvironmentConnections — duckdb setupSQL", () => {
       expect(() =>
          assembleEnvironmentConnections([withSetupSQL()], "/tmp/env"),
       ).toThrow(
-         /setupSQL is not allowed on DuckDB connection "my_duckdb" when EXTENSION_FETCH_POLICY is "local-only"/i,
+         /setupSQL is not allowed on DuckDB connection "my_duckdb" when PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY is "local-only"/i,
       );
    });
 
@@ -2197,5 +2276,139 @@ describe("storageDestinationFile", () => {
       ]);
       expect(rejected).toEqual([]);
       expect(accepted.map((d) => d.name)).toEqual(["my lake"]);
+   });
+});
+
+describe("a name DuckDB reserves for its own catalogs is refused where it becomes an attach name", () => {
+   const ducklakeNamed = (name: string): ApiConnection => ({
+      name,
+      type: "ducklake",
+      ducklakeConnection: {
+         catalog: {
+            postgresConnection: {
+               host: "127.0.0.1",
+               port: 5432,
+               databaseName: "catalog",
+               userName: "u",
+               password: "p",
+            },
+         },
+         storage: { bucketUrl: "/tmp/lake" },
+      },
+   });
+   const attachedNamed = (name: string): ApiConnection =>
+      ({
+         name: "warehouse",
+         type: "duckdb",
+         duckdbConnection: {
+            attachedDatabases: [
+               { name: "first_ok", type: "s3" },
+               { name, type: "bigquery" },
+            ],
+         },
+      }) as ApiConnection;
+   const RESERVED = [
+      "main",
+      "memory",
+      "system",
+      "temp",
+      "MAIN",
+      "System",
+      "Temp",
+      "information_schema",
+      "PG_Catalog",
+   ];
+
+   it.each(RESERVED)("refuses a DuckLake connection named %p", (name) => {
+      expect(() => validateReservedAttachNames(ducklakeNamed(name))).toThrow(
+         /The name of DuckLake connection .* is a catalog name DuckDB reserves/,
+      );
+   });
+
+   it.each(RESERVED)(
+      "refuses an attached database named %p, by position",
+      (name) => {
+         expect(() => validateReservedAttachNames(attachedNamed(name))).toThrow(
+            /attachedDatabases\[1\]\.name on connection "warehouse" is invalid: .* DuckDB reserves/,
+         );
+      },
+   );
+
+   it.each(["maintenance", "temp_db", "memory_lake", "lake", "systems"])(
+      "accepts %p, which only begins like a reserved name",
+      (name) => {
+         expect(() =>
+            validateReservedAttachNames(ducklakeNamed(name)),
+         ).not.toThrow();
+         expect(() =>
+            validateReservedAttachNames(attachedNamed(name)),
+         ).not.toThrow();
+      },
+   );
+
+   // A gcs, s3 or azure entry creates only a secret named from it; nothing is
+   // ATTACHed under its name.
+   it.each(["gcs", "s3", "azure"])(
+      "accepts a %s attached entry named main or System",
+      (type) => {
+         for (const name of ["main", "System"]) {
+            const conn = {
+               name: "warehouse",
+               type: "duckdb",
+               duckdbConnection: { attachedDatabases: [{ name, type }] },
+            } as ApiConnection;
+            expect(() => validateReservedAttachNames(conn)).not.toThrow();
+         }
+      },
+   );
+
+   // Only a DuckLake connection is attached by its own name; a Postgres
+   // connection named `main` is not, and an existing one must keep loading.
+   it("accepts a connection of another type named main", () => {
+      const pg = {
+         name: "main",
+         type: "postgres",
+         postgresConnection: { host: "h", port: 5432, databaseName: "d" },
+      } as ApiConnection;
+      expect(() => validateReservedAttachNames(pg)).not.toThrow();
+   });
+
+   // A config written before the check must still load: a throw at load fails
+   // the whole environment, so load warns and the attach refuses the name.
+   it("still loads such a config, and warns naming each field", () => {
+      const warn = spyOn(logger, "warn");
+      try {
+         const { metadata } = assembleEnvironmentConnections(
+            [ducklakeNamed("System"), attachedNamed("temp")],
+            "/tmp/env",
+         );
+         expect([...metadata.keys()]).toEqual(["System", "warehouse"]);
+         const messages = warn.mock.calls.map((call) => String(call[0]));
+         expect(messages.filter((m) => /DuckDB reserves/.test(m))).toHaveLength(
+            2,
+         );
+         expect(messages.join("\n")).toContain(
+            'attachedDatabases[1].name on connection "warehouse"',
+         );
+      } finally {
+         warn.mockRestore();
+      }
+   });
+
+   it("is not part of the shape check config load runs", () => {
+      expect(() =>
+         validateConnectionSqlFields(attachedNamed("temp")),
+      ).not.toThrow();
+   });
+
+   it("rejects a storage destination named System, and only that one", () => {
+      const { accepted, rejected } = validateStorageDestinations([
+         ducklakeNamed("System"),
+         ducklakeNamed("lake"),
+      ]);
+      expect(accepted.map((d) => d.name)).toEqual(["lake"]);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0].name).toBe("System");
+      expect(rejected[0].reason).toMatch(/DuckDB reserves/);
    });
 });

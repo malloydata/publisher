@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { logger } from "../logger";
+import { settings } from "../settings";
 import { lazyCounter } from "../telemetry";
 import { ResourceRepository } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
@@ -73,8 +74,10 @@ export class StorageManager {
 
    async initialize(reinit: boolean = false): Promise<void> {
       if (reinit) {
+         // At info because --init discards whatever the API changed; the
+         // per-table and per-path detail stays at debug.
          logger.info(
-            "Reinitialization mode: Database will be dropped and recreated",
+            "--init: resetting stored state to the config. Environments, connections, storage destinations, packages and the theme are reloaded from it, so changes made through the API and not in the config are discarded. The package copies and materialization build records are deleted. The search index is kept for the packages the config lists.",
          );
       } else {
          logger.info("Normal mode: Loading from existing database");
@@ -106,6 +109,17 @@ export class StorageManager {
       this.connection = connection;
       this.repository = createDuckDBRepository(connection);
 
+      // Skipped under simulated materialization (`materialize.simulate`),
+      // which makes no materialization write: the runs a previous server
+      // left stay as they are for a server started without it to settle.
+      // Read from the settings rather than service/simulation, which the
+      // storage layer does not import.
+      if (settings.get("materialize.simulate")) {
+         logger.info(
+            "Interrupted materialization runs left unsettled: simulated materialization is on",
+         );
+         return;
+      }
       // Not fatal: the store works without it. A failed sweep leaves the
       // interrupted runs holding their build slots, which refuses builds of
       // those packages until a later restart's sweep settles them; failing
