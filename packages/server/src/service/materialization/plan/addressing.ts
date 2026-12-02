@@ -389,6 +389,10 @@ function codeOf(err: unknown): { code?: string } {
 /** {@link AddressSharedAcrossConnectionsError}'s code. */
 const ADDRESS_SHARED_ACROSS_CONNECTIONS = "address_shared_across_connections";
 
+/** The code of a source withheld for what it reads ({@link planAddresses}). */
+const UPSTREAM_ADDRESS_SHARED_ACROSS_CONNECTIONS =
+   "upstream_address_shared_across_connections";
+
 /** A planned source's recorded {@link UnaddressableSource}, thrown again. */
 class UnaddressableError extends Error {
    readonly code?: string;
@@ -654,6 +658,18 @@ export function planAddresses(plan: {
    connectionDigests: Record<string, string>;
    tableFolds?: TableFolds;
    upstreamSchemas?: UpstreamSchemaReadings;
+   /**
+    * Sources the compiler still keys that the plan left out before
+    * addressing (a failed `#@ persist` leg's): they hold keys too, so a
+    * planned source sharing one with another connection's is withheld.
+    */
+   alsoKeyed?: Readonly<
+      Record<string, { source: PersistSource; target?: BuildTarget }>
+   >;
+   /** The plan's build edges, so a downstream of a withheld source is too. */
+   builds?: readonly {
+      dependsOn: Readonly<Record<string, readonly string[]>>;
+   }[];
 }): PlanAddresses {
    const addresses: Record<string, string | UnaddressableSource> = {};
    // Each key (an address, a compiler key) with the connections whose
@@ -690,6 +706,32 @@ export function planAddresses(plan: {
          };
       }
    }
+   for (const { source, target } of Object.values(plan.alsoKeyed ?? {})) {
+      const keys: string[] = [];
+      try {
+         keys.push(
+            computeSourceEntityId(
+               source,
+               plan.connectionDigests,
+               target,
+               plan.tableFolds,
+               plan.upstreamSchemas,
+            ),
+         );
+      } catch {
+         // No address: only its compiler key, if any.
+      }
+      try {
+         keys.push(compilerBuildId(source, target));
+      } catch {
+         // Malloy files no table for it.
+      }
+      for (const key of keys) {
+         const connections = keyed.get(key) ?? new Set<string>();
+         connections.add(source.connectionName);
+         keyed.set(key, connections);
+      }
+   }
    // A key two connections' sources share names neither one's table: every
    // source keyed by it loses its address.
    for (const [sourceID, keys] of Object.entries(keysOf)) {
@@ -711,7 +753,68 @@ export function planAddresses(plan: {
          withheld: keys,
       };
    }
+   withholdDownstreams(plan, addresses, keysOf);
    return addresses;
+}
+
+/**
+ * Withhold, in `addresses`, every source that reads a withheld source,
+ * transitively along the plan's build edges, and every source keyed by a key
+ * a withheld source holds. A downstream's own address is its alone, but its
+ * build reads an upstream no table of its own backs, and a table at its
+ * address may have been built from another connection's rows before this
+ * rule: so it is never built or served, and answers live.
+ */
+function withholdDownstreams(
+   plan: {
+      tables: Readonly<Record<string, { source: PersistSource }>>;
+      builds?: readonly {
+         dependsOn: Readonly<Record<string, readonly string[]>>;
+      }[];
+   },
+   addresses: Record<string, string | UnaddressableSource>,
+   keysOf: Readonly<Record<string, string[]>>,
+): void {
+   const upstreamsOf = new Map<string, Set<string>>();
+   for (const build of plan.builds ?? []) {
+      for (const [id, ups] of Object.entries(build.dependsOn)) {
+         const set = upstreamsOf.get(id) ?? new Set<string>();
+         for (const u of ups) set.add(u);
+         upstreamsOf.set(id, set);
+      }
+   }
+   const isWithheld = (id: string) => {
+      const a = addresses[id];
+      return typeof a === "object" && a.withheld !== undefined;
+   };
+   const withheldKeys = new Set<string>();
+   for (const id of Object.keys(addresses)) {
+      if (isWithheld(id)) for (const k of keysOf[id] ?? []) withheldKeys.add(k);
+   }
+   let changed = withheldKeys.size > 0;
+   while (changed) {
+      changed = false;
+      for (const [sourceID, keys] of Object.entries(keysOf)) {
+         if (isWithheld(sourceID)) continue;
+         const readsWithheld = [...(upstreamsOf.get(sourceID) ?? [])].some(
+            isWithheld,
+         );
+         if (!readsWithheld && !keys.some((k) => withheldKeys.has(k))) {
+            continue;
+         }
+         const { source } = plan.tables[sourceID];
+         addresses[sourceID] = {
+            unaddressable:
+               `'${source.name}' has no content address: it reads, or ` +
+               `shares a table with, a source whose address a source on ` +
+               `another connection shares; it is not built and is answered live`,
+            code: UPSTREAM_ADDRESS_SHARED_ACROSS_CONNECTIONS,
+            withheld: keys,
+         };
+         for (const k of keys) withheldKeys.add(k);
+         changed = true;
+      }
+   }
 }
 
 const withheldByPlan = new WeakMap<object, ReadonlySet<string>>();

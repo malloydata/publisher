@@ -27,6 +27,7 @@ import { createDuckDBRepository } from "../storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../storage/duckdb/schema";
 import { freshLoadPool } from "../test_helpers/conformance/package_runner";
 import { serviceOverEnvironment } from "../test_helpers/materialization_service_harness";
+import { withNativeSchema } from "../test_helpers/host_manifest";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import { unrecordedAudit } from "./access_record";
 import { Environment } from "./environment";
@@ -102,23 +103,16 @@ describe.skipIf(!POSTGRES_URL)(
          }
       };
 
-      /** The key `s_alpha` and `s_zeta` share. */
-      const sharedKey = (): string => {
+      /**
+       * The keys the plan withholds: the one `s_alpha` and `s_zeta` share,
+       * and the zeta downstream's own.
+       */
+      const withheldKeys = (): string[] => {
          const facade = pkg.materialization() as unknown as {
-            plan: { withheldKeys: ReadonlySet<string> };
+            plan: { withheldKeys?: ReadonlySet<string> };
          };
-         const withheld = [...(facade.plan.withheldKeys ?? [])];
-         if (withheld.length > 0) return withheld[0];
-         // Before the guard, the plan addressed both at it.
-         return Object.values(pkg.getBuildPlan()!.sources).find(
-            (s) => s.name === "s_alpha",
-         )!.sourceEntityId;
+         return [...(facade.plan.withheldKeys ?? [])].sort();
       };
-
-      const dZeta = () =>
-         Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
-            (s) => s.name === "d_zeta",
-         );
 
       /** What `d_zeta`'s built table holds, if a build wrote it. */
       const builtRows = async () => {
@@ -132,7 +126,7 @@ describe.skipIf(!POSTGRES_URL)(
          return res.rows;
       };
 
-      /** What `d_zeta` answers. */
+      /** What `d_zeta` answers, and from where. */
       const answered = async () => {
          const res = await pkg
             .getModel("m.malloy")!
@@ -141,7 +135,13 @@ describe.skipIf(!POSTGRES_URL)(
                { query: "run: d_zeta -> { group_by: tenant, n }" },
                QueryPrivileges.of({ bypassFilters: true }),
             );
-         return res.compactResult as unknown as { tenant: string; n: number }[];
+         return {
+            rows: res.compactResult as unknown as {
+               tenant: string;
+               n: number;
+            }[],
+            servedBy: res.path?.servedBy.kind ?? "live",
+         };
       };
 
       beforeAll(async () => {
@@ -214,59 +214,125 @@ describe.skipIf(!POSTGRES_URL)(
          await freshLoadPool();
       });
 
+      it("leaves the shared sources and the zeta downstream out of the plan, each with its reason", () => {
+         const plan = pkg.getBuildPlan()!;
+         expect(Object.values(plan.sources).map((s) => s.name)).toEqual([
+            "o_alpha",
+         ]);
+         expect(
+            (plan.omittedSources ?? []).map((o) => [
+               o.sourceID.split("@")[0],
+               o.reason,
+            ]),
+         ).toEqual([
+            ["d_zeta", "upstream_address_shared_across_connections"],
+            ["s_alpha", "address_shared_across_connections"],
+            ["s_zeta", "address_shared_across_connections"],
+         ]);
+         // The shared key, and the downstream's own.
+         expect(withheldKeys().length).toBeGreaterThanOrEqual(2);
+      });
+
       for (const named of [true, false]) {
-         it(`never builds the zeta downstream from alpha's table handed over by reference${named ? "" : " that names no connection"}`, async () => {
+         it(`builds nothing for a host that instructs the zeta downstream over alpha's table${named ? "" : " that names no connection"}`, async () => {
             await admin.query(`DROP TABLE IF EXISTS ${ZETA}.d_zeta_built`);
-            const d = dZeta();
-            if (d) {
-               const run = await build({
-                  buildInstructions: [
-                     {
-                        sourceEntityId: d.sourceEntityId,
-                        sourceID: d.sourceID,
-                        materializedTableId: "mt-d",
-                        physicalTableName: `${ZETA}.d_zeta_built`,
-                        realization: "COPY",
-                     },
-                  ],
-                  referenceManifest: [
-                     {
-                        sourceEntityId: sharedKey(),
-                        physicalTableName: `${ALPHA}.s_built`,
-                        ...(named ? { connectionName: ALPHA } : {}),
-                     },
-                  ],
-               });
-               // Built from zeta's own rows, or not built at all.
-               const rows = await builtRows();
-               if (run.status === "MANIFEST_FILE_READY" && rows) {
-                  expect(rows).toEqual(ZETA_ROWS);
+            const keys = withheldKeys();
+            // At whichever key a host still holds for it: the plan has none.
+            for (const key of keys) {
+               let run: Materialization | undefined;
+               try {
+                  run = await build({
+                     buildInstructions: [
+                        {
+                           sourceEntityId: key,
+                           materializedTableId: `mt-${key.slice(0, 8)}`,
+                           physicalTableName: `${ZETA}.d_zeta_built`,
+                           realization: "COPY",
+                        },
+                     ],
+                     referenceManifest: keys
+                        .filter((k) => k !== key)
+                        .map((k) => ({
+                           sourceEntityId: k,
+                           physicalTableName: `${ALPHA}.s_built`,
+                           ...(named ? { connectionName: ALPHA } : {}),
+                        })),
+                  });
+               } catch {
+                  // Refused outright: an address the plan does not hold.
                }
+               expect(run?.status).not.toBe("MANIFEST_FILE_READY");
+               expect(await builtRows()).toBeUndefined();
             }
-            expect(await answered()).toEqual(ZETA_ROWS);
+            expect(await answered()).toEqual({
+               rows: ZETA_ROWS,
+               servedBy: "live",
+            });
          });
       }
 
       it("never builds the zeta downstream from alpha's table a run built itself, and builds the package's other sources", async () => {
          await admin.query(`DROP TABLE IF EXISTS ${ZETA}.d_zeta_built`);
-         const run = await build({});
-         const rows = await builtRows();
-         if (rows) expect(rows).toEqual(ZETA_ROWS);
-         expect(await answered()).toEqual(ZETA_ROWS);
+         await build({});
+         expect(await builtRows()).toBeUndefined();
+         expect(await answered()).toEqual({
+            rows: ZETA_ROWS,
+            servedBy: "live",
+         });
          // A source no other connection shares an address with is built.
          const other = await admin.query(
             `SELECT count(*)::int AS c FROM ${ALPHA}.o_built`,
          );
          expect(other.rows[0].c).toBe(2);
-         expect(run.status).not.toBe("CANCELLED");
       });
 
-      it("plans no source at the shared address, and plans the downstream only over its own connection's rows", () => {
-         const names = Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
-            (s) => s.name,
-         );
-         expect(names).not.toContain("s_alpha");
-         expect(names).not.toContain("s_zeta");
-      });
+      for (const named of [true, false]) {
+         it(`serves no table of the zeta downstream a host still holds${named ? ", whatever connection it names" : " that names no connection"}`, async () => {
+            // A table built before this rule, from alpha's rows, stamped zeta.
+            await admin.query(`DROP TABLE IF EXISTS ${ZETA}.d_tainted`);
+            await admin.query(
+               `CREATE TABLE ${ZETA}.d_tainted AS SELECT '${ALPHA}'::text AS tenant, 2::bigint AS n`,
+            );
+            const manifest = path.join(root, `tainted-${named}.json`);
+            fs.writeFileSync(
+               manifest,
+               JSON.stringify({
+                  builtAt: new Date().toISOString(),
+                  strict: false,
+                  entries: Object.fromEntries(
+                     withheldKeys().map((key) => [
+                        key,
+                        withNativeSchema(
+                           {
+                              sourceEntityId: key,
+                              sourceName: "d_zeta",
+                              physicalTableName: `${ZETA}.d_tainted`,
+                              ...(named ? { connectionName: ZETA } : {}),
+                           },
+                           [
+                              { name: "tenant", type: "text" },
+                              { name: "n", type: "bigint" },
+                           ],
+                        ),
+                     ]),
+                  ),
+               }),
+            );
+            await (
+               env as unknown as {
+                  bindManifest(pkg: Package, uri: string): Promise<void>;
+               }
+            ).bindManifest(pkg, manifest);
+            expect(
+               Object.keys(
+                  pkg.materialization().getBuildManifestEntries() ?? {},
+               ),
+            ).toEqual([]);
+            expect(await answered()).toEqual({
+               rows: ZETA_ROWS,
+               servedBy: "live",
+            });
+         });
+      }
    },
 );

@@ -283,6 +283,7 @@ function keyedAddressOf(source: PersistSource, address: () => string): string {
 /** The codes of a source the plan gave no address ({@link unaddressedRefusal}). */
 const UNADDRESSED_CODES = new Set([
    "address_shared_across_connections",
+   "upstream_address_shared_across_connections",
    "connection_unresolved",
 ]);
 

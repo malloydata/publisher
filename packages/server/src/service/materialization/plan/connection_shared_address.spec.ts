@@ -12,7 +12,8 @@
  */
 
 import type { BuildTarget } from "@malloydata/malloy";
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { installSettings } from "../../../test_helpers/settings_env";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { errorCodeOf } from "../../../error_code";
 import {
@@ -149,5 +150,103 @@ describe("a source whose connection has no digest", () => {
       expect(() => planAddressOf({ addresses }, "s")).toThrow(
          /did not resolve/,
       );
+   });
+});
+
+describe("what else a shared address withholds", () => {
+   const a = fakeSource({
+      name: "s_a",
+      sourceEntityId: "shared",
+      connectionName: "alpha",
+   });
+   const z = fakeSource({
+      name: "s_z",
+      sourceEntityId: "shared",
+      connectionName: "zeta",
+   });
+   const d = fakeSource({
+      name: "d_z",
+      sourceEntityId: "own_d",
+      connectionName: "zeta",
+   });
+   const e = fakeSource({
+      name: "e_z",
+      sourceEntityId: "own_e",
+      connectionName: "zeta",
+   });
+
+   it("withholds a downstream of a withheld source, transitively, with its own code", () => {
+      const addresses = planAddresses({
+         tables: { a: table(a), z: table(z), d: table(d), e: table(e) },
+         connectionDigests: { alpha: "fp", zeta: "fp" },
+         builds: [
+            { dependsOn: { a: [] } },
+            { dependsOn: { z: [], d: ["z"], e: ["d"] } },
+         ],
+      });
+      for (const id of ["d", "e"]) {
+         let thrown: unknown;
+         try {
+            planAddressOf({ addresses }, id);
+         } catch (err) {
+            thrown = err;
+         }
+         expect(errorCodeOf(thrown)).toBe(
+            "upstream_address_shared_across_connections",
+         );
+      }
+      // Its own table is withheld too: one built before this rule may hold
+      // another connection's rows.
+      expect([...withheldKeysOf(addresses)].sort()).toEqual([
+         "own_d",
+         "own_e",
+         "shared",
+      ]);
+   });
+
+   it("counts a source the plan dropped before addressing toward a key's connections", () => {
+      const addresses = planAddresses({
+         tables: { z: table(z) },
+         alsoKeyed: { a: table(a) },
+         connectionDigests: { alpha: "fp", zeta: "fp" },
+      });
+      expect(() => planAddressOf({ addresses }, "z")).toThrow(
+         /another connection/,
+      );
+   });
+});
+
+describe("two sources that differ by address but share a compiler key", () => {
+   let restore: () => void;
+   beforeAll(() => {
+      restore = installSettings({
+         env: { PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: "true" },
+      }).restore;
+   });
+   afterAll(() => restore());
+
+   it("withholds both: Malloy files either's table under the one key", () => {
+      const stored = fakeSource({
+         name: "stored_a",
+         sourceEntityId: "key",
+         connectionName: "alpha",
+         annotationFields: { storage: "lake" },
+      });
+      const plain = fakeSource({
+         name: "plain_z",
+         sourceEntityId: "key",
+         connectionName: "zeta",
+      });
+      const addresses = planAddresses({
+         tables: { s: table(stored), p: table(plain) },
+         connectionDigests: { alpha: "fp", zeta: "fp" },
+      });
+      const withheld = withheldKeysOf(addresses);
+      // Their addresses differ (one folds in its destination), so only the
+      // compiler key is shared; both lose every key they had.
+      expect(withheld.has("key")).toBe(true);
+      expect(withheld.size).toBe(2);
+      expect(typeof addresses.s).toBe("object");
+      expect(typeof addresses.p).toBe("object");
    });
 });
