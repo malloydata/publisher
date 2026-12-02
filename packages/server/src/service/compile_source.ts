@@ -84,6 +84,7 @@ import {
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
+import { extractBinderOf } from "./extracts/extract_binding";
 import {
    PARAMETER_DEFAULT_NOT_LITERAL_CODE,
    undescribableParameterDefaults,
@@ -271,7 +272,11 @@ export async function compileSource(
       ...(overlay && overlay.length > 0 ? { overlay } : {}),
    };
    assertValidCompileRequest(request);
-   const compileIn = async (versioned: Package | undefined) => {
+   const compileIn = (versioned: Package | undefined) =>
+      withWhatIfExtracts(host, request, versioned, () =>
+         compileWith(versioned),
+      );
+   const compileWith = async (versioned: Package | undefined) => {
       const ctx = await openCompileContext(host, request, versioned);
       // The diagnostics, and a refusal, name the package's files
       // package-relative, never where this server keeps them.
@@ -299,6 +304,37 @@ export async function compileSource(
    return host.withPackageLock(packageName, async () =>
       compileIn(await host.versionedPackage(packageName, versionId, true)),
    );
+}
+
+/**
+ * Run `fn` against the extract targets the request's text declares: a file
+ * or package what-if replaces the model's text and adds its overlay, and its
+ * readers bind to the targets that text declares, never the served models'
+ * (extracts/extract_binding.ts). A package with no extract binder runs `fn`
+ * as it is.
+ */
+async function withWhatIfExtracts<T>(
+   host: CompileSourceHost,
+   request: CompileRequest,
+   versioned: Package | undefined,
+   fn: () => Promise<T>,
+): Promise<T> {
+   const pkg = versioned ?? (await host.loadPackageLocked(request.packageName));
+   const binder = extractBinderOf(pkg.getMalloyConfig());
+   if (!binder) return fn();
+   const overlay = new Map<string, string>();
+   for (const file of request.overlay ?? []) {
+      overlay.set(file.path, file.content);
+   }
+   const replaced =
+      request.source ??
+      (request.scope === "file"
+         ? overlaidText(request.overlay, request.modelName)
+         : undefined);
+   if (request.scope !== "append" && replaced !== undefined) {
+      overlay.set(request.modelName, replaced);
+   }
+   return binder.withWhatIf(overlay, fn);
 }
 
 /**
