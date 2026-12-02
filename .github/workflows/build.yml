@@ -111,9 +111,7 @@ jobs:
         run: bun run validate-pg-sync
       # The root `test` script is not run in CI. The release scripts in
       # scripts/release/ run on main after a merge, where a bug is found by a
-      # wrong release, so their specs run on every PR here. Their
-      # pending-breaks.spec.ts also holds this repository's pending-breaks.json
-      # to its rules.
+      # wrong release, so their specs run on every PR here.
       - name: Run script tests
         run: bun run test:scripts
       # The skills ship Python that no other suite touches: the ledger contract

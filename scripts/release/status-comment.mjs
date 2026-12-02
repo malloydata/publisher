@@ -6,7 +6,7 @@
 // its canary and, later, the release that includes it.
 //
 //   status-comment.mjs building     --prs <n,n,...> --run-url <url>
-//   status-comment.mjs published    --prs <n,n,...> --package <name> --version <v> [--next <v>]
+//   status-comment.mjs published    --prs <n,n,...> --package <name> --version <v>
 //   status-comment.mjs failed       --prs <n,n,...> --run-url <url>
 //   status-comment.mjs not-shipped  --prs <n,n,...>
 //   status-comment.mjs released     --prs <n,n,...> --release <tag> --release-url <url>
@@ -29,7 +29,7 @@ function option(name) {
 /** The canary part of the comment for a state. */
 export function canaryText(
   state,
-  { name = "@malloy-publisher/server", version, next, runUrl },
+  { name = "@malloy-publisher/server", version, runUrl },
 ) {
   switch (state) {
     case "building":
@@ -45,12 +45,6 @@ export function canaryText(
           ? [
               "",
               "The Docker image of this commit, or of a later one, follows within the hour.",
-            ]
-          : []),
-        ...(next
-          ? [
-              "",
-              `Next breaking release, with pending breaks switched on: \`${next}\``,
             ]
           : []),
       ].join("\n");
@@ -99,7 +93,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
             canaryText(state, {
               name: option("package"),
               version: option("version"),
-              next: option("next"),
               runUrl: option("run-url"),
             }),
           );

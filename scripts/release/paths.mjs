@@ -67,8 +67,6 @@ const NOT_SHIPPED = [
   /^docs\//,
   /^changelog\//,
   /^[^/]+\.md$/,
-  // The pending-breaks registry: the code each entry names is what ships.
-  /^pending-breaks\.json$/,
 ];
 
 /** Whether a change to this path can reach a user. */
