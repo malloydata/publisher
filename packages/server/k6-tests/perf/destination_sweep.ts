@@ -522,13 +522,66 @@ function writePackageAndConfig(
 /**
  * Let the container's user (the image's uid 1000) read and write the temp
  * tree it mounts: on Linux a bind mount keeps host ownership. Throwaway data.
+ * What the container wrote is its own, so this process may not chmod it (on
+ * Linux); the container writes it world-writable (`umask 0000`) instead, and
+ * an entry this cannot change is passed over.
  */
 function openToContainer(dir: string): void {
-   chmodSync(dir, 0o777);
+   try {
+      chmodSync(dir, 0o777);
+   } catch {
+      // Not ours: the container made it, open already.
+   }
    for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) openToContainer(full);
-      else chmodSync(full, 0o666);
+      else {
+         try {
+            chmodSync(full, 0o666);
+         } catch {
+            // As above.
+         }
+      }
+   }
+}
+
+/**
+ * Remove the temp tree. Files a container wrote as another user can refuse a
+ * plain remove on Linux, so on failure a throwaway container of the same
+ * image removes the tree's contents as root, and this tries once more. Never
+ * throws: a cleanup failure is reported, and never fails or hides a run.
+ */
+function removeTempTree(tmp: string, image: string | undefined): void {
+   try {
+      rmSync(tmp, { recursive: true, force: true });
+      return;
+   } catch (error) {
+      if (!image) {
+         console.error(`[destination] could not remove ${tmp}: ${error}`);
+         return;
+      }
+   }
+   spawnSync(
+      [
+         "docker",
+         "run",
+         "--rm",
+         "--user",
+         "0",
+         "-v",
+         `${tmp}:${tmp}`,
+         "--entrypoint",
+         "sh",
+         image,
+         "-c",
+         `rm -rf '${tmp.replace(/'/g, "'\\''")}'/* '${tmp.replace(/'/g, "'\\''")}'/.[!.]*`,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+   );
+   try {
+      rmSync(tmp, { recursive: true, force: true });
+   } catch (error) {
+      console.error(`[destination] could not remove ${tmp}: ${error}`);
    }
 }
 
@@ -605,7 +658,10 @@ async function startServer(
          opts.image,
          "sh",
          "-c",
-         `${unsetUv ? "unset UV_THREADPOOL_SIZE; " : ""}exec ${inner}`,
+         // umask 0000: what the server writes into the bind-mounted temp tree
+         // stays writable by the host user, who runs the next configuration
+         // and removes the tree (on Linux a bind mount keeps ownership).
+         `umask 0000; ${unsetUv ? "unset UV_THREADPOOL_SIZE; " : ""}exec ${inner}`,
       ];
    } else {
       cmd = [
@@ -1008,7 +1064,9 @@ async function main(): Promise<void> {
             console.error(`[destination] cleanup: ${e}`),
          );
       }
-      if (!opts.keepTemp) rmSync(tmp, { recursive: true, force: true });
+      if (!opts.keepTemp) {
+         removeTempTree(tmp, inDocker ? opts.image : undefined);
+      }
    };
    const onSignal = () => {
       console.error("\ninterrupted — cleaning up");
@@ -1107,7 +1165,11 @@ async function main(): Promise<void> {
                   writeFileSync(path.join(opts.out, "runs.csv"), csv(cells));
                }
             } finally {
-               await server.stop();
+               // A stop that fails is reported; it must not hide the cell's
+               // own outcome or stop the next configuration.
+               await server
+                  .stop()
+                  .catch((e) => console.error(`[destination] stop: ${e}`));
             }
          }
       }
