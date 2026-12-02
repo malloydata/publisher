@@ -69,6 +69,8 @@ import {
 } from "./entities/extract";
 import type { SourceAddress } from "./entities/internal_types";
 import { toApiEntities } from "./entities/to_api";
+import { indexedDimensionsOf } from "./entities/index_reach_record";
+import type { IndexedDimension } from "./materialization/domain/index_upstreams";
 import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
@@ -121,6 +123,7 @@ import { recordManifestBindDegraded } from "../materialization_metrics";
 import {
    LOAD_DURATION_BUCKETS_MS,
    recordEntitiesFindings,
+   recordIndexUpstreamsUnknown,
    recordPackageLoadPhaseDurations,
    recordPackageLoadPhases,
    type PackageLoadStatus,
@@ -601,6 +604,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * planned on the main thread rather than taking the load worker's plan.
     */
    private entitiesPlannedHere: readonly string[] = [];
+   /**
+    * The fingerprinted `#(index)` dimensions of {@link entities}, with the
+    * build IDs each fingerprint compile recorded, for the build plan's
+    * `indexes` ({@link recordIndexUpstreams}); and the ms those recordings
+    * took, wherever the entities were planned.
+    */
+   private indexedDimensions: IndexedDimension[] = [];
+   private indexReachMs = 0;
    private packagePath: string;
    private malloyConfig: MalloyConfig;
    /**
@@ -1947,6 +1958,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ReturnType<PackageMaterialization["applyLoadBuildPlan"]>
       >;
       let entitiesMs: number;
+      let indexUpstreamsMs: number;
       try {
          reportTimings = await pkg.discoverReports("load");
          // After discovery: which findings a tile explains depends on the reports.
@@ -1969,6 +1981,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
+         indexUpstreamsMs = pkg.recordIndexUpstreams();
          pkg.logEmptyDiscoveryWarnings();
          // Compiled against them, bound to none yet (see `database`).
          if (compiledFor) {
@@ -2014,6 +2027,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          lint: reportTimings.lintMs,
          build_plan: buildPlanMs,
          entities: entitiesMs,
+         index_upstreams: indexUpstreamsMs,
          total: performance.now() - startTime,
       });
       return pkg;
@@ -2134,6 +2148,46 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The persist build plan, or null when the package declares no persist source. */
    public getBuildPlan(): BuildPlan | null {
       return this.mz.getBuildPlan();
+   }
+
+   /**
+    * The build plan as a host reads it (`GET …/build-plan`): with each
+    * `#(index)` dimension's upstreams (`indexes`), rendered against the plan
+    * in force. A package that declares no persist source answers an empty
+    * plan, its indexes listed all the same.
+    */
+   public getServedBuildPlan(): BuildPlan {
+      return this.mz.withIndexUpstreams(
+         this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+      );
+   }
+
+   /** The plan of a package that declares no persist source. */
+   private static readonly EMPTY_BUILD_PLAN: BuildPlan = Object.freeze({
+      graphs: [],
+      sources: {},
+      refusedSources: {},
+      omittedSources: [],
+      omittedFiles: [],
+   });
+
+   /**
+    * Record each fingerprinted `#(index)` dimension's reach against the plan
+    * now in force, counting the dimensions the plan lists as unknown. Never
+    * fails the load: what it cannot compute is unknown. Returns the ms the
+    * reach took, the fingerprint compiles' recordings included.
+    */
+   private recordIndexUpstreams(): number {
+      const started = performance.now();
+      const unknown = this.mz.recordIndexUpstreams(this.indexedDimensions);
+      if (unknown.length > 0) {
+         logger.info("Package indexes whose upstreams are unknown", {
+            packageName: this.packageName,
+            reasons: unknown,
+         });
+         if (!this.dryRun) recordIndexUpstreamsUnknown(unknown);
+      }
+      return this.indexReachMs + (performance.now() - started);
    }
 
    /** Whether the build plan could not be derived at load, so `getBuildPlan` says nothing. */
@@ -2358,14 +2412,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async computeEntities(
       plans?: ReadonlyMap<string, ModelEntitiesPlan>,
    ): Promise<void> {
-      const { results, findings, plannedHere } = await extractPackageEntities({
-         packageRoot: this.packagePath,
-         packageName: this.packageName,
-         modelFiles: await this.entitiesModelFiles(),
-         queryRoute: this.entitiesQueryRoute(),
-         connections: this.malloyConfig.connections,
-         plans,
-      });
+      const { results, findings, plannedHere, indexReachMs } =
+         await extractPackageEntities({
+            packageRoot: this.packagePath,
+            packageName: this.packageName,
+            modelFiles: await this.entitiesModelFiles(),
+            queryRoute: this.entitiesQueryRoute(),
+            connections: this.malloyConfig.connections,
+            plans,
+         });
       this.entitiesPlannedHere = Object.freeze(plannedHere);
       this.entitiesWarnings = findings.map((finding) => ({
          model: finding.modelPath,
@@ -2384,6 +2439,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
       }
       this.entities = Object.freeze(toApiEntities(results));
+      this.indexedDimensions = indexedDimensionsOf(results);
+      this.indexReachMs = indexReachMs;
       logger.info("Package entities computed", {
          packageName: this.packageName,
          models: this.entities.length,

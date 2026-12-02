@@ -400,6 +400,9 @@ function getEntitiesFromExplore(
          codeEntity.dim_index_fingerprint = {
             sql_fingerprint: fingerprint.sqlFingerprint,
             required_filter_dimensions: fingerprint.requiredFilterDimensions,
+            ...(fingerprint.recordedBuildIds && {
+               recorded_build_ids: fingerprint.recordedBuildIds,
+            }),
          };
       }
       entities.push(
