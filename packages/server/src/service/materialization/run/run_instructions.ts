@@ -50,6 +50,7 @@ import {
    MaterializationEligibilityError,
 } from "../../../errors";
 import { logger } from "../../../logger";
+import { errMessage } from "../../../utils";
 import { recordEligibilityRefused } from "./run_telemetry";
 import {
    packageTableSuffix,
@@ -276,8 +277,32 @@ function keyedAddressOf(source: PersistSource, address: () => string): string {
    try {
       return address();
    } catch (err) {
-      throw unkeyableRefusal(source, err) ?? err;
+      throw unkeyableRefusal(source, err) ?? unaddressedRefusal(err) ?? err;
    }
+}
+
+/** The codes of a source the plan gave no address ({@link unaddressedRefusal}). */
+const UNADDRESSED_CODES = new Set([
+   "address_shared_across_connections",
+   "connection_unresolved",
+]);
+
+/**
+ * A source the plan gave no address, because a source on another connection
+ * shares it or its connection did not resolve, refused alone: not built, it
+ * answers live, and the package's other sources are built.
+ */
+function unaddressedRefusal(
+   err: unknown,
+): MaterializationEligibilityError | undefined {
+   const code = (err as { code?: unknown } | undefined)?.code;
+   if (typeof code !== "string" || !UNADDRESSED_CODES.has(code)) {
+      return undefined;
+   }
+   return new MaterializationEligibilityError({
+      reason: "address_unresolved",
+      message: `${errMessage(err)}. The package's other sources are built.`,
+   });
 }
 
 /**
