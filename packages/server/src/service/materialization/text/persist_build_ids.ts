@@ -121,8 +121,15 @@ export function findsComposite(node: unknown): boolean | undefined {
 }
 
 /**
- * Visit every object record in `node` once, depth first. Returns whether the
- * walk reached {@link MAX_STRUCT_DEPTH} anywhere.
+ * Visit every object record in `node` once. Returns whether the walk reached
+ * {@link MAX_STRUCT_DEPTH} anywhere.
+ *
+ * Depth counts struct and pipeline nesting only. An expression node
+ * (`{ node: "or", kids: … }`) is walked at its parent's depth, so a caller's
+ * long `or` chain, one level per term, never reaches the limit, while what an
+ * expression holds beneath it (an `arrayQuery`'s pipeline, which may join a
+ * persisted source) is still walked. The walk keeps its own stack, so an
+ * expression chain of any length cannot overflow the call stack.
  */
 function walkRecords(
    node: unknown,
@@ -130,25 +137,39 @@ function walkRecords(
 ): boolean {
    const seen = new Set<object>();
    let tooDeep = false;
-   const walk = (n: unknown, depth: number): void => {
-      if (n === null || typeof n !== "object" || seen.has(n)) return;
+   // Each entry: a value, its depth, and whether it is an expression's
+   // operand (an expression node, or a container of its operands).
+   const stack: [unknown, number, boolean][] = [[node, 0, false]];
+   while (stack.length > 0) {
+      const [n, depth, operand] = stack.pop()!;
+      if (n === null || typeof n !== "object" || seen.has(n)) continue;
       if (depth > MAX_STRUCT_DEPTH) {
          tooDeep = true;
-         return;
+         continue;
       }
       seen.add(n);
+      const nested = operand ? depth : depth + 1;
       if (Array.isArray(n)) {
-         for (const item of n) walk(item, depth + 1);
-         return;
+         for (const item of n) stack.push([item, nested, operand]);
+         continue;
       }
       const record = n as Record<string, unknown>;
-      // An expression node (`{ node: "or", kids: … }`) holds no struct, and a
-      // caller's long `or` chain nests one level per term: never walked, so
-      // only struct and pipeline nesting can reach the depth limit.
-      if (typeof record.node === "string") return;
       visit(record);
-      for (const v of Object.values(record)) walk(v, depth + 1);
-   };
-   walk(node, 0);
+      if (typeof record.node === "string") {
+         // Its operands stay at its depth; anything else beneath it (an
+         // `arrayQuery`'s pipeline) is a struct's nesting again.
+         for (const [key, value] of Object.entries(record)) {
+            stack.push(
+               key === "kids" || key === "e"
+                  ? [value, depth, true]
+                  : [value, depth + 1, false],
+            );
+         }
+         continue;
+      }
+      for (const value of Object.values(record)) {
+         stack.push([value, nested, operand]);
+      }
+   }
    return tooDeep;
 }

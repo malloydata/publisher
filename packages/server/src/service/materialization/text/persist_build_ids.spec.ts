@@ -1,12 +1,55 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it } from "bun:test";
+import type { FixedConnectionMap } from "@malloydata/malloy";
+import { preparedQueryView } from "../../governance/ir/prepared_query";
+import {
+   duckdbTestConnections,
+   loadTestRuntime,
+} from "../../../test_helpers/incremental_test_harness";
 import {
    findsComposite,
    persistentStructs,
    relationReadsGiven,
 } from "./persist_build_ids";
+
+describe("a persisted source joined inside an array query's pipeline", () => {
+   let connections: FixedConnectionMap;
+   beforeAll(() => {
+      ({ connections } = duckdbTestConnections());
+   });
+
+   const MODEL = `##! experimental { persistence array_queries }
+#@ persist
+source: base is duckdb.sql("""SELECT 'a' AS k, 1 AS v""") -> { select: * }
+source: people is duckdb.sql("""SELECT 1 AS id, [{'sku': 'a', 'price': 1}] AS items""")
+`;
+
+   it("is found by the walk, beneath the arrayQuery expression that holds it, whatever or-chain the query also carries", async () => {
+      const terms = Array.from({ length: 250 }, (_, i) => `id = ${i}`).join(
+         " or ",
+      );
+      const { materializer } = loadTestRuntime(connections, MODEL);
+      const prepared = await materializer
+         .loadQuery(
+            `run: people -> { where: ${terms}; select: id, s is items -> { extend: { join_one: b is base on sku = b.k } aggregate: x is b.v.max() } }`,
+         )
+         .getPreparedQuery();
+      const view = preparedQueryView(prepared);
+      const root =
+         typeof view.structRef === "string"
+            ? view.modelDef?.contents[view.structRef]
+            : view.structRef;
+      const { structs, tooDeep } = persistentStructs([root, view.pipeline]);
+      expect(tooDeep).toBe(false);
+      expect(
+         structs.some((s) =>
+            String((s as { sourceID?: unknown }).sourceID).startsWith("base@"),
+         ),
+      ).toBe(true);
+   });
+});
 
 /** `depth` nested records, the innermost marked as given. */
 function nested(depth: number, leaf: Record<string, unknown>): unknown {
@@ -53,6 +96,32 @@ describe("persistentStructs", () => {
          tooDeep: false,
       });
       expect(findsComposite(root)).toBe(false);
+   });
+
+   it("walks into an arrayQuery's pipeline under a deep or-chain, and a composite there", () => {
+      const persisted = { persistent: true, name: "base" };
+      let e: unknown = {
+         node: "arrayQuery",
+         kids: { array: { node: "field", path: ["items"] } },
+         pipeline: [
+            {
+               extendSource: [
+                  { join: "one", ...persisted },
+                  { join: "one", type: "composite", sources: [] },
+               ],
+            },
+         ],
+      };
+      for (let i = 0; i < 300; i++) {
+         e = { node: "or", kids: { left: e, right: { node: "true" } } };
+      }
+      const root = {
+         pipeline: [{ filterList: [{ node: "filterCondition", e }] }],
+      };
+      const { structs, tooDeep } = persistentStructs(root);
+      expect(tooDeep).toBe(false);
+      expect(structs).toHaveLength(1);
+      expect(findsComposite(root)).toBe(true);
    });
 
    it("survives a cycle", () => {
