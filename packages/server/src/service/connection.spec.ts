@@ -27,6 +27,7 @@ import {
    createEnvironmentConnections,
    EnvironmentPooledPostgresConnection,
    isExpiredCredentialError,
+   redactLookupFailure,
    redactTestFailure,
    resolveProxiedTls,
    testConnectionConfig,
@@ -4105,8 +4106,37 @@ describe("redactTestFailure", () => {
    });
 });
 
+describe("redactLookupFailure", () => {
+   it("masks the credential values the connection is configured with, as the connection test does, and keeps the error", () => {
+      const config: ApiConnection = {
+         name: "pg",
+         type: "postgres",
+         postgresConnection: {
+            host: "db.internal",
+            userName: "u",
+            password: "hunter2-not-a-shape",
+         },
+      };
+      const error = new TypeError(
+         "could not connect to db.internal: auth hunter2-not-a-shape refused",
+      );
+      const redacted = redactLookupFailure(error, config);
+      expect(redacted).toBe(error);
+      expect((redacted as Error).message).toBe(
+         "could not connect to db.internal: auth *** refused",
+      );
+   });
+
+   it("leaves an error with no configured connection as it is", () => {
+      const error = new Error("hunter2-not-a-shape");
+      expect((redactLookupFailure(error, undefined) as Error).message).toBe(
+         "hunter2-not-a-shape",
+      );
+   });
+});
+
 describe("environment connection lookup for a connection the environment does not have", () => {
-   it("raises UnconfiguredConnectionError with Malloy's message, and still resolves a configured one", async () => {
+   it("raises UnconfiguredConnectionError naming the connections it does have, and still resolves a configured one", async () => {
       // The staging case: a model loaded while `bq_demo` existed, then the
       // connection was deleted. Malloy's own lookup throws a plain Error.
       const config = buildEnvironmentMalloyConfig(
@@ -4128,7 +4158,7 @@ describe("environment connection lookup for a connection the environment does no
             );
          expect(missing).toBeInstanceOf(UnconfiguredConnectionError);
          expect((missing as Error).message).toBe(
-            'No connection named "bq_demo" found in config',
+            `No connection named "bq_demo" found in config; the connections configured here are "present", and each package's own "duckdb"`,
          );
          expect(
             await config.malloyConfig.connections.lookupConnection("present"),

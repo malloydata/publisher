@@ -84,6 +84,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "line_totals",
             "tableId": "31a18323a69306c9fbffb933cc967780fa76d52875d8acf21548991c45f31816"
           }
         ],
@@ -179,6 +180,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "segment_totals",
             "tableId": "b23aac1dbb6d26baf32516b16ab8c3292dc0d6095ffb4bdb354ebf614eb8e206"
           }
         ],
@@ -272,6 +274,7 @@
             "kind": "materialized",
             "origin": "materialize",
             "outcome": "used",
+            "sourceName": "with_lines",
             "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e"
           }
         ],
@@ -367,6 +370,7 @@
             "origin": "materialize",
             "outcome": "skipped",
             "reason": "MISSING_FIELD",
+            "sourceName": "with_lines",
             "tableId": "4fdc1f71fde2e75f144819b490bd3b432a0253f77143d86000817fe0bcaeab0e"
           }
         ],

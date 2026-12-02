@@ -123,6 +123,20 @@ describe("classifyToolError", () => {
       });
    });
 
+   it("keeps the environment's connection names out of the agent's query error", () => {
+      const details = classifyToolError(
+         "executeQuery",
+         "env/pkg",
+         new UnconfiguredConnectionError("bq_demo", {
+            known: ["warehouse", "finance_pg"],
+         }),
+      );
+      expect(details.message).toStartWith(
+         'No connection named "bq_demo" found in config. The model',
+      );
+      expect(details.message).not.toContain("finance_pg");
+   });
+
    it("names an unknown environment and the environments that exist", () => {
       // The generic "Resource not found: analytics/bq_demo" did not say which
       // half was wrong, and the store's own error, which knew, was dropped.

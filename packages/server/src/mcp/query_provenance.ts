@@ -112,10 +112,27 @@ export function compactQueryPath(
    // REST lists `storage=` tables, then rollups, then database tables, and
    // appends every `NOT_BUILT` table last, so its first skip can be a rollup
    // beside the queried source's own unbuilt table. The source's own table
-   // (or the persisted view or query it calls) says more: the first skip
-   // that is not a rollup, else the first.
-   const skips = report.considered.filter((c) => c.outcome === "skipped");
-   const skip = skips.find((c) => c.kind !== "rollup") ?? skips[0];
+   // (or the persisted view or query it calls) says more. Among rollups, one
+   // skipped for MISSING_FIELD comes first: the one reason that implies the
+   // rollup's grain covered the query and a field it asks for is missing.
+   // Then any other rollup skip (NOT_BUILT, STALE, a gate, decided before any
+   // shape check), then GRAIN_TOO_COARSE. The first of the best, in the
+   // report's order. Credible's MCP ranks the same.
+   const skips = report.considered.filter(
+      (c) => c.outcome === "skipped" && c.reason !== undefined,
+   );
+   const rank = (c: (typeof skips)[number]) =>
+      c.kind !== "rollup"
+         ? 0
+         : c.reason === "MISSING_FIELD"
+           ? 1
+           : c.reason === "GRAIN_TOO_COARSE"
+             ? 3
+             : 2;
+   const skip = skips.reduce<(typeof skips)[number] | undefined>(
+      (best, c) => (best === undefined || rank(c) < rank(best) ? c : best),
+      undefined,
+   );
    if (!skip?.reason) return compact;
    const warning = report.warnings?.find(
       (w) => w.tableId === skip.tableId && w.code === skip.code,

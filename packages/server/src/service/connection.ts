@@ -114,7 +114,7 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
-import { PUBLISHER } from "./dialects/publisher";
+import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -2669,9 +2669,14 @@ export function buildEnvironmentMalloyConfig(
                   ) {
                      throw new UnconfiguredConnectionError(name, {
                         cause: error,
+                        known: Object.keys(assembled.pojo.connections),
                      });
                   }
-                  throw error;
+                  if (metadata?.apiConnection.type === PUBLISHER.type) {
+                     const refused = refusedProxyCredentials(name!, error);
+                     if (refused) throw refused;
+                  }
+                  throw redactLookupFailure(error, metadata?.apiConnection);
                }
                // Every resolution branch exits here, so the fingerprint applies
                // whichever branch produced the connection, including one that
@@ -2933,6 +2938,22 @@ async function testDuckDBConnection(
          `DuckDB connection test failed for attached databases:\n${failedAttachments.join("\n")}`,
       );
    }
+}
+
+/**
+ * `error` with its message redacted as a connection-test failure is
+ * (`redactTestFailure`): the credential values `config` carries, then secret
+ * shapes. Opening a connection fails with the driver's text, which an author
+ * now reads at the model line, so it gets the test path's treatment. The
+ * error object is kept, so its type and cause still classify it; hosts and
+ * ports stay readable, as in the test path, since they tell a wrong host from
+ * a wrong password.
+ */
+export function redactLookupFailure(error: unknown, config: unknown): unknown {
+   if (!(error instanceof Error) || config === undefined) return error;
+   const redacted = redactTestFailure(error.message, config);
+   if (redacted !== error.message) error.message = redacted;
+   return error;
 }
 
 /**
