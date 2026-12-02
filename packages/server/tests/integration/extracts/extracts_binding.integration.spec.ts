@@ -1,0 +1,803 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Extracts, bound at load: a package's readers of `#(extract) into=` compile
+ * to its own physical table in the managed database, never the origin and
+ * never a same-named table of the database's own `main`, on every serving
+ * surface, and no package reads another's extract.
+ *
+ * A real server process over a DuckLake catalog in Postgres (the managed
+ * database, configured as a `managed` connection and a storage destination
+ * of one name, `credible`) and a Postgres origin. Nothing builds an extract
+ * yet, so the spec builds one by hand, as the host's writer, at the physical
+ * name the server logs when it binds the target.
+ *
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
+ * create and drop databases on.
+ */
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+} from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import {
+   pollUntil,
+   spawnServer,
+   tempDir,
+   type SpawnedServer,
+} from "../../harness/spawn_server";
+
+setDefaultTimeout(180_000);
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const ENV = "e";
+
+/** Package A: the design's shape, a join to the database's own table, a view a data app runs. */
+const SALES = `#(extract) into="credible.orders" bytewise=["name"] freshness.window="1h"
+query: orders_extract is pg.table('public.orders') -> { select: id, account_id, name, amount }
+
+source: orders is credible.table('orders') extend {
+  measure: revenue is amount.sum()
+  measure: order_count is count()
+  #(index)
+  dimension: order_name is name
+  view: by_name is { group_by: name; aggregate: order_count }
+}
+
+source: orders_c is credible.table('orders') extend {
+  join_one: customers is credible.table('customers') on account_id = customers.id
+  measure: order_count is count()
+}
+
+source: customers is credible.table('customers') extend {
+  measure: customer_count is count()
+}
+`;
+
+/** Its report: a page whose tiles run through the query route under its own path. */
+const REPORT = `##| artifact { layout=grid title="Orders"
+  tiles=[ "orders -> by_name" ]
+}
+|##
+import "sales.malloy"
+`;
+
+/** Package B: its own extract into the same target, and nothing else of A's. */
+const OTHER = `#(extract) into="credible.orders" freshness.window="1h"
+query: orders_extract is pg.table('public.orders') -> { select: id, name }
+
+source: mine is credible.table('orders') extend {
+  measure: n is count()
+}
+`;
+
+/** No extract: reads the managed database's own \`main.orders\`, the decoy, when it exists. */
+const PLAIN = `source: orders is credible.table('orders') extend {
+  measure: order_count is count()
+  #(index)
+  dimension: order_name is name
+}
+`;
+
+/** Freshness and refusal: a max age, and an extract whose column maps to no DuckDB type. */
+const EDGES = `#(extract) into="credible.fresh" freshness.window="1s" freshness.max="1s"
+query: fresh_extract is pg.table('public.orders') -> { select: id }
+
+#(extract) into="credible.tagged" freshness.window="1h"
+query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
+
+source: fresh is credible.table('fresh') extend { measure: n is count() }
+source: tagged is credible.table('tagged') extend { measure: n is count() }
+source: customers is credible.table('customers') extend { measure: n is count() }
+`;
+
+type Answer = { status: number; body: Record<string, unknown> };
+
+describe.skipIf(!url)("extracts, bound at load", () => {
+   const token = Math.random().toString(36).slice(2, 8);
+   const catalogDb = `extracts_catalog_${token}`;
+   const originDb = `extracts_origin_${token}`;
+   let admin: PostgresConnection;
+   let pg: { host: string; port: number; userName: string; password: string };
+   const cleanups: (() => void)[] = [];
+   let dataPath: string;
+   const dirs: Record<string, string> = {};
+   let server: SpawnedServer | undefined;
+
+   /** The host's own writer on the catalog; the last statement's rows. */
+   async function asHost(
+      statements: readonly string[],
+   ): Promise<Record<string, unknown>[]> {
+      const instance = await DuckDBInstance.create(":memory:");
+      const w = await instance.connect();
+      try {
+         await w.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await w.run(
+            `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
+         );
+         let rows: Record<string, unknown>[] = [];
+         for (const sql of statements) {
+            rows = (await (await w.run(sql)).getRowObjectsJson()) as Record<
+               string,
+               unknown
+            >[];
+         }
+         return rows;
+      } finally {
+         w.closeSync();
+         instance.closeSync();
+      }
+   }
+
+   /** Build an extract's table by hand, as its build will, with `name` on every row. */
+   const build = (table: string, name = "Acme") =>
+      asHost([
+         `CREATE TABLE ${table} (id BIGINT, account_id BIGINT, name VARCHAR, amount DECIMAL(12,2))`,
+         `INSERT INTO ${table} VALUES (9007199254740993, 1, '${name}', 100.25), (2, 1, '${name}', 50.10), (3, 2, 'Globex', 10.00)`,
+      ]);
+   const DECOY = [
+      "CREATE OR REPLACE TABLE credible.main.orders AS SELECT 666::BIGINT AS id, 1::BIGINT AS account_id, 'DECOY'::VARCHAR AS name, 999999.99::DECIMAL(12,2) AS amount",
+   ];
+
+   function config(packages: string[]) {
+      const catalog = {
+         postgresConnection: { ...pg, databaseName: catalogDb },
+      };
+      return {
+         frozenConfig: false,
+         environments: [
+            {
+               name: ENV,
+               packages: packages.map((name) => ({
+                  name,
+                  location: dirs[name],
+               })),
+               connections: [
+                  {
+                     name: "pg",
+                     type: "postgres",
+                     postgresConnection: { ...pg, databaseName: originDb },
+                  },
+                  {
+                     name: "credible",
+                     type: "ducklake",
+                     managed: true,
+                     ducklakeConnection: {
+                        catalog,
+                        storage: { bucketUrl: dataPath },
+                     },
+                  },
+               ],
+               storageDestinations: [
+                  {
+                     name: "credible",
+                     type: "ducklake",
+                     ducklakeConnection: {
+                        catalog,
+                        storage: { bucketUrl: dataPath },
+                        destinationSchema: "extracts",
+                     },
+                  },
+               ],
+            },
+         ],
+      };
+   }
+
+   async function start(
+      packages: string[],
+      env: Record<string, string> = {},
+   ): Promise<SpawnedServer> {
+      await server?.stop();
+      server = await spawnServer({ config: config(packages), env });
+      await server.waitUntilServing(150_000);
+      return server;
+   }
+
+   /** The physical table the server bound `package`'s target to (its log line). */
+   function boundTable(pkg: string, target: string): string {
+      for (const line of server!.output().split("\n")) {
+         if (!line.includes("Extract target bound")) continue;
+         if (!line.includes(`"packageName":"${pkg}"`)) continue;
+         if (!line.includes(`"target":"${target}"`)) continue;
+         const table = /"table":"([^"]+)"/.exec(line)?.[1];
+         if (table) return table;
+      }
+      throw new Error(`no binding of ${pkg}'s ${target} in the server log`);
+   }
+
+   async function query(
+      pkg: string,
+      model: string,
+      body: Record<string, unknown>,
+   ): Promise<Answer> {
+      const res = await fetch(
+         `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}/models/${model}/query`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ compactJson: true, ...body }),
+         },
+      );
+      return { status: res.status, body: await res.json() };
+   }
+
+   const run = (pkg: string, model: string, malloy: string) =>
+      query(pkg, model, { query: malloy });
+
+   const rows = (answer: Answer) =>
+      JSON.parse(String(answer.body.result)) as Record<string, unknown>[];
+
+   async function compile(
+      pkg: string,
+      model: string,
+      body: Record<string, unknown>,
+   ): Promise<Answer> {
+      const res = await fetch(
+         `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}/models/${model}/compile`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+         },
+      );
+      return { status: res.status, body: await res.json() };
+   }
+
+   async function reload(pkg: string): Promise<number> {
+      const res = await fetch(
+         `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}?reload=true`,
+      );
+      await res.body?.cancel();
+      return res.status;
+   }
+
+   async function mcp<T>(fn: (client: Client) => Promise<T>): Promise<T> {
+      const client = new Client({ name: "extracts-spec", version: "1.0.0" });
+      await client.connect(
+         new StreamableHTTPClientTransport(
+            new URL(`http://127.0.0.1:${server!.mcpPort}/mcp`),
+         ),
+      );
+      try {
+         return await fn(client);
+      } finally {
+         await client.close();
+      }
+   }
+
+   const toolText = (result: unknown) =>
+      JSON.stringify((result as { content?: unknown }).content ?? result);
+
+   /** EXTRACT_NOT_BUILT, 409, never a row: the assertion every surface makes. */
+   function expectNotBuilt(answer: Answer) {
+      expect([answer.status, answer.body.reason]).toEqual([
+         409,
+         "EXTRACT_NOT_BUILT",
+      ]);
+      expect(JSON.stringify(answer.body)).not.toContain("DECOY");
+   }
+
+   beforeAll(async () => {
+      const parsed = new URL(url!);
+      pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      admin = new PostgresConnection({ name: "admin", connectionString: url! });
+      await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
+      await admin.runSQL(`CREATE DATABASE ${originDb}`);
+      const origin = new PostgresConnection({
+         name: "seed",
+         connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+      });
+      await origin.runSQL(
+         "CREATE TABLE public.orders (id bigint primary key, account_id bigint, name text, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.orders VALUES (9007199254740993, 1, 'Acme', 100.25), (2, 1, 'ACME', 50.10), (3, 2, 'Globex', 10.00)",
+      );
+      await origin.runSQL(
+         "CREATE TABLE public.tagged (id bigint, tags text[])",
+      );
+      await origin.close();
+      const data = tempDir("extracts-data-");
+      cleanups.push(data.cleanup);
+      dataPath = data.dir + "/";
+      await asHost([
+         "CREATE SCHEMA credible.extracts",
+         "CREATE TABLE credible.main.customers AS SELECT * FROM (VALUES (1, 'Acme Corp'), (2, 'Globex Inc')) t(id, customer_name)",
+      ]);
+      const files: Record<string, Record<string, string>> = {
+         sales: { "sales.malloy": SALES, "report.malloy": REPORT },
+         other: { "other.malloy": OTHER },
+         plain: { "plain.malloy": PLAIN },
+         edges: { "edges.malloy": EDGES },
+      };
+      for (const [name, contents] of Object.entries(files)) {
+         const dir = tempDir(`extracts-${name}-`);
+         cleanups.push(dir.cleanup);
+         fs.writeFileSync(
+            path.join(dir.dir, "publisher.json"),
+            JSON.stringify({ name, version: "1.0.0" }),
+         );
+         for (const [file, text] of Object.entries(contents)) {
+            fs.writeFileSync(path.join(dir.dir, file), text);
+         }
+         dirs[name] = dir.dir;
+      }
+   });
+
+   afterAll(async () => {
+      await server?.stop();
+      for (const db of [catalogDb, originDb]) {
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
+            .catch(() => undefined);
+      }
+      await admin?.close().catch(() => undefined);
+      while (cleanups.length > 0) cleanups.pop()!();
+   });
+
+   describe("on a server watching its packages", () => {
+      beforeAll(async () => {
+         await start(["sales", "other", "plain", "edges"], {
+            PUBLISHER_WATCH: ENV,
+         });
+      });
+
+      it("loads a package before its extract is built, and its readers fail EXTRACT_NOT_BUILT", async () => {
+         const status = (await (
+            await fetch(`${server!.baseUrl}/api/v0/status`)
+         ).json()) as { loadErrors?: { package?: string }[] };
+         const failed = (status.loadErrors ?? []).map((e) => e.package);
+         expect(failed).not.toContain("sales");
+         expect(failed).not.toContain("other");
+         // With no main.orders, the package with no extract does not compile.
+         expect(failed).toContain("plain");
+         expectNotBuilt(
+            await run(
+               "sales",
+               "sales.malloy",
+               "run: orders -> { aggregate: order_count }",
+            ),
+         );
+         // The database's own table, through the same binding, answers.
+         const customers = await run(
+            "sales",
+            "sales.malloy",
+            "run: customers -> { aggregate: customer_count }",
+         );
+         expect([customers.status, rows(customers)]).toEqual([
+            200,
+            [{ customer_count: 2 }],
+         ]);
+      });
+
+      it("binds each package to its own generational table, named by content", () => {
+         const a = boundTable("sales", "credible.orders");
+         const b = boundTable("other", "credible.orders");
+         expect(a).toMatch(/^credible\.extracts\.orders__x[0-9a-f]{16}$/);
+         expect(b).toMatch(/^credible\.extracts\.orders__x[0-9a-f]{16}$/);
+         expect(a).not.toBe(b);
+      });
+
+      it("answers from the extract once its table is built, a bigint past 2^53 intact, joined to the database's own table", async () => {
+         await build(boundTable("sales", "credible.orders"));
+         const totals = await run(
+            "sales",
+            "sales.malloy",
+            "run: orders -> { aggregate: order_count, revenue }",
+         );
+         expect([totals.status, rows(totals)]).toEqual([
+            200,
+            [{ order_count: 3, revenue: 160.35 }],
+         ]);
+         const big = await run(
+            "sales",
+            "sales.malloy",
+            "run: orders -> { select: id; where: id > 9007199254740992 }",
+         );
+         expect(rows(big)).toEqual([{ id: "9007199254740993" }]);
+         const joined = await run(
+            "sales",
+            "sales.malloy",
+            "run: orders_c -> { group_by: customers.customer_name; aggregate: order_count; order_by: customer_name }",
+         );
+         expect(rows(joined)).toEqual([
+            { customer_name: "Acme Corp", order_count: 2 },
+            { customer_name: "Globex Inc", order_count: 1 },
+         ]);
+      });
+
+      it("never reads a decoy main.orders once the table is dropped", async () => {
+         await asHost([
+            `DROP TABLE ${boundTable("sales", "credible.orders")}`,
+            ...DECOY,
+         ]);
+         for (const malloy of [
+            "run: orders -> { aggregate: order_count, revenue }",
+            "run: orders -> { select: name }",
+            "run: orders_c -> { group_by: customers.customer_name; aggregate: order_count }",
+         ]) {
+            expectNotBuilt(await run("sales", "sales.malloy", malloy));
+         }
+      });
+
+      it("fails EXTRACT_EXPIRED past freshness.max, and EXTRACT_REFUSED for an extract refused at load while the file's other sources serve", async () => {
+         const fresh = boundTable("edges", "credible.fresh");
+         await asHost([`CREATE TABLE ${fresh} AS SELECT 1::BIGINT AS id`]);
+         const now = await run(
+            "edges",
+            "edges.malloy",
+            "run: fresh -> { aggregate: n }",
+         );
+         expect([now.status, rows(now)]).toEqual([200, [{ n: 1 }]]);
+         await new Promise((resolve) => setTimeout(resolve, 2_100));
+         const later = await run(
+            "edges",
+            "edges.malloy",
+            "run: fresh -> { aggregate: n }",
+         );
+         expect([later.status, later.body.reason]).toEqual([
+            409,
+            "EXTRACT_EXPIRED",
+         ]);
+         // `tags` is an array: no exact DuckDB type in this release's map.
+         const refused = await run(
+            "edges",
+            "edges.malloy",
+            "run: tagged -> { aggregate: n }",
+         );
+         expect([refused.status, refused.body.reason]).toEqual([
+            409,
+            "EXTRACT_REFUSED",
+         ]);
+         expect(String(refused.body.message)).toContain(
+            "extract-type-unmapped",
+         );
+         const other = await run(
+            "edges",
+            "edges.malloy",
+            "run: customers -> { aggregate: n }",
+         );
+         expect([other.status, rows(other)]).toEqual([200, [{ n: 2 }]]);
+      });
+
+      it("reads its targets again on a reload after an edit: a new target never resolves to the database's own table", async () => {
+         const file = path.join(dirs.sales, "sales.malloy");
+         fs.writeFileSync(
+            file,
+            `${SALES}
+#(extract) into="credible.customers" freshness.window="1h"
+query: customers_extract is pg.table('public.orders') -> { select: id }
+`,
+         );
+         try {
+            expect(await reload("sales")).toBe(200);
+            // main.customers exists and holds two rows; the reader now reads
+            // only its own unbuilt extract.
+            await pollUntil(async () => {
+               const answer = await run(
+                  "sales",
+                  "sales.malloy",
+                  "run: customers -> { aggregate: customer_count }",
+               );
+               return answer.body.reason === "EXTRACT_NOT_BUILT";
+            }, 30_000);
+            expectNotBuilt(
+               await run(
+                  "sales",
+                  "sales.malloy",
+                  "run: customers -> { aggregate: customer_count }",
+               ),
+            );
+         } finally {
+            fs.writeFileSync(file, SALES);
+            await reload("sales");
+         }
+      });
+
+      it("binds a compile_model what-if to the targets its own text declares", async () => {
+         const text = `${SALES}
+#(extract) into="credible.customers" freshness.window="1h"
+query: customers_extract is pg.table('public.orders') -> { select: id }
+run: customers -> { aggregate: customer_count }
+`;
+         const answer = await compile("sales", "sales.malloy", {
+            source: text,
+            scope: "file",
+            includeSql: true,
+         });
+         expect(answer.status).toBe(200);
+         expect(String(answer.body.sql)).toMatch(
+            /credible\.extracts\.customers__x[0-9a-f]{16}/,
+         );
+         expect(String(answer.body.sql)).not.toContain("main.customers");
+      });
+
+      it("never lets package B read package A's extract: not by .table(), a computed name, .sql(), sql_* or raw SQL", async () => {
+         const a = boundTable("sales", "credible.orders");
+         const physical = a.split(".")[2];
+         await build(a, "A-SECRET");
+         try {
+            await readAttempts(physical);
+         } finally {
+            await asHost([`DROP TABLE ${a}`]);
+         }
+      });
+
+      /** Every route package B could read A's table `physical` by. */
+      async function readAttempts(physical: string): Promise<void> {
+         // Package A reads it.
+         const own = await run(
+            "sales",
+            "sales.malloy",
+            "run: orders -> { group_by: name }",
+         );
+         expect(JSON.stringify(own.body)).toContain("A-SECRET");
+
+         const attempts = [
+            // A's table by its schema-qualified name.
+            `source: x is credible.table('extracts.${physical}')`,
+            `source: x is credible.table('credible.extracts.${physical}')`,
+            // The computed name, as a table of B's own.
+            `source: x is credible.table('${physical}')`,
+            // Raw SQL on the bound connection.
+            `source: x is credible.sql("SELECT * FROM credible.extracts.${physical}")`,
+         ];
+         for (const attempt of attempts) {
+            const answer = await compile("other", "other.malloy", {
+               source: `${OTHER}\n${attempt}\nrun: x -> { select: * }\n`,
+               scope: "file",
+               includeSql: true,
+            });
+            expect([
+               attempt,
+               (answer.body.problems as unknown[])?.length,
+            ]).not.toEqual([attempt, 0]);
+            expect(JSON.stringify(answer.body)).not.toContain("A-SECRET");
+         }
+
+         // A sql_* expression added by an edit: the reload refuses it, and
+         // the package keeps serving the model it had, which has no `leak`.
+         const file = path.join(dirs.other, "other.malloy");
+         fs.writeFileSync(
+            file,
+            `##! experimental.sql_functions\n${OTHER.replace(
+               "measure: n is count()",
+               `measure: n is count()\n  dimension: leak is sql_string("(SELECT max(name) FROM credible.extracts.${physical})")`,
+            )}`,
+         );
+         try {
+            await reload("other");
+            const leak = await run(
+               "other",
+               "other.malloy",
+               "run: mine -> { group_by: leak }",
+            );
+            expect(leak.status).toBeGreaterThanOrEqual(400);
+            expect(JSON.stringify(leak.body)).not.toContain("A-SECRET");
+         } finally {
+            fs.writeFileSync(file, OTHER);
+            await reload("other");
+         }
+
+         // The same expression in a package's first load is refused at load.
+         const sqlPkg = tempDir("extracts-bsql-");
+         cleanups.push(sqlPkg.cleanup);
+         fs.writeFileSync(
+            path.join(sqlPkg.dir, "publisher.json"),
+            JSON.stringify({ name: "bsql", version: "1.0.0" }),
+         );
+         fs.writeFileSync(
+            path.join(sqlPkg.dir, "b.malloy"),
+            `##! experimental.sql_functions\n${OTHER.replace(
+               "measure: n is count()",
+               `measure: n is count()\n  dimension: leak is sql_string("(SELECT max(name) FROM credible.extracts.${physical})")`,
+            )}`,
+         );
+         const added = await fetch(
+            `${server!.baseUrl}/api/v0/environments/${ENV}/packages`,
+            {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: JSON.stringify({ name: "bsql", location: sqlPkg.dir }),
+            },
+         );
+         const addedBody = await added.text();
+         expect(added.status).toBe(400);
+         expect(addedBody).toContain("extract-raw-sql");
+         expect(addedBody).not.toContain("A-SECRET");
+
+         // Raw SQL routes run on the environment's managed connection, which
+         // reads only its own schemas.
+         for (const route of [
+            `connections/credible/sqlQuery`,
+            `packages/other/connections/credible/sqlQuery`,
+         ]) {
+            const res = await fetch(
+               `${server!.baseUrl}/api/v0/environments/${ENV}/${route}`,
+               {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({
+                     sqlStatement: `SELECT name FROM credible.extracts.${physical}`,
+                  }),
+               },
+            );
+            const body = await res.text();
+            expect([route, res.status]).toEqual([route, 400]);
+            expect(body).not.toContain("A-SECRET");
+         }
+      }
+   });
+
+   describe("on a fresh load with a decoy main.orders already present", () => {
+      beforeAll(async () => {
+         // The decoy exists from the previous section; no extract table does.
+         await start(["sales", "plain"]);
+      });
+
+      it("fails EXTRACT_NOT_BUILT on the REST query route, a data app's named view and a report, and never reads the decoy", async () => {
+         expectNotBuilt(
+            await run(
+               "sales",
+               "sales.malloy",
+               "run: orders -> { aggregate: order_count, revenue }",
+            ),
+         );
+         // A data app asks for a named view by source and name.
+         expectNotBuilt(
+            await query("sales", "sales.malloy", {
+               sourceName: "orders",
+               queryName: "by_name",
+            }),
+         );
+         // A report's tiles run through the query route under its own path.
+         const reports = (await (
+            await fetch(
+               `${server!.baseUrl}/api/v0/environments/${ENV}/packages/sales/reports`,
+            )
+         ).json()) as { path?: string }[];
+         expect(reports.map((r) => r.path)).toContain("report.malloy");
+         expectNotBuilt(
+            await run("sales", "report.malloy", "run: orders -> by_name"),
+         );
+         // The control: the package with no extract does read the decoy.
+         const plain = await run(
+            "plain",
+            "plain.malloy",
+            "run: orders -> { group_by: name }",
+         );
+         expect(rows(plain)).toEqual([{ name: "DECOY" }]);
+      });
+
+      it("fails EXTRACT_NOT_BUILT over MCP execute_query", async () => {
+         const result = await mcp((client) =>
+            client.callTool({
+               name: "execute_query",
+               arguments: {
+                  environmentName: ENV,
+                  packageName: "sales",
+                  modelPath: "sales.malloy",
+                  query: "run: orders -> { aggregate: order_count }",
+               },
+            }),
+         );
+         expect(result.isError).toBe(true);
+         expect(toolText(result)).toContain("EXTRACT_NOT_BUILT");
+         expect(toolText(result)).not.toContain("DECOY");
+      });
+
+      it("compiles a reader to the extract's table at every compile_model scope", async () => {
+         const table = boundTable("sales", "credible.orders");
+         const append = await compile("sales", "sales.malloy", {
+            source: "run: orders -> { aggregate: order_count }",
+            scope: "append",
+            includeSql: true,
+         });
+         expect(append.status).toBe(200);
+         expect(String(append.body.sql)).toContain(table);
+         expect(String(append.body.sql)).not.toContain("main.orders");
+         const file = await compile("sales", "sales.malloy", {
+            source: `${SALES}\nrun: orders_c -> { aggregate: order_count }\n`,
+            scope: "file",
+            includeSql: true,
+         });
+         expect(file.status).toBe(200);
+         expect(String(file.body.sql)).toContain(table);
+         expect(String(file.body.sql)).not.toContain("main.orders");
+         const pkg = await compile("sales", "sales.malloy", {
+            scope: "package",
+         });
+         expect([pkg.status, pkg.body.problems]).toEqual([200, []]);
+      });
+
+      it("indexes no decoy value for get_context", async () => {
+         const search = (pkg: string) =>
+            mcp((client) =>
+               client.callTool({
+                  name: "get_context",
+                  arguments: {
+                     search_targets: [
+                        {
+                           target_type: "dimensional_value",
+                           search_text: "DECOY",
+                        },
+                     ],
+                     scopes: [{ environment: ENV, package: pkg }],
+                  },
+               }),
+            );
+         // The sources a search answered with: the value's dimensions.
+         const answered = async (pkg: string) => {
+            const result = (await search(pkg)) as {
+               content?: { resource?: { text?: string } }[];
+            };
+            const body = JSON.parse(
+               result.content?.[0]?.resource?.text ?? "{}",
+            ) as { sources?: unknown[] };
+            return JSON.stringify(body.sources ?? []);
+         };
+         // The control: the package with no extract indexes the decoy's value.
+         expect(
+            await pollUntil(
+               async () => (await answered("plain")).includes("order_name"),
+               60_000,
+               500,
+            ),
+         ).toBe(true);
+         expect(await answered("sales")).toBe("[]");
+      });
+   });
+
+   it("check mode passes a package whose extract is unbuilt, and reports only its real errors", async () => {
+      const broken = tempDir("extracts-broken-");
+      cleanups.push(broken.cleanup);
+      fs.writeFileSync(
+         path.join(broken.dir, "publisher.json"),
+         JSON.stringify({ name: "broken", version: "1.0.0" }),
+      );
+      fs.writeFileSync(path.join(broken.dir, "sales.malloy"), SALES);
+      fs.writeFileSync(
+         path.join(broken.dir, "bad.malloy"),
+         "source: bad is credible.table('customers') extend { dimension: y is nope + 1 }\n",
+      );
+      dirs.broken = broken.dir;
+      await server?.stop();
+      server = await spawnServer({
+         config: config(["sales", "broken"]),
+         args: ["--check"],
+         env: { GITHUB_ACTIONS: undefined },
+      });
+      await server.waitForExit(150_000);
+      const findings = server
+         .stdout()
+         .split("\n")
+         .filter((line) => line.includes(": error: "));
+      // `broken` fails to load for bad.malloy alone: its extract's readers
+      // compile against their binding, as the load's do.
+      expect(findings.length).toBeGreaterThan(0);
+      for (const line of findings) {
+         expect(line).toContain("bad.malloy");
+         expect(line).not.toContain("sales.malloy");
+      }
+      server = undefined;
+   });
+});
