@@ -467,20 +467,22 @@ export function duckDBInstanceHasHoldersOutside(
       | object[]
       | undefined;
    return (holders ?? []).some(
-      (holder) => !own.has(holder) && !mine.has(instancePinOwners.get(holder)),
+      (holder) =>
+         !own.has(holder) && !mine.has(instancePinOwners.get(holder)?.deref()),
    );
 }
 
 /**
  * The connection each placeholder in an instance's connection list holds
- * it open for, while that connection's open joins it
- * (duckdb_instance_sharing.ts).
+ * it open for: while that connection's open joins it, or a closed one's call
+ * still runs (duckdb_instance_sharing.ts).
  */
-const instancePinOwners = new WeakMap<object, object>();
+const instancePinOwners = new WeakMap<object, WeakRef<object>>();
 
 /** Record that `pin` holds an instance open for `owner`'s joining open. */
 export function recordInstancePin(pin: object, owner: object): void {
-   instancePinOwners.set(pin, owner);
+   // Weak: a pin outlives a stream its reader dropped, and must not keep that connection alive.
+   instancePinOwners.set(pin, new WeakRef(owner));
 }
 
 /** Record that `connection`'s instance is locked. */

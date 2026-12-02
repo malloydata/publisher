@@ -2482,4 +2482,105 @@ describe("a death is DuckDB's verdict", () => {
          expect(closes.calls).toBe(1);
       });
    });
+
+   /** A call on `connection` that fails with INTERNAL once released, invalidating its instance as DuckDB does. */
+   function failingOnRelease(connection: DuckDBConnection) {
+      const handle = handleOf(connection);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      handle.run = async () => {
+         entered();
+         await gate;
+         invalidateInstanceOf(handle);
+         throw new Error(INTERNAL_ERROR);
+      };
+      const failing = connection
+         .runSQL("SELECT 2")
+         .catch((e: unknown) => e as Error) as Promise<Error>;
+      return { release, started, failing };
+   }
+
+   it("a wrapper with a call in flight keeps the instance open when an idle sibling closes after it", async () => {
+      await inTempDir(async (dir) => {
+         const busy = await openIn(dir);
+         const idle = await openIn(dir);
+         const activeDB = activeDBOf(busy);
+         const closes = countCloses(activeDB);
+         const call = failingOnRelease(busy);
+         await call.started;
+         await busy.close();
+         await idle.close();
+         expect(closes.calls).toBe(0);
+
+         call.release();
+         const failure = await call.failing;
+         expect(duckDBKillerOf(failure)).toBe(failure);
+         expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+         expect(closes.calls).toBeGreaterThan(0);
+      });
+   });
+
+   it("a wrapper with a call in flight keeps the instance open when another open's pending connect fails after it closes", async () => {
+      await inTempDir(async (dir) => {
+         const busy = await openIn(dir);
+         const activeDB = activeDBOf(busy);
+         const closes = countCloses(activeDB);
+         let failConnect!: () => void;
+         const gate = new Promise<void>(
+            (_, reject) =>
+               (failConnect = () => reject(new Error("connect failed"))),
+         );
+         let first = true;
+         onNativeConnect(activeDB.instance, async (real) => {
+            if (first) {
+               first = false;
+               await gate;
+            }
+            return real();
+         });
+         const late = connectionIn(dir);
+         await settle();
+         const call = failingOnRelease(busy);
+         await call.started;
+         await busy.close();
+
+         failConnect();
+         await (late as unknown as { connecting: Promise<void> }).connecting;
+         expect(closes.calls).toBe(0);
+
+         call.release();
+         const failure = await call.failing;
+         expect(duckDBKillerOf(failure)).toBe(failure);
+         expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+         expect(await deadInstanceClosed(activeDB)).toBe("closed");
+      });
+   });
+
+   it("a stream its reader drops unfinished stops holding the instance once its closed wrapper is collected", async () => {
+      await inTempDir(async (dir) => {
+         // Nothing here may keep the wrapper reachable once this returns.
+         const dropped = await (async () => {
+            const connection = await openIn(dir);
+            const activeDB = activeDBOf(connection);
+            const stream = connection
+               .runSQLStream("SELECT i FROM range(10000) t(i)", {
+                  rowLimit: 10000,
+               })
+               [Symbol.asyncIterator]();
+            await stream.next();
+            await connection.close();
+            return { activeDB, wrapper: new WeakRef(connection) };
+         })();
+         const closes = countCloses(dropped.activeDB);
+         for (let round = 0; round < 20 && closes.calls === 0; round++) {
+            await settle();
+            Bun.gc(true);
+         }
+         expect(dropped.wrapper.deref()).toBeUndefined();
+         expect(closes.calls).toBe(1);
+      });
+   });
 });

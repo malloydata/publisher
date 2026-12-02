@@ -120,7 +120,10 @@ const inFlight = new WeakMap<object, number>();
 /** The disconnect waiting for a wrapper's calls to drain. */
 const onDrained = new WeakMap<object, () => void>();
 /** What else waits for a wrapper's calls to drain, run after its disconnect. */
-const afterDrained = new WeakMap<object, Array<() => void>>();
+const afterDrained = new WeakMap<
+   object,
+   Array<{ run: () => void; token: object }>
+>();
 /** The first fatal error being confirmed on each instance: a sibling's invalidated answer that marks it meanwhile logs this type, the killer's. */
 const probing = new WeakMap<DuckDBActiveInstance, Error>();
 /** The handle a wrapper held when it last detached (closed or idled). */
@@ -139,13 +142,26 @@ const releasedOwners = new WeakSet<object>();
 const awaitingHandle = new WeakSet<object>();
 /**
  * Notes a deferred connection collected before its calls drained (a stream its
- * reader abandoned): its handle was left to the GC after all.
+ * reader abandoned): its handle was left to the GC after all. It also runs the
+ * release a {@link whenDuckDBCallsDrain} waiter left, which must not reference
+ * the connection.
  */
-const neverDrained = new FinalizationRegistry<string>((name) => {
+const neverDrained = new FinalizationRegistry<{
+   name: string;
+   release?: () => void;
+}>(({ name, release }) => {
    logger.debug(
       "A retired DuckDB connection was collected with a call still in flight; its native database was freed by the GC, not the hard close",
       { connection: name },
    );
+   try {
+      release?.();
+   } catch (error) {
+      logger.warn("A release waiting on a collected DuckDB connection failed", {
+         connection: name,
+         errorCode: errorCodeOf(error),
+      });
+   }
 });
 
 let installed = false;
@@ -321,11 +337,20 @@ function exit(connection: object): void {
    const later = afterDrained.get(connection);
    if (later) {
       afterDrained.delete(connection);
-      for (const run of later) run();
+      for (const { run, token } of later) {
+         neverDrained.unregister(token);
+         run();
+      }
    }
 }
 
-/** Run `run` once no call is in flight on `connection`: now, or when the last one settles, after its handle's disconnect. */
+/**
+ * Run `run` once no call is in flight on `connection`: at once when none is
+ * (and when the count is off, which reads as none), else when the last one
+ * settles, after its handle's disconnect. A connection collected first, a
+ * stream its reader dropped, runs it then, so `run` must not reference the
+ * connection.
+ */
 export function whenDuckDBCallsDrain(
    connection: object,
    run: () => void,
@@ -334,8 +359,14 @@ export function whenDuckDBCallsDrain(
       run();
       return;
    }
+   const token = {};
+   neverDrained.register(
+      connection,
+      { name: (connection as { name?: string }).name ?? "", release: run },
+      token,
+   );
    const waiting = afterDrained.get(connection) ?? [];
-   waiting.push(run);
+   waiting.push({ run, token });
    afterDrained.set(connection, waiting);
 }
 
@@ -1087,7 +1118,7 @@ export function hardCloseWhenIdle(connection: DuckDBConnection): void {
       return;
    }
    outcomes.set(connection, "deferred");
-   neverDrained.register(connection, connection.name, token);
+   neverDrained.register(connection, { name: connection.name }, token);
    onDrained.set(connection, disconnect);
 }
 

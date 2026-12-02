@@ -751,10 +751,9 @@ export function installDuckDBInstanceSharing(): void {
          return;
       }
       const activeDB = DuckDBConnection.activeDBs[this.shareKey];
-      // db-duckdb closes the instance with its last detach, under a call still running on it; hold it until that call settles, so a failing call can still ask the instance whether it died.
+      // db-duckdb closes the instance with its last detach, whichever wrapper that is, under a call still running on this one; each wrapper with a call in flight holds the instance until its call settles, so a failing call can still ask the instance whether it died.
       const unpin =
          activeDB?.connections.includes(handle as never) &&
-         activeDB.connections.every((c) => c === handle) &&
          duckDBCallsInFlight(this) > 0
             ? pinInstance(activeDB, this)
             : undefined;
