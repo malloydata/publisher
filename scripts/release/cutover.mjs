@@ -20,12 +20,7 @@
 //    its tags, and the build writes them.
 
 import { execFileSync } from "node:child_process";
-import {
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { formatChangeset } from "./changesets.mjs";
 import { DIRS, PUBLISHER, PUBLISHER_GROUP } from "./paths.mjs";
@@ -42,7 +37,9 @@ export function splitUnreleased(text) {
   for (const line of lines) {
     if (line.startsWith("## ")) {
       const match = HEADING.exec(line);
-      current = match ? { heading: line, title: match[1].trim(), body: [] } : null;
+      current = match
+        ? { heading: line, title: match[1].trim(), body: [] }
+        : null;
       if (current) {
         sections.push(current);
         continue;
@@ -86,7 +83,14 @@ function slug(title, used) {
 function prThatAdded(heading) {
   const subjects = execFileSync(
     "git",
-    ["log", "--format=%s", "--reverse", `-S${heading}`, "--", "RELEASE_NOTES.md"],
+    [
+      "log",
+      "--format=%s",
+      "--reverse",
+      `-S${heading}`,
+      "--",
+      "RELEASE_NOTES.md",
+    ],
     { encoding: "utf8" },
   ).split("\n");
   return subjects[0] ? prNumberOf(subjects[0]) : null;

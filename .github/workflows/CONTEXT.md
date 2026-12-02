@@ -260,12 +260,12 @@ it is the merge base and not the tag.
 
   | Event | Jobs |
   |---|---|
-  | push to `main` | `canary` (npm canary, a status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
-  | push to `release/0.*` | `gate-*`, `mark-gates`, `plan`, `publish`, `publish-docker`, `github-release`, `mark-release` |
+  | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
+  | push to `release/0.*` | `gate-*`, `mark-gates`, `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release` |
   | daily, 07:00 UTC | `window`, then the same chain as a push to `release/0.*`, for `main` |
   | hourly | `docker-canary-plan`, `docker-canary` |
   | nightly | `next` |
-  | `workflow_dispatch` | `daily`, `gates` (mark the dispatched branch's head), `release` (from the marks already there), `docker-canary`, `next` or `window` |
+  | `workflow_dispatch` | `daily`, `gates` (mark the dispatched branch's head), `release` (from the marks already there), `release-branch` (create `release/<line>.x` at that line's newest tag), `docker-canary`, `next` or `window` |
 
 The release chain:
 
@@ -274,19 +274,32 @@ The release chain:
   on, and **`mark-gates`** marks that commit `publisher/cross-platform` and `publisher/main-thread`
   with the result. A cancelled gate leaves no mark.
 - **`plan`** stops if the "Next release" issue carries `hold-release`. Otherwise
-  `release-candidate.mjs` finishes an unfinished release first (a line's newest tag whose commit has
-  no GitHub Release), or else takes the newest first-parent commit since the branch's last release
-  whose gate marks are both successes, plans it with `next-release.mjs`, and uploads `plan.json` and
-  `notes.md` as the `release-plan` artifact.
-- **`publish`** checks out the planned commit, reads its gate marks again, creates its tags (an
-  existing tag on the same commit is fine, on another commit fails the job), writes every package's
-  version and the notes, builds, and publishes to npm. It runs one at a time (`concurrency`).
+  `release-candidate.mjs` finishes an unfinished release first (a line's newest tag, on the branch's
+  own history, whose commit has no GitHub Release), or else takes the newest of the branch's last
+  200 first-parent commits since its last release whose gate marks are both successes, plans it with
+  `next-release.mjs`, and uploads `plan.json` and `notes.md` as the `release-plan` artifact. It also
+  notes whether the Publisher version's image is already on Docker Hub.
+- **`tag`** reads the commit's gate marks again (for a resumed release too) and creates its tags; an
+  existing tag on the same commit is fine, on another commit fails the job.
+- **`publish`** checks out the planned commit, writes every package's version and the notes, builds,
+  and publishes to npm. It holds no App token.
 - **`publish-docker`** builds, pushes and signs the image of that commit, when the Publisher line is
-  released.
+  released and its image is not on Docker Hub yet, so a resumed or re-run release never pushes a
+  second image of a version or moves a floating tag back.
 - **`github-release`** creates the GitHub Release for the first released line's tag, adds the
   released line to each PR's comment, and rewrites the "Next release" issue.
 - **`mark-release`** marks the commit `publisher/npm`, and `publisher/docker` and `publisher/release`
   for the steps that finished.
+
+The whole chain runs in one workflow-level `concurrency` group per branch (`release-chain-<ref>`), so
+a dispatched release waits for the daily one instead of racing it. Canaries, gate-only runs and the
+scheduled image and `next` jobs are outside it.
+
+**A job that installs dependencies holds no App token.** `canary` and `publish` run `bun install`
+and the build, so they publish through npm's trusted publishing alone; the PR comments, tags,
+GitHub Release and marks are written by jobs that check out the scripts and run nothing else. Each
+App token is minted with only the permissions its job needs (`permission-*` inputs of
+`create-github-app-token`).
 
 ### Marks
 
@@ -323,6 +336,10 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 - **The CI evidence App** (`vars.CI_EVIDENCE_CLIENT_ID`, `secrets.CI_EVIDENCE_PRIVATE_KEY`, in the
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.
+- **Release branches are made by the workflow.** The `release-branch` task creates
+  `release/<line>.x` at that line's newest tag, and only for the line just before the current one;
+  the branch ruleset lets only the release App create `release/*`. A release branch therefore never
+  starts from a commit that was not released.
 - **The `release` environment** holds the release App's key and `DOCKERHUB_TOKEN`
   (`docker-image.yml`'s jobs run in it); **`ci-evidence`** holds the CI evidence App's key. Both
   admit only `main` and `release/0.*`, so no other branch's copy of `release.yml` can read them, and
@@ -342,9 +359,15 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 - **Publish steps need scripts enabled.** `prepack` copies `skills/` into the skills package and
   builds the scaffolder's `dist/` from the `src/scaffold.ts` that `pin-scaffolder.mjs` just pinned. A
   publish with scripts off ships a package with its contents missing and exits 0.
+- **npm's trusted publishing cannot move a dist-tag.** It authenticates `npm publish` and nothing
+  else; `npm dist-tag add|rm` needs a token, which this repository deliberately does not have. So a
+  dist-tag is set only by the publish itself (`--tag`), and any other dist-tag change is a person
+  with npm rights acting by hand.
 - **A dist-tag only moves forward.** Canary runs do not wait for one another, so `publish-npm.mjs
-  --forward-only` publishes under the `build` dist-tag and moves `canary` only to a newer version.
-  The Docker canary runs one at a time instead (`concurrency`, never cancelled).
+  --forward-only` reads where `canary` points right before publishing, and publishes an older
+  version under the `build` dist-tag instead. Two runs racing through that check can leave `canary`
+  one prerelease behind until the next push. The Docker canary runs one at a time instead
+  (`concurrency`, never cancelled).
 - **A release branch never touches `latest`.** `npm publish` sets `latest` unless told otherwise, so
   `publish` passes `release-0.N.x` from a `release/0.N.x` branch, tags the image `0.N` only, and creates
   the GitHub Release with `--latest=false`. A release branch releases only the Publisher line: the
@@ -401,9 +424,8 @@ no tag counts from npm's `latest` until its first release.
 
 ### Recovering a failed release
 
-Re-run the failed jobs of the run. Every step skips what is already done: a version already on npm, an
-image tag already pushed (the signing steps run again and verify), a tag already on the commit, a
-release already made. A run nobody re-runs is finished by the next release run, which finds the tag
+Re-run the failed jobs of the run. Every step skips what is already done: a version already on npm, a
+version whose image is already on Docker Hub, a tag already on the commit, a release already made. A run nobody re-runs is finished by the next release run, which finds the tag
 without its GitHub Release. Never cut a new version or create a tag by hand to work around a failure.
 
 - **npm says a version is missing right after a publish.** Registry reads can lag a publish by

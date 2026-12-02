@@ -89,7 +89,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       description: option("description"),
       url: option("url"),
     });
-    console.log(`${option("context")}=${option("state")} on ${sha.slice(0, 7)}`);
+    console.log(
+      `${option("context")}=${option("state")} on ${sha.slice(0, 7)}`,
+    );
   } else if (command === "require") {
     const contexts = option("contexts")?.split(",") ?? GATES;
     const latest = latestByContext(await readStatuses(sha), option("creator"));

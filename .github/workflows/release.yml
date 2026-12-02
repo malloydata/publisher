@@ -52,8 +52,13 @@ on:
         type: choice
         # daily: window, gates, release. gates: mark the dispatched branch's
         # head. release: release from the marks already there.
-        options: [daily, gates, release, docker-canary, next, window]
+        # release-branch: create release/<line>.x from that line's newest tag.
+        options: [daily, gates, release, release-branch, docker-canary, next, window]
         default: release
+      line:
+        description: "release-branch only: the previous line to branch, such as 0.19"
+        type: string
+        required: false
 
 env:
   BUN_VERSION: 1.4.4
@@ -63,6 +68,17 @@ env:
   EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
 
 permissions: {}
+
+# One release at a time, from its plan to its last mark: a second run waits,
+# then finds the first one's tags and releases. Canaries, gates-only runs and
+# the scheduled image and `next` jobs are not releases and stay out of it.
+concurrency:
+  group: >-
+    ${{ ((github.event_name == 'push' && github.ref_name != 'main')
+      || github.event.schedule == '0 7 * * *'
+      || (github.event_name == 'workflow_dispatch' && (inputs.task == 'daily' || inputs.task == 'release')))
+      && format('release-chain-{0}', github.ref_name) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   route:
@@ -136,6 +152,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: release
+    # Installs and builds, so it holds no App token: npm publishing is
+    # trusted publishing (OIDC), and the PR comments are posted by jobs of
+    # their own.
     permissions:
       contents: read
       id-token: write
@@ -144,13 +163,6 @@ jobs:
       name: ${{ steps.versions.outputs.name }}
       version: ${{ steps.versions.outputs.version }}
     steps:
-      - name: Release App token
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -160,14 +172,6 @@ jobs:
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
-
-      - name: Comment that the canary is building
-        if: needs.route.outputs.prs != ''
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          PRS: ${{ needs.route.outputs.prs }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: node scripts/release/status-comment.mjs building --prs "$PRS" --run-url "$RUN_URL"
 
       - name: Prerelease versions
         id: versions
@@ -221,19 +225,70 @@ jobs:
           read -ra dirs < dirs.txt
           node scripts/release/publish-npm.mjs --tag canary --forward-only "${dirs[@]}"
 
+  canary-building:
+    name: Canary comment (building)
+    needs: route
+    if: needs.route.outputs.task == 'canary' && needs.route.outputs.prs != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PRS: ${{ needs.route.outputs.prs }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node scripts/release/status-comment.mjs building --prs "$PRS" --run-url "$RUN_URL"
+
+  canary-comment:
+    name: Canary comment
+    needs: [route, canary, canary-building]
+    if: ${{ !cancelled() && needs.route.outputs.prs != '' && needs.canary.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-pull-requests: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: Comment on every PR in the push
-        if: always()
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           PRS: ${{ needs.route.outputs.prs }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          OUTCOME: ${{ job.status }}
-          SHIPPED: ${{ steps.versions.outputs.shipped }}
-          NAME: ${{ steps.versions.outputs.name }}
-          VERSION: ${{ steps.versions.outputs.version }}
+          RESULT: ${{ needs.canary.result }}
+          SHIPPED: ${{ needs.canary.outputs.shipped }}
+          NAME: ${{ needs.canary.outputs.name }}
+          VERSION: ${{ needs.canary.outputs.version }}
         run: |
-          set -uo pipefail
-          if [ "$OUTCOME" != "success" ]; then
+          set -euo pipefail
+          if [ "$RESULT" != "success" ]; then
             node scripts/release/status-comment.mjs failed --prs "$PRS" --run-url "$RUN_URL"
           elif [ "$SHIPPED" != "true" ]; then
             node scripts/release/status-comment.mjs not-shipped --prs "$PRS"
@@ -258,6 +313,7 @@ jobs:
         with:
           client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
           private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -352,6 +408,7 @@ jobs:
         with:
           client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
           private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -418,6 +475,7 @@ jobs:
       dist_tag: ${{ steps.plan.outputs.dist_tag }}
       docker_tags: ${{ steps.plan.outputs.docker_tags }}
       latest: ${{ steps.plan.outputs.latest }}
+      docker_exists: ${{ steps.docker.outputs.exists }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -450,26 +508,35 @@ jobs:
           node scripts/release/release-candidate.mjs --branch "$GITHUB_REF_NAME" \
             --creator "$EVIDENCE_BOT" --out release-plan
 
+      # A version's image is published once: a resumed or re-run release
+      # skips it, so a re-run never moves a floating tag back.
+      - name: Is the image already published?
+        id: docker
+        if: steps.plan.outputs.publisher_version != ''
+        env:
+          VERSION: ${{ steps.plan.outputs.publisher_version }}
+        run: |
+          if docker manifest inspect "${DOCKER_IMAGE}:${VERSION}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/upload-artifact@v4
         if: steps.plan.outputs.action == 'release' || steps.plan.outputs.action == 'resume'
         with:
           name: release-plan
           path: release-plan/
 
-  publish:
-    name: Publish to npm
+  tag:
+    name: Tag the release
     needs: plan
     if: needs.plan.outputs.action == 'release' || needs.plan.outputs.action == 'resume'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     environment: release
-    # One release at a time: a second waits, then finds its tags made.
-    concurrency:
-      group: release-publish
-      cancel-in-progress: false
     permissions:
       contents: read
-      id-token: write
       statuses: read
     steps:
       - name: Release App token
@@ -478,25 +545,15 @@ jobs:
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.sha }}
-          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
-          no-cache: true
-
-      - name: Install dependencies
-        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
 
       - uses: actions/download-artifact@v4
         with:
@@ -504,9 +561,8 @@ jobs:
           path: release-plan
 
       # The plan chose this commit by its marks; they are read again here, by
-      # the job that tags it. A resumed release was checked when it was tagged.
+      # the job that tags it, for a resumed release too.
       - name: The commit carries its gate marks
-        if: needs.plan.outputs.action == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
@@ -533,6 +589,42 @@ jobs:
             fi
           done
 
+  publish:
+    name: Publish to npm
+    needs: [plan, tag]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    # Installs and builds, so it holds no App token: npm publishing is trusted
+    # publishing (OIDC), which matches this file and the release environment.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+          no-cache: true
+
+      - name: Install dependencies
+        run: scripts/ci-install-with-retry.sh bun install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: release-plan
+
       - name: Set the versions and notes
         run: |
           set -euo pipefail
@@ -556,16 +648,12 @@ jobs:
           read -ra dirs < dirs.txt
           node scripts/release/publish-npm.mjs --tag "$DIST_TAG" "${dirs[@]}"
 
-      - name: Move canary to the release
-        if: github.ref_name == 'main'
-        run: |
-          read -ra dirs < dirs.txt
-          node scripts/release/publish-npm.mjs --tag canary --forward-only "${dirs[@]}"
-
   publish-docker:
     name: Publish release image
     needs: [plan, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.plan.outputs.publisher_version != '' }}
+    if: >-
+      !cancelled() && needs.publish.result == 'success'
+      && needs.plan.outputs.publisher_version != '' && needs.plan.outputs.docker_exists != 'true'
     permissions:
       contents: read
       id-token: write
@@ -596,6 +684,8 @@ jobs:
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
 
       - uses: actions/checkout@v4
         with:
@@ -670,6 +760,7 @@ jobs:
         with:
           client-id: ${{ vars.CI_EVIDENCE_CLIENT_ID }}
           private-key: ${{ secrets.CI_EVIDENCE_PRIVATE_KEY }}
+          permission-statuses: write
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -687,13 +778,14 @@ jobs:
           TAG: ${{ needs.plan.outputs.primary }}
           VERSION: ${{ needs.plan.outputs.publisher_version }}
           DOCKER: ${{ needs.publish-docker.result }}
+          DOCKER_EXISTS: ${{ needs.plan.outputs.docker_exists }}
           GITHUB_RELEASE: ${{ needs.github-release.result }}
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.plan.outputs.primary }}
         run: |
           set -euo pipefail
           node scripts/release/statuses.mjs set --sha "$SHA" --context publisher/npm --state success \
             --description "$(jq -r '[.releases[].tag] | join(" ")' release-plan/plan.json)"
-          if [ "$DOCKER" = success ]; then
+          if [ "$DOCKER" = success ] || [ "$DOCKER_EXISTS" = true ]; then
             node scripts/release/statuses.mjs set --sha "$SHA" --context publisher/docker --state success \
               --description "${DOCKER_IMAGE}:${VERSION}" \
               --url "https://hub.docker.com/r/${DOCKER_IMAGE}/tags?name=${VERSION}"
@@ -755,6 +847,36 @@ jobs:
       ref: ${{ needs.docker-canary-plan.outputs.sha }}
       tags: canary
 
+  release-branch:
+    name: Release branch
+    needs: route
+    if: needs.route.outputs.task == 'release-branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          LINE: ${{ inputs.line }}
+        run: node scripts/release/release-branch.mjs --line "$LINE"
+
   window:
     name: Breaking-release window
     needs: route
@@ -771,6 +893,9 @@ jobs:
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
       - uses: actions/checkout@v4
         with:
           ref: main
