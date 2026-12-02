@@ -495,16 +495,16 @@ describe("an environment's DuckDB connection whose instance died", () => {
       }
    });
 
-   it("is replaced once when it dies in its session-settings step, which swallows the error, and the lookup succeeds on the second attempt", async () => {
+   it("is replaced once when it dies in its session-settings step, which swallows a death another statement caused, and the lookup succeeds on the second attempt", async () => {
       const env = environment();
       const setup = interceptSessionSetup(
          envPath,
          async (wrapper) => {
             await rawSQL(wrapper, "SELECT 1");
             invalidateInstanceOf(handleOf(wrapper));
+            // The invalidated answer, not a killer's text: the step did not cause the death.
             handleOf(wrapper).run = () =>
-               Promise.reject(new Error(INTERNAL_ERROR));
-            // A step that throws the killer is not retried; one that swallows the death is.
+               Promise.reject(new Error(INVALIDATED_ERROR));
             await rawSQL(wrapper, "SELECT 2").catch(() => {});
          },
          { once: true },
@@ -518,8 +518,45 @@ describe("an environment's DuckDB connection whose instance died", () => {
          expect((await fresh.runSQL("SELECT 1 AS one")).rows).toEqual([
             { one: 1 },
          ]);
+         expect(heldDownConnections()).toEqual([]);
       } finally {
          setup.restore();
+      }
+   });
+
+   it("holds a connection down when its session-settings step swallows the killer: the request answers 503 unrecoverable, and no later request builds an instance", async () => {
+      const env = environment();
+      const deaths: unknown[] = [];
+      const unsubscribe = hardClose.onDuckDBInstanceDead((dead) =>
+         deaths.push(dead),
+      );
+      const setup = interceptSessionSetup(envPath, async (wrapper) => {
+         await rawSQL(wrapper, "SELECT 1");
+         invalidateInstanceOf(handleOf(wrapper));
+         handleOf(wrapper).run = () =>
+            Promise.reject(new Error(INTERNAL_ERROR));
+         await rawSQL(wrapper, "SELECT 2").catch(() => {});
+      });
+      try {
+         const first = await lookup(env).catch((error: unknown) => error);
+
+         expect(first).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+         expect(answerOf(first).json.reason).toBe("CONNECTION_UNRECOVERABLE");
+         expect(heldDownConnections()).toEqual([
+            expect.objectContaining({ connection: "plain", kind: "duckdb" }),
+         ]);
+
+         // Every later lookup of the generation is refused before a wrapper is built.
+         for (let i = 0; i < 2; i++) {
+            await expect(lookup(env)).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+         }
+         expect(setup.calls).toHaveLength(1);
+         expect(deaths).toHaveLength(1);
+      } finally {
+         setup.restore();
+         unsubscribe();
       }
    });
 
@@ -545,7 +582,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       await release();
       expect(await deadInstanceClosed(dead)).toBe("closed");
 
-      // The refusal is sticky on its wrapper, so the lookup evicts it.
+      // The refused wrapper was evicted by its own lookup, so this one opens fresh.
       const healed = await opened(env);
       expect(isInvalidatedDuckDBConnection(healed)).toBe(false);
       expect((await healed.runSQL("SELECT 2 AS two")).rows).toEqual([
@@ -558,6 +595,127 @@ describe("an environment's DuckDB connection whose instance died", () => {
       await kill(healed);
       await lookup(env);
       expect(reopened).toEqual(["plain", "plain"]);
+   });
+
+   it("is freed once the dead instance that held it down for two windows closes: the cached wrapper is replaced, and nothing stays listed", async () => {
+      const env = environment();
+      const first = await opened(env);
+      const dead = activeDBOf(first);
+      const release = await holdInstance(first, {
+         owner: "environment",
+         root: envPath,
+         kind: "duckdb",
+      });
+      await kill(first);
+      setDuckDBLockedReopenWaitMsForTesting(50);
+
+      // One window with no drain refuses as retryable; the next holds the connection down.
+      await expect(opened(env)).rejects.toBeInstanceOf(
+         DuckDBInstanceReplacingError,
+      );
+      await expect(opened(env)).rejects.toBeInstanceOf(
+         DuckDBInstanceUnrecoverableError,
+      );
+      // The wrapper that carries the refusal is the one a later lookup finds cached.
+      await expect(opened(env)).rejects.toBeInstanceOf(
+         DuckDBInstanceUnrecoverableError,
+      );
+      expect(heldDownConnections()).toHaveLength(1);
+
+      await release();
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+
+      expect(heldDownConnections()).toEqual([]);
+      const healed = await opened(env);
+      expect(isInvalidatedDuckDBConnection(healed)).toBe(false);
+      expect((await healed.runSQL("SELECT 2 AS two")).rows).toEqual([
+         { two: 2 },
+      ]);
+      expect(heldDownConnections()).toEqual([]);
+   });
+
+   it("answers a connection with attached databases the 503 CONNECTION_REPLACING while its file's dead instance drains, not a 400 attach failure", async () => {
+      const first = await opened(environment());
+      const dead = activeDBOf(first);
+      const release = await holdInstance(first, {
+         owner: "environment",
+         root: envPath,
+         kind: "duckdb",
+      });
+      await kill(first);
+      setDuckDBLockedReopenWaitMsForTesting(50);
+      // The same connection, edited to attach a database: it opens the file the dead instance still holds.
+      const attaching = buildEnvironmentMalloyConfig(
+         [
+            {
+               name: "plain",
+               type: "duckdb",
+               duckdbConnection: {
+                  setupSQL: "SELECT 1",
+                  attachedDatabases: [s3Attachment],
+               },
+            },
+         ],
+         envPath,
+         false,
+         {},
+      );
+      releases.push(() => attaching.releaseConnections().catch(() => {}));
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         const refused = await lookup(attaching).catch((e: unknown) => e);
+
+         expect(refused).toBeInstanceOf(DuckDBInstanceReplacingError);
+         const answer = answerOf(refused);
+         expect(answer.status).toBe(503);
+         expect(answer.json.reason).toBe("CONNECTION_REPLACING");
+         expect(answer.headers).toEqual({ "Retry-After": "5" });
+         // A refusal is no attach failure.
+         expect(
+            (error.mock.calls as unknown[][]).map(([message]) => message),
+         ).not.toContainEqual(expect.stringContaining("Failed to attach"));
+      } finally {
+         error.mockRestore();
+         await release();
+      }
+      expect(await deadInstanceClosed(dead)).toBe("closed");
+   });
+
+   it("prepares a DuckDB connection the registry yields, so none leaves a lookup with its extensions unpinned and its session unlocked", async () => {
+      const env = environment();
+      const stub = new DuckDBConnection({
+         name: "stub",
+         databasePath: ":memory:",
+         workingDirectory: envPath,
+      } as never);
+      releases.push(() => stub.close());
+      const registry = (
+         env.malloyConfig as unknown as {
+            _managedLookup: {
+               lookupConnection(name?: string): Promise<unknown>;
+            };
+         }
+      )._managedLookup;
+      const yielding = spyOn(registry, "lookupConnection").mockResolvedValue(
+         stub,
+      );
+      const pinned = interceptSessionSetup(envPath, async () => {});
+      const locked = spyOn(lockdown, "lockDownDuckDBSession");
+      try {
+         // A name no configured connection claims reaches the registry.
+         const served =
+            await env.malloyConfig.connections.lookupConnection("unclaimed");
+
+         expect(served).toBe(stub);
+         expect(pinned.calls).toEqual([stub]);
+         expect(locked.mock.calls.map(([connection]) => connection)).toEqual([
+            stub,
+         ]);
+      } finally {
+         locked.mockRestore();
+         pinned.restore();
+         yielding.mockRestore();
+      }
    });
 
    it("types the statement that killed its instance as a 400 of its own on the query path, with a fixed message, and logged by type only", async () => {
@@ -627,27 +785,26 @@ describe("an environment's DuckDB connection whose instance died", () => {
       }
    });
 
-   it("answers a lookup whose own attach step kills its instance with that killer, once: it is not rerun on a fresh instance", async () => {
+   const s3Attachment = {
+      name: "store",
+      type: "s3" as const,
+      s3Connection: {
+         accessKeyId: "AKIAFAKE",
+         secretAccessKey: "fake",
+         region: "us-east-1",
+      },
+   };
+   const attachingConnection = (attached: boolean) => ({
+      name: "attaching",
+      type: "duckdb" as const,
+      duckdbConnection: attached
+         ? { attachedDatabases: [s3Attachment] }
+         : { setupSQL: "SELECT 1" },
+   });
+
+   it("holds a connection down when its own attach step kills its instance: every request of the generation answers 503 unrecoverable, none rerun it, and an edit opens fresh", async () => {
       const env = buildEnvironmentMalloyConfig(
-         [
-            {
-               name: "attaching",
-               type: "duckdb",
-               duckdbConnection: {
-                  attachedDatabases: [
-                     {
-                        name: "store",
-                        type: "s3",
-                        s3Connection: {
-                           accessKeyId: "AKIAFAKE",
-                           secretAccessKey: "fake",
-                           region: "us-east-1",
-                        },
-                     },
-                  ],
-               },
-            },
-         ],
+         [attachingConnection(true)],
          envPath,
          false,
          {},
@@ -659,6 +816,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       );
       // Every instance's LOAD httpfs, the attach's own, kills it; it never reaches DuckDB, so no network.
       const run = NativeConnection.prototype.run;
+      let loads = 0;
       const killing = spyOn(
          NativeConnection.prototype,
          "run",
@@ -668,6 +826,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
          ...rest: unknown[]
       ) {
          if (/^LOAD httpfs/.test(sql)) {
+            loads++;
             invalidateInstanceOf(this);
             return Promise.reject(new Error(INTERNAL_ERROR));
          }
@@ -677,20 +836,66 @@ describe("an environment's DuckDB connection whose instance died", () => {
             ...rest,
          );
       } as typeof run);
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
-         const error = await lookup(env, "attaching").catch(
+         const first = await lookup(env, "attaching").catch(
             (thrown: unknown) => thrown,
          );
-         expect(duckDBKillerOf(error)).toBeDefined();
-         expect(deaths).toHaveLength(1);
-         const answer = answerOf(error);
-         expect(answer.status).toBe(400);
-         expect(answer.json.reason).toBe("CONNECTION_CRASHED_BY_QUERY");
+         // The setup step is not the caller's query, so no 400 blames the caller.
+         const answer = answerOf(first);
+         expect(answer.status).toBe(503);
+         expect(answer.json.reason).toBe("CONNECTION_UNRECOVERABLE");
          expect(answer.json.message).not.toContain(INTERNAL_ERROR);
+         expect(deaths).toHaveLength(1);
+         expect(heldDownConnections()).toEqual([
+            {
+               owner: "environment",
+               root: envPath,
+               connection: "attaching",
+               kind: "duckdb",
+            },
+         ]);
+         expect(
+            (error.mock.calls as unknown[][]).map(([, meta]) => meta),
+         ).toContainEqual(
+            expect.objectContaining({
+               code: "duckdb_connection_unrecoverable",
+               source: "setup_killed_instance",
+               connection: "attaching",
+               owner: "environment",
+               root: envPath,
+               kind: "duckdb",
+            }),
+         );
+
+         // Later requests of the generation build no instance and rerun nothing.
+         for (let i = 0; i < 2; i++) {
+            await expect(lookup(env, "attaching")).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+         }
+         expect(deaths).toHaveLength(1);
+         expect(loads).toBe(1);
       } finally {
          killing.mockRestore();
+         error.mockRestore();
          unsubscribe();
       }
+
+      // An edit is a new generation: it opens fresh and clears the entry.
+      env.retire();
+      const edited = buildEnvironmentMalloyConfig(
+         [attachingConnection(false)],
+         envPath,
+         false,
+         {},
+      );
+      releases.push(() => edited.releaseConnections().catch(() => {}));
+      const fresh = await lookup(edited, "attaching");
+      expect((await fresh.runSQL("SELECT 1 AS one")).rows).toEqual([
+         { one: 1 },
+      ]);
+      expect(heldDownConnections()).toEqual([]);
    });
 
    it("is not replaced when its file was abandoned: the lookup keeps answering DuckDBInstanceUnrecoverableError", async () => {

@@ -23,9 +23,9 @@ import {
    StorageAccessDeniedError,
    storageAccessFailure,
    InvalidArgumentError,
+   isRaisedRefusal,
    PackageNotFoundError,
    PayloadTooLargeError,
-   ServiceUnavailableError,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -232,16 +232,6 @@ function driverErrorToPublisherError(message: string): Error {
       return new InvalidArgumentError(message);
    }
    return new ConnectionError(message);
-}
-
-/** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
-function isRaisedRefusal(
-   error: unknown,
-): error is ConnectionError | ServiceUnavailableError {
-   return (
-      error instanceof ServiceUnavailableError ||
-      (error instanceof ConnectionError && error.callerSafe)
-   );
 }
 
 /**

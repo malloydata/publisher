@@ -1990,6 +1990,16 @@ export class ServiceUnavailableError extends Error {
    }
 }
 
+/** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
+export function isRaisedRefusal(
+   error: unknown,
+): error is ConnectionError | ServiceUnavailableError {
+   return (
+      error instanceof ServiceUnavailableError ||
+      (error instanceof ConnectionError && error.callerSafe)
+   );
+}
+
 /**
  * A package load read a table or SQL schema while its database was reachable
  * but had no room for the read (every session this server may open was busy,

@@ -58,6 +58,7 @@ import {
    deadInstanceClosed,
    type DuckDBActiveInstance,
    hardCloseIfAwaitingHandle,
+   hasActiveDBs,
    instanceOfHandle,
    isDeadDuckDBInstance,
    isInvalidatedDuckDBConnection,
@@ -178,6 +179,10 @@ const heldDownScopes = new Set<string>();
 const lostLogged = new WeakSet<DuckDBActiveInstance>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
 const overdue = new WeakSet<DuckDBActiveInstance>();
+/** The overdue dead instance each wrapper was refused for good on, so its close can free the wrapper again. */
+const overdueRefusals = new WeakMap<object, DuckDBActiveInstance>();
+/** Overdue dead instances that have since closed: the refusals above no longer hold. */
+const closedAfterOverdue = new WeakSet<DuckDBActiveInstance>();
 /**
  * A first open of a file in flight. A second connection to the same file waits
  * for it rather than opening the file again: both would otherwise find no open
@@ -279,13 +284,15 @@ export async function heldDownRefusal(
       : undefined;
 }
 
-/** Whether a cached wrapper must be replaced: its instance died, or it was refused as draining. An abandoned file's wrapper stays, refused. */
+/** Whether a cached wrapper must be replaced: its instance died, it was refused as draining, or it was held down for a drain that has since ended. An abandoned file's wrapper stays, refused. */
 export function mustEvictDuckDBConnection(
    connection: DuckDBConnection,
 ): boolean {
+   const overdueOn = overdueRefusals.get(connection);
    return (
       isInvalidatedDuckDBConnection(connection) ||
-      refusedWhileDraining(connection)
+      refusedWhileDraining(connection) ||
+      (overdueOn !== undefined && closedAfterOverdue.has(overdueOn))
    );
 }
 
@@ -386,14 +393,19 @@ export function installDuckDBInstanceSharing(): void {
          const [file, last] = held;
          const current = openFiles.get(file);
          const open = current?.activeDB === dead ? current : last;
-         // A fresh instance that opened the file after a last close mid-call keeps it; it is still listed below.
+         // A fresh instance that opened the file after a last close mid-call keeps it, so the file is not refused; if this one is then abandoned the file is open twice natively, and it is listed below because only a restart frees it.
          if (!current || current === open) deadFiles.set(file, open);
          void deadInstanceClosed(dead).then((outcome) => {
             // The file stays refused for good, so it is listed now rather than when a lookup next hits it.
             if (outcome === "abandoned") {
                holdDown(dead, open.scope, "file_instance");
-            } else if (deadFiles.get(file) === open) {
-               deadFiles.delete(file);
+            } else {
+               if (deadFiles.get(file) === open) deadFiles.delete(file);
+               // A hold-down for a drain that outlasted both windows ends with the drain: the file is free.
+               if (overdue.has(dead)) {
+                  closedAfterOverdue.add(dead);
+                  heldDownScopes.delete(open.scope);
+               }
             }
          });
       } else if (isKeptDownDuckDBInstance(dead)) {
@@ -629,10 +641,11 @@ export function installDuckDBInstanceSharing(): void {
                this.setupError = new DuckDBInstanceUnrecoverableError();
                listIfCurrent(this, draining.scope);
             } else if (wasOverdue) {
-               // A call that ignores the interrupt holds it: no restart signal otherwise, only a refusal that never ends.
+               // A call that ignores the interrupt holds it: listed for the strict probe, and ended by the drain's close, which frees this wrapper.
                if (isCurrentConnection(this)) {
                   holdDown(dead, draining.scope, "drain_overdue");
                }
+               overdueRefusals.set(this, dead);
                this.setupError = new DuckDBInstanceUnrecoverableError();
             } else {
                overdue.add(dead);
@@ -927,10 +940,14 @@ function isCurrentConnection(connection: object): boolean {
    return connectionCurrent.get(connection)?.() !== false;
 }
 
-/** Why a connection is held down for good. */
-type HeldDownSource = "abandoned_cap" | "file_instance" | "drain_overdue";
+/** Why a connection is held down. */
+type HeldDownSource =
+   | "abandoned_cap"
+   | "file_instance"
+   | "drain_overdue"
+   | "setup_killed_instance";
 
-/** A connection held down until the server restarts, as its isolation scope names it. */
+/** A connection held down, as its isolation scope names it: until the server restarts, or sooner for a drain that ends and a setup that an edit fixes. */
 export interface HeldDownConnection {
    owner: DuckDBIsolationScope["owner"] | typeof UNSCOPED;
    root: string;
@@ -952,7 +969,7 @@ function describeScope(scope: string): HeldDownConnection {
    return { owner, root, connection, kind };
 }
 
-/** The connections no lookup reopens until the server restarts, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
+/** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
 export function heldDownConnections(): HeldDownConnection[] {
    return [...heldDownScopes].map(describeScope);
 }
@@ -977,6 +994,19 @@ function holdDown(
       ...describeScope(scope),
       instance: duckDBInstanceId(undefined, dead.instance),
    });
+}
+
+/** List the connection whose own lookup step killed `dead`, which its generation never reruns: an edit's fresh open clears it, as for every other hold-down. */
+export function holdDownKilledSetup(
+   connection: DuckDBConnection,
+   dead: DuckDBActiveInstance,
+): void {
+   if (!isCurrentConnection(connection)) return;
+   holdDown(
+      dead,
+      connectionScopes.get(connection) ?? UNSCOPED,
+      "setup_killed_instance",
+   );
 }
 
 /**
@@ -1031,8 +1061,6 @@ export function dbDuckDBInternalsMatch(): boolean {
    const proto = DuckDBConnection.prototype as unknown as Partial<
       Record<keyof DuckDBConnectionInternals, unknown>
    >;
-   const activeDBs = (DuckDBConnection as unknown as { activeDBs?: unknown })
-      .activeDBs;
    return (
       typeof proto.init === "function" &&
       typeof proto.close === "function" &&
@@ -1040,8 +1068,7 @@ export function dbDuckDBInternalsMatch(): boolean {
       typeof proto.buildInstanceOptions === "function" &&
       typeof proto.setupOnce === "function" &&
       typeof proto.applyFinalBaseline === "function" &&
-      typeof activeDBs === "object" &&
-      activeDBs !== null
+      hasActiveDBs()
    );
 }
 

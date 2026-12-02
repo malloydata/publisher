@@ -23,7 +23,7 @@ import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
 import { redactPgSecrets } from "../../pg_helpers";
 import { errMessage } from "../../utils";
-import { fatalLogFields } from "../duckdb_fatal";
+import { errorLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
 import {
    allowForLockdown,
@@ -322,8 +322,8 @@ export async function applyDuckLakeRowGroupBound(
       logger.info(`DuckLake row group bound applied to ${dbName}: ${bytes}`);
    } catch (error) {
       logger.warn(
-         `Could not set the DuckLake row group bound on ${dbName}; the lake keeps ` +
-            `its existing value: ${error instanceof Error ? error.message : String(error)}`,
+         `Could not set the DuckLake row group bound on ${dbName}; the lake keeps its existing value`,
+         errorLogFields(error, redactPgSecrets),
       );
    }
 }
@@ -355,8 +355,8 @@ export async function applyDuckLakeTargetFileSize(
       logger.info(`DuckLake target file size applied to ${dbName}: ${bytes}`);
    } catch (error) {
       logger.warn(
-         `Could not set the DuckLake target file size on ${dbName}; the lake keeps ` +
-            `its existing value: ${error instanceof Error ? error.message : String(error)}`,
+         `Could not set the DuckLake target file size on ${dbName}; the lake keeps its existing value`,
+         errorLogFields(error, redactPgSecrets),
       );
    }
 }
@@ -426,12 +426,9 @@ async function preflightDuckLakeCatalogFormat(
       const value = runSQLRows(result)[0]?.value;
       catalogFormat = typeof value === "string" ? value : undefined;
    } catch (error) {
-      const message = redactPgSecrets(
-         error instanceof Error ? error.message : String(error),
-      );
       logger.warn(
          "DuckLake catalog-format preflight read failed; falling back to ATTACH",
-         { dbName, error: message },
+         { dbName, ...errorLogFields(error, redactPgSecrets) },
       );
       return "unknown";
    } finally {
@@ -897,9 +894,7 @@ async function secureCatalogStorage(
                {
                   code: DUCKLAKE_CATALOG_UNAVAILABLE,
                   connection: dbName,
-                  ...(fatalLogFields(error) ?? {
-                     error: redactPgSecrets(errMessage(error)),
-                  }),
+                  ...errorLogFields(error, redactPgSecrets),
                },
             );
          } else {
@@ -910,9 +905,7 @@ async function secureCatalogStorage(
                   connection: dbName,
                   origin: options.origin ?? "connection",
                   instance: duckDBInstanceId(connection),
-                  ...(fatalLogFields(error) ?? {
-                     error: redactPgSecrets(errMessage(error)),
-                  }),
+                  ...errorLogFields(error, redactPgSecrets),
                },
             );
             await connection

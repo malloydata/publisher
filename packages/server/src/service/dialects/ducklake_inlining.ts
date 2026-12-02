@@ -19,8 +19,7 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../api";
 import { logger } from "../../logger";
 import { redactPgSecrets } from "../../pg_helpers";
-import { errMessage } from "../../utils";
-import { fatalLogFields } from "../duckdb_fatal";
+import { errorLogFields } from "../duckdb_fatal";
 import { runInternalSQL } from "../duckdb_lockdown";
 import { runSQLRows } from "../duckdb_session_setup";
 import {
@@ -152,9 +151,7 @@ export async function reconcileDataInlining(
    } catch (error) {
       logger.warn(`Could not read DuckLake catalog ${alias}'s inlining limit`, {
          connection: alias,
-         ...(fatalLogFields(error) ?? {
-            error: redactPgSecrets(errMessage(error)),
-         }),
+         ...errorLogFields(error, redactPgSecrets),
       });
    }
 }

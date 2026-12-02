@@ -127,6 +127,16 @@ export function failLikeDuckDB(
    if (handle.stream) handle.stream = fail(handle.stream.bind(handle));
 }
 
+/** Fail the next statement on `connection` as DuckDB answers on an instance another connection's statement invalidated: the invalidated text, so the statement is no killer. */
+export async function killBySibling(
+   connection: DuckDBConnection,
+): Promise<void> {
+   failLikeDuckDB(handleOf(connection), INVALIDATED_ERROR);
+   await expect(rawSQL(connection, "SELECT 2")).rejects.toThrow(
+      /^(FATAL Error: Failed: database has been invalidated|This connection's DuckDB instance)/,
+   );
+}
+
 /** Fail the next statement on `connection` the way DuckDB does when it invalidates its instance. */
 export async function kill(connection: DuckDBConnection): Promise<void> {
    failLikeDuckDB(handleOf(connection), INTERNAL_ERROR);

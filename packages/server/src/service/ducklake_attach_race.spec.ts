@@ -20,7 +20,7 @@ import {
    loseCatalog,
    stubDuckLake,
 } from "../test_helpers/ducklake_fake";
-import { kill } from "../test_helpers/duckdb_fatal_fake";
+import { kill, killBySibling } from "../test_helpers/duckdb_fatal_fake";
 import { DuckDBInstanceUnrecoverableError } from "../errors";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
@@ -182,9 +182,9 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          const first = (await env.malloyConfig.connections.lookupConnection(
             "credible",
          )) as DuckDBConnection;
-         // The next lookup's check is the first statement to meet the death.
+         // The next lookup's check is the first statement to meet a death another statement caused.
          dying = async () => {
-            await kill(first);
+            await killBySibling(first);
             // Let the death's close of the wrapper land, so the check fails on it.
             await new Promise<void>((resolve) => setImmediate(resolve));
          };
@@ -291,6 +291,57 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       }
    });
 
+   it("holds a connection down when its own lookup step swallows the killer: one instance is abandoned, not two, and no later lookup builds another", async () => {
+      const seen: DuckDBConnection[] = [];
+      const proto = DuckDBConnection.prototype as unknown as {
+         runRawSQL(sql: string): Promise<unknown>;
+      };
+      const runRawSQL = proto.runRawSQL;
+      sinon.stub(proto, "runRawSQL").callsFake(function (
+         this: DuckDBConnection,
+         sql: string,
+      ) {
+         seen.push(this);
+         return runRawSQL.call(this, sql);
+      });
+      // Every instance's storage secret statement is the killer, which `kill` swallows: only the attach after it fails.
+      stubDuckLake({
+         beforeSecret: async () => {
+            await kill(seen[seen.length - 1]);
+         },
+      });
+      const env = buildEnvironmentMalloyConfig([DESTINATION], root, false, {
+         origin: "storage-destination",
+      });
+      const lookup = () =>
+         env.malloyConfig.connections.lookupConnection(
+            "credible",
+         ) as Promise<DuckDBConnection>;
+      const abandonedBefore = abandonedDuckDBInstanceCount();
+      try {
+         await expect(lookup()).rejects.toBeInstanceOf(
+            DuckDBInstanceUnrecoverableError,
+         );
+         expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(1);
+         expect(heldDownConnections()).toEqual([
+            expect.objectContaining({ connection: "credible" }),
+         ]);
+
+         const wrappers = new Set(seen).size;
+         for (let i = 0; i < 2; i++) {
+            await expect(lookup()).rejects.toBeInstanceOf(
+               DuckDBInstanceUnrecoverableError,
+            );
+         }
+         expect(new Set(seen).size).toBe(wrappers);
+         expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(1);
+      } finally {
+         await env.releaseConnections().catch(() => {});
+         resetDuckDBDeathForTests();
+         resetLivenessStateForTests();
+      }
+   });
+
    it("replaces a connection whose instance dies while its attach throws, and looks up once more", async () => {
       const seen: DuckDBConnection[] = [];
       const proto = DuckDBConnection.prototype as unknown as {
@@ -307,7 +358,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       const { stateOf } = stubDuckLake({
          beforeSecret: async (n) => {
             if (n !== 1) return;
-            await kill(seen[0]);
+            await killBySibling(seen[0]);
             throw new Error("attach failed");
          },
       });

@@ -5272,7 +5272,8 @@ components:
             safely, so nothing reopens it in this process. The server's other
             connections are unaffected. An edit that opens the connection
             under a new file or new settings clears its entry; the same file
-            stays refused. A connection or destination the environment's
+            stays refused. An entry held only because its dead instance was
+            still draining clears when that instance closes. A connection or destination the environment's
             current config no longer names drops out. Names only, never paths. Present only when
             something is down, so a healthy server omits the field.
             `GET /health/liveness?strict=true` reads this same list: it answers

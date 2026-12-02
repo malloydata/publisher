@@ -21,8 +21,7 @@ import type { RetrievalService } from "../../retrieval/service";
 import { parseEnvironmentName } from "../../service/identity";
 import {
    BadRequestError,
-   ConnectionError,
-   ServiceUnavailableError,
+   isRaisedRefusal,
    TableNotFoundError,
 } from "../../errors";
 import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
@@ -868,8 +867,7 @@ export function metadataFailure(error: unknown): string {
    const callerSafe =
       error instanceof BadRequestError ||
       error instanceof TableNotFoundError ||
-      error instanceof ServiceUnavailableError ||
-      (error instanceof ConnectionError && error.callerSafe);
+      isRaisedRefusal(error);
    if (!callerSafe) return "the catalog read failed";
    const firstLine = withoutCatalogSuggestions(error.message).split("\n")[0];
    return firstLine.length > MAX_FAILURE_CHARS
