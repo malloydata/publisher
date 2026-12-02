@@ -230,7 +230,7 @@ source: orders is shop.table('orders')::OrdersT extend {
 - `on=fixtures` (the default for `*.test.malloy` queries), `on=data` (the default for field tests),
   or `on=both`: the same test runs hermetically in CI and against the warehouse on a schedule.
 - **A test never runs an extract's own query.** Running it directly is refused with
-  `EXTRACT_QUERY_NOT_RUNNABLE`, a 409 that is never retried (in #2198, see
+  `EXTRACT_QUERY_NOT_RUNNABLE`, a 400 that is never retried (in #2198, see
   [extracts](extracts.md#the-extract-query-runs-only-in-its-build)); only the build runs it. Test
   the sources that read the extract instead.
 - **Custom generic tests** are parameterized queries in a package (`test.<name>` resolves to a query
@@ -391,7 +391,7 @@ Three designs meet at the same seams: the [dbt roadmap](dbt-roadmap.md) (#2063),
 implementing against its names), and this one. A managed ingestion design outside this repository
 touches rows 1 and 2. Each row below is a single answer, compared with what #2063 (at
 `cdc8e0aa1`, which keeps P2's bindings plain `conn.table()` sources and moves declared shapes to
-P4's proposed column pins) and #2198 (at `00daea44c`) said when this pass was made. Rows 1, 2, 4
+P4's proposed column pins) and #2198 (at `c0e7b49c4`) said when this pass was made. Rows 1, 2, 4
 and 5 are decided. Rows 3, 6, 7 and 8 stand as the verdicts below, with row 8's name left to
 #2063's S10. The edits #2063 takes for rows 1, 2, 4 and 8 are applied there
 ([below](#edits-to-the-other-designs)).
@@ -482,7 +482,7 @@ proposal.
   (row 6).
 - **Extracts (#2198), in #2198:** no rename; its fallback wording; the max on the plan entry (v0
   `PersistSourcePlan.freshnessMaxSeconds`, v1 `freshness.maxSeconds`); and running an extract's own
-  query directly is refused, `EXTRACT_QUERY_NOT_RUNNABLE`, since only the build runs it.
+  query directly is refused, `EXTRACT_QUERY_NOT_RUNNABLE` (a 400), since only the build runs it.
 - **Stored tables (`#(materialize)`, `#@ persist`), proposed future work:** an optional
   `freshness.max`, as above; `freshness.fallback` is unchanged and remains theirs alone.
 
