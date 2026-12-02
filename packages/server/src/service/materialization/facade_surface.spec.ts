@@ -82,6 +82,7 @@ const FACADE_SURFACE = [
    "invalidateCompiledLegs",
    "isBuildPlanStale",
    "isBuildPlanUnavailable",
+   "recordIndexUpstreams",
    "isHostOwned",
    "lastBuildPlanRefreshFailedTransiently",
    "loadGateText",
@@ -136,6 +137,7 @@ const FACADE_SURFACE = [
    "warnings",
    "whenBuildPlanCurrent",
    "wireServingResolvers",
+   "withIndexUpstreams",
 ];
 
 describe("the package facade's public surface", () => {
