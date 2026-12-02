@@ -51,12 +51,15 @@ $E experiment stop tip-fix --set <set>
 3. **Watch it pass, twice.** Two runs with fresh answerers, because one pass
    can be luck.
 4. **Accept.** `eval.py accept` checks the rules (acceptance-check.md): no
-   case that passed in the record fails now, every target passes in both runs,
-   holdout cases were answered, nothing but the model changed. It prints a
-   commit message naming the runs. A speed edit accepts on a query replay
-   instead (query-performance.md).
+   case that passed in every baseline run fails twice now, the targets never
+   fail on the candidate and a Fisher test shows the change, holdout cases
+   were answered, nothing but the model changed. It prints a commit message
+   naming the runs. Exit 4 means more runs are needed: rerun the cases it
+   names and check again with every run named. Exit 5, after `--final`, is
+   inconclusive, which is not a rejection. A speed edit accepts on a query
+   replay instead (query-performance.md).
 
-When it is not accepted, change the edit or drop it. The record is untouched
+When it is rejected, change the edit or drop it. The record is untouched
 either way.
 
 Either way the check is written to `attempts.jsonl` beside the cases: what was

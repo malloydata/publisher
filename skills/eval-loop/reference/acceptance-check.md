@@ -11,7 +11,11 @@ an entity means can have moved goldens for cases nobody was working on, and a
 rerun against a stale key measures nothing -- it reads as a win or a regression
 with equal confidence and neither is real. `skill:eval-improve` Step 4 reports
 these as `golden_suspect` on the candidate; the judge reports its own doubts as
-`gold_status`. **Any unadjudicated one halts the acceptance check.** Settle
+`gold_status`. **Any unadjudicated one halts the acceptance check.** The one
+exception is a judge's doubt on a golden that a candidate run matched: the
+key was reachable, so the doubt is the model's ambiguity, and the case counts
+by its results (`doubtedButMatched` in the result). A baseline run's match
+does not clear it, since an edit can change what a golden means. Settle
 each through the golden side door -- repair and bump `goldenRevision`, or
 dismiss it explicitly -- and only then re-answer. Do not net a suspect golden
 against the flip count; an uncertain key is not noise you can average out.
@@ -35,24 +39,26 @@ Cheap and deterministic, every edit:
    already knows proves only that the edit exists.
 
 Acceptance rules (replacing any vague "results improve"). `eval.py accept --run
-<a> --run <b>` checks the ones a script can decide (twice, no regression, the
-targets fixed in every run, both splits, nothing but the model changed, and a
-query replay's rows when given `--replay`), against `--baseline record` by
-default, and prints the checkpoint message. The rest stay yours: the judge's
-doubts about a key, and whether the flips clear the bar for their size.
+<a> --run <b>` checks the ones a script can decide (twice, the targets fixed,
+no regression, both splits, nothing but the model changed, and a query
+replay's rows when given `--replay`), against `--baseline record` by default,
+and prints the checkpoint message. The judge's doubts about a key stay yours.
 
-A target a candidate gets wrong still had its failure removed when that wrong
-answer is diagnosed with a different failure than in the baseline: improve
-mode diagnoses each such answer before the check, and the check lists it under
-`failedAnotherWay` instead of rejecting the edit. Diagnosed with the same
-failure, or not diagnosed, it counts as not fixed.
+The evidence is pooled. Every baseline run (`--baseline`, repeated, and a
+second run found by its pins or named with `--aa`) is one side; every
+candidate run is the other. The targets are fixed when they failed 0 times
+over every candidate attempt and a one-sided Fisher exact test on baseline
+failures against candidate failures gives p <= 0.05. A target that failed in
+only one baseline run still counts: it is weaker evidence, and the test weighs
+it. A case that passed in every baseline run is a regression when it fails 2
+or more of its candidate attempts; failing once, it is rerun on the candidate.
+When the evidence cannot decide yet, the check exits 4 and names what to rerun
+(`rerun` in the result). After the last allowed rerun, `--final` makes it
+decide: too few runs to show a fix is `inconclusive` (exit 5), which is not a
+rejection. A case on the `test` split is left out of every rule, and only dev
+cases can be targets.
 
-It measures noise when it can: given a second run of the baseline, found by
-its pins or named with `--aa`, a case the two disagree on is unstable, and
-neither a fix nor a regression on it counts (measurement.md). A case on the
-`test` split is left out of every rule.
-
-Every check, accepted or rejected, is appended to `<set>/attempts.jsonl`: the
+Every check that decides (accepted, rejected or inconclusive) is appended to `<set>/attempts.jsonl`: the
 edit (`--what`, `--patch`), the issue (`--issue`), the cases it aimed at, the
 rule it failed and a one-line `--lesson`. The improve step reads that file, so
 give it the patch and a lesson. A rejected edit that nobody recorded is an
@@ -66,7 +72,8 @@ content differs (`packageVersion.contentHash`, `packageSha` or `modelSha` in
 run.json), is refused. So is any named run, candidate, baseline or `--aa`, that
 is not `complete`. A target case whose question or key changed since the
 baseline is set aside and listed, not counted as fixed. It exits 0 when every
-rule holds, 1 when one does not, and 3 when it could not check at all.
+rule holds, 1 when one does not, 3 when it could not check at all, 4 when it
+needs more runs and 5 when it is inconclusive.
 
 - **Per-case, not aggregate.** No previously-passing case may regress: diff the
   new run's verdicts against the baseline, case by case (`jq` over the two

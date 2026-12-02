@@ -65,6 +65,15 @@ class Report(unittest.TestCase):
             problems, _ = check_set.report(a_set(MODEL, [{"question": "no qid"}]), workload_only=True)
             self.assertTrue(problems)
 
+    def test_an_empty_set_waits_for_its_questions(self):
+        # A set filled from the logs can be committed with an empty
+        # cases.jsonl and filled after this check, so the check must pass.
+        problems, notes = self.report(a_set(MODEL, []))
+        self.assertEqual(problems, [])
+        self.assertIn("no cases yet: add questions first", "\n".join(notes))
+        problems, _ = self.report(a_set(MODEL, None))
+        self.assertIn("no cases.jsonl", "\n".join(problems))
+
     def test_every_gap_is_named_at_once(self):
         # No cases.jsonl, no [model] environment, a truth package named in
         # set.json with no [truth]: three scripts used to find these one by one.

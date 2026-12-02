@@ -69,7 +69,11 @@ The variance WAS the finding. Averaging the five would have hidden it, and
 reading them took a day of manual transcript work that the table now does --
 `flip_table.py` prints the two final queries side by side for every flipped
 case, and `diagnose.py --compare-run <other arm>` hands the pair to the
-diagnosing agent.
+diagnosing agent. Add `--both-arms` when the two runs are of the same model
+(the two runs of a baseline): it also diagnoses the dev cases that failed only
+in the other run, from that run's evidence, and the dev cases that were
+`near_match` in both runs. A `near_match` in both is a finding; in one run
+only, it is the judge hedging.
 
 Some flips really are noise, and a set with no band cannot tell an improvement
 from a wobble, so keep the band. What changes is which you do first, and what
@@ -111,19 +115,20 @@ pins, the model's included. Two nights with no edit between them are one, so a
 set that runs every night usually has it for nothing. `--aa <run>` names one,
 and `--aa none` uses none.
 
-A case whose verdict differs between those two runs is **unstable**. Then:
+A case whose verdict differs between those two runs is **unstable**. It is
+pooled, not dropped: both runs are the baseline side, and the check counts
+failures out of attempts on each side (acceptance-check.md has the rule).
 
-- An unstable failure is not a default target, and a named one is not required
-  to pass. It may pass tomorrow with nothing changed, so passing after the
-  edit shows nothing.
-- A regression on an unstable case does not fail the edit. It is listed.
-- An edit whose only targets are unstable is not accepted: there is nothing to
-  see it fix.
+- An unstable failure is a target like any other. Failing in one of two runs
+  is weaker evidence than failing in both, so it takes more candidate passes
+  to show a fix. When there are too few, the check asks for reruns rather than
+  rejecting the edit.
+- A case that passed in every baseline run and fails once on the candidate is
+  rerun, not counted. Failing twice, it is a regression.
 
-With no second run the check prints `noise: NOT MEASURED` and every case
-counts, which is the old behaviour: stricter on regressions, and open to a fix
-that is really a coin landing the other way. This is why the first thing to do
-on a new set, or after any change to the judge or the answerer, is to run the
+With no second run the check says so: a fix on a case that fails now and then
+needs more runs than one baseline gives. This is why the first thing to do on
+a new set, or after any change to the judge or the answerer, is to run the
 baseline twice.
 
 The flip-count table above is still yours to read for a broad change. The

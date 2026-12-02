@@ -53,12 +53,15 @@ def check_cases(cfg: config.Config, workload_only: bool = False) -> tuple[list[s
         return [f"no cases.jsonl in {cfg.set_dir}. Fix: import the questions "
                 f"(skill:eval-import, then `import_cases.py --set "
                 f"{cfg.set_dir} --stamp`)"], []
+    if not path.read_text().strip():
+        # A set filled from the logs can start empty and be filled by a later
+        # step, so a check before that step must pass.
+        return [], ["no cases yet: add questions first (skill:eval-import, or a "
+                    "log pull); measuring an empty set scores nothing"]
     cases, problems = import_cases.read_cases(path)
     for n, case in enumerate(cases, start=1):
         found, _ = import_cases.check_case(case, f"cases.jsonl:{n}")
         problems += found
-    if not cases and not problems:
-        problems.append(f"{path} holds no cases")
     lines = sum(1 for l in path.read_text().splitlines() if l.strip())
     return problems, import_cases.summarize(cases, lines)[:4]
 

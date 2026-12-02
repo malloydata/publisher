@@ -135,6 +135,12 @@ def skills_roots(external: str | pathlib.Path | None = None) -> list[pathlib.Pat
             raise FileNotFoundError(f"--skills-root {ext}: {e} is not a directory")
         roots.append(e)
     roots.append(HERE_SKILLS)
+    # A package can keep its copy of the malloy-* skills beside skills/, in
+    # publisher-skills/, so the skill set it declares over skills/ holds only
+    # the eval-* skills and fits Publisher's per-set budgets.
+    beside = HERE_SKILLS.parent / "publisher-skills"
+    if beside.is_dir() and beside.resolve() not in {r.resolve() for r in roots}:
+        roots.append(beside)
     return roots
 
 

@@ -103,8 +103,10 @@ class RoundTrip(unittest.TestCase):
         good = {"q1": "match", "q2": "match"}
         a, b = self.answer_run("fix-01", good), self.answer_run("fix-02", good)
         r = accept.check(self.cfg, pathlib.Path(rec["path"]), [a, b], None, None)
-        self.assertTrue(r["accepted"], r["rules"])
-        self.assertEqual(r["targets"], ["q2"])
+        self.assertEqual(r["baseline"], "base-01")
+        # q2 failed in the record, and it is a holdout case: never a target.
+        self.assertEqual((r["targets"], r["notDevTargets"]), ([], ["q2"]))
+        self.assertTrue(r["rules"]["no regression"]["ok"], r["rules"])
 
     def test_a_replays_results_and_summary_come_back(self):
         d = self.root / "w" / "runs" / "perf-01"

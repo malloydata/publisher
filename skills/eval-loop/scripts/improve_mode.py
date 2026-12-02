@@ -218,22 +218,6 @@ def keep_or_drop(R: Any, repo: pathlib.Path, out: dict[str, Any], accepted: bool
     return {**out, "outcome": "rejected" if measured else "skipped", "why": why or "not accepted"}
 
 
-def diagnose_failed_targets(R: Any, name: str, runs: list[str], targets: list[str]) -> None:
-    """Diagnose each target a re-run got wrong, against the edited model, so
-    `accept` can tell the failure the edit aimed at coming back from a
-    different mistake on the same question."""
-    from flip_table import verdicts
-    for r in runs:
-        d = R.cfg.workdir() / "runs" / r
-        if not (d / "events.jsonl").is_file():
-            continue
-        v = verdicts(d)
-        bad = [q for q in targets if q in v and v[q]["passed"] is False]
-        if bad:
-            R.do(f"diagnose {r}", "diagnose", *R.s, "--experiment", name, "--label", r,
-                 "--only", ",".join(bad), "--verdicts", "no_match,near_match", "--no-effort")
-
-
 def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[str, Any]:
     """Improve, commit, measure, accept, keep or drop. Returns what happened."""
     import accept
@@ -256,15 +240,15 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[
                                        "--max-turns", R.a.max_turns,
                                        "--parallel", R.a.parallel) != 0:
                 failed = f"the run {r} did not finish"
-        if failed is None:
-            diagnose_failed_targets(R, name, runs, targets)
         R.do(f"stop {name}", "experiment", "stop", name, *s)
     before = len(attempts.read(cfg.set_dir))
     if failed is None:
         code = R.do(f"accept {iid}", "accept", *s, "--baseline", label,
                     "--run", runs[0], "--run", runs[1], "--targets", ",".join(targets),
                     "--issue", iid, "--patch", str(cluster / "edit.patch"), "--what", what)
-        if code not in (0, 1):
+        # 4 (more runs needed) and 5 (inconclusive) are not kept either; this
+        # mode reruns nothing, so it drops the edit and says why.
+        if code not in (0, 1, 4, 5):
             failed = f"the acceptance check could not run (exit {code})"
     out["runs"] = runs
     r = newest_acceptance(cfg.workdir()) if failed is None else {}
