@@ -1,6 +1,6 @@
 ---
 name: publisher-release
-description: Work with Malloy Publisher's release process - write a changeset or a PR title that releases correctly, see what the next release holds, ship a release now or hold one, land a breaking change, backport a fix to the previous line, or recover a failed publish. Use when asked to release, cut a release, ship a version, publish Publisher to npm/Docker, write release notes, or decide whether a change is breaking.
+description: Work with Malloy Publisher's release process - write a changeset or a PR title that releases correctly, see what the next release holds, ship a release now or hold one, land a breaking change, or recover a failed publish. Use when asked to release, cut a release, ship a version, publish Publisher to npm/Docker, write release notes, or decide whether a change is breaking.
 ---
 <!--
 Copyright (c) Credible Data Inc.
@@ -80,16 +80,10 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
 - A commit's statuses are its record: which gates it passed, its canary, and which release published
   it.
 
-## Backport to the previous line
+## A fix for an older line
 
-Only a security or critical fix, only to the line just before the current one.
-
-1. Fix it on `main` first.
-2. If `release/0.N.x` does not exist, run the `Release` workflow with task `release-branch` and line
-   `0.N`. It creates the branch at that line's newest tag; nothing else can create one.
-3. Open a `fix:` PR into it cherry-picking the change. The `Release` check refuses a breaking one.
-4. Merging it runs the gates on the branch and, once they pass, tags `v0.N.M` there and publishes
-   under `release-0.N.x`, never `latest`. Only the Publisher packages are released from a branch.
+Only the current line is supported, so there are no backports: the fix ships from `main`, and users
+on an older line upgrade to get it.
 
 ## Recover a failed run
 
@@ -111,5 +105,5 @@ versions, or re-tag to work around a failure.
 ## Check your work
 
 - `bun run test:scripts` runs the release scripts' specs.
-- `node scripts/release/check.mjs --base origin/main --base-branch main --title "<title>"` runs the
-  `Release` check locally.
+- `node scripts/release/check.mjs --base origin/main --title "<title>"` runs the `Release` check
+  locally.

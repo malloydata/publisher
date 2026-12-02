@@ -4,7 +4,7 @@
 // Choosing the commit a release takes, from the marks commits carry.
 
 import { describe, expect, it } from "bun:test";
-import { destinations, newestPassing, seriesOf } from "./release-candidate.mjs";
+import { destinations, newestPassing } from "./release-candidate.mjs";
 import { GATES, latestByContext, passed } from "./statuses.mjs";
 
 const APP = "publisher-release[bot]";
@@ -65,8 +65,8 @@ describe("where a release goes", () => {
     primary: { line },
   });
 
-  it("main: npm latest, Docker latest and the line, GitHub's latest", () => {
-    expect(destinations("main", plan("publisher", "0.19.1"))).toEqual({
+  it("a Publisher release: npm latest, Docker latest and the line, GitHub's latest", () => {
+    expect(destinations(plan("publisher", "0.19.1"))).toEqual({
       dist_tag: "latest",
       docker_tags: "latest 0.19",
       publisher_version: "0.19.1",
@@ -74,20 +74,8 @@ describe("where a release goes", () => {
     });
   });
 
-  it("a release branch: its own dist-tag and line, never latest", () => {
-    expect(seriesOf("release/0.19.x")).toBe("0.19");
-    expect(destinations("release/0.19.x", plan("publisher", "0.19.8"))).toEqual(
-      {
-        dist_tag: "release-0.19.x",
-        docker_tags: "0.19",
-        publisher_version: "0.19.8",
-        latest: "false",
-      },
-    );
-  });
-
   it("a skills-only release: no image, and not GitHub's latest release", () => {
-    expect(destinations("main", plan("skills", "0.1.66"))).toEqual({
+    expect(destinations(plan("skills", "0.1.66"))).toEqual({
       dist_tag: "latest",
       docker_tags: "",
       publisher_version: "",

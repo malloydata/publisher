@@ -3,9 +3,9 @@
 
 # Releases. RELEASING.md describes the process; this file runs it.
 #
-# A release is a set of tags on a commit already on main (or on a release/0.N.x
-# branch); nothing is committed to make one. A commit collects marks (commit
-# statuses, scripts/release/statuses.mjs) on its way:
+# A release is a set of tags on a commit already on main; nothing is committed
+# to make one. A commit collects marks (commit statuses,
+# scripts/release/statuses.mjs) on its way:
 #
 #   push to main      the npm canary of the push (publisher/canary), a status
 #                     comment on every PR the push carries, and the "Next
@@ -18,8 +18,6 @@
 #                     and published to npm (publisher/npm), Docker
 #                     (publisher/docker) and a GitHub Release
 #                     (publisher/release)
-#   push to release/0.* the gates on that commit, then the same release, for
-#                     that branch's series
 #   hourly            the canary Docker image of main's head, when main moved
 #
 # Nothing on the merge path waits on a gate: a commit that fails one is passed
@@ -32,16 +30,14 @@
 # the Docker Hub token are secrets of the `release` environment. The CI evidence
 # App's key, the only identity whose marks count, is the `ci-evidence`
 # environment's, and the jobs that post marks hold nothing else. Both
-# environments admit only main and release/0.*. Every publish step skips what
+# environments admit only main. Every publish step skips what
 # already exists, so a failed run is recovered by re-running it.
 
 name: Release
 
 on:
   push:
-    # release/0.N.x only: today's release/v<version> and the old release/sdk-*
-    # branches are not release lines.
-    branches: [main, "release/0.*"]
+    branches: [main]
   schedule:
     - cron: "7 * * * *"
     - cron: "0 7 * * *"
@@ -51,14 +47,9 @@ on:
         description: "What to run now"
         type: choice
         # release: release now, from the marks already there, as the daily
-        # run does. release-branch: create release/<line>.x from that line's
-        # newest tag. To gate a commit now, run release-gates.yml.
-        options: [release, release-branch, docker-canary]
+        # run does. To gate a commit now, run release-gates.yml.
+        options: [release, docker-canary]
         default: release
-      line:
-        description: "release-branch only: the previous line to branch, such as 0.19"
-        type: string
-        required: false
 
 env:
   BUN_VERSION: 1.4.4
@@ -74,10 +65,9 @@ permissions: {}
 # image job are not releases and stay out of it.
 concurrency:
   group: >-
-    ${{ ((github.event_name == 'push' && github.ref_name != 'main')
-      || github.event.schedule == '0 7 * * *'
+    ${{ (github.event.schedule == '0 7 * * *'
       || (github.event_name == 'workflow_dispatch' && inputs.task == 'release'))
-      && format('release-chain-{0}', github.ref_name) || format('run-{0}', github.run_id) }}
+      && 'release-chain' || format('run-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -89,7 +79,6 @@ jobs:
       contents: read
     outputs:
       task: ${{ steps.route.outputs.task }}
-      gates: ${{ steps.route.outputs.gates }}
       release: ${{ steps.route.outputs.release }}
       prs: ${{ steps.route.outputs.prs }}
     steps:
@@ -102,24 +91,19 @@ jobs:
           EVENT: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
           TASK: ${{ inputs.task }}
-          REF_NAME: ${{ github.ref_name }}
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           task=""
           case "$EVENT" in
             push)
-              if [ "$REF_NAME" = "main" ]; then
-                task=canary
-                # The merge queue may land several PRs in one push.
-                prs="$(node --input-type=module -e '
-                  import { prsInPush } from "./scripts/release/git.mjs";
-                  console.log(prsInPush(process.argv[1], "HEAD").join(","));
-                ' "$BEFORE")"
-                echo "prs=$prs" >> "$GITHUB_OUTPUT"
-              else
-                task=branch
-              fi
+              task=canary
+              # The merge queue may land several PRs in one push.
+              prs="$(node --input-type=module -e '
+                import { prsInPush } from "./scripts/release/git.mjs";
+                console.log(prsInPush(process.argv[1], "HEAD").join(","));
+              ' "$BEFORE")"
+              echo "prs=$prs" >> "$GITHUB_OUTPUT"
               ;;
             schedule)
               case "$SCHEDULE" in
@@ -131,19 +115,14 @@ jobs:
               task="$TASK"
               ;;
           esac
-          # main's gates run from release-gates.yml as main moves; a release
-          # branch is gated here, in its own release chain.
-          case "$task" in
-            branch) gates=true; release=true ;;
-            release) gates=false; release=true ;;
-            *) gates=false; release=false ;;
-          esac
+          # The gates run from release-gates.yml as main moves.
+          release=false
+          if [ "$task" = release ]; then release=true; fi
           {
             echo "task=$task"
-            echo "gates=$gates"
             echo "release=$release"
           } >> "$GITHUB_OUTPUT"
-          echo "::notice title=Release::$EVENT on $REF_NAME -> $task (gates=$gates release=$release)"
+          echo "::notice title=Release::$EVENT -> $task"
 
   canary:
     name: Canary
@@ -371,21 +350,10 @@ jobs:
           node scripts/release/next-release.mjs --out preview >/dev/null
           node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md
 
-  gates:
-    name: Gates
-    needs: route
-    if: needs.route.outputs.gates == 'true'
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/release-gates.yml
-
   plan:
     name: Plan the release
-    # After the gates when this run had any; the candidate is chosen by the
-    # marks either way.
-    needs: [route, gates]
-    if: ${{ !cancelled() && needs.route.outputs.release == 'true' }}
+    needs: route
+    if: needs.route.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Reading needs no key: the workflow's own token reads statuses, tags,
@@ -416,7 +384,6 @@ jobs:
 
       - name: Held?
         id: hold
-        if: github.ref_name == 'main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/preview.mjs held | tee -a "$GITHUB_OUTPUT"
@@ -433,7 +400,7 @@ jobs:
             echo "action=none" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          node scripts/release/release-candidate.mjs --branch "$GITHUB_REF_NAME" \
+          node scripts/release/release-candidate.mjs \
             --creator "$EVIDENCE_BOT" --out release-plan
 
       # A version's image is published once: a resumed or re-run release
@@ -662,7 +629,6 @@ jobs:
             --release "$TAG" --release-url "$RELEASE_URL"
 
       - name: Rewrite the Next release issue
-        if: github.ref_name == 'main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -774,33 +740,3 @@ jobs:
       current_version: ${{ needs.docker-canary-plan.outputs.version }}
       ref: ${{ needs.docker-canary-plan.outputs.sha }}
       tags: canary
-
-  release-branch:
-    name: Release branch
-    needs: route
-    if: needs.route.outputs.task == 'release-branch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - name: Release App token
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-workflows: write
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          LINE: ${{ inputs.line }}
-        run: node scripts/release/release-branch.mjs --line "$LINE"

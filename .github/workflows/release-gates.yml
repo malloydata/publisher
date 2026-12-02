@@ -12,9 +12,7 @@
 #   it, so after a run ends the next one tests the newest commit, which holds
 #   every change since. A push that ships nothing (paths-ignore, mirroring
 #   scripts/release/paths.mjs) does not start a run.
-# - workflow_call: release.yml, for a push to a release/0.N.x branch, gates
-#   that commit before releasing it.
-# - workflow_dispatch: gate the head of the dispatched branch now.
+# - workflow_dispatch: gate main's head now.
 #
 # Nothing on the merge path waits on a gate.
 
@@ -35,7 +33,6 @@ on:
       - "docs/**"
       - "changelog/**"
       - "*.md"
-  workflow_call:
   workflow_dispatch:
 
 permissions: {}
@@ -90,8 +87,7 @@ jobs:
       # The gates tested github.sha, the commit this run started on. A gate is a
       # success only when its own jobs ran and passed: a called workflow whose
       # legs were skipped also reports success. A gate that was cancelled says
-      # nothing about the commit, so it leaves no mark. Called from release.yml,
-      # each job's name carries the caller's job name in front.
+      # nothing about the commit, so it leaves no mark.
       - name: Mark the commit
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -112,8 +108,7 @@ jobs:
               *) echo none; return ;;
             esac
             for name in "$@"; do
-              awk -v n="$name" '$0 == n || substr($0, length($0) - length(n) - 2) == " / " n { found = 1 }
-                END { exit !found }' <<<"$passed" || { echo failure; return; }
+              grep -qxF "$name" <<<"$passed" || { echo failure; return; }
             done
             echo success
           }

@@ -16,7 +16,7 @@
 // Anyone with write access can post a status, and a workflow on any branch can
 // post one with its own token, so a mark counts only when the CI evidence App
 // posted it. That App's key is a secret of the `ci-evidence` environment, which
-// only main and release/0.* reach, and it can post statuses and nothing else.
+// only main reaches, and it can post statuses and nothing else.
 
 import { fileURLToPath } from "node:url";
 import { repo, request } from "./github.mjs";

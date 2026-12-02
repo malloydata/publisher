@@ -27,17 +27,15 @@ const MARK = "\u0001";
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
 
 /**
- * A line's release tags, newest first: `{ tag, version }`. With `series`
- * ("0.19"), only that minor line's. Prerelease versions are never tagged, and
- * a tag that is not a plain version is ignored.
+ * A line's release tags, newest first: `{ tag, version }`. Prerelease versions
+ * are never tagged, and a tag that is not a plain version is ignored.
  */
-export function releaseTags(line, { series = null, cwd = process.cwd() } = {}) {
+export function releaseTags(line, { cwd = process.cwd() } = {}) {
   return git(["tag", "--list", `${line.tagPrefix}*`], cwd)
     .split("\n")
     .filter(Boolean)
     .map((tag) => ({ tag, version: tag.slice(line.tagPrefix.length) }))
     .filter(({ version }) => RELEASE_VERSION.test(version))
-    .filter(({ version }) => !series || version.startsWith(`${series}.`))
     .sort((a, b) => compareVersions(b.version, a.version));
 }
 
@@ -55,16 +53,16 @@ export function commitOf(ref = "HEAD", cwd = process.cwd()) {
 }
 
 /**
- * A line's last release as seen from `ref`: its newest tag (in `series`, when
- * given), the tagged commit, and the base the next release counts from. Null
+ * A line's last release as seen from `ref`: its newest tag, the tagged commit,
+ * and the base the next release counts from. Null
  * when the line has no tag. Tags on the commits in `skipSha` are passed over,
  * which is how an unfinished release finds the release before it.
  */
 export function lastRelease(
   line,
-  { ref = "HEAD", series = null, skipSha = null, cwd = process.cwd() } = {},
+  { ref = "HEAD", skipSha = null, cwd = process.cwd() } = {},
 ) {
-  for (const { tag, version } of releaseTags(line, { series, cwd })) {
+  for (const { tag, version } of releaseTags(line, { cwd })) {
     const sha = shaOf(tag, cwd);
     if (sha === skipSha) continue;
     let base;

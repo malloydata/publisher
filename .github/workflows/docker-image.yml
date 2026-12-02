@@ -15,7 +15,7 @@ on:
         required: false
         type: string
       tags:
-        description: "Tags besides the version, space-separated (release.yml: `latest 0.19` for a release, `0.18` from a release branch, `canary` for a canary). Empty: `latest` for a release version, `next` for a prerelease"
+        description: "Tags besides the version, space-separated (release.yml: `latest 0.19` for a release, `canary` for a canary). Empty: `latest` for a release version, `next` for a prerelease"
         required: false
         type: string
 
@@ -32,7 +32,7 @@ jobs:
   build:
     runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     # The Docker Hub token is a secret of the release environment, which only
-    # main and release/0.* reach; release.yml is this workflow's only caller.
+    # main reaches; release.yml is this workflow's only caller.
     environment: release
     strategy:
       fail-fast: false

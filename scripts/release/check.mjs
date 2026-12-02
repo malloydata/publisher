@@ -4,8 +4,7 @@
 
 // The `Release` check, run on every pull request and merge-queue entry.
 //
-//   node scripts/release/check.mjs --base <base sha or ref> --base-branch <name>
-//                                  [--title <PR title>]
+//   node scripts/release/check.mjs --base <base sha or ref> [--title <PR title>]
 //
 // Without --title it reads the title from the head commit's subject, which on a
 // merge-queue entry is the PR's squash commit. Apart from a breaking change, it
@@ -24,10 +23,9 @@ import { parseTitle } from "./titles.mjs";
  * git.
  *
  * @param title        the PR title (or squash-commit subject)
- * @param baseBranch   the branch the PR merges into
  * @param changesets   [{ path, text }] added or modified changeset files
  */
-export function checkPullRequest({ title, baseBranch, changesets = [] }) {
+export function checkPullRequest({ title, changesets = [] }) {
   const problems = [];
 
   const parsed = parseTitle(title);
@@ -37,7 +35,6 @@ export function checkPullRequest({ title, baseBranch, changesets = [] }) {
     );
   }
 
-  let breakingChangeset = false;
   for (const { path, text } of changesets) {
     let changeset;
     try {
@@ -56,9 +53,7 @@ export function checkPullRequest({ title, baseBranch, changesets = [] }) {
         problems.push(
           `${path} is "major", which would make Publisher 1.0.0. A breaking change is "minor" while Publisher is pre-1.0.`,
         );
-      } else if (level === "minor") {
-        breakingChangeset = true;
-      } else if (level !== "patch") {
+      } else if (level !== "patch" && level !== "minor") {
         problems.push(
           `${path} has level "${level}"; use patch, or minor for a breaking change.`,
         );
@@ -66,10 +61,6 @@ export function checkPullRequest({ title, baseBranch, changesets = [] }) {
     }
   }
 
-  const breaking = Boolean(parsed?.breaking) || breakingChangeset;
-  if (breaking && baseBranch.startsWith("release/")) {
-    problems.push("A breaking change cannot be backported to a release branch.");
-  }
   if (parsed?.breaking && changesets.length === 0) {
     problems.push(
       "A breaking change needs a changeset whose note is the migration step.",
@@ -92,7 +83,6 @@ function option(name, fallback) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const base = option("base");
-  const baseBranch = option("base-branch");
   const title =
     option("title") ?? git("log", "-1", "--format=%s", "HEAD").trim();
 
@@ -115,7 +105,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         !/README\.md$/i.test(path),
     )
     .map(({ path }) => ({ path, text: git("show", `HEAD:${path}`) }));
-  const problems = checkPullRequest({ title, baseBranch, changesets });
+  const problems = checkPullRequest({ title, changesets });
   for (const problem of problems)
     console.log(`::error title=Release check::${problem}`);
   if (problems.length) process.exit(1);
