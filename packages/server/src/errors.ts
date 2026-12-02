@@ -1046,9 +1046,9 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
  * A connection's own setup (an `attachedDatabases` ATTACH, its `setupSQL`, a
  * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
  * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
- * the fault is the connection's configuration, so a retry crashes it again and
- * a restart reruns the same setup (a retry never reaches it: the latch
- * answers first). It names the error class only, as
+ * the fault is the connection's configuration, so a retry fails the same way
+ * (the latch answers it) and a restart reruns the same setup. It names the
+ * error class only, as
  * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
  */
 export class ConnectionSetupCrashedError extends ConnectionError {
