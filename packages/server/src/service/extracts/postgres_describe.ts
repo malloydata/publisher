@@ -301,7 +301,7 @@ class PgCatalog {
                origin,
                fix: {
                   ...TEXT_CAST,
-                  note: `casts the record to its text form; or select each member (${members.join(", ")}) as its own column in the origin's SQL`,
+                  note: `casts the record to its text form, where a member's citext or nondeterministic collation no longer applies: the text compares byte for byte; or select each member (${members.join(", ")}) as its own column in the origin's SQL`,
                },
             },
          };
@@ -545,6 +545,11 @@ async function aggregateNumeric(
       return {
          ...type,
          reason: `${name} of ${o.origin}, which may overflow DECIMAL(${DUCKDB_MAX_PRECISION},${m[2]})`,
+         fix: {
+            cast: `::"numeric(${DUCKDB_MAX_PRECISION},${m[2]})"`,
+            changesValues: true,
+            note: `keeps the column's scale, ${m[2]}; a sum past 38 digits cannot be held, so the cast fails at the origin when the sum outgrows it`,
+         },
       };
    }
    return {

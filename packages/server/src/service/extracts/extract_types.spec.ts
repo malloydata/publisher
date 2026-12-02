@@ -199,7 +199,7 @@ describe("judgeExtractColumns", () => {
             fix: [
                {
                   requires_confirmation: true,
-                  note: "select the member as its own column and leave r out of the query",
+                  note: "adds the member as its own column, r_i; it does not remove r, which still refuses the extract until it is taken out of the query",
                   edits: [
                      {
                         kind: "set_query_column",

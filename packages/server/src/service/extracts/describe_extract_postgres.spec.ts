@@ -375,8 +375,8 @@ describe.skipIf(!POSTGRES_URL)(
                fix: [
                   {
                      requires_confirmation: true,
-                     note: expect.stringContaining(
-                        "or select each member (street, zip, lines) as its own column",
+                     note: expect.stringMatching(
+                        /a member's citext or nondeterministic collation no longer applies.*or select each member \(street, zip, lines\) as its own column/,
                      ),
                      edits: [
                         {
@@ -455,6 +455,28 @@ query: padded is orders -> { select: code is code::"text" }`;
                "sum() of numeric(38,2), which may overflow DECIMAL(38,2)",
             ),
          });
+         // The fix keeps the column's own scale, and says what it cannot do.
+         for (const [column, expression] of [
+            ["s38", 'w38.sum()::"numeric(38,2)"'],
+            ["s30", 'w30.sum()::"numeric(38,30)"'],
+         ]) {
+            expect(findingsAt(d, column)[0].fix).toEqual([
+               {
+                  requires_confirmation: true,
+                  note: expect.stringContaining(
+                     "a sum past 38 digits cannot be held",
+                  ),
+                  edits: [
+                     {
+                        kind: "set_query_column",
+                        query: "wide_sums",
+                        column,
+                        expression,
+                     },
+                  ],
+               },
+            ]);
+         }
          // What the refusal saves: the sum does not fit DECIMAL(38,2).
          const [row] = (
             await admin(readerUrl, (c) =>

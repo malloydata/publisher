@@ -72,6 +72,11 @@ export type OriginType =
         readonly origin: string;
         /** What makes it unconstrained: `a bare numeric column`, `avg`, … */
         readonly reason: string;
+        /**
+         * The cast that fixes it when one fits better than
+         * {@link UNCONSTRAINED_NUMERIC_CAST} (a wide sum keeps its scale).
+         */
+        readonly fix?: OriginCast;
      }
    | {
         readonly kind: "list";
@@ -192,8 +197,9 @@ function leavesOf(t: OriginType, path: string, out: Leaf[] = []): Leaf[] {
 
 /**
  * The fix for an unmapped member at `path` of column `column`: select the
- * member as its own column, cast, and leave the column out. A member under
- * an array has no query column of its own, so its fix is the note alone.
+ * member as its own column, cast. No edit kind removes a column, so the
+ * note says the column itself must still be taken out. A member under an
+ * array has no query column of its own, so its fix is the note alone.
  */
 function memberFix(
    query: string | undefined,
@@ -208,12 +214,13 @@ function memberFix(
          edits: [],
       };
    }
+   const own = path.replace(/\./g, "_");
    return castFix(
       query,
-      path.replace(/\./g, "_"),
+      own,
       `${path}${fix.cast}`,
       true,
-      `select the member as its own column and leave ${column} out of the query${fix.note ? `; ${fix.note}` : ""}`,
+      `adds the member as its own column, ${own}; it does not remove ${column}, which still refuses the extract until it is taken out of the query${fix.note ? `; ${fix.note}` : ""}`,
    );
 }
 
@@ -279,9 +286,13 @@ export function judgeExtractColumns(
                        castFix(
                           ctx.query,
                           column.name,
-                          castExpression(column, UNCONSTRAINED_NUMERIC_CAST),
+                          castExpression(
+                             column,
+                             t.fix?.cast ?? UNCONSTRAINED_NUMERIC_CAST,
+                          ),
                           true,
-                          "rounds to 9 decimal places at the origin; pick the scale the values need",
+                          t.fix?.note ??
+                             "rounds to 9 decimal places at the origin; pick the scale the values need",
                        ),
                     ]
                   : [],
