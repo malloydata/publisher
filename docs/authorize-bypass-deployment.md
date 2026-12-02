@@ -113,8 +113,10 @@ as `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS` is set:
    `PUBLISHER_AUTHORIZE_BYPASS_SECRET` to the new one, and restart. Callers still sending the old
    secret are admitted.
 2. Move every caller to the new secret.
-3. When `publisher_authorize_bypass_previous_secret_total` stays at zero, unset
-   `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS` and restart.
+3. When `publisher_authorize_bypass_previous_secret_total` has stopped increasing on every server
+   for longer than your least frequent caller runs (a full indexing cycle, say), unset
+   `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS` and restart. The counter is cumulative per process,
+   so it stays above zero until a restart: watch its increase, not its value.
 
 The previous secret is compared the same way as the current one, exactly and in constant time, and it
 is ignored while `PUBLISHER_AUTHORIZE_BYPASS_SECRET` is unset. Leave it set only for the rotation: until

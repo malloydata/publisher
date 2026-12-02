@@ -48,7 +48,7 @@ const bypassCounter = lazyCounter(
 );
 const bypassPreviousSecretCounter = lazyCounter(
    "publisher_authorize_bypass_previous_secret_total",
-   "Requests whose authorize bypass header carried the previous secret (`authorize.bypassSecretPrevious`) rather than the current one. While the bypass secret rotates, the callers not yet moved to the new secret; once it stays at zero, the previous secret can be unset.",
+   "Requests whose authorize bypass header carried the previous secret (`authorize.bypassSecretPrevious`) rather than the current one. While the bypass secret rotates, the callers not yet moved to the new secret; once it stops increasing on every server for a full caller cycle, the previous secret can be unset.",
 );
 const rowLevelDecisionCounter = lazyCounter(
    "publisher_authorize_row_level_total",
