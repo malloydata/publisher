@@ -48,7 +48,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { strictLivenessScope } from "./strict_liveness";
 import {
    attachDuckLakeReadWrite,
    buildEnvironmentMalloyConfig,
@@ -353,6 +352,11 @@ async function servingEnvironment(kind: ServingKind) {
    return { environment, lookup, first, parquet };
 }
 
+/** What the sharing module holds down right now, as the specs read it: `connection` while any connection is, else null. */
+function heldDownNow(): "connection" | null {
+   return heldDownConnections().length > 0 ? "connection" : null;
+}
+
 /** The ids the committed data holds, read on `connection`. */
 async function committedIds(
    connection: MalloyDuckDBConnection,
@@ -395,7 +399,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
             (e) => message(e),
          );
          result.abandoned = abandonedDuckDBInstanceCount();
-         result.unrecoverable = strictLivenessScope() ?? null;
+         result.unrecoverable = heldDownNow();
       }
       result.refusal = null;
       let fresh: Awaited<ReturnType<typeof lookup>> | undefined;
@@ -411,7 +415,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
       }
       if (!txn) {
          result.abandoned = abandonedDuckDBInstanceCount();
-         result.unrecoverable = strictLivenessScope() ?? null;
+         result.unrecoverable = heldDownNow();
       }
       if (result.refusal !== null && round + 1 < rounds) {
          current = await servingEnvironment(kind);
@@ -428,7 +432,7 @@ async function serving(kind: ServingKind, txn: boolean, rounds: number) {
    return {
       rounds: out,
       abandoned: abandonedDuckDBInstanceCount(),
-      unrecoverable: strictLivenessScope() ?? null,
+      unrecoverable: heldDownNow(),
    };
 }
 
@@ -471,7 +475,7 @@ async function memoryLakes() {
          error: error && message(error),
          invalidated: isInvalidatedDuckDBConnection(first),
          abandoned: abandonedDuckDBInstanceCount(),
-         unrecoverable: strictLivenessScope() ?? null,
+         unrecoverable: heldDownNow(),
          heldDown: heldDownConnections(),
       });
       last = open;
@@ -491,7 +495,7 @@ async function memoryLakes() {
       refusal,
       rows,
       abandoned: abandonedDuckDBInstanceCount(),
-      unrecoverable: strictLivenessScope() ?? null,
+      unrecoverable: heldDownNow(),
       heldDown: heldDownConnections(),
    };
 }
@@ -542,7 +546,7 @@ async function sibling() {
       closed,
       rows,
       abandoned: abandonedDuckDBInstanceCount(),
-      unrecoverable: strictLivenessScope() ?? null,
+      unrecoverable: heldDownNow(),
    };
 }
 
@@ -595,7 +599,7 @@ async function store(txn: boolean) {
       cause: error?.cause ? message(error.cause) : null,
       rows,
       rowsAfterWrite,
-      unrecoverable: strictLivenessScope() ?? null,
+      unrecoverable: heldDownNow(),
    };
 }
 

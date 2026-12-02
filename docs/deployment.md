@@ -148,20 +148,23 @@ costs its connection, never the process:
   an extension blocked on the network, say) is down the same way.
 - An in-memory connection (`ducklake`, MotherDuck) whose instance was abandoned is replaced on the next lookup,
   while the process holds no more than four abandoned instances. Past that cap, one whose instance dies is held
-  down. Editing its config makes it a different connection, which opens fresh.
+  down. Editing its config so it opens under new settings makes it a different connection, which opens fresh.
 
 A connection that is down answers `503` with `reason: CONNECTION_UNRECOVERABLE` and no `Retry-After` until the
 server restarts or is redeployed, so a router reruns its queries on another replica. The server's other
 connections keep serving. `GET /api/v0/status` and the MCP `get_status` list each one under `unrecoverable`, by
-`environment`, `kind` (`connection` or a storage `destination`) and `name`, and omit the field when none is down.
-The list and `?strict=true` read one record, so the probe fails exactly while the list is non-empty. A package's
-private `duckdb` sandbox is never listed (its package is the one that fails); the log names it. Editing a down
-connection's config brings it back and clears its entry.
+`environment`, `kind` (`connection`, a storage `destination`, or a `package`, whose private `duckdb` sandbox is
+down) and `name`, and omit the field when none is down. `?strict=true` reads that same list, so the probe fails
+exactly while the list is non-empty. An edit clears an entry only when it opens the connection under a new file or
+new settings; the same file stays refused, so reverting the edit lists it again.
 
 Two consequences follow. A file `duckdb` connection with any `ATTACH` is one fatal query from down on a server.
 And the cap is process-wide and counts every abandon, a file's included: past it, any in-memory catalog
 connection whose instance dies stays down. Past the cap with no connection held down (a late failed close, say),
-nothing is listed and no probe fails; `publisher_duckdb_abandoned_instances` shows the leak.
+nothing is listed and no probe fails; `publisher_duckdb_abandoned_instances` shows the leak. The same holds for a
+scope nothing live owns (a deleted environment, a connection test, a build session's work directory, a connection
+built outside any scope): it is in neither the list nor the probe, the `duckdb_connection_unrecoverable` log names it,
+and the gauge counts its memory.
 
 Only Publisher's own database takes the whole process down: when `publisher.db` fails to reopen twice, or fails
 to close its invalidated instance or a replacement that did not open, its requests answer `503` with
@@ -172,7 +175,7 @@ to close its invalidated instance or a replacement that did not open, its reques
 | Probe | Fails on |
 | --- | --- |
 | `GET /health/liveness` | the store only: `503 {"status":"DOWN","reason":"STORE_UNRECOVERABLE"}`. |
-| `GET /health/liveness?strict=true` | the store, and any connection that is down, which is any entry in `/status` `unrecoverable`: `503 {"status":"DOWN","reason":"CONNECTION_UNRECOVERABLE"}` (the store's reason when both are). |
+| `GET /health/liveness?strict=true` | the store, and any entry in `/status` `unrecoverable` (the probe reads that list): `503 {"status":"DOWN","reason":"CONNECTION_UNRECOVERABLE"}` (the store's reason when both are). |
 
 A restart brings a down connection back, and costs everything else the server is serving. Where one server is
 shared by many tenants or connections, keep the plain probe: a restart costs every tenant, and the router steers
@@ -202,7 +205,7 @@ and never carry a DuckDB message:
 | `duckdb_instance_invalidated` | A fatal error invalidated a shared instance (`fatalType`: `INTERNAL` or `FATAL`). |
 | `duckdb_instance_abandoned` | An invalidated instance was kept for good, with its `cause`: `catalog` (it attached a catalog or opened as one), `failed_disconnect` or `failed_close`. |
 | `duckdb_instance_unrecoverable` | Both probes now fail, once: `publisher.db` could not be reopened or closed (`source: store`, `scope: process`). A connection that is down is `duckdb_connection_unrecoverable` instead. |
-| `duckdb_connection_unrecoverable` | A connection is down until a restart, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name; a package sandbox appears only here. |
+| `duckdb_connection_unrecoverable` | A connection is down until a restart, once per lost instance: its `source` (`abandoned_cap`: past four abandoned instances; `file_instance`: a file's instance was abandoned; `drain_overdue`: a dead file instance still draining after two lookup waits), and the `owner`, `root`, `connection` and `kind` that say which connection to fix. `/status` `unrecoverable` lists it by name when a live environment, destination or package owns it; any other scope appears only here. |
 | `duckdb_store_invalidated` | The `publisher.db` instance was invalidated by a fatal error (`fatalType`) and is being replaced. |
 | `duckdb_store_reopen_failed` | The replacement `publisher.db` instance did not open (`errorCode`); the next statement tries once more, and a second failure fails liveness (`store`). A cleanup that failed while reopening is not retried: the store is already unrecoverable. |
 

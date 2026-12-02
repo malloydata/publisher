@@ -74,7 +74,7 @@ describe("DuckDB instance metrics", () => {
       }
    });
 
-   it("counts each refusal answered over REST and MCP by its kind, and nothing else", async () => {
+   it("counts each refusal answered over REST and MCP by the reason code the caller got, and nothing else", async () => {
       internalErrorToHttpError(new DuckDBInstanceUnrecoverableError());
       internalErrorToHttpError(new DuckDBInstanceReplacingError());
       internalErrorToHttpError(new DuckDBInstanceReplacingError());
@@ -91,10 +91,10 @@ describe("DuckDB instance metrics", () => {
       });
       internalErrorToHttpError(new NotImplementedError("nope"));
 
-      expect(await refusals("duckdb_instance_unrecoverable")).toBe(1);
-      expect(await refusals("duckdb_instance_replacing")).toBe(3);
-      expect(await refusals("store_unrecoverable")).toBe(1);
-      expect(await refusals("ducklake_catalog_unavailable")).toBe(1);
+      expect(await refusals("CONNECTION_UNRECOVERABLE")).toBe(1);
+      // A lost DuckLake catalog answers the same reason as an instance being replaced.
+      expect(await refusals("CONNECTION_REPLACING")).toBe(4);
+      expect(await refusals("STORE_UNRECOVERABLE")).toBe(1);
       expect(
          await harness.collectCounter("publisher_duckdb_refusals_total"),
       ).toBe(6);

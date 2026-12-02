@@ -9513,6 +9513,12 @@ components:
           type: boolean
           description: True while the version serves a model older than its content because the newer content failed to
             compile; `status` stays `ready` and `error` says why. As `LoadError.stale` on `/status`.
+        unrecoverable:
+          type: boolean
+          description: "True while this version's own DuckDB sandbox answers 503 `CONNECTION_UNRECOVERABLE` and this
+            server will not reopen it until it restarts or is redeployed. Absent otherwise, as `stale` is. As
+            `WarehouseHandleStatus.unrecoverable` on a connection or destination; `GET /health/liveness?strict=true`
+            fails exactly while one is true."
         error:
           description: "Present when the last load or compile failed: with `status: failed`, why nothing answers; with `stale`,
             why the newer content did not compile while the last good compile keeps serving. Absent otherwise.
@@ -9625,9 +9631,10 @@ components:
           type: boolean
           description: "True while this connection or destination answers 503 `CONNECTION_UNRECOVERABLE` and this server
             will not reopen it until it restarts or is redeployed: a DuckDB instance a fatal error invalidated could not
-            be closed safely. Absent otherwise, as `LoadError.stale` is. Cleared when an edit reopens the handle under a
-            new configuration. `GET /health/liveness?strict=true` fails exactly while a handle is unrecoverable (or the
-            server's own database is lost)."
+            be closed safely. Absent otherwise, as `LoadError.stale` is. An edit clears it only when it opens the handle
+            under a new file or new settings; the same file stays refused. `GET /health/liveness?strict=true` fails
+            exactly while a handle, or a version, is unrecoverable (or the server's own database is lost), and a
+            scope no live environment or package owns is neither."
       readOnly: true
 
     WithheldFields:

@@ -1195,6 +1195,8 @@ export function compileOnlyDestinationConfig(base: MalloyConfig): MalloyConfig {
 export type EnvironmentMalloyConfig = {
    malloyConfig: MalloyConfig;
    apiConnections: InternalConnection[];
+   /** A newer generation replaces this one, which now only drains: its lookups no longer list a held-down connection. */
+   retire: () => void;
    // Releases both core-managed connections and Publisher wrapper-managed
    // DuckDB connections captured by wrapConnections.
    releaseConnections: () => Promise<void>;
@@ -1713,6 +1715,8 @@ export function buildEnvironmentMalloyConfig(
    const joinsKilled = new Set<string>();
    let stopWatchingDeaths: (() => void) | undefined;
    let poolsReleased = false;
+   // Set when a newer generation replaces this one, which then only drains.
+   let retired = false;
    const snowflakeConnectionCache = new Map<
       string,
       Promise<SnowflakeConnection>
@@ -1773,6 +1777,7 @@ export function buildEnvironmentMalloyConfig(
                (resolved !== undefined
                   ? assembled.metadata.get(resolved)?.apiConnection.type
                   : undefined) ?? "unknown",
+            current: () => !retired && !poolsReleased,
          },
          build,
       );
@@ -2631,6 +2636,9 @@ export function buildEnvironmentMalloyConfig(
    return {
       malloyConfig,
       apiConnections: assembled.apiConnections,
+      retire: () => {
+         retired = true;
+      },
       releaseConnections: async () => {
          if (origin === "storage-destination") {
             forgetDestinationSessions(environmentPath, malloyConfig);

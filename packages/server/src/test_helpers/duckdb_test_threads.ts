@@ -46,7 +46,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
-import { resetStrictLivenessForTests } from "./strict_liveness";
+import { resetLivenessStateForTests } from "./liveness_state";
 import { resetDuckDBDeathForTests } from "../service/duckdb_hard_close";
 
 const cap = process.env.PUBLISHER_TEST_DUCKDB_THREADS ?? "2";
@@ -97,7 +97,7 @@ proto.init = function (this: Internals): Promise<void> {
 
 afterEach(async () => {
    resetDuckDBDeathForTests();
-   resetStrictLivenessForTests();
+   resetLivenessStateForTests();
    while (pendingInits.size > 0) await Promise.allSettled([...pendingInits]);
    for (const [key, activeDB] of Object.entries(DuckDBConnection.activeDBs)) {
       const directory = directoryOf.get(activeDB);

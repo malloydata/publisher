@@ -1217,6 +1217,7 @@ export class Environment {
          );
       }
       if (previous && previous !== this.destinationMalloyConfig) {
+         previous.retire();
          this.retireConnectionGeneration(
             `environment ${this.environmentName} destinations`,
             () => previous.releaseConnections(),
@@ -1581,6 +1582,17 @@ export class Environment {
     */
    public getLoadedPackages(): Package[] {
       return [...this.packages.values()];
+   }
+
+   /** The name of the loaded package, or loaded version of one, whose directory is `path`; never loads anything. */
+   public loadedPackageNameAt(path: string): string | undefined {
+      const loaded = [
+         ...this.packages.values(),
+         ...(this.versionService?.cache.entries() ?? []).map(([, , v]) => v),
+      ];
+      return loaded
+         .find((pkg) => pkg.getPackagePath() === path)
+         ?.getPackageName();
    }
 
    /**
@@ -6731,6 +6743,7 @@ export class Environment {
       // fallback list the desired state. See {@link connectionsAuthoritative}.
 
       if (previousMalloyConfig !== malloyConfig) {
+         previousMalloyConfig.retire();
          this.retireConnectionGeneration(
             `environment ${this.environmentName}`,
             async () => {

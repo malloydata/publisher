@@ -22,10 +22,6 @@ import {
 } from "../test_helpers/ducklake_fake";
 import { kill } from "../test_helpers/duckdb_fatal_fake";
 import { DuckDBInstanceUnrecoverableError } from "../errors";
-import {
-   resetStrictLivenessForTests,
-   strictLivenessScope,
-} from "../test_helpers/strict_liveness";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
 import {
@@ -34,7 +30,9 @@ import {
    resetDuckDBDeathForTests,
 } from "./duckdb_hard_close";
 import { duckDBInstanceId, isInstanceLocked } from "./duckdb_lockdown";
+import { resetLivenessStateForTests } from "../test_helpers/liveness_state";
 import { logger } from "../logger";
+import { heldDownConnections } from "./duckdb_instance_sharing";
 import { isDestinationCatalogUnavailableError } from "./materialization/serve/leg";
 
 /** The schema reads a DuckLake connection overrides. */
@@ -237,7 +235,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
             await killer(await lookup(env))();
          }
          expect(abandonedDuckDBInstanceCount()).toBe(4);
-         expect(strictLivenessScope()).toBeUndefined();
+         expect(heldDownConnections()).toEqual([]);
 
          // The fifth dies inside the lookup's own catalog check: that lookup is refused, not retried onto a fresh instance.
          dying = killer(await lookup(env));
@@ -245,7 +243,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
             DuckDBInstanceUnrecoverableError,
          );
          expect(abandonedDuckDBInstanceCount()).toBe(5);
-         expect(strictLivenessScope()).toBe("connection");
+         expect(heldDownConnections()).toHaveLength(1);
 
          // Refused by every later lookup, its own type, and no further instance opens.
          for (let i = 0; i < 2; i++) {
@@ -289,7 +287,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          error.mockRestore();
          for (const env of envs) await env.releaseConnections().catch(() => {});
          resetDuckDBDeathForTests();
-         resetStrictLivenessForTests();
+         resetLivenessStateForTests();
       }
    });
 

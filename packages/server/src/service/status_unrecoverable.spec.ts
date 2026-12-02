@@ -23,10 +23,9 @@ import { EnvironmentStore } from "./environment_store";
 import { parseEnvironmentName } from "./identity";
 
 /**
- * `/status` `unrecoverable` and strict liveness read one record of the
- * connections held down until a restart (duckdb_instance_sharing.ts), so the
- * list is non-empty exactly while `/health/liveness?strict=true` answers 503
- * for a connection. Each connection here is held down by a real death.
+ * `/status` `unrecoverable` and strict liveness read one list, so the probe
+ * answers 503 for a connection exactly while the list is non-empty. Each
+ * connection here is held down by a real death.
  */
 
 let root: string;
@@ -82,10 +81,10 @@ afterEach(async () => {
    fs.rmSync(root, { recursive: true, force: true });
 });
 
+const environmentOf = (name: string) =>
+   store!.getEnvironment(parseEnvironmentName(name), false);
 const environmentPathOf = async (name: string) =>
-   (
-      await store!.getEnvironment(parseEnvironmentName(name), false)
-   ).getEnvironmentPath();
+   (await environmentOf(name)).getEnvironmentPath();
 
 /** What each of the two computations of `/status` reports, which must agree. */
 async function listed() {
@@ -97,18 +96,36 @@ async function listed() {
 
 async function holdDown(
    name: string,
-   owner: "environment" | "destination" | "package",
-   rootDir: string,
-   kind = "duckdb",
+   scope?: {
+      owner: "environment" | "destination" | "package" | "session";
+      root: string;
+      kind?: string;
+   },
 ) {
    const dir = fs.mkdtempSync(path.join(root, "files-"));
-   const held = await holdDownConnection(dir, name, {
-      owner,
-      root: rootDir,
-      kind,
-   });
+   const held = await holdDownConnection(
+      dir,
+      name,
+      scope && { kind: "duckdb", ...scope },
+   );
    released.push(held.release);
    return held;
+}
+
+/** The strict liveness probe's status code, with the server's wiring: the probe is given the store's list. */
+async function strictLiveness(): Promise<number> {
+   const app = express();
+   registerHealthEndpoints(app, {
+      unrecoverable: () => store!.getUnrecoverable(),
+   });
+   return (await request(app).get("/health/liveness?strict=true")).status;
+}
+
+/** The probe and the list must agree: 503 exactly while the list is non-empty. */
+async function expectProbeFollowsList(): Promise<unknown> {
+   const list = await listed();
+   expect(await strictLiveness()).toBe(list ? 503 : 200);
+   return list;
 }
 
 /** A fresh connection `name` in the environment's scope on a file of its own: a config edit that brings it back. */
@@ -126,13 +143,6 @@ async function reopenedOnAnotherFile(environmentPath: string, name: string) {
    await connection.runSQL("SELECT 1");
 }
 
-/** The strict liveness probe's status code. */
-async function strictLiveness(): Promise<number> {
-   const app = express();
-   registerHealthEndpoints(app);
-   return (await request(app).get("/health/liveness?strict=true")).status;
-}
-
 describe("/status unrecoverable", () => {
    it("is absent while nothing is held down", async () => {
       const status = await store!.getStatus();
@@ -140,13 +150,18 @@ describe("/status unrecoverable", () => {
       expect(
          "unrecoverable" in (await store!.computeStatusFromListings()),
       ).toBe(false);
+      expect(await expectProbeFollowsList()).toBeUndefined();
    });
 
    it("lists a held-down connection by environment, kind and name, never by path", async () => {
       const salesPath = await environmentPathOf("sales");
-      await holdDown("lake", "environment", salesPath, "ducklake");
+      await holdDown("lake", {
+         owner: "environment",
+         root: salesPath,
+         kind: "ducklake",
+      });
 
-      expect(await listed()).toEqual([
+      expect(await expectProbeFollowsList()).toEqual([
          { environment: "sales", kind: "connection", name: "lake" },
       ]);
       // The entry carries three names; no root, file or share key reaches the wire.
@@ -161,54 +176,96 @@ describe("/status unrecoverable", () => {
 
    it("lists a held-down storage destination as a destination, in its own environment", async () => {
       const opsPath = await environmentPathOf("ops");
-      await holdDown(
-         "warehouse",
-         "destination",
-         storageDestinationRoot(opsPath),
-      );
+      await holdDown("warehouse", {
+         owner: "destination",
+         root: storageDestinationRoot(opsPath),
+      });
 
-      expect(await listed()).toEqual([
+      expect(await expectProbeFollowsList()).toEqual([
          { environment: "ops", kind: "destination", name: "warehouse" },
       ]);
    });
 
-   it("omits a package's sandbox and a root no environment owns, which the log keeps, and lists each connection once", async () => {
-      const salesPath = await environmentPathOf("sales");
-      await holdDown("duckdb", "package", path.join(salesPath, "orders"));
-      await holdDown("gone", "environment", path.join(root, "deleted-env"));
-      expect(await listed()).toBeUndefined();
-      // Held down all the same: the probe reads the record, not the list.
-      expect(heldDownConnections()).toHaveLength(2);
+   it("lists a held-down package sandbox by its package name, once, whatever the sandbox's kind", async () => {
+      // A published package is held as a version, which the list reaches too.
+      const packagePath = (await environmentOf("sales"))
+         .peekVersion("orders", "1.0.0")!
+         .getPackagePath();
+      await holdDown("duckdb", {
+         owner: "package",
+         root: packagePath,
+         kind: "sandbox",
+      });
+      await holdDown("duckdb", {
+         owner: "package",
+         root: packagePath,
+         kind: "other",
+      });
 
-      // Two connection types under one name and root are one entry.
-      await holdDown("lake", "environment", salesPath, "duckdb");
-      await holdDown("lake", "environment", salesPath, "ducklake");
-      expect(await listed()).toEqual([
+      expect(await expectProbeFollowsList()).toEqual([
+         { environment: "sales", kind: "package", name: "orders" },
+      ]);
+   });
+
+   it("lists neither, and does not fail the probe, for a scope nothing live owns: a deleted environment, a build session, a connection built outside any scope", async () => {
+      await holdDown("gone", {
+         owner: "environment",
+         root: path.join(root, "deleted-env"),
+      });
+      await holdDown("session", {
+         owner: "session",
+         root: path.join(root, "work"),
+         kind: "session",
+      });
+      await holdDown("bare");
+      // Held down all the same: the log and the abandoned-instances gauge keep them.
+      expect(heldDownConnections()).toHaveLength(3);
+
+      expect(await expectProbeFollowsList()).toBeUndefined();
+   });
+
+   it("lists two connection types under one name and root once", async () => {
+      const salesPath = await environmentPathOf("sales");
+      await holdDown("lake", {
+         owner: "environment",
+         root: salesPath,
+         kind: "duckdb",
+      });
+      await holdDown("lake", {
+         owner: "environment",
+         root: salesPath,
+         kind: "ducklake",
+      });
+      expect(await expectProbeFollowsList()).toEqual([
          { environment: "sales", kind: "connection", name: "lake" },
       ]);
    });
 
-   it("fails strict liveness exactly while a connection is held down, and a config edit that reopens it clears both", async () => {
-      expect(await strictLiveness()).toBe(200);
-      expect(await listed()).toBeUndefined();
-
+   it("clears the list and the probe with a config edit that opens the connection on another file, and re-lists it when the edit is reverted; a retired generation draining never re-lists it", async () => {
       const salesPath = await environmentPathOf("sales");
-      const held = await holdDown("lake", "environment", salesPath);
-      expect(await strictLiveness()).toBe(503);
-      expect(await listed()).toHaveLength(1);
+      const held = await holdDown("lake", {
+         owner: "environment",
+         root: salesPath,
+      });
+      expect(await expectProbeFollowsList()).toHaveLength(1);
 
-      // The same connection on another file, as an edited config opens it.
       await reopenedOnAnotherFile(salesPath, "lake");
-      expect(await strictLiveness()).toBe(200);
-      expect(await listed()).toBeUndefined();
+      expect(await expectProbeFollowsList()).toBeUndefined();
 
-      // The old file stays refused, and the next lookup of it lists the connection again.
-      const refused = held.open();
-      wrappers.push(refused);
-      await expect(refused.runSQL("SELECT 1")).rejects.toBeInstanceOf(
+      // The retired generation's lookup of the old file is refused, and says nothing.
+      const draining = held.open(() => false);
+      wrappers.push(draining);
+      await expect(draining.runSQL("SELECT 1")).rejects.toBeInstanceOf(
          DuckDBInstanceUnrecoverableError,
       );
-      expect(await strictLiveness()).toBe(503);
-      expect(await listed()).toHaveLength(1);
+      expect(await expectProbeFollowsList()).toBeUndefined();
+
+      // The edit reverted: the current generation's lookup of the same file lists it again.
+      const reverted = held.open(() => true);
+      wrappers.push(reverted);
+      await expect(reverted.runSQL("SELECT 1")).rejects.toBeInstanceOf(
+         DuckDBInstanceUnrecoverableError,
+      );
+      expect(await expectProbeFollowsList()).toHaveLength(1);
    });
 });

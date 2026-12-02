@@ -2065,9 +2065,10 @@ export function isDuckDBRefusal(
    );
 }
 
-/** Count `error` once as an answer refused by a DuckDB instance's loss or replacement; anything else is not counted. */
+/** Count `error` once as an answer refused by a DuckDB instance's loss or replacement, by the reason code the caller gets; anything else is not counted. */
 export function countDuckDBRefusal(error: unknown): void {
-   if (isDuckDBRefusal(error)) recordDuckDBRefusal(error.kind);
+   const reason = errorReason(error);
+   if (isDuckDBRefusal(error) && reason) recordDuckDBRefusal(reason);
 }
 
 /**

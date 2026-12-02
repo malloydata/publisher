@@ -126,12 +126,16 @@ export interface DuckDBIsolationScope {
    root: string;
    /** The connection's kind: its configured type, or `sandbox`, `session`. */
    kind: string;
+   /** Whether the generation building the connection still serves: a retired one draining never puts a cleared connection back on the held-down list. */
+   current?: () => boolean;
 }
 
 /** The scope a construction inside {@link withDuckDBIsolationScope} takes. */
 const constructionScope = new AsyncLocalStorage<DuckDBIsolationScope>();
 /** Each connection's scope key, taken when it first opens. */
 const connectionScopes = new WeakMap<object, string>();
+/** Each connection's {@link DuckDBIsolationScope.current}, when its scope sets one. */
+const connectionCurrent = new WeakMap<object, () => boolean>();
 /** The scope key each instance was opened for. */
 const instanceScopes = new WeakMap<DuckDBActiveInstance, string>();
 /** The scope key of a connection built outside any scope. */
@@ -161,7 +165,7 @@ const deadFiles = new Map<string, OpenFile>();
 const instanceShareKeys = new WeakMap<DuckDBActiveInstance, string>();
 /** No-file share keys whose instance was abandoned past the cap, each with the scope it holds down: refused at open, as an abandoned file is, until the process restarts. */
 const downShareKeys = new Map<string, string>();
-/** The scope keys of the connections held down for good: what `/status` lists and strict liveness fails on. A fresh open of the scope clears it; the refused key stays refused. */
+/** The scope keys of the connections held down for good: the record `/status` lists from (the live scopes among them) and strict liveness reads through that list. A fresh open of the scope clears it; the refused key stays refused. */
 const heldDownScopes = new Set<string>();
 /** Dead instances whose lost connection is already logged. */
 const lostLogged = new WeakSet<DuckDBActiveInstance>();
@@ -563,7 +567,7 @@ export function installDuckDBInstanceSharing(): void {
          if (heldBy !== undefined) {
             // Set synchronously, so the lookup that built this wrapper already sees it.
             this.setupError = new DuckDBInstanceUnrecoverableError();
-            heldDownScopes.add(heldBy);
+            listIfCurrent(this, heldBy);
             return Promise.resolve();
          }
          let cached: DuckDBActiveInstance | undefined =
@@ -616,7 +620,7 @@ export function installDuckDBInstanceSharing(): void {
             }
             if (outcome === "abandoned") {
                this.setupError = new DuckDBInstanceUnrecoverableError();
-               heldDownScopes.add(draining.scope);
+               listIfCurrent(this, draining.scope);
             } else if (wasOverdue) {
                // A call that ignores the interrupt holds it: no restart signal otherwise, only a refusal that never ends.
                holdDown(dead, draining.scope, "drain_overdue");
@@ -829,6 +833,7 @@ function scopeKeyOf(connection: DuckDBConnectionInternals): string {
               scope.kind,
            ]);
    connectionScopes.set(connection, key);
+   if (scope?.current) connectionCurrent.set(connection, scope.current);
    if (scope !== undefined) {
       const digest = createHash("sha256").update(key).digest("hex");
       connection.shareKey = `${connection.shareKey}:scope:${digest}`;
@@ -881,6 +886,12 @@ function attachmentOwner(connection: unknown, connectionName: string): string {
       : scope;
 }
 
+/** Put `scope` back on the held-down list for a lookup refused at its down key, unless the lookup is a retired generation's. */
+function listIfCurrent(connection: object, scope: string): void {
+   if (connectionCurrent.get(connection)?.() === false) return;
+   heldDownScopes.add(scope);
+}
+
 /** Why a connection is held down for good. */
 type HeldDownSource = "abandoned_cap" | "file_instance" | "drain_overdue";
 
@@ -906,7 +917,7 @@ function describeScope(scope: string): HeldDownConnection {
    return { owner, root, connection, kind };
 }
 
-/** The connections no lookup reopens until the server restarts, each once: the one record `/status` and strict liveness read. */
+/** The connections no lookup reopens until the server restarts, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
 export function heldDownConnections(): HeldDownConnection[] {
    return [...heldDownScopes].map(describeScope);
 }

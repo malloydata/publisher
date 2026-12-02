@@ -11,7 +11,7 @@ import * as path from "path";
 import { errorCodeOf } from "../../error_code";
 import { StoreUnrecoverableError } from "../../errors";
 import { logger } from "../../logger";
-import { markUnrecoverable } from "../../liveness";
+import { markStoreUnrecoverable } from "../../liveness";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../service/duckdb_fatal";
 import {
    getDuckDBMemoryLimit,
@@ -266,7 +266,7 @@ export class DuckDBConnection {
 
    private markStoreUnrecoverable(): void {
       this.unrecoverable = true;
-      markUnrecoverable("store");
+      markStoreUnrecoverable();
    }
 
    /** The open connection; call under the mutex, so a queued call sees a replacement. */

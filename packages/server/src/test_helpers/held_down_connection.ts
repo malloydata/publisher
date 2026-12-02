@@ -24,21 +24,26 @@ type Handle = {
  * Hold a connection down for good by a real death: its file-backed instance
  * attached a catalog and a fatal error invalidated it, so DuckDB abandons the
  * instance and the file stays refused until a restart. `scope` is the
- * isolation scope the connection opens in; `name` is its connection name.
+ * isolation scope the connection opens in (none: built outside any scope);
+ * `name` is its connection name.
  */
 export async function holdDownConnection(
    dir: string,
    name: string,
-   scope: DuckDBIsolationScope,
+   scope?: DuckDBIsolationScope,
 ) {
    installDuckDBInstanceSharing();
    installDuckDBHardClose();
    const file = path.join(dir, `${name}.duckdb`);
-   const open = () =>
-      withDuckDBIsolationScope(
-         scope,
-         () => new DuckDBConnection({ name, databasePath: file }),
-      );
+   const build = () => new DuckDBConnection({ name, databasePath: file });
+   /** `current` says whether the generation building the wrapper still serves, as an environment's does. */
+   const open = (current?: () => boolean) =>
+      scope
+         ? withDuckDBIsolationScope(
+              current ? { ...scope, current } : scope,
+              build,
+           )
+         : build();
    const connection = open();
    await connection.runSQL("SELECT 1");
    const shareKey = (connection as unknown as { shareKey: string }).shareKey;
@@ -49,7 +54,7 @@ export async function holdDownConnection(
    await kill(connection);
    expect(await deadInstanceClosed(dead)).toBe("abandoned");
    return {
-      /** Another wrapper of the same connection, refused while it is held down. */
+      /** Another wrapper of the same connection on the same file, refused while it is held down. */
       open,
       /** No real invalidation happened, so the abandoned instance can be freed. */
       release() {

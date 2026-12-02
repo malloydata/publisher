@@ -11,9 +11,9 @@ import {
    spyOn,
 } from "bun:test";
 import {
-   markUnrecoverable,
+   isStoreUnrecoverable,
+   markStoreUnrecoverable,
    resetLivenessForTests,
-   unrecoverableScope,
 } from "./liveness";
 import { logger } from "./logger";
 
@@ -35,16 +35,16 @@ afterEach(() => {
    mock.restore();
 });
 
-describe("liveness fault", () => {
-   it("is clear until the store is marked, then process-scoped", () => {
-      expect(unrecoverableScope()).toBeUndefined();
-      markUnrecoverable("store");
-      expect(unrecoverableScope()).toBe("process");
+describe("store liveness fault", () => {
+   it("is clear until the store is marked", () => {
+      expect(isStoreUnrecoverable()).toBe(false);
+      markStoreUnrecoverable();
+      expect(isStoreUnrecoverable()).toBe(true);
    });
 
    it("logs once, with the code, the source and its scope and nothing else", () => {
-      markUnrecoverable("store");
-      markUnrecoverable("store");
+      markStoreUnrecoverable();
+      markStoreUnrecoverable();
       expect(errors).toEqual([
          {
             code: "duckdb_instance_unrecoverable",
@@ -55,10 +55,10 @@ describe("liveness fault", () => {
    });
 
    it("is cleared by the test reset, after which it logs again", () => {
-      markUnrecoverable("store");
+      markStoreUnrecoverable();
       resetLivenessForTests();
-      expect(unrecoverableScope()).toBeUndefined();
-      markUnrecoverable("store");
+      expect(isStoreUnrecoverable()).toBe(false);
+      markStoreUnrecoverable();
       expect(errors).toHaveLength(2);
    });
 });

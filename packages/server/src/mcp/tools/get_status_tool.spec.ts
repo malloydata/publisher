@@ -99,6 +99,7 @@ describe("get_status", () => {
       const unrecoverable = [
          { environment: "local", kind: "connection", name: "lake" },
          { environment: "local", kind: "destination", name: "warehouse" },
+         { environment: "local", kind: "package", name: "orders" },
       ];
       const handler = captureHandler({
          getStatus: async () =>

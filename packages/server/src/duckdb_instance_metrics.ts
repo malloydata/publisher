@@ -9,6 +9,7 @@
  * without a cycle.
  */
 
+import type { ErrorReason } from "./errors";
 import { lazyCounter, lazyInstrument, publisherMeter } from "./telemetry";
 
 /** Why a dead instance was kept for good. */
@@ -16,13 +17,6 @@ export type DuckDBAbandonCause =
    | "catalog"
    | "failed_disconnect"
    | "failed_close";
-
-/** What a refused caller was told: the error's `kind`. */
-export type DuckDBRefusalKind =
-   | "duckdb_instance_replacing"
-   | "duckdb_instance_unrecoverable"
-   | "store_unrecoverable"
-   | "ducklake_catalog_unavailable";
 
 const deaths = lazyCounter(
    "publisher_duckdb_instance_deaths_total",
@@ -36,12 +30,12 @@ const abandons = lazyCounter(
 
 const replacements = lazyCounter(
    "publisher_duckdb_instance_replacements_total",
-   "Connections replaced with a fresh one after their DuckDB instance died or their open was refused while it drained.",
+   "Attempts to retire a connection and replace it after its DuckDB instance died or its open was refused while the dead instance drained.",
 );
 
 const refusals = lazyCounter(
    "publisher_duckdb_refusals_total",
-   "Answers refused because a DuckDB instance was being replaced, was lost for good, or lost its DuckLake catalog. Label: reason (the error kind: 'duckdb_instance_replacing'|'duckdb_instance_unrecoverable'|'store_unrecoverable'|'ducklake_catalog_unavailable').",
+   "Answers refused because a DuckDB instance was being replaced, was lost for good, or lost its DuckLake catalog, over REST and MCP. Label: reason, the wire reason code the caller received ('CONNECTION_REPLACING'|'CONNECTION_UNRECOVERABLE'|'STORE_UNRECOVERABLE').",
 );
 
 export function recordDuckDBInstanceDeath(): void {
@@ -56,7 +50,7 @@ export function recordDuckDBReplacement(): void {
    replacements().add(1);
 }
 
-export function recordDuckDBRefusal(reason: DuckDBRefusalKind): void {
+export function recordDuckDBRefusal(reason: ErrorReason): void {
    refusals().add(1, { reason });
 }
 

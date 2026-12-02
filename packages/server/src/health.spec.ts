@@ -12,15 +12,13 @@ import {
    spyOn,
 } from "bun:test";
 import express from "express";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "fs";
+import { readFileSync } from "fs";
 import { Server } from "http";
-import { tmpdir } from "os";
 import { join } from "path";
 import request from "supertest";
-import { markUnrecoverable } from "./liveness";
+import { markStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { __setPackageLoadPoolForTests } from "./package_load/package_load_pool";
-import { holdDownConnection } from "./test_helpers/held_down_connection";
 
 type Health = typeof import("./health");
 
@@ -35,10 +33,13 @@ async function freshHealth(): Promise<Health> {
 }
 
 /** A bare app with the guard in front, the probes, and two ordinary routes. */
-function appFor(health: Health) {
+function appFor(
+   health: Health,
+   options?: Parameters<Health["registerHealthEndpoints"]>[1],
+) {
    const app = express();
    app.use(health.drainingGuard);
-   health.registerHealthEndpoints(app);
+   health.registerHealthEndpoints(app, options);
    app.get("/api/v0/status", (_req, res) => res.json({ ok: true }));
    app.get("/metrics", (_req, res) => res.send("metrics"));
    return app;
@@ -345,27 +346,13 @@ describe("performGracefulShutdownAfterDrain", () => {
    });
 });
 
-// The preload resets both records after each test, so none leaks into the next.
+// The preload resets the store's fault after each test, so none leaks into the next.
 describe("liveness when a DuckDB instance cannot be recovered", () => {
-   let dir: string;
-   const released: Array<() => void> = [];
-   beforeEach(() => {
-      dir = realpathSync(mkdtempSync(join(tmpdir(), "health-down-")));
-   });
-   afterEach(() => {
-      for (const release of released.splice(0)) release();
-      rmSync(dir, { recursive: true, force: true });
-   });
-
-   /** A connection held down by a real death, as `/status` would list it. */
-   async function holdDown() {
-      const held = await holdDownConnection(dir, "lake", {
-         owner: "environment",
-         root: dir,
-         kind: "ducklake",
-      });
-      released.push(held.release);
-   }
+   /** The list `/status` reports under `unrecoverable`, injected as the server does. */
+   const listed = [
+      { environment: "sales", kind: "connection" as const, name: "lake" },
+   ];
+   const withList = (list: typeof listed) => ({ unrecoverable: () => list });
 
    it("answers 200 UP while nothing is unrecoverable", async () => {
       const res = await request(appFor(await freshHealth())).get(
@@ -374,11 +361,10 @@ describe("liveness when a DuckDB instance cannot be recovered", () => {
       expect([res.status, res.body]).toEqual([200, { status: "UP" }]);
    });
 
-   it("stays 200 UP while a connection is held down, and answers 503 under ?strict=true", async () => {
+   it("stays 200 UP while the list is non-empty, and answers 503 under ?strict=true", async () => {
       const health = await freshHealth();
       health.markReady();
-      await holdDown();
-      const app = appFor(health);
+      const app = appFor(health, withList(listed));
       const plain = await request(app).get("/health/liveness");
       expect([plain.status, plain.body]).toEqual([200, { status: "UP" }]);
       const strict = await request(app).get("/health/liveness?strict=true");
@@ -388,10 +374,35 @@ describe("liveness when a DuckDB instance cannot be recovered", () => {
       ]);
    });
 
+   it("answers 200 UP under ?strict=true once the list is empty", async () => {
+      const health = await freshHealth();
+      const entries = [...listed];
+      const app = appFor(health, { unrecoverable: () => entries });
+      expect(
+         (await request(app).get("/health/liveness?strict=true")).status,
+      ).toBe(503);
+      entries.length = 0;
+      expect(
+         (await request(app).get("/health/liveness?strict=true")).status,
+      ).toBe(200);
+   });
+
+   it("livenessFailure is the one rule the route applies", async () => {
+      const health = await freshHealth();
+      expect(health.livenessFailure(true, [])).toBeUndefined();
+      expect(health.livenessFailure(false, listed)).toBeUndefined();
+      expect(health.livenessFailure(true, listed)).toBe(
+         "CONNECTION_UNRECOVERABLE",
+      );
+      markStoreUnrecoverable();
+      expect(health.livenessFailure(false, [])).toBe("STORE_UNRECOVERABLE");
+      expect(health.livenessFailure(true, listed)).toBe("STORE_UNRECOVERABLE");
+   });
+
    it("answers 503 STORE_UNRECOVERABLE on the store, with or without ?strict=true", async () => {
       const health = await freshHealth();
       health.markReady();
-      markUnrecoverable("store");
+      markStoreUnrecoverable();
       const app = appFor(health);
       for (const path of [
          "/health/liveness",
@@ -407,11 +418,10 @@ describe("liveness when a DuckDB instance cannot be recovered", () => {
    });
 
    it("names the store under ?strict=true when a connection is down too", async () => {
-      await holdDown();
-      markUnrecoverable("store");
-      const res = await request(appFor(await freshHealth())).get(
-         "/health/liveness?strict=true",
-      );
+      markStoreUnrecoverable();
+      const res = await request(
+         appFor(await freshHealth(), withList(listed)),
+      ).get("/health/liveness?strict=true");
       expect(res.body).toEqual({
          status: "DOWN",
          reason: "STORE_UNRECOVERABLE",
@@ -428,13 +438,12 @@ describe("liveness when a DuckDB instance cannot be recovered", () => {
    it("leaves readiness as it was and /health at 200, with livenessState following the plain probe", async () => {
       const health = await freshHealth();
       health.markReady();
-      const app = appFor(health);
-      await holdDown();
+      const app = appFor(health, withList(listed));
       expect((await request(app).get("/health")).body.components).toEqual({
          livenessState: { status: "UP" },
          readinessState: { status: "UP" },
       });
-      markUnrecoverable("store");
+      markStoreUnrecoverable();
       const probed = await request(app).get("/health");
       expect(probed.status).toBe(200);
       expect(probed.body.components).toEqual({

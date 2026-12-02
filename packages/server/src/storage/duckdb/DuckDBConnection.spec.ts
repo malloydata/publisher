@@ -16,7 +16,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { DuckDBInstanceUnrecoverableError } from "../../errors";
-import { resetLivenessForTests, unrecoverableScope } from "../../liveness";
+import { isStoreUnrecoverable, resetLivenessForTests } from "../../liveness";
 import { logger } from "../../logger";
 import { DuckDBConnection } from "./DuckDBConnection";
 
@@ -294,11 +294,11 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
             spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
 
             await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
-            expect(unrecoverableScope()).toBeUndefined();
+            expect(isStoreUnrecoverable()).toBe(false);
             await expect(conn.all("SELECT 1")).rejects.toBeInstanceOf(
                DuckDBInstanceUnrecoverableError,
             );
-            expect(unrecoverableScope()).toBe("process");
+            expect(isStoreUnrecoverable()).toBe(true);
             expect(create).toHaveBeenCalledTimes(2);
          } finally {
             create.mockRestore();
@@ -319,7 +319,7 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
             spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
 
             await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
-            expect(unrecoverableScope()).toBe("process");
+            expect(isStoreUnrecoverable()).toBe(true);
             expect(create).not.toHaveBeenCalled();
          } finally {
             close.mockRestore();
@@ -341,7 +341,7 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
          try {
             run.mockRejectedValueOnce(fatal());
             await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
-            expect(unrecoverableScope()).toBe("process");
+            expect(isStoreUnrecoverable()).toBe(true);
 
             const ran = run.mock.calls.length;
             await expect(conn.run("SELECT 2")).rejects.toBeInstanceOf(
@@ -375,7 +375,7 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
             spyOn(internals().connection, "run").mockRejectedValueOnce(fatal());
 
             await expect(conn.run("SELECT 1")).rejects.toThrow("INTERNAL");
-            expect(unrecoverableScope()).toBe("process");
+            expect(isStoreUnrecoverable()).toBe(true);
             expect(internals().unrecoverable).toBe(true);
             await expect(conn.all("SELECT 2")).rejects.toBeInstanceOf(
                DuckDBInstanceUnrecoverableError,
@@ -397,7 +397,7 @@ describe("DuckDBConnection (storage DAO over @duckdb/node-api)", () => {
             const rows = await conn.all<{ v: string }>("SELECT v FROM k");
             expect(rows.map((r) => r.v)).toEqual(["committed"]);
             expect(create).toHaveBeenCalledTimes(2);
-            expect(unrecoverableScope()).toBeUndefined();
+            expect(isStoreUnrecoverable()).toBe(false);
          } finally {
             create.mockRestore();
          }

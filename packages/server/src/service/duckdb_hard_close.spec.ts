@@ -10,7 +10,6 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { DuckDBInstanceReplacingError } from "../errors";
-import { strictLivenessScope } from "../test_helpers/strict_liveness";
 import { logger } from "../logger";
 import {
    failLikeDuckDB,
@@ -36,7 +35,11 @@ import {
    resetDuckDBDeathForTests,
    attachesCatalog,
 } from "./duckdb_hard_close";
-import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
+import {
+   heldDownConnections,
+   installDuckDBInstanceSharing,
+} from "./duckdb_instance_sharing";
+import { unrecoverableEntries } from "./environment_store";
 
 installDuckDBInstanceSharing();
 installDuckDBHardClose();
@@ -1917,14 +1920,14 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       });
    });
 
-   it("liveness stays UP after a recovered fatal error", async () => {
+   it("nothing is held down after a recovered fatal error", async () => {
       await inTempDir(async (dir) => {
          const connection = await openIn(dir);
          failOn(connection, INTERNAL_ERROR);
          await expect(connection.runSQL("SELECT 2")).rejects.toThrow();
          await retire(connection);
          expect(hardCloseOutcome(connection)).toBe("disconnected");
-         expect(strictLivenessScope()).toBeUndefined();
+         expect(heldDownConnections()).toEqual([]);
       });
    });
 
@@ -1934,6 +1937,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          const keptDown: boolean[] = [];
+         const heldDown: number[] = [];
          for (let death = 1; death <= 5; death++) {
             const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hard-close-"));
             dirs.push(dir);
@@ -1952,9 +1956,16 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
                ]),
             ).toBe("abandoned");
             keptDown.push(isKeptDownDuckDBInstance(dead));
+            heldDown.push(heldDownConnections().length);
             await release();
          }
          expect(keptDown).toEqual([false, false, false, false, true]);
+         // Held down at the fifth death, by the scope its connection was built in: none here, so no environment lists it and no probe fails.
+         expect(heldDown).toEqual([0, 0, 0, 0, 1]);
+         expect(heldDownConnections()).toEqual([
+            { owner: "unscoped", root: "", connection: "", kind: "" },
+         ]);
+         expect(unrecoverableEntries(heldDownConnections(), [])).toEqual([]);
 
          // The death is logged before its abandon.
          const order = (error.mock.calls as unknown[][])
@@ -1980,7 +1991,7 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
       }
    });
 
-   it("the fifth abandoned instance is kept down, whichever way it is abandoned, and not before; with no connection to hold down, liveness stays UP", async () => {
+   it("the fifth abandoned instance is kept down, whichever way it is abandoned, and not before; with no scoped connection to hold down, nothing is listed", async () => {
       const dirs: string[] = [];
       const freed: Array<() => void> = [];
       const newDir = () => {
@@ -2004,14 +2015,14 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
             await settle();
             expect(hardCloseOutcome(failing)).toBe("abandoned");
             expect(abandonedDuckDBInstanceCount()).toBe(abandoned);
-            expect(strictLivenessScope()).toBeUndefined();
+            expect(heldDownConnections()).toEqual([]);
          }
 
          // Abandoning another handle of an instance already abandoned adds none.
          await retire(lastSibling);
          expect(hardCloseOutcome(lastSibling)).toBe("abandoned");
          expect(abandonedDuckDBInstanceCount()).toBe(4);
-         expect(strictLivenessScope()).toBeUndefined();
+         expect(heldDownConnections()).toEqual([]);
 
          // A disconnect that fails abandons its instance too.
          const fifth = await openIn(newDir());
@@ -2028,8 +2039,8 @@ describe("DuckDB instance death: handles retired early, reads and resets", () =>
          expect(hardCloseOutcome(fifth)).toBe("failed");
          expect(abandonedDuckDBInstanceCount()).toBe(5);
          expect(isKeptDownDuckDBInstance(fifthDead)).toBe(true);
-         // Held down only through a connection's own record (duckdb_instance_sharing.ts), which this spec never installs.
-         expect(strictLivenessScope()).toBeUndefined();
+         // Abandoned by a late failed disconnect, after the death listener checked isKeptDownDuckDBInstance: nothing is held down, and only the abandoned-instances gauge shows it.
+         expect(heldDownConnections()).toEqual([]);
       } finally {
          // No real transaction was ever opened, so the handles can be freed.
          for (const free of freed) free();

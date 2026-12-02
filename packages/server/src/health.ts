@@ -11,10 +11,9 @@ import { Server } from "http";
 import { components } from "./api";
 import { shutdownSDK } from "./instrumentation";
 import type { ErrorReason } from "./errors";
-import { unrecoverableScope } from "./liveness";
+import { isStoreUnrecoverable } from "./liveness";
 import { logger } from "./logger";
 import { invalidBooleanMessage, parseBooleanParam } from "./query_param_utils";
-import { heldDownConnections } from "./service/duckdb_instance_sharing";
 export type OperationalState =
    components["schemas"]["ServerStatus"]["operationalState"];
 
@@ -233,6 +232,27 @@ export type LoadProblem = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
 >[number];
 
+/** A `/status` `unrecoverable` entry, as strict liveness reads it. */
+export type UnrecoverableProblem = NonNullable<
+   components["schemas"]["ServerStatus"]["unrecoverable"]
+>[number];
+
+/**
+ * Why `/health/liveness` fails, or undefined while it answers 200: the lost
+ * store always, and under `strict` any entry of the `unrecoverable` list
+ * `/status` reports. The probe and the list read one list, so they cannot
+ * disagree.
+ */
+export function livenessFailure(
+   strict: boolean,
+   unrecoverable: readonly UnrecoverableProblem[],
+): ErrorReason | undefined {
+   if (isStoreUnrecoverable()) return "STORE_UNRECOVERABLE";
+   return strict && unrecoverable.length > 0
+      ? "CONNECTION_UNRECOVERABLE"
+      : undefined;
+}
+
 export interface HealthEndpointOptions {
    /**
     * The environments and packages that did not load, and the packages
@@ -241,6 +261,12 @@ export interface HealthEndpointOptions {
     * passes none, so strict readiness there is plain readiness.
     */
    loadProblems?: () => readonly LoadProblem[];
+   /**
+    * The connections held down until a restart, the list `/status` reports:
+    * what `GET /health/liveness?strict=true` fails on. A listener that
+    * serves no connections passes none.
+    */
+   unrecoverable?: () => readonly UnrecoverableProblem[];
 }
 
 export function registerHealthEndpoints(
@@ -253,7 +279,7 @@ export function registerHealthEndpoints(
          status: "UP",
          components: {
             livenessState: {
-               status: unrecoverableScope() === "process" ? "DOWN" : "UP",
+               status: isStoreUnrecoverable() ? "DOWN" : "UP",
             },
             readinessState: { status: ready ? "UP" : "DOWN" },
          },
@@ -278,11 +304,11 @@ export function registerHealthEndpoints(
          });
          return;
       }
-      const storeLost = unrecoverableScope() === "process";
-      if (storeLost || (strict.value && heldDownConnections().length > 0)) {
-         const reason: ErrorReason = storeLost
-            ? "STORE_UNRECOVERABLE"
-            : "CONNECTION_UNRECOVERABLE";
+      const reason = livenessFailure(
+         strict.value,
+         strict.value ? (options.unrecoverable?.() ?? []) : [],
+      );
+      if (reason) {
          res.status(503).json({ status: "DOWN", reason });
          return;
       }

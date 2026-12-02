@@ -19,10 +19,7 @@ import {
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import {
-   resetStrictLivenessForTests,
-   strictLivenessScope,
-} from "../test_helpers/strict_liveness";
+import { resetLivenessStateForTests } from "../test_helpers/liveness_state";
 import { logger } from "../logger";
 import {
    DuckDBInstanceReplacingError,
@@ -57,6 +54,7 @@ import {
    type DuckDBIsolationScope,
    setDuckDBLockedReopenWaitMsForTesting,
    withDuckDBIsolationScope,
+   heldDownConnections,
 } from "./duckdb_instance_sharing";
 import * as sessionSetup from "./duckdb_session_setup";
 import { classifyBuildError } from "./materialization/run/build_failure_class";
@@ -268,7 +266,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
    afterEach(async () => {
       for (const release of releases.splice(0)) await release();
       resetDuckDBDeathForTests();
-      resetStrictLivenessForTests();
+      resetLivenessStateForTests();
       setDuckDBLockedReopenWaitMsForTesting(undefined);
       restoreSettings();
       fs.rmSync(envPath, { recursive: true, force: true });
@@ -539,7 +537,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
       const refused = await opened(env).catch((error: unknown) => error);
       expect(refused).toBeInstanceOf(DuckDBInstanceReplacingError);
       expect(answerOf(refused).status).toBe(503);
-      expect(strictLivenessScope()).toBeUndefined();
+      expect(heldDownConnections()).toEqual([]);
 
       await release();
       expect(await deadInstanceClosed(dead)).toBe("closed");
@@ -711,7 +709,7 @@ describe("an environment's DuckDB connection whose instance died", () => {
          expect(answerOf(refused).status).toBe(503);
          // Only the dead wrapper was evicted; the refused one stays cached.
          expect(reopened).toEqual(["plain"]);
-         expect(strictLivenessScope()).toBe("connection");
+         expect(heldDownConnections()).toHaveLength(1);
       } finally {
          // No real invalidation happened, so the handle can go.
          handle.run = run;

@@ -5266,17 +5266,19 @@ components:
           type: array
           readOnly: true
           description: >-
-            The connections and storage destinations that answer 503
-            `CONNECTION_UNRECOVERABLE` until this server restarts: a DuckDB
-            instance a fatal error invalidated could not be closed safely, so
-            nothing reopens it in this process. Their other connections and
-            destinations are unaffected, and each entry is cleared if the
-            connection is brought back by an edit that reopens it. Names only,
-            never paths. Present only when something is down, so a healthy
-            server omits the field. `GET /health/liveness?strict=true` answers
-            503 exactly while this is non-empty (or the server's own database is
-            lost), so an orchestrator that restarts on it recovers the pod. A
-            package's private DuckDB sandbox is never listed; the server log
+            The connections, storage destinations and package sandboxes that
+            answer 503 `CONNECTION_UNRECOVERABLE` until this server restarts: a
+            DuckDB instance a fatal error invalidated could not be closed
+            safely, so nothing reopens it in this process. The server's other
+            connections are unaffected. An edit that opens the connection
+            under a new file or new settings clears its entry; the same file
+            stays refused. Names only, never paths. Present only when
+            something is down, so a healthy server omits the field.
+            `GET /health/liveness?strict=true` reads this same list: it answers
+            503 exactly while the list is non-empty (or the server's own
+            database is lost), so an orchestrator that restarts on it recovers
+            the pod. A scope nothing live owns (a deleted environment, a
+            connection test, a build session) is in neither; the server log
             names it (`duckdb_connection_unrecoverable`).
           items:
             type: object
@@ -5287,16 +5289,18 @@ components:
             properties:
               environment:
                 type: string
-                description: Name of the environment the connection or destination belongs to.
+                description: Name of the environment the entry belongs to.
               kind:
                 type: string
-                enum: ["connection", "destination"]
+                enum: ["connection", "destination", "package"]
                 description: >-
-                  Whether it is one of the environment's connections or one of
-                  its storage destinations.
+                  Whether it is one of the environment's connections, one of
+                  its storage destinations, or a package's own DuckDB sandbox.
               name:
                 type: string
-                description: The connection's or destination's configured name.
+                description: >-
+                  The connection's or destination's configured name, or the
+                  package's name.
         frozenConfig:
           type: boolean
           description:
