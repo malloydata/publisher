@@ -12709,9 +12709,8 @@ components:
             True when the refused declaration is an extract (`#(extract)
             into=`), whose readers fail closed rather than answering live
             while it is refused. Absent means false: the refused source
-            answers live, as every other refusal does. Not emitted by this
-            release: Publisher sets it only once every serving surface fails
-            an extract's readers closed.
+            answers live, as every other refusal does. Emitted, since every
+            serving surface fails an extract's readers closed.
         origin:
           type: string
           enum: [persist, materialize, view, query, rollup]
@@ -13074,9 +13073,8 @@ components:
             (`EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never
             a fallback to the origin. Absent means false: the table is a cache
             of a live source, as every other entry is. A host must not plan or
-            serve a `neverLive` entry with a live fallback. Not emitted by this
-            release: Publisher sets it only once every serving surface fails
-            an extract's readers closed.
+            serve a `neverLive` entry with a live fallback. Emitted, since every
+            serving surface fails an extract's readers closed.
         sourceID:
           type: string
         connectionName:

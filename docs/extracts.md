@@ -56,6 +56,13 @@ origin or from the managed database's own table of the target's name:
   per-statement check, which is what fails a missing, refused or expired table. The same holds
   for a rollup's join basis, and with stored readers refused at load neither can reach a reader.
 
+## The `neverLive` marker
+
+`neverLive: true` on a build plan's `PersistSourcePlan` or `refusedSources[]` entry tells a host
+that the entry's table is an extract's, the only answer its readers get, so it never plans or
+serves it with a live fallback. Publisher emits it: every surface above fails an extract's
+readers closed. Absent means false. No plan entry is an extract's until Publisher builds them.
+
 ## The table's name
 
 Each extract's table is `<target>__x<hash>`. The hash covers the extract query's text and the
