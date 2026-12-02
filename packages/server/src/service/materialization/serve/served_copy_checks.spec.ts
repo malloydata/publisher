@@ -867,7 +867,7 @@ describe("the record-join checks", () => {
       ).toBeUndefined();
    });
 
-   it("declines joined_annotations for a returned field whose annotations a record cannot carry", async () => {
+   it("declines joined_annotations for an annotated joined field returned without its notes", async () => {
       const d = await check(
          "run: with_join -> { select: p.region }",
          [],
@@ -875,7 +875,7 @@ describe("the record-join checks", () => {
       );
       expect(d?.code).toBe("served_copy_joined_annotations");
       expect(d?.reason).toBe(
-         "the query returns p.region, whose annotations the served copy's record of stored columns cannot carry",
+         "the query returns p.region without the annotations live's column carries, as a view the served copy compiled before its record of stored columns was given them does",
       );
       expect(
          await check(
