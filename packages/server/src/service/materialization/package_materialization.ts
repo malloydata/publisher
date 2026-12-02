@@ -74,6 +74,7 @@ import type { IncrementalCheckState } from "./package_warnings";
 import type { IncrementalCheckFinding } from "./domain/incremental";
 import { PlanLifecycle } from "./plan_lifecycle";
 import type { StoredSubject } from "../extracts/extract_reader_stored";
+import { quotedIdentifier } from "../malloy_text";
 
 import type {
    IndexedDimension,
@@ -1346,18 +1347,6 @@ export class PackageMaterialization {
       const views = this.plan.persistedViews;
       const rollups = this.plan.refusedRollups;
       const bases = this.plan.rollupBases;
-      const models = this.owner.models();
-      const contentsOf = (modelPath: string) =>
-         (models.get(modelPath)?.getModelDef()?.contents ?? {}) as Record<
-            string,
-            unknown
-         >;
-      const lineOf = (def: unknown): number | undefined => {
-         const line = (
-            def as { location?: { range?: { start?: { line?: unknown } } } }
-         )?.location?.range?.start?.line;
-         return typeof line === "number" ? line : undefined;
-      };
       const subject = (
          sourceID: string,
          entry: {
@@ -1370,7 +1359,6 @@ export class PackageMaterialization {
          base?: string | null,
       ): StoredSubject => {
          const modelPath = entry.modelPath ?? "";
-         const contents = contentsOf(modelPath);
          const origin = entry.origin ?? undefined;
          if (origin === "view") {
             // Its build source, `<source>__<view>__view` (plan/persisted_view.ts).
@@ -1378,22 +1366,14 @@ export class PackageMaterialization {
                sourceName: entry.name.replace(/__[^_].*$/, ""),
                viewName: entry.name.replace(/^.*?__(.*)__view$/, "$1"),
             };
-            const fields = (
-               contents[named.sourceName] as {
-                  fields?: { name?: string; as?: string }[];
-               }
-            )?.fields;
-            const view = fields?.find(
-               (f) => (f.as ?? f.name) === named.viewName,
-            );
             return {
                name: named.viewName,
                modelPath,
-               line: lineOf(view) ?? lineOf(contents[named.sourceName]),
+               declaredAt: { name: named.sourceName, field: named.viewName },
                origin,
                definitions: [named.sourceName],
                ...(entry.sql ? { ownSql: entry.sql } : {}),
-               ownQuery: `run: ${quoted(named.sourceName)} -> ${quoted(named.viewName)}`,
+               ownQuery: `run: ${quotedIdentifier(named.sourceName)} -> ${quotedIdentifier(named.viewName)}`,
                record,
             };
          }
@@ -1403,11 +1383,11 @@ export class PackageMaterialization {
             return {
                name: query,
                modelPath,
-               line: lineOf(contents[query]),
+               declaredAt: { name: query },
                origin,
                definitions: [query],
                ...(entry.sql ? { ownSql: entry.sql } : {}),
-               ownQuery: `run: ${quoted(query)}`,
+               ownQuery: `run: ${quotedIdentifier(query)}`,
                record,
             };
          }
@@ -1424,7 +1404,7 @@ export class PackageMaterialization {
             return {
                name: baseName ?? entry.name,
                modelPath,
-               line: lineOf(contents[baseName ?? ""]),
+               ...(baseName ? { declaredAt: { name: baseName } } : {}),
                origin,
                definitions: baseName ? [baseName] : [],
                record,
@@ -1433,7 +1413,7 @@ export class PackageMaterialization {
          return {
             name: entry.name,
             modelPath,
-            line: lineOf(contents[entry.name]),
+            declaredAt: { name: entry.name },
             origin,
             definitions: [entry.name],
             record,
@@ -1475,6 +1455,3 @@ export class PackageMaterialization {
       );
    }
 }
-/** A name as Malloy text, backquoted. */
-const quoted = (name: string) =>
-   `\`${name.replace(/\\/g, "\\\\").replace(/`/g, "\\`")}\``;

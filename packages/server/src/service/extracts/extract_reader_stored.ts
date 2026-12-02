@@ -28,6 +28,7 @@
  * Pure.
  */
 
+import { identifier, stringLiteral } from "../malloy_text";
 import type { ExtractFinding } from "./extract_scan";
 
 /** The finding a stored source over an extract's reader fails the load with. */
@@ -40,6 +41,11 @@ export interface StoredSubject {
    modelPath: string;
    /** Its declaration's line, 0-based, when known. */
    line?: number;
+   /**
+    * Where it is declared in its model, when `line` is not given: a
+    * definition, or a field of one (a view), whose line the finding names.
+    */
+   declaredAt?: { name: string; field?: string };
    /** The plan's origin for it (`materialize`, `persist`, `rollup`, `view`, `query`, …). */
    origin?: string;
    /** The model-level definitions it is built over, by name. */
@@ -78,7 +84,27 @@ function readerOf(
       .sort();
    if (own.length > 0) return own[0];
    const [connection, ...name] = target.split(".");
-   return `${connection}.table('${name.join(".")}')`;
+   return `${identifier(connection)}.table(${stringLiteral(name.join("."))})`;
+}
+
+/** The 0-based line a definition, or a field of one, is declared at. */
+function declaredLine(
+   contents: Readonly<Record<string, unknown>>,
+   at: { name: string; field?: string } | undefined,
+): number | undefined {
+   if (!at) return undefined;
+   type Located = { location?: { range?: { start?: { line?: unknown } } } };
+   const lineOf = (def: unknown): number | undefined => {
+      const line = (def as Located | undefined)?.location?.range?.start?.line;
+      return typeof line === "number" ? line : undefined;
+   };
+   const definition = contents[at.name] as
+      | (Located & { fields?: (Located & { name?: string; as?: string })[] })
+      | undefined;
+   const field = at.field
+      ? definition?.fields?.find((f) => (f.as ?? f.name) === at.field)
+      : undefined;
+   return lineOf(field) ?? lineOf(definition);
 }
 
 /**
@@ -118,10 +144,11 @@ export function extractReaderStoredFindings(
       seen.add(key);
       const [physical, target] = read[0];
       const reader = readerOf(contents, physical, target);
+      const line = subject.line ?? declaredLine(contents, subject.declaredAt);
       findings.push({
          code: EXTRACT_READER_STORED,
          modelPath: subject.modelPath,
-         ...(subject.line !== undefined ? { line: subject.line } : {}),
+         ...(line !== undefined ? { line } : {}),
          message:
             `${subject.name} stores a table over ${reader}, which reads the extract into ${target}: ` +
             `an extract's refresh would not rebuild it. Read ${reader} live, or store over the extract query's own source`,
