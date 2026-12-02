@@ -8,7 +8,10 @@ import { createHash } from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { DuckDBInstanceReplacingError } from "../errors";
+import {
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+} from "../errors";
 import { logger } from "../logger";
 import {
    failLikeDuckDB,
@@ -2241,6 +2244,130 @@ describe("a death is DuckDB's verdict", () => {
       } finally {
          error.mockRestore();
       }
+   });
+
+   /** A probing statement whose probe's `SELECT 1` is held while a sibling's statement kills the instance; the probe's connection then cannot be disconnected. Resolves once the probing statement has drained. */
+   async function siblingKillsDuringStrandedProbe(
+      dir: string,
+      { attach }: { attach: boolean },
+   ) {
+      const probing = await openIn(dir);
+      const sibling = await openIn(dir);
+      const activeDB = activeDBOf(probing);
+      const closes = countCloses(activeDB);
+      if (attach) await probing.runSQL("ATTACH ':memory:' AS x");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let started!: () => void;
+      const selecting = new Promise<void>((resolve) => (started = resolve));
+      // The probe's own connection: its SELECT 1 waits, then finds a healthy instance, and it cannot be disconnected.
+      onNativeConnect(activeDB.instance, async () => ({
+         run: async () => {
+            started();
+            await held;
+            return undefined;
+         },
+         disconnectSync() {
+            throw new Error("disconnect exploded");
+         },
+         interrupt() {},
+      }));
+      survivableFailure(probing);
+      const failing = probing.runSQL("SELECT 2").catch((e: unknown) => e);
+      await selecting;
+      failLikeDuckDB(handleOf(sibling), INVALIDATED_ERROR, () => true, {
+         invalidates: false,
+      });
+      await expect(sibling.runSQL("SELECT 3")).rejects.toBeInstanceOf(
+         DuckDBInstanceReplacingError,
+      );
+      expect(isDeadDuckDBInstance(activeDB)).toBe(true);
+      release();
+      await failing;
+      return { activeDB, closes };
+   }
+
+   it("a probe's connection that fails to disconnect after a sibling already killed the instance abandons it: it is never closed when the probing statement drains", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await inTempDir(async (dir) => {
+            const abandonedBefore = abandonedDuckDBInstanceCount();
+            const { activeDB, closes } = await siblingKillsDuringStrandedProbe(
+               dir,
+               { attach: false },
+            );
+
+            expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+            expect(closes.calls).toBe(0);
+            expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(1);
+            expect(abandonLogs(error)).toEqual([
+               {
+                  code: "duckdb_instance_abandoned",
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     activeDB.instance,
+                  ),
+                  cause: "failed_disconnect",
+               },
+            ]);
+         });
+      } finally {
+         error.mockRestore();
+      }
+   });
+
+   it("a catalog instance whose probe also failed to disconnect consumes one abandon slot, once", async () => {
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         await inTempDir(async (dir) => {
+            const abandonedBefore = abandonedDuckDBInstanceCount();
+            const { activeDB } = await siblingKillsDuringStrandedProbe(dir, {
+               attach: true,
+            });
+
+            expect(await deadInstanceClosed(activeDB)).toBe("abandoned");
+            expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(1);
+            expect(abandonLogs(error)).toEqual([
+               {
+                  code: "duckdb_instance_abandoned",
+                  instance: lockdown.duckDBInstanceId(
+                     undefined,
+                     activeDB.instance,
+                  ),
+                  cause: "catalog",
+               },
+            ]);
+         });
+      } finally {
+         error.mockRestore();
+      }
+   });
+
+   it("a refusal raised on a handle of a dead instance keeps its own type, which a router and a caller key on", async () => {
+      await inTempDir(async (dir) => {
+         const inflight = await openIn(dir);
+         const sibling = await openIn(dir);
+         let release!: () => void;
+         const held = new Promise<void>((resolve) => (release = resolve));
+         const refuse = async () => {
+            await held;
+            throw new DuckDBInstanceUnrecoverableError();
+         };
+         handleOf(inflight).run = refuse;
+         handleOf(inflight).stream = refuse;
+         const pending = inflight.runSQL("SELECT 5").catch((e: unknown) => e);
+         await settle();
+         failLikeDuckDB(handleOf(sibling), INVALIDATED_ERROR, () => true, {
+            invalidates: false,
+         });
+         await expect(sibling.runSQL("SELECT 3")).rejects.toBeInstanceOf(
+            DuckDBInstanceReplacingError,
+         );
+         release();
+
+         const refused = await pending;
+         expect(refused).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+      });
    });
 
    it("the invalidated answer marks without a probe", async () => {

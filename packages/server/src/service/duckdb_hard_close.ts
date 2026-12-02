@@ -69,10 +69,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection, MalloyConfig } from "@malloydata/malloy";
-import {
-   DuckDBInstanceReplacingError,
-   ServiceUnavailableError,
-} from "../errors";
+import { DuckDBInstanceReplacingError, isLoadRefusal } from "../errors";
 import {
    type DuckDBAbandonCause,
    recordDuckDBInstanceAbandon,
@@ -87,6 +84,7 @@ import {
    fatalErrorType,
    isKillerMessage,
    markDuckDBKiller,
+   noteWatchedKiller,
 } from "./duckdb_fatal";
 import {
    duckDBInstanceId,
@@ -150,7 +148,7 @@ const neverDrained = new FinalizationRegistry<{
    name: string;
    release?: () => void;
 }>(({ name, release }) => {
-   // A release waiter's entry is registered beside the hard close's own for the same wrapper: one line for the two.
+   // A release waiter's entry only sometimes sits beside a hard-close entry for its wrapper, so only the hard close's logs.
    if (!release) {
       logger.debug(
          "A retired DuckDB connection was collected with a call still in flight; its native database was freed by the GC, not the hard close",
@@ -420,6 +418,8 @@ const attachingWrappers = new WeakSet<object>();
 const carriesCatalog = new WeakSet<DuckDBActiveInstance>();
 /** Instances a death probe's connection failed to disconnect from: it is in no handle set, so only this record keeps their close from running with it open. */
 const strandedProbes = new WeakSet<DuckDBActiveInstance>();
+/** Instances a watched step's own statement killed: a failure of the connection's configuration, which its death listeners must not list as down. */
+const setupKilledInstances = new WeakSet<DuckDBActiveInstance>();
 
 /** How a dead instance ended: closed, or kept for good because it carries a catalog or its native state is unknown. */
 export type DeadInstanceOutcome = "closed" | "abandoned";
@@ -501,6 +501,13 @@ export function instanceOfHandle(
    handle: object,
 ): DuckDBActiveInstance | undefined {
    return handleInstance.get(handle);
+}
+
+/** Whether `activeDB` died of a statement a watched lookup step ran itself: its connection's own configuration crashes it. */
+export function isSetupKilledDuckDBInstance(
+   activeDB: DuckDBActiveInstance,
+): boolean {
+   return setupKilledInstances.has(activeDB);
 }
 
 /** Whether an INTERNAL or FATAL error has invalidated `activeDB`. */
@@ -598,6 +605,8 @@ function markInstanceDead(
       return;
    }
    deadInstances.add(instance);
+   // In the failing statement's async context, now: the killer itself is only marked after the listeners return.
+   if (noteWatchedKiller(error)) setupKilledInstances.add(instance);
    // The record holds real handles only (a pending connect's placeholder never enters it), retired mid-call ones included.
    const holders = [...(boundHandles.get(instance) ?? [])];
    const dead = pinDeadInstance(instance, [
@@ -744,6 +753,9 @@ async function probeInstance(instance: DuckDBActiveInstance): Promise<unknown> {
       } catch {
          // Nothing runs on it again, but its native state is unknown: the instance is abandoned if it dies, like any failed disconnect.
          strandedProbes.add(instance);
+         // A sibling's death may have pinned the instance already, with nothing left to read the record.
+         const dead = pinned.get(instance);
+         if (dead) abandon(dead, "failed_disconnect");
       }
    }
 }
@@ -792,7 +804,7 @@ async function statementFailed(
    if (!handle) {
       return wrapper.closed &&
          invalidatedInstanceOf(wrapper) &&
-         !(error instanceof ServiceUnavailableError)
+         !isLoadRefusal(error)
          ? new DuckDBInstanceReplacingError({ cause: error })
          : error;
    }
@@ -815,7 +827,7 @@ async function statementFailed(
             markDuckDBKiller(error);
             return error;
          }
-         return error instanceof ServiceUnavailableError
+         return isLoadRefusal(error)
             ? error
             : new DuckDBInstanceReplacingError({ cause: error });
       }
@@ -883,10 +895,13 @@ function abandon(dead: DeadInstance, cause: DuckDBAbandonCause): void {
    }
 }
 
-/** Whether a handle left on a dead instance failed to disconnect, or the instance carries a catalog; once true, it stays true. */
+/** Whether a handle or a death probe's connection on a dead instance failed to disconnect, or the instance carries a catalog; once true, it stays true. */
 function mustAbandon(dead: DeadInstance): boolean {
    if (!dead.abandoned) {
-      if ([...dead.handles].some((handle) => failedDisconnects.has(handle))) {
+      if (
+         strandedProbes.has(dead.instance) ||
+         [...dead.handles].some((handle) => failedDisconnects.has(handle))
+      ) {
          abandon(dead, "failed_disconnect");
       } else if (carriesCatalog.has(dead.instance)) {
          // DuckDB 1.5.5 never frees an instance whose dying statement read a DuckLake, BEGIN or not, and no text says which statement read which catalog.
@@ -911,7 +926,7 @@ export function releaseDeadInstanceIfIdle(
 }
 
 function closeIfDrained(dead: DeadInstance): void {
-   if (dead.handles.size > 0 || dead.abandoned) return;
+   if (dead.handles.size > 0 || mustAbandon(dead)) return;
    // A connect still pending on the instance rejoins through bindDuckDBHandle, which closes it and comes back here.
    if (dead.instance.connections.length > 0) return;
    try {

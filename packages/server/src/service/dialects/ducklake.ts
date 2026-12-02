@@ -23,7 +23,7 @@ import { BadRequestError, UnsupportedCatalogFormatError } from "../../errors";
 import { logger } from "../../logger";
 import { redactPgSecrets } from "../../pg_helpers";
 import { errMessage } from "../../utils";
-import { errorLogFields } from "../duckdb_fatal";
+import { duckDBErrorLogFields } from "../duckdb_fatal";
 import { attachCloudStorage } from "../cloud_storage_secret";
 import {
    allowForLockdown,
@@ -323,7 +323,7 @@ export async function applyDuckLakeRowGroupBound(
    } catch (error) {
       logger.warn(
          `Could not set the DuckLake row group bound on ${dbName}; the lake keeps its existing value`,
-         errorLogFields(error, redactPgSecrets),
+         duckDBErrorLogFields(error, redactPgSecrets),
       );
    }
 }
@@ -356,7 +356,7 @@ export async function applyDuckLakeTargetFileSize(
    } catch (error) {
       logger.warn(
          `Could not set the DuckLake target file size on ${dbName}; the lake keeps its existing value`,
-         errorLogFields(error, redactPgSecrets),
+         duckDBErrorLogFields(error, redactPgSecrets),
       );
    }
 }
@@ -428,7 +428,7 @@ async function preflightDuckLakeCatalogFormat(
    } catch (error) {
       logger.warn(
          "DuckLake catalog-format preflight read failed; falling back to ATTACH",
-         { dbName, ...errorLogFields(error, redactPgSecrets) },
+         { dbName, ...duckDBErrorLogFields(error, redactPgSecrets) },
       );
       return "unknown";
    } finally {
@@ -894,7 +894,7 @@ async function secureCatalogStorage(
                {
                   code: DUCKLAKE_CATALOG_UNAVAILABLE,
                   connection: dbName,
-                  ...errorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                },
             );
          } else {
@@ -905,7 +905,7 @@ async function secureCatalogStorage(
                   connection: dbName,
                   origin: options.origin ?? "connection",
                   instance: duckDBInstanceId(connection),
-                  ...errorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                },
             );
             await connection

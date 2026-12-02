@@ -19,7 +19,7 @@ import {
    getExtensionFetchPolicy,
 } from "../config";
 import { logger } from "../logger";
-import { fatalLogFields } from "./duckdb_fatal";
+import { duckDBErrorLogFields } from "./duckdb_fatal";
 import {
    clearAmbientS3Settings,
    isConfigurationFrozen,
@@ -158,7 +158,7 @@ export async function applyExtensionSessionSettings(
       }
       logger.warn(
          "Failed to pin DuckDB extension session settings",
-         fatalLogFields(error) ?? { error: detail },
+         duckDBErrorLogFields(error),
       );
    }
 }
@@ -185,7 +185,7 @@ export async function installAndLoadExtension(
       } catch (error) {
          logger.info(
             `${extensionName} extension already installed or install skipped`,
-            fatalLogFields(error) ?? { error },
+            duckDBErrorLogFields(error),
          );
       }
    }
@@ -204,7 +204,7 @@ export async function installAndLoadExtension(
          logger.warn("DuckDB extension unavailable under local-only policy", {
             extension: extensionName,
             policy,
-            ...(fatalLogFields(error) ?? { error: detail }),
+            ...duckDBErrorLogFields(error),
          });
          throw new Error(
             `DuckDB extension '${extensionName}' is not available locally and ` +

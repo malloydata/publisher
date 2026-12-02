@@ -119,6 +119,10 @@ export type ErrorReason =
    // 400: the request crashed its connection's database engine; resending it
    // unchanged crashes it again.
    | "CONNECTION_CRASHED_BY_QUERY"
+   // 424: the connection's own setup (an ATTACH, its setupSQL, a DuckLake
+   // attach) crashes its database engine; the fault is its configuration, so
+   // neither a retry nor a restart helps.
+   | "CONNECTION_SETUP_CRASHED"
    // 503: the connection's DuckDB instance is being replaced, or its DuckLake
    // catalog is gone from it (DuckLakeCatalogUnavailableError shares the
    // reason); retry shortly.
@@ -1002,7 +1006,7 @@ export class ConnectionPoolExhaustedError extends ConnectionError {
 /** The fixed words of {@link DuckDBInstanceUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
 const DUCKDB_UNRECOVERABLE_MESSAGE =
    "This connection's DuckDB instance was invalidated by an internal " +
-   "error and cannot be recovered without a server restart.";
+   "error and cannot be recovered without a server restart (it also clears if the connection recovers on its own).";
 
 /** The fixed words of {@link StoreUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
 const STORE_UNRECOVERABLE_MESSAGE =
@@ -1030,6 +1034,28 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
    constructor(message: string = DUCKDB_UNRECOVERABLE_MESSAGE) {
       super(message, { callerSafe: true });
       this.name = "DuckDBInstanceUnrecoverableError";
+   }
+}
+
+/**
+ * A connection's own setup (an `attachedDatabases` ATTACH, its `setupSQL`, a
+ * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
+ * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
+ * the fault is the connection's configuration, so a retry crashes it again and
+ * a restart reruns the crash. It names the error class only, as
+ * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
+ */
+export class ConnectionSetupCrashedError extends ConnectionError {
+   override get kind(): "connection_setup_crashed" {
+      return "connection_setup_crashed";
+   }
+
+   constructor(readonly fatalType: "INTERNAL" | "FATAL") {
+      super(
+         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails the same way. Fix the connection's configuration; neither a retry nor a server restart helps.`,
+         { callerSafe: true },
+      );
+      this.name = "ConnectionSetupCrashedError";
    }
 }
 
@@ -2075,10 +2101,16 @@ export function isDuckDBRefusal(
    );
 }
 
-/** Count `error` once as an answer refused by a DuckDB instance's loss or replacement, by the reason code the caller gets; anything else is not counted. */
+/** Count `error` once as an answer refused by a DuckDB instance's loss or replacement, or by a setup that crashes it, by the reason code the caller gets; anything else is not counted. */
 export function countDuckDBRefusal(error: unknown): void {
    const reason = errorReason(error);
-   if (isDuckDBRefusal(error) && reason) recordDuckDBRefusal(reason);
+   if (
+      (isDuckDBRefusal(error) ||
+         error instanceof ConnectionSetupCrashedError) &&
+      reason
+   ) {
+      recordDuckDBRefusal(reason);
+   }
 }
 
 /**
@@ -2373,6 +2405,7 @@ type ConnectionKind =
    | "connection_failed"
    | "connection_pool_exhausted"
    | "duckdb_instance_unrecoverable"
+   | "connection_setup_crashed"
    | "store_unrecoverable"
    | "result_truncated"
    | "result_shape";
@@ -2427,6 +2460,7 @@ interface ErrorByKind {
    storage_destination_not_found: StorageDestinationNotFoundError;
    storage_catalog_not_found: StorageCatalogNotFoundError;
    connection_auth: ConnectionAuthError;
+   connection_setup_crashed: ConnectionSetupCrashedError;
    storage_access_denied: StorageAccessDeniedError;
    unsupported_catalog_format: UnsupportedCatalogFormatError;
    model_compilation: ModelCompilationError;
@@ -2532,6 +2566,7 @@ const ERROR_CLASSES: {
    storage_destination_not_found: StorageDestinationNotFoundError,
    storage_catalog_not_found: StorageCatalogNotFoundError,
    connection_auth: ConnectionAuthError,
+   connection_setup_crashed: ConnectionSetupCrashedError,
    storage_access_denied: StorageAccessDeniedError,
    unsupported_catalog_format: UnsupportedCatalogFormatError,
    model_compilation: ModelCompilationError,
@@ -2976,6 +3011,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          log: "Connection credentials rejected",
       },
    },
+   // The message is fixed and names the error class only; a retry and a restart both rerun the crash.
+   connection_setup_crashed: {
+      status: 424,
+      reason: "CONNECTION_SETUP_CRASHED",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
+            "A server restart does not help. Report that the connection's attached databases or setup SQL crash DuckDB, so the operator can fix the connection.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
    storage_access_denied: {
       // The driver's text quotes the object's URL: logged in full, never
       // sent. warn: the storage credentials are the operator's to fix.
@@ -3072,7 +3120,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
       mcp: {
          advice: "fixed",
          suggestions: [
-            "Do not rewrite the query or retry it in a loop: this server cannot reopen this connection's database until it restarts or is redeployed.",
+            "Do not rewrite the query or retry it in a loop: this server cannot reopen this connection's database until it restarts or is redeployed, though it also clears if the connection recovers on its own.",
             "Other connections on this server are unaffected. A server supervised on /health/liveness?strict=true restarts on its own; a local or npx server must be restarted by hand, so ask the user to restart it.",
          ],
       },

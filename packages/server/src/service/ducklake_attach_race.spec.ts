@@ -21,7 +21,10 @@ import {
    stubDuckLake,
 } from "../test_helpers/ducklake_fake";
 import { kill, killBySibling } from "../test_helpers/duckdb_fatal_fake";
-import { DuckDBInstanceUnrecoverableError } from "../errors";
+import {
+   ConnectionSetupCrashedError,
+   DuckDBInstanceUnrecoverableError,
+} from "../errors";
 import { buildEnvironmentMalloyConfig } from "./connection";
 import { DuckLakeCatalogUnavailableError } from "./ducklake_catalog_unavailable";
 import {
@@ -237,8 +240,12 @@ describe("concurrent first lookups of a DuckLake destination", () => {
          expect(abandonedDuckDBInstanceCount()).toBe(4);
          expect(heldDownConnections()).toEqual([]);
 
-         // The fifth dies inside the lookup's own catalog check: that lookup is refused, not retried onto a fresh instance.
-         dying = killer(await lookup(env));
+         // The fifth dies inside the lookup's own catalog check, by a sibling's statement: that lookup is refused, not retried onto a fresh instance.
+         const victim = await lookup(env);
+         dying = async () => {
+            await killBySibling(victim);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+         };
          await expect(lookup(env)).rejects.toBeInstanceOf(
             DuckDBInstanceUnrecoverableError,
          );
@@ -291,7 +298,7 @@ describe("concurrent first lookups of a DuckLake destination", () => {
       }
    });
 
-   it("holds a connection down when its own lookup step swallows the killer: one instance is abandoned, not two, and no later lookup builds another", async () => {
+   it("latches a connection whose own lookup step swallows the killer: one instance is abandoned, not two, every lookup answers 424 and none builds another, and it is not listed as down", async () => {
       const seen: DuckDBConnection[] = [];
       const proto = DuckDBConnection.prototype as unknown as {
          runRawSQL(sql: string): Promise<unknown>;
@@ -318,24 +325,32 @@ describe("concurrent first lookups of a DuckLake destination", () => {
             "credible",
          ) as Promise<DuckDBConnection>;
       const abandonedBefore = abandonedDuckDBInstanceCount();
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
       try {
          await expect(lookup()).rejects.toBeInstanceOf(
-            DuckDBInstanceUnrecoverableError,
+            ConnectionSetupCrashedError,
          );
+         // The abandon still counts; the crash is the connection's configuration, so a restart would not free it and nothing lists it.
          expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(1);
-         expect(heldDownConnections()).toEqual([
-            expect.objectContaining({ connection: "credible" }),
-         ]);
+         expect(heldDownConnections()).toEqual([]);
 
          const wrappers = new Set(seen).size;
          for (let i = 0; i < 2; i++) {
             await expect(lookup()).rejects.toBeInstanceOf(
-               DuckDBInstanceUnrecoverableError,
+               ConnectionSetupCrashedError,
             );
          }
          expect(new Set(seen).size).toBe(wrappers);
          expect(abandonedDuckDBInstanceCount() - abandonedBefore).toBe(1);
+         const codes = (error.mock.calls as unknown[][]).map(
+            ([, fields]) => (fields as { code?: string } | undefined)?.code,
+         );
+         expect(
+            codes.filter((c) => c === "duckdb_connection_setup_crashed"),
+         ).toHaveLength(1);
+         expect(codes).not.toContain("duckdb_connection_unrecoverable");
       } finally {
+         error.mockRestore();
          await env.releaseConnections().catch(() => {});
          resetDuckDBDeathForTests();
          resetLivenessStateForTests();

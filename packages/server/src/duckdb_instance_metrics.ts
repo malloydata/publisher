@@ -34,7 +34,7 @@ const replacements = lazyCounter(
 
 const refusals = lazyCounter(
    "publisher_duckdb_refusals_total",
-   "Answers refused because a DuckDB instance was being replaced, was lost for good, or lost its DuckLake catalog, over REST and MCP. Label: reason, the wire reason code the caller received ('CONNECTION_REPLACING'|'CONNECTION_UNRECOVERABLE'|'STORE_UNRECOVERABLE').",
+   "Answers refused because a DuckDB instance was being replaced, was lost for good, lost its DuckLake catalog, or its connection's own setup crashes it, over REST and MCP. Label: reason, the wire reason code the caller received ('CONNECTION_REPLACING'|'CONNECTION_UNRECOVERABLE'|'CONNECTION_SETUP_CRASHED'|'STORE_UNRECOVERABLE').",
 );
 
 export function recordDuckDBInstanceDeath(): void {

@@ -24,6 +24,7 @@ import {
    CompileRefusedError,
    ConflictError,
    ConnectionAuthError,
+   ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
    ConnectionNotFoundError,
@@ -496,6 +497,10 @@ const CASES: Array<[string, () => unknown]> = [
          new BuildInstructionsInvalidError(
             "Instruction references unknown sourceEntityId 'e9'",
          ),
+   ],
+   [
+      "ConnectionSetupCrashedError",
+      () => new ConnectionSetupCrashedError("INTERNAL"),
    ],
    [
       "DuckDBQueryCrashedError",

@@ -101,6 +101,7 @@ import {
    PackageManifestError,
    PackageNotFoundError,
    ServiceUnavailableError,
+   ConnectionSetupCrashedError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
    SkillSetsUnavailableError,
@@ -120,8 +121,13 @@ import {
    isDuckDBConnectionClosed,
    ownDuckDBConnection,
 } from "./duckdb_hard_close";
-import { duckDBKillerOf } from "./duckdb_fatal";
 import {
+   duckDBKillerOf,
+   fatalErrorType,
+   watchDuckDBKillers,
+} from "./duckdb_fatal";
+import {
+   logSetupCrash,
    mustEvictDuckDBConnection,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
@@ -5404,11 +5410,31 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const malloyConfig = new MalloyConfig({ connections: {} });
       // One sandbox per package config, built on its first lookup.
       let sandbox: DuckDBConnection | undefined;
+      // Set when the sandbox's own session setup crashes its engine: a fresh one would crash the same way, so no lookup of this package load builds another.
+      let setupCrash: ConnectionSetupCrashedError | undefined;
+      const crashed = (killer?: Error) => {
+         if (killer && !setupCrash) {
+            setupCrash = new ConnectionSetupCrashedError(
+               fatalErrorType(killer),
+            );
+            logSetupCrash(
+               {
+                  owner: "package",
+                  root: packagePath,
+                  connection: "duckdb",
+                  kind: "sandbox",
+               },
+               setupCrash.fatalType,
+            );
+         }
+         return setupCrash;
+      };
 
       malloyConfig.wrapConnections(() => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
                for (let attempt = 0; ; attempt++) {
+                  if (setupCrash) throw setupCrash;
                   // A sandbox whose instance died is disowned, closed and
                   // replaced, as the environment's cache evicts one.
                   if (sandbox && mustEvictDuckDBConnection(sandbox)) {
@@ -5440,19 +5466,26 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      ownDuckDBConnection(malloyConfig, sandbox);
                   }
                   const connection = sandbox;
+                  // Pin the sandbox against implicit auto-install too, or
+                  // EXTENSION_FETCH_POLICY local-only would have a network hole.
+                  const step = watchDuckDBKillers(
+                     () => applyExtensionSessionSettings(connection),
+                     // Latched the moment the killer is marked, ahead of any concurrent lookup.
+                     (killer) => crashed(killer),
+                  );
                   try {
-                     // Pin the sandbox against implicit auto-install too, or
-                     // EXTENSION_FETCH_POLICY local-only would have a network hole.
-                     await applyExtensionSessionSettings(connection);
+                     await step.done;
                   } catch (error) {
                      // A killer is not retried: the step would rerun it on the fresh sandbox.
-                     if (
-                        !mustEvictDuckDBConnection(connection) ||
-                        duckDBKillerOf(error)
-                     ) {
-                        throw error;
-                     }
+                     const latched = crashed(
+                        step.killer() ?? duckDBKillerOf(error),
+                     );
+                     if (latched) throw latched;
+                     if (!mustEvictDuckDBConnection(connection)) throw error;
                   }
+                  // A killer the step swallowed counts too.
+                  const swallowed = crashed(step.killer());
+                  if (swallowed) throw swallowed;
                   // A death inside the step, one it swallowed too, replaces the sandbox once.
                   if (mustEvictDuckDBConnection(connection)) {
                      if (attempt > 0) {

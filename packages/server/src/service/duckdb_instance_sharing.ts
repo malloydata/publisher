@@ -48,10 +48,12 @@ import * as fs from "fs";
 import * as path from "path";
 import { getDuckDBThreads } from "../config";
 import {
+   ConnectionSetupCrashedError,
    DuckDBInstanceReplacingError,
    DuckDBInstanceUnrecoverableError,
 } from "../errors";
 import { logger } from "../logger";
+import { fatalErrorType } from "./duckdb_fatal";
 import {
    bindDuckDBHandle,
    dbDuckDBBindingFieldsMatch,
@@ -63,6 +65,7 @@ import {
    isDeadDuckDBInstance,
    isInvalidatedDuckDBConnection,
    isKeptDownDuckDBInstance,
+   isSetupKilledDuckDBInstance,
    onDuckDBInstanceDead,
    releaseDeadInstanceIfIdle,
    duckDBCallsInFlight,
@@ -173,8 +176,13 @@ const deadFiles = new Map<string, OpenFile>();
 const instanceShareKeys = new WeakMap<DuckDBActiveInstance, string>();
 /** No-file share keys whose instance was abandoned past the cap, each with the scope it holds down: refused at open, as an abandoned file is, until the process restarts. */
 const downShareKeys = new Map<string, string>();
-/** The scope keys of the connections held down for good: the record `/status` lists from (the live scopes among them) and strict liveness reads through that list. A fresh open of the scope clears it; the refused key stays refused. */
-const heldDownScopes = new Set<string>();
+/** The connections no lookup reopens for now, by scope key, each with why and (for a drain) the instance that holds it: the record `/status` lists from (the live scopes among them) and strict liveness reads through that list. A fresh open of the scope clears it; a restart clears a refused key. */
+const heldDownScopes = new Map<
+   string,
+   { source: HeldDownSource; dead?: DuckDBActiveInstance }
+>();
+/** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so only an edit of it, which changes the key, clears it. Not listed as held down: a restart reruns the crash. */
+const setupCrashes = new Map<string, "INTERNAL" | "FATAL">();
 /** Dead instances whose lost connection is already logged. */
 const lostLogged = new WeakSet<DuckDBActiveInstance>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
@@ -395,16 +403,20 @@ export function installDuckDBInstanceSharing(): void {
          const open = current?.activeDB === dead ? current : last;
          // A fresh instance that opened the file after a last close mid-call keeps it, so the file is not refused; if this one is then abandoned the file is open twice natively, and it is listed below because only a restart frees it.
          if (!current || current === open) deadFiles.set(file, open);
+         // A setup crash is its connection's configuration fault, answered by its latch; a lookup that meets the refused file after an edit lists it then.
+         const setupKill = isSetupKilledDuckDBInstance(dead);
          void deadInstanceClosed(dead).then((outcome) => {
             // The file stays refused for good, so it is listed now rather than when a lookup next hits it.
             if (outcome === "abandoned") {
-               holdDown(dead, open.scope, "file_instance");
+               if (!setupKill) holdDown(dead, open.scope, "file_instance");
             } else {
                if (deadFiles.get(file) === open) deadFiles.delete(file);
-               // A hold-down for a drain that outlasted both windows ends with the drain: the file is free.
+               // A hold-down for a drain that outlasted both windows ends with the drain: the file is free, unless another instance's hold now stands on its scope.
                if (overdue.has(dead)) {
                   closedAfterOverdue.add(dead);
-                  heldDownScopes.delete(open.scope);
+                  if (heldDownScopes.get(open.scope)?.dead === dead) {
+                     heldDownScopes.delete(open.scope);
+                  }
                }
             }
          });
@@ -414,7 +426,9 @@ export function installDuckDBInstanceSharing(): void {
          if (key !== undefined) {
             const scope = instanceScopes.get(dead) ?? UNSCOPED;
             downShareKeys.set(key, scope);
-            holdDown(dead, scope, "abandoned_cap");
+            if (!isSetupKilledDuckDBInstance(dead)) {
+               holdDown(dead, scope, "abandoned_cap");
+            }
          }
       }
       dropAliases(dead);
@@ -586,7 +600,7 @@ export function installDuckDBInstanceSharing(): void {
          if (heldBy !== undefined) {
             // Set synchronously, so the lookup that built this wrapper already sees it.
             this.setupError = new DuckDBInstanceUnrecoverableError();
-            listIfCurrent(this, heldBy);
+            listIfCurrent(this, heldBy, "abandoned_cap");
             return Promise.resolve();
          }
          let cached: DuckDBActiveInstance | undefined =
@@ -639,13 +653,13 @@ export function installDuckDBInstanceSharing(): void {
             }
             if (outcome === "abandoned") {
                this.setupError = new DuckDBInstanceUnrecoverableError();
-               listIfCurrent(this, draining.scope);
+               listIfCurrent(this, draining.scope, "file_instance");
             } else if (wasOverdue) {
                // A call that ignores the interrupt holds it: listed for the strict probe, and ended by the drain's close, which frees this wrapper.
                if (isCurrentConnection(this)) {
                   holdDown(dead, draining.scope, "drain_overdue");
+                  overdueRefusals.set(this, dead);
                }
-               overdueRefusals.set(this, dead);
                this.setupError = new DuckDBInstanceUnrecoverableError();
             } else {
                overdue.add(dead);
@@ -931,8 +945,12 @@ function attachmentOwner(connection: unknown, connectionName: string): string {
 }
 
 /** Put `scope` back on the held-down list for a lookup refused at its down key, unless the lookup is a retired generation's. */
-function listIfCurrent(connection: object, scope: string): void {
-   if (isCurrentConnection(connection)) heldDownScopes.add(scope);
+function listIfCurrent(
+   connection: object,
+   scope: string,
+   source: HeldDownSource,
+): void {
+   if (isCurrentConnection(connection)) heldDownScopes.set(scope, { source });
 }
 
 /** Whether `connection` belongs to a generation that still serves ({@link DuckDBIsolationScope.current}); one built outside a generation always does. */
@@ -941,13 +959,9 @@ function isCurrentConnection(connection: object): boolean {
 }
 
 /** Why a connection is held down. */
-type HeldDownSource =
-   | "abandoned_cap"
-   | "file_instance"
-   | "drain_overdue"
-   | "setup_killed_instance";
+type HeldDownSource = "abandoned_cap" | "file_instance" | "drain_overdue";
 
-/** A connection held down, as its isolation scope names it: until the server restarts, or sooner for a drain that ends and a setup that an edit fixes. */
+/** A connection held down, as its isolation scope names it: until the server restarts, or sooner for a drain that ends or a fresh open that an edit brings. */
 export interface HeldDownConnection {
    owner: DuckDBIsolationScope["owner"] | typeof UNSCOPED;
    root: string;
@@ -971,42 +985,87 @@ function describeScope(scope: string): HeldDownConnection {
 
 /** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
 export function heldDownConnections(): HeldDownConnection[] {
-   return [...heldDownScopes].map(describeScope);
+   return [...heldDownScopes.keys()].map(describeScope);
 }
 
 /** Test seam: forget every listed connection (the refused keys and files stay refused). */
 export function resetHeldDownConnectionsForTests(): void {
    heldDownScopes.clear();
+   setupCrashes.clear();
 }
 
-/** List the connection `dead` took down for good, and log it once per dead instance: the scope names it, where a bare count cannot. */
+/** List the connection `dead` took down, and log it once per dead instance: the scope names it, where a bare count cannot. A drain's hold ends with the drain, so it never replaces one only a restart or an edit ends. */
 function holdDown(
    dead: DuckDBActiveInstance,
    scope: string,
    source: HeldDownSource,
 ): void {
-   heldDownScopes.add(scope);
+   const held = heldDownScopes.get(scope);
+   if (source !== "drain_overdue" || !held || held.source === "drain_overdue") {
+      heldDownScopes.set(
+         scope,
+         source === "drain_overdue" ? { source, dead } : { source },
+      );
+   }
    if (lostLogged.has(dead)) return;
    lostLogged.add(dead);
-   logger.error("A DuckDB connection is down until the server restarts", {
-      code: "duckdb_connection_unrecoverable",
-      source,
-      ...describeScope(scope),
-      instance: duckDBInstanceId(undefined, dead.instance),
-   });
+   logger.error(
+      source === "drain_overdue"
+         ? "A DuckDB connection is refused until the instance draining on its file closes"
+         : "A DuckDB connection is down until the server restarts, or until an edit opens it on a fresh instance where that can",
+      {
+         code: "duckdb_connection_unrecoverable",
+         source,
+         ...describeScope(scope),
+         instance: duckDBInstanceId(undefined, dead.instance),
+      },
+   );
 }
 
-/** List the connection whose own lookup step killed `dead`, which its generation never reruns: an edit's fresh open clears it, as for every other hold-down. */
-export function holdDownKilledSetup(
-   connection: DuckDBConnection,
-   dead: DuckDBActiveInstance,
+/** The key a connection's setup crash is latched under: its environment or package, its name, and a digest of its whole config, so an edit of it, and only of it, changes the key. */
+export function setupCrashKey(
+   scope: Pick<HeldDownConnection, "owner" | "root" | "connection">,
+   configDigest: string,
+): string {
+   return JSON.stringify([
+      scope.owner,
+      scope.root,
+      scope.connection,
+      configDigest,
+   ]);
+}
+
+/** Log that `scope`'s own setup crashed its database engine, with the error type only: a message can quote a value. */
+export function logSetupCrash(
+   scope: HeldDownConnection,
+   fatalType: "INTERNAL" | "FATAL",
 ): void {
-   if (!isCurrentConnection(connection)) return;
-   holdDown(
-      dead,
-      connectionScopes.get(connection) ?? UNSCOPED,
-      "setup_killed_instance",
+   logger.error(
+      "A DuckDB connection's own setup crashed its database engine; requests for it fail until its configuration is edited",
+      { code: "duckdb_connection_setup_crashed", fatalType, ...scope },
    );
+}
+
+/** Latch the crash `killer` caused: no lookup runs the connection's setup again until its config changes. Logs once per key. */
+export function latchSetupCrash(
+   key: string,
+   scope: HeldDownConnection,
+   killer: Error,
+): void {
+   if (setupCrashes.has(key)) return;
+   const fatalType = fatalErrorType(killer);
+   setupCrashes.set(key, fatalType);
+   logSetupCrash(scope, fatalType);
+}
+
+/** The refusal for a connection whose setup crash is latched under `key`, if it is. */
+export function setupCrashOf(
+   key: string,
+): ConnectionSetupCrashedError | undefined {
+   const fatalType = setupCrashes.get(key);
+   return fatalType === undefined
+      ? undefined
+      : new ConnectionSetupCrashedError(fatalType);
 }
 
 /**

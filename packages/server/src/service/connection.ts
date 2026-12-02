@@ -9,14 +9,16 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { errMessage } from "../utils";
 import {
    heldDownRefusal,
-   holdDownKilledSetup,
    installDuckDBInstanceSharing,
+   latchSetupCrash,
    mayHoldAttachments,
    mustEvictDuckDBConnection,
    recordAttachments,
    recordedAttachments,
    type RecordedAttachment,
    serializeAttachRun,
+   setupCrashKey,
+   setupCrashOf,
    withDuckDBIsolationScope,
 } from "./duckdb_instance_sharing";
 import "@malloydata/db-duckdb/native";
@@ -59,7 +61,6 @@ import {
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
    DuckDBInstanceReplacingError,
-   DuckDBInstanceUnrecoverableError,
    isLoadRefusal,
    noFreeDatabaseSessionMessage,
    TableNotFoundError,
@@ -142,7 +143,7 @@ import {
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import {
    duckDBKillerOf,
-   errorLogFields,
+   duckDBErrorLogFields,
    fatalLogFields,
    watchDuckDBKillers,
 } from "./duckdb_fatal";
@@ -226,7 +227,7 @@ async function isDatabaseAttached(
    } catch (error) {
       // Redact in case the error text carries a connection string.
       logger.warn("Failed to check existing databases", {
-         ...errorLogFields(error, redactPgSecrets),
+         ...duckDBErrorLogFields(error, redactPgSecrets),
       });
       return false;
    }
@@ -478,15 +479,16 @@ async function attachAzureStorage(
 }
 
 /**
- * A digest of the settings one database is attached with. Keys are sorted, so
+ * A digest of the settings one database, or one whole connection, is attached
+ * or configured with. Keys are sorted, so
  * the same settings digest the same whatever order they arrive in: an echoed
  * update has its withheld credentials put back after the other fields
  * (mergeConnectionUpdate), and a JSON column may store keys in its own order.
  * An order-sensitive digest would re-attach every such database on an edit
  * that did not touch it, failing queries in flight against it.
  */
-export function attachmentDigest(attachedDb: AttachedDatabase): string {
-   const canonical = JSON.stringify(attachedDb, (_key, value: unknown) =>
+export function attachmentDigest(config: object): string {
+   const canonical = JSON.stringify(config, (_key, value: unknown) =>
       value !== null && typeof value === "object" && !Array.isArray(value)
          ? Object.fromEntries(
               Object.entries(value as Record<string, unknown>).sort(
@@ -555,7 +557,7 @@ async function attachDatabasesToDuckDB(
             } catch (error) {
                // Kept in the record, so the next generation tries again.
                logger.warn(`Failed to detach removed database ${name}`, {
-                  ...errorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                });
             }
          }
@@ -630,7 +632,7 @@ async function attachDatabasesToDuckDB(
                // Attach errors echo the connection string (DuckDB embeds the
                // DSN).
                logger.error(`Failed to attach database ${attachedDb.name}`, {
-                  ...errorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                });
                throw new Error(
                   `Failed to attach database ${attachedDb.name}: ${(error as Error).message}`,
@@ -1717,8 +1719,8 @@ export function buildEnvironmentMalloyConfig(
    const duckLakeJoining = new Map<string, Set<DuckLakeConnection>>();
    // Destinations whose join statement killed an instance: no session joins them again.
    const joinsKilled = new Set<string>();
-   // Connections whose own lookup step killed an instance: no lookup of this generation builds another.
-   const setupKilled = new Set<string>();
+   // Each DuckDB connection's setup-crash latch key, which digests its whole config: computed once per generation, since a lookup reads it on every call.
+   const setupCrashKeys = new Map<string, string>();
    let stopWatchingDeaths: (() => void) | undefined;
    let poolsReleased = false;
    // Set when a newer generation replaces this one, which then only drains.
@@ -1907,7 +1909,7 @@ export function buildEnvironmentMalloyConfig(
                   connection: name,
                   origin,
                   instance: duckDBInstanceId(connection),
-                  ...errorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                },
             );
          });
@@ -2146,7 +2148,7 @@ export function buildEnvironmentMalloyConfig(
                      primary,
                      invalidatedInstanceOf(primary)?.instance,
                   ),
-                  ...errorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, redactPgSecrets),
                },
             ),
          inFlight: duckDBCallsInFlight,
@@ -2325,17 +2327,6 @@ export function buildEnvironmentMalloyConfig(
       });
    }
 
-   /** Hold `name` down for this generation, which its edit clears: its own lookup step killed `connection`'s instance, and a fresh one would die the same way. Throws the refusal. */
-   function refuseKilledSetup(
-      connection: DuckDBConnection,
-      name: string,
-   ): never {
-      setupKilled.add(name);
-      const dead = invalidatedInstanceOf(connection);
-      if (dead) holdDownKilledSetup(connection, dead);
-      throw new DuckDBInstanceUnrecoverableError();
-   }
-
    /**
     * The DuckDB-backed connection for `name`, after `prepare` (its attach, and
     * for DuckLake the catalog check) and its session setup. A lookup whose
@@ -2351,10 +2342,37 @@ export function buildEnvironmentMalloyConfig(
       metadata: EnvironmentConnectionMetadata,
       prepare: (connection: DuckDBConnection) => Promise<void>,
    ): Promise<DuckDBConnection> {
+      const owner =
+         origin === "storage-destination" ? "destination" : "environment";
+      let crashKey = setupCrashKeys.get(name);
+      if (crashKey === undefined) {
+         crashKey = setupCrashKey(
+            { owner, root: environmentPath, connection: name },
+            attachmentDigest(metadata.apiConnection),
+         );
+         setupCrashKeys.set(name, crashKey);
+      }
+      const latchKey = crashKey;
+      // The refusal for a setup whose own statement crashed its engine: latched, so no retry and no next request runs it on a fresh instance.
+      const setupCrash = (killer?: Error) => {
+         if (killer) {
+            latchSetupCrash(
+               latchKey,
+               {
+                  owner,
+                  root: environmentPath,
+                  connection: name,
+                  kind: metadata.apiConnection.type ?? "unknown",
+               },
+               killer,
+            );
+         }
+         return setupCrashOf(latchKey);
+      };
       for (let attempt = 0; ; attempt++) {
-         // Before a wrapper is built: a step that killed this generation's instance would kill the next one too.
-         if (setupKilled.has(name))
-            throw new DuckDBInstanceUnrecoverableError();
+         // Before a wrapper is built: only an edit of this connection's config clears a latched crash.
+         const latched = setupCrash();
+         if (latched) throw latched;
          const connection = await cachedDuckDB(name, metadata);
          if (mustEvictDuckDBConnection(connection)) {
             evictDuckDB(
@@ -2367,22 +2385,28 @@ export function buildEnvironmentMalloyConfig(
             if (refusal) throw refusal;
             // A fresh wrapper's open settles in that await, so it is judged only now; its replacement waits out the drain on its own lookup.
             if (mustEvictDuckDBConnection(connection)) {
-               evictDuckDB(
-                  connection,
-                  name,
-                  invalidatedInstanceOf(connection)
-                     ? "invalidated"
-                     : "draining",
-               );
-               throw new DuckDBInstanceReplacingError();
+               const died = invalidatedInstanceOf(connection) !== undefined;
+               evictDuckDB(connection, name, died ? "invalidated" : "draining");
+               // A death during the open retries once onto a fresh instance, as a death in a step does; a drain keeps its refusal.
+               if (!died || attempt > 0)
+                  throw new DuckDBInstanceReplacingError();
+               await duckDBClosing.get(connection);
+               continue;
             }
-            const step = watchDuckDBKillers(async () => {
-               await prepare(connection);
-               // An evicted wrapper is closing, so its session setup would only fail on it and hide why it was evicted.
-               if (!evictedDuckDBs.has(connection)) {
-                  await prepareDuckDBSession(connection, name, metadata);
-               }
-            });
+            // A crash latched while this wrapper opened: no step runs on a second instance.
+            const crashedMeanwhile = setupCrash();
+            if (crashedMeanwhile) throw crashedMeanwhile;
+            const step = watchDuckDBKillers(
+               async () => {
+                  await prepare(connection);
+                  // An evicted wrapper is closing, so its session setup would only fail on it and hide why it was evicted.
+                  if (!evictedDuckDBs.has(connection)) {
+                     await prepareDuckDBSession(connection, name, metadata);
+                  }
+               },
+               // Latched the moment the killer is marked, so a concurrent lookup never builds another instance to crash.
+               (killer) => setupCrash(killer),
+            );
             try {
                await step.done;
             } catch (error) {
@@ -2390,10 +2414,11 @@ export function buildEnvironmentMalloyConfig(
                if (invalidatedInstanceOf(connection)) {
                   evictDuckDB(connection, name, "invalidated");
                }
-               // The step's own statement killed it: a retry would rerun it on a fresh instance, and so would the next request.
-               if (step.killer() ?? duckDBKillerOf(error)) {
-                  refuseKilledSetup(connection, name);
-               }
+               // The step's own statement killed it (or a concurrent lookup's did): a retry would rerun it on a fresh instance, and so would the next request.
+               const crashed = setupCrash(
+                  step.killer() ?? duckDBKillerOf(error),
+               );
+               if (crashed) throw crashed;
                if (
                   attempt === 0 &&
                   evictedDuckDBs.has(connection) &&
@@ -2412,7 +2437,8 @@ export function buildEnvironmentMalloyConfig(
                evictDuckDB(connection, name, "invalidated");
             }
             // A killer the step swallowed counts too: its statement, not the caller's, crashed DuckDB.
-            if (step.killer()) refuseKilledSetup(connection, name);
+            const swallowed = setupCrash(step.killer());
+            if (swallowed) throw swallowed;
          }
          const evicted = evictedDuckDBs.get(connection);
          if (!evicted) {
