@@ -199,21 +199,17 @@ function leavesOf(t: OriginType, path: string, out: Leaf[] = []): Leaf[] {
  * The fix for an unmapped member at `path` of column `column`: select the
  * member as its own column, cast. No edit kind removes a column, so the
  * note says the column itself must still be taken out. A member under an
- * array has no query column of its own, so its fix is the note alone.
+ * array has no query column of its own, so no edit fixes it: undefined, and
+ * the finding's fix is empty (a refusal a host rejects a publish for), with
+ * the advice in its `why`. No fix this module returns has empty `edits`.
  */
 function memberFix(
    query: string | undefined,
    column: string,
    path: string,
    fix: OriginCast,
-): ExtractFix {
-   if (path.includes("[]")) {
-      return {
-         requiresConfirmation: true,
-         note: `cast the member in the origin's SQL, or leave ${column} out of the query; ${fix.note ?? ""}`.trim(),
-         edits: [],
-      };
-   }
+): ExtractFix | undefined {
+   if (path.includes("[]")) return undefined;
    const own = path.replace(/\./g, "_");
    return castFix(
       query,
@@ -252,6 +248,10 @@ export function judgeExtractColumns(
          const top = leaf.path === column.name;
          if (t.kind === "unmapped") {
             refused = true;
+            const member =
+               t.fix && !top
+                  ? memberFix(ctx.query, column.name, leaf.path, t.fix)
+                  : undefined;
             const fix: ExtractFix[] = !t.fix
                ? []
                : top
@@ -264,13 +264,19 @@ export function judgeExtractColumns(
                          t.fix.note,
                       ),
                    ]
-                 : [memberFix(ctx.query, column.name, leaf.path, t.fix)];
+                 : member
+                   ? [member]
+                   : [];
+            const advice =
+               t.fix && !top && !member
+                  ? `; no edit can cast a member inside an array: cast it in the origin's SQL (${t.fix.cast}), or leave ${column.name} out of the query`
+                  : "";
             findings.push({
                code: "extract-type-unmapped",
                severity: "error",
                location: at(leaf.path),
                message: `${where}${leaf.path} is ${t.origin} on ${ctx.connectionName}; no DuckDB type holds it exactly`,
-               why: "an extract must hold every value exactly",
+               why: `an extract must hold every value exactly${advice}`,
                fix,
             });
          } else if (t.kind === "unconstrained") {

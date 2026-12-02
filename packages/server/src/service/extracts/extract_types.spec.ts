@@ -91,6 +91,19 @@ describe("judgeExtractColumns", () => {
          ["extract-collation-order", "info", "city"],
          ["extract-collation-unacknowledged", "error", "tags[]"],
       ]);
+      expect(refused.findings[0].fix).toEqual([
+         {
+            requiresConfirmation: true,
+            note: "extracted, the column compares byte for byte; a filter, a grouping, a join or an access gate over it may answer differently",
+            edits: [
+               {
+                  kind: "add_bytewise",
+                  query: "orders_extract",
+                  value: ["name"],
+               },
+            ],
+         },
+      ]);
       expect(refused.findings[1].message).toBe(
          "could not determine how orders_extract.note compares on pg (the read failed); confirm it is safe to compare exactly",
       );
@@ -208,6 +221,47 @@ describe("judgeExtractColumns", () => {
                   ],
                },
             ],
+         }),
+      ]);
+   });
+
+   it("gives an unmapped member inside an array no fix, with the advice in why", () => {
+      const d = judgeExtractColumns(
+         [
+            {
+               name: "items",
+               type: {
+                  kind: "list",
+                  origin: "ARRAY<STRUCT<bn BIGNUMERIC>>",
+                  element: {
+                     kind: "struct",
+                     origin: "STRUCT<bn BIGNUMERIC>",
+                     fields: [
+                        {
+                           name: "bn",
+                           type: {
+                              kind: "unmapped",
+                              origin: "BIGNUMERIC",
+                              fix: { cast: '::"NUMERIC"', changesValues: true },
+                           },
+                        },
+                     ],
+                  },
+               },
+            },
+         ],
+         CTX,
+      );
+      expect(d.findings).toEqual([
+         expect.objectContaining({
+            code: "extract-type-unmapped",
+            location: {
+               file: "orders.malloy",
+               query: "orders_extract",
+               column: "items[].bn",
+            },
+            why: 'an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin\'s SQL (::"NUMERIC"), or leave items out of the query',
+            fix: [],
          }),
       ]);
    });
