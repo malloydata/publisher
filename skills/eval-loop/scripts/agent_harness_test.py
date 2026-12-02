@@ -267,18 +267,25 @@ class RetrievalGate(unittest.TestCase):
     measures two retrievers and reports one number."""
 
     def gate(self, replies, **kw):
+        """Run the gate over scripted probes on a fake clock: each pause
+        advances it by the pause, so a stall window is a probe count."""
         a = argparse.Namespace(mcp_url="http://x/mcp", environment="e",
                                package="p")
         it = iter(replies)
+        clock = [0.0]
 
         def probe(_a):
             r = next(it)
             if isinstance(r, Exception):
                 raise r
             return r
+
+        def sleep(s):
+            clock[0] += s
+        kw.setdefault("pause", 10.0)
         with mock.patch.object(rb, "retrieval_probe", probe), \
-             mock.patch.object(rb.time, "sleep", lambda _s: None):
-            return rb.wait_retrieval_ready(a, **kw)
+             mock.patch.object(rb.time, "sleep", sleep):
+            return rb.wait_retrieval_ready(a, clock=lambda: clock[0], **kw)
 
     def test_a_cold_index_is_waited_out(self):
         # indexing, indexing, then two semantic reads: proceeds, and it
@@ -290,14 +297,25 @@ class RetrievalGate(unittest.TestCase):
         self.assertIn("semantic retrieval ready", said)
         self.assertIn("4 total", said)
 
-    def test_indexing_that_never_settles_times_out_with_progress(self):
-        ready, said = self.gate([("indexing", "3/10")] * 3, tries=3)
+    def test_indexing_that_stops_moving_fails_after_the_window(self):
+        # The same count for 30 seconds of 10-second pauses: four probes.
+        ready, said = self.gate([("indexing", "3/10")] * 4, stall_window=30)
         self.assertFalse(ready)
-        self.assertIn("still not ready after 3 probes", said)
+        self.assertIn("no progress for 30s (4 probes)", said)
         self.assertIn("3/10", said)
 
+    def test_indexing_that_keeps_moving_is_waited_out_past_any_fixed_total(self):
+        # Forty probes, far past the old twelve, each embedding more: the
+        # window never runs out while the count rises.
+        rising = [("indexing", f"{n}/100") for n in range(40)]
+        ready, said = self.gate(rising + [("semantic", None)] * 2,
+                                stall_window=30)
+        self.assertTrue(ready)
+        self.assertIn("42 total", said)
+
     def test_one_semantic_read_is_not_enough(self):
-        ready, _ = self.gate([("semantic", None)], tries=1)
+        ready, _ = self.gate([("semantic", None), ValueError("gone")],
+                             stall_window=0)
         self.assertFalse(ready)
 
     def test_an_indexing_read_resets_the_confirmations(self):
@@ -336,18 +354,32 @@ class RetrievalGate(unittest.TestCase):
 
     def test_an_unknown_retrieval_value_is_refused(self):
         # An old server that still answered "lexical" with a provider
-        # configured is not the contract this gate reads.
-        ready, said = self.gate([("lexical", "indexing")])
+        # configured, and no reason, is not the contract this gate reads.
+        ready, said = self.gate([("lexical", None)])
         self.assertFalse(ready)
         self.assertIn("unrecognised retrieval value 'lexical'", said)
 
+    def test_a_withheld_key_stops_at_once(self):
+        # `lexical` with a reason: the Publisher's credential file has no key
+        # for now. Waiting here cannot give it one.
+        ready, said = self.gate([("lexical", "turn-ended")])
+        self.assertFalse(ready)
+        self.assertIn("no embedding key for now", said)
+        self.assertIn("'turn-ended'", said)
+
+    def test_no_credential_says_the_publisher_has_no_key(self):
+        ready, said = self.gate([("error", "no-credential")])
+        self.assertFalse(ready)
+        self.assertIn("the Publisher has no embedding key", said)
+
     def test_a_probe_that_never_succeeds_fails_the_gate(self):
-        ready, said = self.gate([ValueError("boom")] * 3, tries=3)
+        ready, said = self.gate([ValueError("boom")] * 3, stall_window=20)
         self.assertFalse(ready)
         self.assertIn("boom", said)
 
     def test_a_probe_error_resets_the_confirmations(self):
-        ready, _ = self.gate([("semantic", None), ValueError("blip")], tries=2)
+        ready, _ = self.gate([("semantic", None), ValueError("blip")],
+                             stall_window=0)
         self.assertFalse(ready)
 
 
@@ -478,6 +510,40 @@ class RetrievalOf(unittest.TestCase):
                          ("semantic", None))
         self.assertEqual(rb.retrieval_of({"sources": []}), (None, None))
 
+    def test_lexical_carries_its_reason(self):
+        self.assertEqual(rb.retrieval_of(
+            {"retrieval": "lexical", "retrieval_reason": "turn-ended"}),
+            ("lexical", "turn-ended"))
+
+
+class RetrievalModels(unittest.TestCase):
+    """The models each search reported, and the run's one value of each."""
+
+    def test_a_call_records_the_models_its_answer_named(self):
+        self.assertEqual(rb.retrieval_models({
+            "retrieval": "semantic", "judge_model": "openai/m",
+            "retrieval_model": "text-embedding-3-small@512"}),
+            {"retrieval_model": "text-embedding-3-small@512",
+             "judge_model": "openai/m"})
+        self.assertEqual(rb.retrieval_models({"retrieval": "semantic"}), {})
+        self.assertEqual(rb.retrieval_models(None), {})
+
+    def test_the_run_keeps_one_value_or_lists_a_change(self):
+        call = lambda **kw: {"tool": "get_context", **kw}
+        same = [{"calls": [call(retrieval_model="e@512", judge_model="off"),
+                           {"tool": "execute_query"}]},
+                {"calls": [call(retrieval_model="e@512", judge_model="off")]}]
+        self.assertEqual(rb.models_of_run(same),
+                         {"retrievalModel": "e@512",
+                          "retrievalJudgeModel": "off"})
+        changed = same + [{"calls": [call(retrieval_model="e@256",
+                                          judge_model="off")]}]
+        self.assertEqual(rb.models_of_run(changed)["retrievalModel"],
+                         ["e@256", "e@512"])
+        self.assertEqual(rb.models_of_run([]),
+                         {"retrievalModel": None,
+                          "retrievalJudgeModel": None})
+
 
 class AuthIsNotAColdIndex(unittest.TestCase):
     """`retrieval_probe` separates "refused me" from "not warm yet"."""
@@ -514,7 +580,7 @@ class AuthIsNotAColdIndex(unittest.TestCase):
         with mock.patch.object(rb, "retrieval_probe", denied), \
              mock.patch.object(rb.time, "sleep", lambda _s: None):
             with self.assertRaises(rb.AuthRequired):
-                rb.wait_retrieval_ready(a, tries=12, pause=0)
+                rb.wait_retrieval_ready(a, pause=0)
 
 
 class ReadOnlyRoles(unittest.TestCase):

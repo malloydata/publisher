@@ -890,7 +890,18 @@ ERROR_ADVICE = {
                        "provider settings and re-run"),
     "unavailable": ("semantic search cannot serve this package. Read the "
                     "Publisher log for the cause, fix it and re-run"),
+    "no-credential": ("the Publisher has no embedding key: the file named by "
+                      "retrieval.embedding.credentialFile is missing, cannot "
+                      "be read, or holds no key. Write the key to it and "
+                      "re-run; no restart is needed"),
 }
+
+
+def withheld_key_message(reason: str | None) -> str:
+    """The stop message for a lexical result that says why: no key for now."""
+    return (f"the Publisher has no embedding key for now (retrieval_reason "
+            f"{reason!r}), so every search would be lexical. Re-run once its "
+            f"credential file holds a key")
 
 
 def retrieval_error_message(reason: str | None) -> str:
@@ -1051,14 +1062,35 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
         if isinstance(prog, dict):
             return mode, f"{prog.get('embedded', '?')}/{prog.get('total', '?')}"
         return mode, None
-    if mode == "error":
+    if mode in ("error", "lexical"):
         return mode, payload.get("retrieval_reason")
     return mode, None
 
 
-def wait_retrieval_ready(a: argparse.Namespace, tries: int = 12,
+def retrieval_models(payload: Any) -> dict[str, Any]:
+    """The models a `get_context` answer says made it, as recorded per call.
+
+    `retrieval_model` is the embedding model and its width, `judge_model` the
+    retrieval judge's (`off` when none ran, `failed` when its call failed).
+    Both are absent on a server that predates them, and on a listing.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    return {k: payload[k] for k in ("retrieval_model", "judge_model")
+            if payload.get(k) is not None}
+
+
+# How long the embedded count may stand still before the gate gives up. The
+# gate waits as long as the index keeps embedding, however long that is; only a
+# build that has stopped moving is a failure.
+STALL_WINDOW_SECONDS = 120.0
+
+
+def wait_retrieval_ready(a: argparse.Namespace,
+                         stall_window: float = STALL_WINDOW_SECONDS,
                          pause: float = 10.0,
-                         confirmations: int = 2) -> tuple[bool, str]:
+                         confirmations: int = 2,
+                         clock: Any = None) -> tuple[bool, str]:
     """Hold the arm until retrieval answers the way it will for the whole run.
 
     A restart leaves the semantic index COLD even when its rows survived.
@@ -1078,14 +1110,26 @@ def wait_retrieval_ready(a: argparse.Namespace, tries: int = 12,
     expensive thing here, so a second probe is cheap insurance.
 
     An `error` result stops the gate at once with the `retrieval_reason` and
-    what to do about it; it is never retried.
+    what to do about it; it is never retried. So does a `lexical` result that
+    carries a reason: the Publisher's credential file says it has no key for
+    now, and waiting on this side does not give it one.
+
+    There is no fixed total wait. A large package can take many minutes to
+    embed, and a gate that gave up after twelve probes failed it while the
+    count was still rising. The gate waits while `retrieval_progress` moves
+    and fails only when nothing has moved for `stall_window` seconds: no new
+    embedded count, and no probe that answered differently.
 
     Returns (ready, what it found). Ready is also TRUE for a server with no
     embedding provider: lexical for every call is a consistent run and a
     legitimate thing to measure.
     """
+    now = clock or time.monotonic
     last, seen = "no probe completed", 0
-    for i in range(tries):
+    moved_at, progress = now(), None
+    i = 0
+    while True:
+        i += 1
         try:
             mode, detail = retrieval_probe(a)
         except AuthRequired:
@@ -1104,22 +1148,27 @@ def wait_retrieval_ready(a: argparse.Namespace, tries: int = 12,
                 if seen >= confirmations:
                     return True, (f"semantic retrieval ready "
                                   f"({seen} consecutive probes"
-                                  + (f", {i + 1} total)" if i + 1 != seen
+                                  + (f", {i} total)" if i != seen
                                      else ")"))
                 last = f"semantic {seen}/{confirmations}"
                 continue          # no pause between confirmations
             seen = 0
             if mode == "error":
                 return False, retrieval_error_message(detail)
+            if mode == "lexical" and detail:
+                return False, withheld_key_message(detail)
             if mode != RETRY_MODE:
                 return False, (f"unrecognised retrieval value {mode!r} "
                                f"({detail or 'no detail'}); this runner "
                                f"expects semantic, indexing or error")
-            last = (f"indexing ({detail} entities embedded)" if detail
+            last = (f"indexing ({detail} rows embedded)" if detail
                     else "indexing")
-        if i < tries - 1:
-            time.sleep(pause)
-    return False, f"still not ready after {tries} probes: {last}"
+            if detail != progress:
+                progress, moved_at = detail, now()
+        if now() - moved_at >= stall_window:
+            return False, (f"no progress for {stall_window:.0f}s "
+                           f"({i} probes): {last}")
+        time.sleep(pause)
 
 
 def resolve_target_version(scope: str | None, target_version: str | None
@@ -1605,6 +1654,31 @@ def retrieval_summary(attempts: Iterable[dict[str, Any]]
     if len(seen) == 1:
         return seen[0], tally
     return "mixed", tally
+
+def models_of_run(attempts) -> dict[str, Any]:
+    """`retrievalModel` and `retrievalJudgeModel` over the run's searches.
+
+    Each is the one value every `get_context` call reported, a sorted list
+    when calls disagreed (a key or model changed mid-run, which flip_table
+    then refuses), or None when no call reported one.
+    """
+    found: dict[str, set[str]] = {"retrieval_model": set(),
+                                  "judge_model": set()}
+    for att in attempts:
+        for c in att.get("calls") or []:
+            if c.get("tool") != "get_context":
+                continue
+            for key, values in found.items():
+                if c.get(key) is not None:
+                    values.add(str(c[key]))
+
+    def one(values: set[str]) -> Any:
+        if not values:
+            return None
+        return next(iter(values)) if len(values) == 1 else sorted(values)
+    return {"retrievalModel": one(found["retrieval_model"]),
+            "retrievalJudgeModel": one(found["judge_model"])}
+
 
 def cascade_lines(c: dict | None) -> list[str]:
     """The three metrics as a funnel: covered, retrieved, correct.
@@ -2379,6 +2453,7 @@ def run_answerer(case: dict[str, Any], a: argparse.Namespace,
                     # which retriever it used cannot anchor a comparison.
                     calls.append({**info, "error": text[:300] if failed else None,
                                   "retrieval_mode": (payload or {}).get("retrieval"),
+                                  **retrieval_models(payload),
                                   "rankedSummary": {
                                       "entityIds": ids,
                                       # `ranks` WAS list(range(1, n+1)) and was
@@ -3903,6 +3978,9 @@ def main(argv: list[str] | None = None) -> int:
         targetVersion=a.target_version,
         scope=a.scope if a.target == "platform" else None,
         answererModel=a.model, judgeModel=a.judge_model,
+        # Which retrieval engine answered: this repo's Publisher, or the
+        # hosted one. Two arms on different engines are two retrievers.
+        engine="publisher-local" if a.target == "local" else "hosted",
         effort=a.effort, phase=a.phase,
         # The answerer's cap, pinned with the rest. `eval-loop` step 6 says to
         # freeze the call budget for the whole arm and this is it; until now it
@@ -4261,6 +4339,10 @@ def main(argv: list[str] | None = None) -> int:
                       judgeCostCopiedFrom=copied_from if judge_carried else None,
                       judgeCostUsd=round(judge_kept, 4),
                       retrievalMode=mode, retrievalCalls=tally,
+                      # The models get_context reported. `judgeModel` above
+                      # is the eval's own judge, so the retrieval judge is
+                      # `retrievalJudgeModel`.
+                      **models_of_run(attempts.values()),
                       reExecution=reexecution_summary(
                           art, [c["qid"] for c in cases], judged=judged_qids),
                       doubtedGoldens=[{"qid": q, "gold_status": st,

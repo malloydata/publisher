@@ -107,6 +107,37 @@ class Gate(unittest.TestCase):
                                            "a", "b", True), 0)
 
 
+class RetrievalPinsGate(unittest.TestCase):
+    PINS = {"retrievalModel": "e@512", "retrievalJudgeModel": "openai/m",
+            "engine": "publisher-local"}
+
+    def gate(self, a, b, allow=False):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ft.retrieval_pins_gate(a, b, "a", "b", allow)
+
+    def test_the_same_retriever_passes(self):
+        self.assertEqual(self.gate(self.PINS, dict(self.PINS)), 0)
+
+    def test_a_difference_in_any_pin_is_refused(self):
+        for key, other in (("retrievalModel", "e@256"),
+                           ("retrievalJudgeModel", "off"),
+                           ("engine", "hosted")):
+            with self.subTest(key=key):
+                self.assertEqual(
+                    self.gate(self.PINS, {**self.PINS, key: other}), 2)
+
+    def test_a_run_whose_calls_disagreed_is_refused_even_against_itself(self):
+        mixed = {**self.PINS, "retrievalModel": ["e@256", "e@512"]}
+        self.assertEqual(self.gate(mixed, dict(mixed)), 2)
+
+    def test_an_unrecorded_pin_is_reported_not_refused(self):
+        self.assertEqual(self.gate({}, self.PINS), 0)
+
+    def test_override_reports_instead_of_failing(self):
+        self.assertEqual(
+            self.gate(self.PINS, {**self.PINS, "engine": "hosted"}, True), 0)
+
+
 class Main(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
@@ -132,6 +163,14 @@ class Main(unittest.TestCase):
         s = {"q1": "match"}
         a = write_run(self.tmp, "r-1", s)
         b = write_run(self.tmp, "r-2", s, retrievalMode="lexical")
+        self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 2)
+
+    def test_a_retrieval_model_mismatch_exits_two(self):
+        s = {"q1": "match"}
+        a = write_run(self.tmp, "m-1", s, retrievalModel="e@512",
+                      retrievalJudgeModel="off", engine="publisher-local")
+        b = write_run(self.tmp, "m-2", s, retrievalModel="e@256",
+                      retrievalJudgeModel="off", engine="publisher-local")
         self.assertEqual(self.run_main("--a", str(a), "--b", str(b)), 2)
 
     def test_case_set_mismatch_still_exits_one(self):

@@ -177,7 +177,13 @@ def config(run: Path) -> dict[str, Any]:
 # two nulls compare equal, so an older pair is unaffected.
 COMPARABLE = ("datasetVersion", "datasetSha", "judgeVersion", "rubricSha",
               "answererModel", "judgeModel", "answererManifest",
-              "retrievalMode", "modelGitSha", "targetVersion")
+              "retrievalMode", "retrievalModel", "retrievalJudgeModel",
+              "engine", "modelGitSha", "targetVersion")
+
+# The retriever's own pins, besides `retrievalMode`: the embedding model and
+# width, the retrieval judge's model, and the engine. A pair that differs in
+# any of them searched differently, so `retrieval_pins_gate` refuses it.
+RETRIEVAL_PINS = ("retrievalModel", "retrievalJudgeModel", "engine")
 
 
 def completeness_note(ca: dict, cb: dict, la: str, lb: str,
@@ -288,6 +294,42 @@ def retrieval_gate(ca: dict, cb: dict, la: str, lb: str,
           "report anyway."
           if ma == mb == "mixed" else
           "    Fix the embedding provider and re-run, or pass "
+          "--allow-retrieval-mismatch to report anyway.")
+    return 2
+
+
+def retrieval_pins_gate(ca: dict, cb: dict, la: str, lb: str,
+                        allow: bool) -> int:
+    """Refuse a pair whose retrievers differ in a model or the engine.
+
+    Two arms with the same `retrievalMode` can still have searched with a
+    different embedding model or width, a different retrieval judge, or a
+    different engine (this repo's Publisher against the hosted one). Any of
+    those moves what get_context returns, so the flips would read as a model
+    change. A pin one run does not record (a run written before the harness
+    recorded it) is reported and allowed, as `retrieval_gate` does for the
+    mode. A run whose own calls disagreed records a list, which never matches.
+    """
+    missing = [k for k in RETRIEVAL_PINS
+               if ca.get(k) is None or cb.get(k) is None]
+    if missing:
+        print(f"\n  ! not recorded by both runs: {', '.join(missing)}, so "
+              f"whether the arms used the same retriever there cannot be "
+              f"checked.")
+    differing = [k for k in RETRIEVAL_PINS if k not in missing
+                 and ca.get(k) != cb.get(k)]
+    mixed = [k for k in RETRIEVAL_PINS if k not in missing
+             and (isinstance(ca.get(k), list) or isinstance(cb.get(k), list))]
+    if not differing and not mixed:
+        return 0
+    for k in sorted(set(differing) | set(mixed)):
+        print(f"\n  ! {k} differs: {la} {ca.get(k)}, {lb} {cb.get(k)}. The "
+              f"arms did not search the same way, so these flips are not a "
+              f"measurement of the change.")
+    if allow:
+        print("    --allow-retrieval-mismatch given; reporting anyway.")
+        return 0
+    print("    Re-run both arms against the same retriever, or pass "
           "--allow-retrieval-mismatch to report anyway.")
     return 2
 
@@ -573,8 +615,10 @@ def main() -> int:
             print(f"    {k:<20} {cfg_a.get(k)}  ->  {cfg_b.get(k)}")
         print("  More than one pin moving makes the flips unattributable.")
 
-    gate = retrieval_gate(cfg_a, cfg_b, la, lb,
-                          a_args.allow_retrieval_mismatch)
+    gate = max(retrieval_gate(cfg_a, cfg_b, la, lb,
+                              a_args.allow_retrieval_mismatch),
+               retrieval_pins_gate(cfg_a, cfg_b, la, lb,
+                                   a_args.allow_retrieval_mismatch))
     completeness_note(cfg_a, cfg_b, la, lb, A, B)
 
     ca, cb = cost(a_args.a), cost(a_args.b)
