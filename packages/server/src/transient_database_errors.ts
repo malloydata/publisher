@@ -11,22 +11,17 @@ import {
 } from "./errors";
 import { duckDBKillerOf, isKillerMessage } from "./service/duckdb_fatal";
 
-/**
- * What a database failure is, in the one order every caller reads it in:
- * - `fatal`: it killed its DuckDB instance (a marked killer, or the fatal
- *   error's own text): never retried, and never read as a refusal, since the
- *   request that sent it is the cause;
- * - `unrecoverable`: a DuckDB instance or the store is lost until a restart
- *   (the typed error anywhere in the cause chain, or its fixed text);
- * - `transient`: an instance being replaced or a lost DuckLake catalog (the
- *   typed error or its fixed text), or any failure the driver's code, marker
- *   or message rules call transient;
- * - undefined: anything else, which keeps its own handling.
- * The first that applies wins, so a refusal carrying a transient driver code
- * is still a refusal, and a killer is never retried.
- */
 export type DatabaseFailureClass = "fatal" | "unrecoverable" | "transient";
 
+/**
+ * The one order a database failure is read in; the first that applies wins:
+ * `fatal` (it killed its DuckDB instance: never retried, never a refusal),
+ * `unrecoverable` (an instance or the store is lost until a restart),
+ * `transient` (an instance being replaced, a lost DuckLake catalog, or what
+ * the driver's code, marker or message rules call transient), else undefined.
+ * A refusal or a killer is read by its type, anywhere in the cause chain, or
+ * its fixed text, before any driver code.
+ */
 export function databaseFailureClass(
    failure: unknown,
 ): DatabaseFailureClass | undefined {
@@ -62,14 +57,7 @@ function failureChain(failure: unknown): Error[] {
  * work is worth trying again in a moment. A load, a rebind or a bind that
  * fails this way is retried a bounded number of times, and never takes a
  * package or a version out of service; any other failure keeps its own
- * handling.
- *
- * Read from the driver's `code` first, on the error and every error it
- * wraps: a code that says the failure is permanent (a refused login, a
- * database that does not exist, a full disk, a statement timeout) wins over
- * anything its message says. Only an error with no telling code is read by
- * its message, which a schema read reports as text with the code dropped
- * (`Error fetching schema for <table>: <driver message>`).
+ * handling. {@link databaseFailureClass} is the order it reads a failure in.
  *
  * Some transient codes are also what a misconfiguration gives: a wrong port
  * is `ECONNREFUSED`, a host that resolves to nothing reachable times out.
@@ -81,7 +69,15 @@ export function isTransientDatabaseError(error: unknown): boolean {
    return databaseFailureClass(error) === "transient";
 }
 
-/** The code, marker and message rules of {@link isTransientDatabaseError}, for a failure no fatal error or refusal explains. */
+/**
+ * The rules for a failure no fatal error or refusal explains. Read from the
+ * driver's `code` first, on the error and every error it wraps: a code that
+ * says the failure is permanent (a refused login, a database that does not
+ * exist, a full disk, a statement timeout) wins over anything its message
+ * says. Only an error with no telling code is read by its message, which a
+ * schema read reports as text with the code dropped
+ * (`Error fetching schema for <table>: <driver message>`).
+ */
 function transientByRules(error: unknown): boolean {
    if (typeof error === "string") return transientMessage(error);
    const chain = failureChain(error);
@@ -92,7 +88,7 @@ function transientByRules(error: unknown): boolean {
    for (const current of chain) {
       if (current instanceof ConnectionPoolExhaustedError) return true;
       if (current instanceof DatabaseBusyError) {
-         return transientMessage(current.detail);
+         return isTransientDatabaseMessage(current.detail);
       }
       if (transientMessage(current.message)) return true;
    }

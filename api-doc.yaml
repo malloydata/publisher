@@ -5226,9 +5226,9 @@ components:
                   When true, the database refused: a transient database error
                   (out of sessions, shutting down or not yet accepting them, a
                   session lost, a connect refused or timed out, a DuckDB
-                  instance being replaced), not a fault in the package.
-                  Without stale, the package's first load failed
-                  on every attempt the server made for about 5 minutes,
+                  instance being replaced, a lost DuckLake catalog), not a
+                  fault in the package. Without stale, the package's first
+                  load failed on every attempt the server made for about 5 minutes,
                   retrying in the background with backoff, so it is not
                   serving (the next request for it tries again). With stale =
                   true, the package still serves: a version's rebind from the

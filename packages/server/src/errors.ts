@@ -1002,6 +1002,10 @@ const DUCKDB_UNRECOVERABLE_MESSAGE =
    "This connection's DuckDB instance was invalidated by an internal " +
    "error and cannot be recovered without a server restart.";
 
+/** The fixed words of {@link StoreUnrecoverableError}, which {@link duckDBRefusalOfMessage} reads back from text. */
+const STORE_UNRECOVERABLE_MESSAGE =
+   "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.";
+
 /** The fixed words of {@link DuckDBInstanceReplacingError}. */
 const DUCKDB_REPLACING_MESSAGE =
    "This connection's DuckDB instance is temporarily unavailable: it " +
@@ -1041,9 +1045,7 @@ export class StoreUnrecoverableError extends DuckDBInstanceUnrecoverableError {
    readonly retryAfterSeconds = 30;
 
    constructor() {
-      super(
-         "This server's own database could not be reopened after an internal error, so its liveness probe now fails. A supervised server restarts on its own; retry in a minute.",
-      );
+      super(STORE_UNRECOVERABLE_MESSAGE);
       this.name = "StoreUnrecoverableError";
    }
 }
@@ -2081,6 +2083,9 @@ export function duckDBRefusalOfMessage(
    }
    if (driverMessage.startsWith(DUCKDB_UNRECOVERABLE_MESSAGE)) {
       return new DuckDBInstanceUnrecoverableError();
+   }
+   if (driverMessage.startsWith(STORE_UNRECOVERABLE_MESSAGE)) {
+      return new StoreUnrecoverableError();
    }
    const lake = DUCKLAKE_CATALOG_UNAVAILABLE_MESSAGE.exec(driverMessage);
    return lake ? new DuckLakeCatalogUnavailableError(lake[1]) : undefined;

@@ -321,6 +321,7 @@ function killer(message: string): Error {
 const REPLACING = new DuckDBInstanceReplacingError().message;
 const UNRECOVERABLE = new DuckDBInstanceUnrecoverableError().message;
 const CATALOG = new DuckLakeCatalogUnavailableError("lake").message;
+const STORE_LOST = new StoreUnrecoverableError().message;
 
 /** One order for a failure, whatever its code or text would say on their own. */
 const CLASS_ROWS: [string, unknown, DatabaseFailureClass | undefined][] = [
@@ -365,6 +366,12 @@ const CLASS_ROWS: [string, unknown, DatabaseFailureClass | undefined][] = [
       "unrecoverable",
    ],
    ["the store lost", new StoreUnrecoverableError(), "unrecoverable"],
+   ["its text, bare", STORE_LOST, "unrecoverable"],
+   [
+      "its text, prefixed",
+      `Error fetching schema for public.t: ${STORE_LOST}`,
+      "unrecoverable",
+   ],
    [
       "an unrecoverable refusal wrapped by a step",
       new Error("load failed", { cause: new StoreUnrecoverableError() }),
@@ -413,6 +420,11 @@ const CLASS_ROWS: [string, unknown, DatabaseFailureClass | undefined][] = [
    [
       "a busy database",
       new DatabaseBusyError("pg", "sorry, too many clients already"),
+      "transient",
+   ],
+   [
+      "a busy database whose detail is a replacing refusal",
+      new DatabaseBusyError("duckdb", REPLACING),
       "transient",
    ],
    ["a permanent code", driverError("x", { code: "53100" }), undefined],
