@@ -1434,6 +1434,17 @@ paths:
       description: |
         Creates a Malloy source from a SQL statement using the specified
         connection, resolved in the context of the named package.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into (`#(extract) into=`), each statement is checked
+        before it runs. One that reads past what the package's extracts may
+        read answers 400 `reason` EXTRACT_SQL_REFUSED (its message names the
+        tables as the caller wrote them, never a bound physical name or
+        another package's table). One that reads an extract table that cannot
+        answer answers 409 `reason` EXTRACT_NOT_BUILT (none built here yet,
+        or a declared target named in `main`), EXTRACT_REFUSED (refused when
+        the package loaded) or EXTRACT_EXPIRED (older than its
+        `freshness.max=`), with the body's `extract`.
       parameters:
         - name: environmentName
           in: path
@@ -1473,6 +1484,8 @@ paths:
                 $ref: "#/components/schemas/SqlSource"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -1501,6 +1514,17 @@ paths:
         Subject to the same PUBLISHER_QUERY_MAX_ROWS row cap as the
         environment-level sqlQuery endpoint, and to the same single-SELECT
         rule on a DuckDB-backed connection: any other statement answers 400.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into (`#(extract) into=`), each statement is checked
+        before it runs. One that reads past what the package's extracts may
+        read answers 400 `reason` EXTRACT_SQL_REFUSED (its message names the
+        tables as the caller wrote them, never a bound physical name or
+        another package's table). One that reads an extract table that cannot
+        answer answers 409 `reason` EXTRACT_NOT_BUILT (none built here yet,
+        or a declared target named in `main`), EXTRACT_REFUSED (refused when
+        the package loaded) or EXTRACT_EXPIRED (older than its
+        `freshness.max=`), with the body's `extract`.
       parameters:
         - name: environmentName
           in: path
@@ -1559,6 +1583,8 @@ paths:
                 $ref: "#/components/schemas/QueryData"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1589,6 +1615,17 @@ paths:
       description: |
         Creates a temporary table from a SQL statement using the specified
         database connection, resolved in the context of the named package.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into (`#(extract) into=`), each statement is checked
+        before it runs. One that reads past what the package's extracts may
+        read answers 400 `reason` EXTRACT_SQL_REFUSED (its message names the
+        tables as the caller wrote them, never a bound physical name or
+        another package's table). One that reads an extract table that cannot
+        answer answers 409 `reason` EXTRACT_NOT_BUILT (none built here yet,
+        or a declared target named in `main`), EXTRACT_REFUSED (refused when
+        the package loaded) or EXTRACT_EXPIRED (older than its
+        `freshness.max=`), with the body's `extract`.
       parameters:
         - name: environmentName
           in: path
@@ -1628,6 +1665,8 @@ paths:
                 $ref: "#/components/schemas/TemporaryTable"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

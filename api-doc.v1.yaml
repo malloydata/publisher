@@ -3822,7 +3822,15 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
           description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
-            `QUERY_REJECTED`."
+            `QUERY_REJECTED`.
+            `EXTRACT_SQL_REFUSED` (in development): the statement runs on an extract-bound connection and reads past its extracts' scope."
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "An extract table the statement reads cannot answer (in development; not yet emitted by any release).
+            `reason`:
+            `EXTRACT_NOT_BUILT`: no table for its target here yet, or the statement names a declared target in `main`.
+            `EXTRACT_REFUSED`: the extract was refused when the version loaded.
+            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "The database ran the statement and storage refused its read. `reason`: `STORAGE_ACCESS_DENIED`

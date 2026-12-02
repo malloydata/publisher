@@ -401,6 +401,54 @@ describe("the extracts contract", () => {
       );
    });
 
+   it("raw-SQL operations list the extract reasons the per-statement check answers", () => {
+      type Op = {
+         operationId?: string;
+         description?: string;
+         responses?: Record<string, { description?: string; $ref?: string }>;
+      };
+      const opsOf = (file: string) =>
+         Object.values(
+            (
+               parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+                  paths: Record<string, Record<string, Op>>;
+               }
+            ).paths,
+         ).flatMap((item) => Object.values(item));
+      const find = (file: string, id: string) =>
+         opsOf(file).find((o) => o?.operationId === id);
+      const conflicts = [
+         "EXTRACT_NOT_BUILT",
+         "EXTRACT_REFUSED",
+         "EXTRACT_EXPIRED",
+      ];
+
+      const v1Op = find("api-doc.v1.yaml", "run-sql-in-version");
+      const badRequest = v1Op?.responses?.["400"]?.description ?? "";
+      const conflict = v1Op?.responses?.["409"]?.description ?? "";
+      expect(badRequest).toContain("`EXTRACT_SQL_REFUSED`");
+      for (const reason of conflicts) {
+         expect(conflict).toContain(`\`${reason}\``);
+         expect(badRequest).not.toContain(reason);
+      }
+      // Raw SQL is never rooted at an extract query.
+      expect(badRequest).not.toContain("EXTRACT_QUERY_NOT_RUNNABLE");
+
+      for (const id of [
+         "post-sqlsource-in-package",
+         "post-querydata-in-package",
+         "post-temporarytable-in-package",
+      ]) {
+         const op = find("api-doc.yaml", id);
+         const text = (op?.description ?? "").replace(/\s+/g, " ");
+         expect(text).toContain("400 `reason` EXTRACT_SQL_REFUSED");
+         for (const reason of conflicts) expect(text).toContain(reason);
+         expect(op?.responses?.["409"]?.$ref).toBe(
+            "#/components/responses/Conflict",
+         );
+      }
+   });
+
    it("v1 query-model lists the extract reasons it answers, by status", () => {
       const doc = parse(
          readFileSync(resolve(REPO_ROOT, "api-doc.v1.yaml"), "utf8"),
