@@ -242,32 +242,29 @@ it is the merge base and not the tag.
 
 - **`release-check.yml`** is the `Release` check, on `pull_request` and `merge_group`, with no secret.
   `scripts/release/check.mjs` holds the rules: a conventional title; a breaking change carries a
-  changeset and never goes into `release/*`; and changesets that parse and name real packages.
+  changeset; and changesets that parse and name real packages.
 - **`release-gates.yml`** runs the gates: `cross-platform` calls `cross-platform-tests.yml` (macOS
   and Windows) and `main-thread` calls `main-thread-regression.yml`. Both check out `github.sha`, the
   commit the run started on, and **`mark`** marks that commit `publisher/cross-platform` and
   `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
-  `main` that ships something (its `paths-ignore` mirrors `scripts/release/paths.mjs`), on dispatch,
-  and as `release.yml`'s `gates` job for a push to `release/0.*`. Its workflow-level `concurrency`
-  group per branch (`release-gates-<ref>`, `cancel-in-progress: false`) is the debounce: one run at
-  a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
+  `main` that ships something (its `paths-ignore` mirrors `scripts/release/paths.mjs`) and on
+  dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
+  `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
   about an hour the next one tests the newest commit.
 - **`release.yml`** routes each event to its jobs (`route`):
 
   | Event | Jobs |
   |---|---|
   | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
-  | push to `release/0.*` | `gates` (`release-gates.yml`), `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release` |
-  | daily, 07:00 UTC | the same chain as a push to `release/0.*` without `gates`, for `main`, from the marks `release-gates.yml` left |
+  | daily, 07:00 UTC | `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `docker-canary-plan`, `docker-canary` |
-  | `workflow_dispatch` | `release` (the daily chain, now), `release-branch` (create `release/<line>.x` at that line's newest tag) or `docker-canary` |
+  | `workflow_dispatch` | `release` (the daily chain, now) or `docker-canary` |
 
 The release chain:
 
-- **`gates`**, for a release branch only, calls `release-gates.yml` on the pushed commit.
 - **`plan`** stops if the "Next release" issue carries `hold-release`. Otherwise
-  `release-candidate.mjs` finishes an unfinished release first (a line's newest tag, on the branch's
-  own history, whose commit has no GitHub Release), or else takes the newest of the branch's last
+  `release-candidate.mjs` finishes an unfinished release first (a line's newest tag, on `main`'s
+  own history, whose commit has no GitHub Release), or else takes the newest of `main`'s last
   200 first-parent commits since its last release whose gate marks are both successes, plans it with
   `next-release.mjs`, and uploads `plan.json` and `notes.md` as the `release-plan` artifact. It also
   notes whether the Publisher version's image is already on Docker Hub.
@@ -283,7 +280,7 @@ The release chain:
 - **`mark-release`** marks the commit `publisher/npm`, and `publisher/docker` and `publisher/release`
   for the steps that finished.
 
-The whole chain runs in one workflow-level `concurrency` group per branch (`release-chain-<ref>`), so
+The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
 a dispatched release waits for the daily one instead of racing it. Canaries and the scheduled image
 job are outside it, and so are `main`'s gates, which run in `release-gates.yml`.
 
@@ -321,20 +318,15 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 ### Secrets and identities
 
 - **The release App** (`vars.RELEASE_APP_CLIENT_ID`, `secrets.RELEASE_APP_PRIVATE_KEY`, in the
-  `release` environment) writes the tags, the GitHub Releases, the release branches and the
-  release-status comments. It needs Contents, Pull requests and Workflows, read and write: a release
-  branch is created at a commit whose `.github/workflows/` can differ from the default branch's.
+  `release` environment) writes the tags, the GitHub Releases and the release-status comments. It
+  needs Contents and Pull requests, read and write.
 - **The CI evidence App** (`vars.CI_EVIDENCE_CLIENT_ID`, `secrets.CI_EVIDENCE_PRIVATE_KEY`, in the
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.
-- **Release branches are made by the workflow.** The `release-branch` task creates
-  `release/<line>.x` at that line's newest tag, and only for the line just before the current one;
-  the branch ruleset lets only the release App create `release/*`. A release branch therefore never
-  starts from a commit that was not released.
 - **The `release` environment** holds the release App's key and `DOCKERHUB_TOKEN`
   (`docker-image.yml`'s jobs run in it); **`ci-evidence`** holds the CI evidence App's key. Both
-  admit only `main` and `release/0.*`, so no other branch's copy of `release.yml` can read them, and
-  no other branch can post a mark that counts.
+  admit only `main`, so no other branch's copy of a workflow can read them, and no other branch can
+  post a mark that counts.
 - The "Next release" issue is written with `GITHUB_TOKEN`.
 - **npm is trusted publishing.** There is no npm token.
 
@@ -359,10 +351,6 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
   version under the `build` dist-tag instead. Two runs racing through that check can leave `canary`
   one prerelease behind until the next push. The Docker canary runs one at a time instead
   (`concurrency`, never cancelled).
-- **A release branch never touches `latest`.** `npm publish` sets `latest` unless told otherwise, so
-  `publish` passes `release-0.N.x` from a `release/0.N.x` branch, tags the image `0.N` only, and creates
-  the GitHub Release with `--latest=false`. A release branch releases only the Publisher line: the
-  scaffolder's one line pins the current Publisher.
 - **The tag exists before npm has the version.** The published server fetches its bundled examples
   at its own tag, so `publish` tags first. That is also why an unfinished release is found by its
   tag: the tag is the first thing a release makes and the GitHub Release the last.
@@ -401,9 +389,9 @@ obvious from the YAML:
   over about 2.5 minutes, logging each retry. Any other error, an identity or issuer mismatch
   included, fails at once, and the step never re-signs: a second `cosign sign` adds a second
   signature rather than repairing the first.
-- **The ref in the identity is the branch that published.** `release.yml` publishes only from pushes
-  to `main` and `release/0.*`, so a backport's image carries `@refs/heads/release/0.N.x`. The
-  in-workflow verify accepts any ref and prints the identity it found.
+- **The ref in the identity is the branch that published.** `release.yml` publishes only from
+  `main`, so a release image carries `@refs/heads/main`. The in-workflow verify accepts any ref and
+  prints the identity it found.
 
 ### Adding a published package
 

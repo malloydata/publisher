@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # The `Release` check: the PR title is a conventional commit title, a breaking
-# change carries a changeset and never goes into a release branch, and
-# changesets parse and name real packages. RELEASING.md, "The Release check",
+# change carries a changeset, and changesets parse and name real packages. RELEASING.md, "The Release check",
 # is the prose; scripts/release/check.mjs is the rule set.
 #
 # It holds no secret, so a PR from a fork gets the same check. On a merge-queue
@@ -48,9 +47,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
           QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
           # gh-readonly-queue/<base>/pr-<number>-<base sha>
           QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
         run: |
@@ -62,25 +59,17 @@ jobs:
               exit 1
             fi
             gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" > pr.json
-            {
-              echo "base=$QUEUE_BASE_SHA"
-              echo "base_branch=${QUEUE_BASE_REF#refs/heads/}"
-            } >> "$GITHUB_OUTPUT"
+            echo "base=$QUEUE_BASE_SHA" >> "$GITHUB_OUTPUT"
             jq -r .title pr.json > title.txt
           else
-            {
-              echo "base=$PR_BASE_SHA"
-              echo "base_branch=$PR_BASE_REF"
-            } >> "$GITHUB_OUTPUT"
+            echo "base=$PR_BASE_SHA" >> "$GITHUB_OUTPUT"
             printf '%s\n' "$PR_TITLE" > title.txt
           fi
 
       - name: Check
         env:
           BASE: ${{ steps.pr.outputs.base }}
-          BASE_BRANCH: ${{ steps.pr.outputs.base_branch }}
         run: |
           node scripts/release/check.mjs \
             --base "$BASE" \
-            --base-branch "$BASE_BRANCH" \
             --title "$(cat title.txt)"

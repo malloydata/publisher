@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // The release plan read from a real git history: tags as releases, the tags the
-// old process put beside main, several PRs in one push, a release branch, and a
-// release that was tagged but never finished.
+// old process put beside main, several PRs in one push, and a release that was
+// tagged but never finished.
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -55,8 +55,8 @@ const npm = (name: string) =>
     "@malloy-publisher/create-malloy-package": "0.0.80",
   })[name] ?? "0.0.0";
 
-const plan = (ref = "HEAD", series: string | null = null) =>
-  releasePlan(nextRelease({ ref, series, cwd: dir, fallbackVersion: npm }), {
+const plan = (ref = "HEAD") =>
+  releasePlan(nextRelease({ ref, cwd: dir, fallbackVersion: npm }), {
     repoUrl: "https://github.com/x/y",
   });
 
@@ -135,19 +135,8 @@ describe("a push that lands several PRs", () => {
     expect(plan().primary?.tag).toBe("v0.19.0");
     git("tag", "v0.19.0");
   });
-});
 
-describe("a release branch", () => {
-  it("releases only the Publisher line, counted within its series", () => {
-    git("checkout", "-q", "-b", "release/0.18.x", "v0.18.10");
-    land("fix(server): backport (#13)", { "packages/server/src/a.ts": "4" });
-    const p = plan("HEAD", "0.18");
-    expect(p.releases.map((r) => r.tag)).toEqual(["v0.18.11"]);
-    expect(p.prs).toEqual([13]);
-    git("checkout", "-q", "main");
-  });
-
-  it("leaves main counting from its own line", () => {
+  it("makes a fix after a breaking release a patch of the new line", () => {
     land("fix(server): after (#14)", { "packages/server/src/a.ts": "5" });
     expect(plan().primary?.tag).toBe("v0.19.1");
   });

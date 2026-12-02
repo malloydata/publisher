@@ -31,8 +31,8 @@ The short version:
 - **The "Next release" issue** shows what the next release would publish, rewritten on every push.
   A `hold-release` label on it holds the release.
 - **A breaking change is a `!` PR with a migration note**, and the next release is a minor. Only
-  the current line is supported; a security or critical fix can still be released to the line just
-  before it, from a `release/0.N.x` branch, by the same workflow.
+  the current line is supported: a fix ships from `main`, and the fix for an older line is to
+  upgrade.
 - **The repository holds no version numbers and no changelog.** Package versions read `0.0.0-dev`;
   a release's versions come from its tags, and its notes live on its GitHub Release. Nobody creates
   a release tag by hand.
@@ -76,7 +76,6 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 |---|---|---|---|---|---|
 | Canary | `canary` | `canary`, plus the exact version, at most hourly | No | npm: a merge to `main` changes shipped code. Docker: hourly, when `main` has moved | `0.19.5-canary.20261215183012.3f2a9c1` |
 | Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | Daily, from the newest commit whose release gates passed | `0.19.4` |
-| Previous line | `release-0.18.x` | `0.18`, `0.18.12` | Yes, not marked latest | A fix merges to `release/0.18.x` and passes the gates ([fixes for older versions](#fixes-for-older-versions)) | `0.18.12` |
 
 A prerelease version is the version the next release will have, then the commit's merge time and its
 short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
@@ -192,7 +191,6 @@ when:
 - the title is not a conventional commit title;
 - the title has `!` and the PR carries no changeset;
 - a changeset is `major`;
-- a PR into a `release/0.N.x` branch is breaking;
 - a changeset does not parse, or names a package that does not exist.
 
 Apart from a breaking change, nothing in it asks whether a changeset exists, because a missing one
@@ -248,14 +246,11 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    every PR the release includes. Each step marks the commit as it finishes: `publisher/npm`,
    `publisher/docker`, `publisher/release`. Last, the "Next release" issue is rewritten.
 
-A push to `release/0.N.x` runs steps 2 to 4 at once for that branch, gating that commit ([fixes for older
-versions](#fixes-for-older-versions)).
-
 **A commit's marks are its record.** Its commit statuses say which gates it passed, which canary it
 is, and which release published it. The release reads them before it tags anything, and the job that
 tags reads them again. A mark counts only when the CI evidence App posted it. Anyone with write
 access can post a status, and a workflow on any branch can post one with its own token, but only
-workflows on `main` and `release/0.N.x` can use that App, and it can do nothing else.
+workflows on `main` can use that App, and it can do nothing else.
 
 **Publishing is idempotent.** Each step skips what already exists: a tag already on the commit, a
 version already on npm, an image already on Docker Hub, a release already created. A run that fails
@@ -303,31 +298,7 @@ moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases every d
 ships from `main`.
 
 **Only the current line is supported.** A breaking release can follow any day, so the fix for an
-older line is to upgrade. For a security or critical fix, the maintainers can still release to the
-line just before the current one:
-
-1. The fix lands on `main` first.
-2. If `release/0.19.x` does not exist yet, run the `Release` workflow with the task
-   `release-branch` and the line `0.19`. It creates the branch at 0.19's newest tag. Only the line
-   just before the current one can get a branch, and nothing else can create one, so a release
-   branch never holds a commit that was not released or reviewed.
-3. A PR into `release/0.19.x` cherry-picks the change. The `Release` check refuses a breaking one
-   there.
-4. The merge into `release/0.19.x` runs the gates on it, and once they pass, `release.yml` tags it
-   `v0.19.7` and publishes it. A release branch releases only the Publisher packages, and publishes
-   no prereleases.
-
-A release from a `release/0.N.x` branch never moves anything that points at the current line:
-
-| Surface | From `main` | From `release/0.19.x` |
-|---|---|---|
-| npm dist-tag | `latest` | `release-0.19.x`; never `latest`, which `npm publish` would otherwise set |
-| Docker tags | `latest`, `0.20`, `0.20.1` | `0.19`, `0.19.7`; never `latest` |
-| GitHub Release | Marked latest | Created with `--latest=false` |
-| npm packages | Publisher, skills, scaffolder | Publisher only: the scaffolder's `latest` pins the current line |
-
-A release branch runs the `release.yml` it was cut with. A later fix to the workflow on `main`
-reaches the branch only if it is cherry-picked there too.
+older line is to upgrade, and there are no backports.
 
 ## Release notes
 
@@ -343,18 +314,14 @@ reaches the branch only if it is cherry-picked there too.
 
 ## Permissions
 
-A push to `main` or `release/0.N.x` can publish, and a release tag decides what is
-published. Each ref therefore has a ruleset that applies to admins too:
+A push to `main` can publish, and a release tag decides what is published. Each therefore has a
+ruleset that applies to admins too:
 
 | Ref | Who creates it | How it changes | Who deletes it |
 |---|---|---|---|
 | `main` | — | Squash-merged PRs through the merge queue only, with an approving review and every required check green on the PR and in the queue, including `Release`; no force push | Nobody |
-| `release/0.*` | The release GitHub App, through the `release-branch` task, at the line's newest tag | PRs only, with the same review and checks; the `Release` check refuses breaking changes; no force push | Admins, once that line's support ends |
 | Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never | Never |
 
-- **Branch creation is restricted** because a push to `release/0.N.x` publishes. Only the release
-  App creates a `release/` branch, and only at a release tag, so no branch can look like a release
-  line without being one.
 - **Every PR needs one approving review.** A maintainer or a reviewing agent can give it; the
   reviewer is never the identity that opened the PR.
 - **Tags never move, and only the release App creates them.** A release tag is the release: it names
@@ -364,17 +331,18 @@ published. Each ref therefore has a ruleset that applies to admins too:
 - The `Release` check runs on `pull_request` and `merge_group` and uses no secrets, so a PR from a
   fork gets the same check as one from a branch here.
 - Publishing runs only in `release.yml`, and only in the `release` environment, which only `main`
-  and `release/0.*` can deploy to. npm accepts publishes from that workflow through trusted
+  can deploy to. npm accepts publishes from that workflow through trusted
   publishing. There is no npm token in this repository.
 - **Two GitHub Apps do the bot work, each installed on this repository only.** The **release App**
-  creates the tags, the GitHub Releases and the release branches, and writes the release-status
-  comment on each PR; it can write contents, pull requests and workflows. The **CI evidence App** posts the marks and can write commit statuses and nothing else.
+  creates the tags and the GitHub Releases, and writes the release-status comment on each PR; it can
+  write contents and pull requests. The **CI evidence App** posts the marks and can write commit
+  statuses and nothing else.
   They are separate so the job that publishes cannot vouch for its own checks. The "Next release"
   issue is written by the workflow's own token. npm publishing, image signing and provenance use
   GitHub's OIDC tokens rather than either App.
 - The release App's key and the Docker Hub token are secrets of the `release` environment, and the
-  CI evidence App's key is the `ci-evidence` environment's. Both admit only `main` and `release/0.*`,
-  so no other branch's workflow can read them.
+  CI evidence App's key is the `ci-evidence` environment's. Both admit only `main`, so no other
+  branch's workflow can read them.
 - Images are signed keyless by the reusable `docker-image.yml` workflow, which is the identity the
   certificate names. To verify an image:
 
@@ -450,12 +418,11 @@ Edit the GitHub Release. If users need to know about the correction, add a chang
 
 **How do I stay on one line?**
 Use `@malloy-publisher/server@^0.19.0` on npm, or the `ms2data/malloy-publisher:0.19` Docker tag.
-Both take every patch and never cross into 0.20, including backports to the previous line.
+Both take every patch and never cross into 0.20.
 
-**I'm on the previous line and need a fix.**
-Open an issue that names the version. If it is a security or critical fix and your line is the one
-just before the current one, it may be backported to `release/0.N.x` once it is fixed on `main`.
-Otherwise the fix is to upgrade.
+**I'm on an older line and need a fix.**
+Upgrade to the current line; fixes ship from `main` only. If the upgrade is blocked by a breaking
+change, open an issue that names it.
 
 **When is 1.0?**
 When the maintainers commit to Publisher's REST, MCP and configuration surfaces as stable. Note

@@ -5,13 +5,12 @@
 // What releasing a commit would publish: each line's next version, its tags,
 // and the notes.
 //
-//   node scripts/release/next-release.mjs [--ref <sha>] [--series 0.N] [--out <dir>]
+//   node scripts/release/next-release.mjs [--ref <sha>] [--out <dir>]
 //
 // Each line (Publisher, skills, the scaffolder) counts from its own newest tag:
 // the shipped PRs since it decide its level, and a line with none is not
 // released. The scaffolder pins the Publisher version, so it is released with
-// every Publisher release. With --series (a release/0.N.x branch) only the
-// Publisher line is in play, counted from that series' newest tag.
+// every Publisher release.
 //
 // Writes plan.json and notes.md to --out, or prints the plan. Which commit a
 // release takes is release-candidate.mjs's decision; this plans any commit.
@@ -36,11 +35,6 @@ import { bumpVersion, maxLevel, planRelease, renderNotes } from "./plan.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
-/** The lines a branch releases: all of them on main, Publisher's on a series. */
-export function linesFor(series) {
-  return series ? [PUBLISHER_LINE] : LINES;
-}
-
 function touches(entry, line) {
   return (
     [...entry.packages].some((name) => line.packages.includes(name)) ||
@@ -60,7 +54,6 @@ function touches(entry, line) {
  */
 export function nextRelease({
   ref = "HEAD",
-  series = null,
   cwd = process.cwd(),
   fallbackVersion = () => {
     throw new Error("no fallback version");
@@ -68,14 +61,10 @@ export function nextRelease({
   skipSha = null,
 } = {}) {
   const { sha, committedAt } = commitOf(ref, cwd);
-  const anchor = lastRelease(PUBLISHER_LINE, { ref, series, skipSha, cwd });
-  if (!anchor) {
-    throw new Error(
-      `no Publisher release tag${series ? ` in ${series}` : ""} to count from`,
-    );
-  }
+  const anchor = lastRelease(PUBLISHER_LINE, { ref, skipSha, cwd });
+  if (!anchor) throw new Error("no Publisher release tag to count from");
 
-  const lines = linesFor(series).map((line) => {
+  const lines = LINES.map((line) => {
     const last = (line === PUBLISHER_LINE
       ? anchor
       : lastRelease(line, { ref, skipSha, cwd })) ?? {
@@ -117,17 +106,16 @@ export function nextRelease({
 /**
  * A release that was tagged but not finished: the newest tag of a line whose
  * commit's release tags have no GitHub Release. Only a tag on `ref`'s own
- * history counts, so a tag on a commit the branch never held is not finished
- * for it. Null when every release is finished.
+ * history counts, so a tag on a commit main never held (the old process's
+ * release/v<version> branches) is not finished for it. Null when every release is finished.
  */
 export async function unfinishedRelease({
   ref = "HEAD",
-  series = null,
   cwd = process.cwd(),
   hasRelease,
 }) {
-  for (const line of linesFor(series)) {
-    const [newest] = releaseTags(line, { series, cwd });
+  for (const line of LINES) {
+    const [newest] = releaseTags(line, { cwd });
     if (!newest) continue;
     const sha = shaOf(newest.tag, cwd);
     if (!isAncestor(sha, ref, cwd)) continue;
@@ -252,7 +240,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const plan = await planWithAuthors(
     nextRelease({
       ref: option("ref", "HEAD"),
-      series: option("series", null),
       fallbackVersion: npmLatest,
     }),
   );
