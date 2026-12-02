@@ -582,13 +582,14 @@ export class RollupVariantServe {
    /**
     * The rollups, with their bases' names in this model and the grain
     * dimensions a query may name (none `private` or `internal`), for the
-    * path report.
+    * path report. A rollup of a gated base has no grain: a gate's fields are
+    * grain dimensions, and the report never names what a gate reads.
     */
    rollups(): {
       rollupSourceName: string;
       baseSourceName: string;
       baseSourceID: string;
-      grain: string[];
+      grain?: string[];
    }[] {
       const map = SourceMap.of(this.host.modelDef());
       return [...this.plansByBase().values()].flat().map((p) => {
@@ -600,7 +601,9 @@ export class RollupVariantServe {
             rollupSourceName: p.rollupSourceName,
             baseSourceName: map.node(p.baseSourceID)?.name ?? p.baseSourceName,
             baseSourceID: p.baseSourceID,
-            grain: p.grainDimensions.filter((g) => !hidden.has(g)),
+            ...(p.baseGated
+               ? {}
+               : { grain: p.grainDimensions.filter((g) => !hidden.has(g)) }),
          };
       });
    }

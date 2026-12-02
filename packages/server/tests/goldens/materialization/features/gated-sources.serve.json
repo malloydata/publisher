@@ -75,10 +75,6 @@
       "path": {
         "considered": [
           {
-            "grain": [
-              "region",
-              "status"
-            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",
@@ -181,9 +177,6 @@
       "path": {
         "considered": [
           {
-            "grain": [
-              "status"
-            ],
             "kind": "rollup",
             "origin": "rollup",
             "outcome": "used",

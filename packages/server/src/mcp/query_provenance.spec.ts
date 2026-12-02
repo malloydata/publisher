@@ -114,6 +114,43 @@ describe("compactQueryPath", () => {
       ).toEqual({ reason: "GRAIN_TOO_COARSE", message: grain.detail });
    });
 
+   it("names a rollup missing a measure before one not built or stale, which say nothing of its grain", () => {
+      const rollup = (
+         tableId: string,
+         reason: "NOT_BUILT" | "STALE" | "MISSING_FIELD" | "GRAIN_TOO_COARSE",
+      ) => ({
+         tableId,
+         kind: "rollup" as const,
+         outcome: "skipped" as const,
+         reason,
+         detail: `${reason} detail`,
+      });
+      expect(
+         compactQueryPath(
+            report({
+               considered: [
+                  rollup("r0", "GRAIN_TOO_COARSE"),
+                  rollup("r1", "NOT_BUILT"),
+                  rollup("r2", "STALE"),
+                  rollup("r3", "MISSING_FIELD"),
+               ],
+            }),
+         ).firstSkip,
+      ).toEqual({ reason: "MISSING_FIELD", message: "MISSING_FIELD detail" });
+      // With no MISSING_FIELD, the first other skip, before GRAIN_TOO_COARSE.
+      expect(
+         compactQueryPath(
+            report({
+               considered: [
+                  rollup("r0", "GRAIN_TOO_COARSE"),
+                  rollup("r1", "STALE"),
+                  rollup("r2", "NOT_BUILT"),
+               ],
+            }),
+         ).firstSkip?.reason,
+      ).toBe("STALE");
+   });
+
    it("names a rollup whose grain covers the query before rollups too coarse for it", () => {
       // Four rollups of one source: three too coarse, the one at the
       // query's grain skipped for the measure it lacks, listed last.

@@ -10175,9 +10175,11 @@ components:
             For a rollup: the dimensions it groups by, the ones a query may
             name (a `private` or `internal` grain dimension is left out), so
             two rollups of one source can be told apart ("the rollup of
-            `rides` by `rider_type`"). Absent whenever `sourceName` is, on a
-            `ROW_LEVEL_GATE` skip (which never names what the gate reads),
-            and for any other kind of table.
+            `rides` by `rider_type`"). Absent whenever `sourceName` is, for a
+            rollup of a source with a row-level gate or one read past an entry
+            point's gate, used or skipped (a gate's fields are grain
+            dimensions, and the report never names what a gate reads), and for
+            any other kind of table.
           items:
             type: string
         outcome:
