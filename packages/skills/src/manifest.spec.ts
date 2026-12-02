@@ -74,6 +74,7 @@ const PACKAGED_DESCRIPTION_BUDGET = 200;
 const PACKAGED_SKILLS = [
    "malloy-analysis",
    "malloy-charts",
+   "malloy-materialization",
    "malloy-phrase-detection",
    "malloy-queries",
 ] as const;
