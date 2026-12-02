@@ -5930,8 +5930,8 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED` (in development; not yet emitted by any
-            release): `ExtractUnavailableDetails`.
+            `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_QUERY_NOT_RUNNABLE` (in development;
+            not yet emitted by any release): `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
       readOnly: true
@@ -5945,7 +5945,12 @@ components:
         of a target the package declares with `#(extract) into=`) whose own table cannot answer it: none for the target
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
-        once the extract's state changes. The message names the target as the model writes it, never a physical table."
+        once the extract's state changes. The message names the target as the model writes it, never a physical table.
+        EXTRACT_QUERY_NOT_RUNNABLE (400, also in development) means the query is rooted at an extract query itself (by
+        `queryName`, an ad-hoc `run:` or MCP): only the extract's build runs it; read the extract through its target's
+        `.table()`. EXTRACT_SQL_REFUSED (400, also in development) means SQL a query runs on a connection the package
+        extracts into (an ad-hoc `sql_*` expression included) reads past what its extracts may read. Neither is
+        retried."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -5954,6 +5959,8 @@ components:
         - EXTRACT_NOT_BUILT
         - EXTRACT_REFUSED
         - EXTRACT_EXPIRED
+        - EXTRACT_QUERY_NOT_RUNNABLE
+        - EXTRACT_SQL_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY
@@ -6391,19 +6398,23 @@ components:
       type: object
       description: >-
         In development; not yet emitted by any release. What a 409 with
-        `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`
-        says about the extract that refused the query (v0: the error body's
+        `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
+        or a 400 with `EXTRACT_QUERY_NOT_RUNNABLE`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the extract query, never a physical table. A router
         retries `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` once on another
         replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
-        version's own and is not retried. The body's `message` reads:
+        version's own and is not retried, nor is `EXTRACT_QUERY_NOT_RUNNABLE`
+        (a 400, not a 409), which answers a query rooted at the extract query
+        itself (REST `queryName`, an ad-hoc `run:`, MCP): only the extract's
+        build runs that query. The body's `message` reads:
         `<reason>: the extract into <target> (query <queryName> in
         <modelPath>) cannot answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
         table here yet", "it was refused when the package loaded" or "its
-        table is older than its freshness.max=", and `<detail>` is, for
+        table is older than its freshness.max=" or "its query runs only in
+        its build; read it through its target's .table()", and `<detail>` is, for
         `EXTRACT_REFUSED`, `<code>: <the finding's message>`, and for
         `EXTRACT_EXPIRED`, `its rows are <n>s old; freshness.max="<max>"`.
       required: [target, queryName, modelPath]
@@ -6490,11 +6501,11 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: "In development; not yet emitted by any release. Set only on `PersistSourcePlan.freshness`; absent on
-            every other use of this object (a package's declaration, a manifest entry, a refused source). The declaration's
+          description: "In development; not yet emitted by any release. Present only where a declaration sets it; today only
+            an extract's plan entry (`PersistSourcePlan.freshness`). Never on a manifest entry, a package's declaration or a
+            refused source. The declaration's
             `freshness.max=`, in seconds: the age past which readers fail `EXTRACT_EXPIRED`, measured from the bound
-            generation's manifest entry's `dataAsOf`. Only an extract's plan entry sets it today (stored tables may later
-            declare their own `freshness.max` here). It comes from the declaration, never from a manifest: Publisher enforces
+            generation's manifest entry's `dataAsOf`. Stored tables may later declare their own `freshness.max` here. It comes from the declaration, never from a manifest: Publisher enforces
             this value and no other, per query. Optional, and never defaulted by Publisher or a platform: absent, the last
             good generation answers however old it is, while refreshes fail."
       readOnly: true
@@ -6956,7 +6967,8 @@ components:
             freshness:
               $ref: "#/components/schemas/Freshness"
               readOnly: true
-              description: The freshness objective the entry was built under, resolved as on `PersistSourcePlan.freshness`.
+              description: "The freshness objective the entry was built under, resolved as on `PersistSourcePlan.freshness`.
+                It never carries `maxSeconds`: enforcement reads the declaration's `freshness.max=`, never a manifest."
             incremental:
               $ref: "#/components/schemas/IncrementalBoundary"
               readOnly: true
@@ -7381,7 +7393,7 @@ components:
           description: True when this entry's table is the only answer its readers get, an extract's table (`#(extract)
             into=`), which is never answered live, so a missing, refused or expired table is an error (`EXTRACT_NOT_BUILT`,
             `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never a fallback to the origin. Absent means false. A host must not plan or
-            serve a `neverLive` entry with a live fallback. Not emitted by this release, which sets it only once every
+            serve a `neverLive` entry with a live fallback. Not emitted by any release yet, which sets it only once it builds extracts and every
             serving surface fails an extract's readers closed.
           readOnly: true
         extract:
@@ -8268,7 +8280,7 @@ components:
         neverLive:
           type: boolean
           description: True when the refused declaration is an extract (`#(extract) into=`), whose readers fail closed rather
-            than answering live while it is refused. Absent means false. Not emitted by this release, which sets it only once
+            than answering live while it is refused. Absent means false. Not emitted by any release yet, which sets it only once it builds extracts and
             every serving surface fails an extract's readers closed.
           readOnly: true
         extractFinding:

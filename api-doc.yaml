@@ -2693,7 +2693,12 @@ paths:
         query answers 409 with `reason` EXTRACT_NOT_BUILT (no table for the target here yet),
         EXTRACT_REFUSED (the extract was refused when the package loaded; the message says why)
         or EXTRACT_EXPIRED (the table is older than its `freshness.max=`). The message names the
-        target as the model writes it and the extract query, never a physical table.
+        target as the model writes it and the extract query, never a physical table. A query
+        rooted at the extract query itself (`queryName` naming it, or an ad-hoc `run:` that
+        starts from it) is refused 400 EXTRACT_QUERY_NOT_RUNNABLE: only the extract's build
+        runs it, and its rows are read through the target's `.table()`. SQL a query runs on
+        the extract-bound connection that reads past its extracts' scope is refused 400
+        EXTRACT_SQL_REFUSED.
       parameters:
         - name: environmentName
           in: path
@@ -4595,9 +4600,20 @@ paths:
 components:
   responses:
     BadRequest:
-      description:
+      description: |
         The request was malformed or cannot be performed given the current
-        state of the system
+        state of the system. Typed reasons (in development, not yet emitted by
+        any release):
+
+          * EXTRACT_QUERY_NOT_RUNNABLE: the query is rooted at an extract
+            query itself (its `queryName`, an ad-hoc `run:` starting from it,
+            or MCP). Only the extract's build runs that query; read the
+            extract through its target's `.table()`. The body carries
+            `extract` (`ExtractUnavailableDetails`). Not retried.
+          * EXTRACT_SQL_REFUSED: SQL a query runs on a connection the package
+            extracts into (an ad-hoc query's `sql_*` expression included)
+            reads past what that connection's extracts may read. The query
+            itself is wrong; not retried.
       content:
         application/json:
           schema:
@@ -11537,7 +11553,7 @@ components:
           $ref: "#/components/schemas/ExtractUnavailableDetails"
           description: >-
             In development; not yet emitted by any release. With `reason` EXTRACT_NOT_BUILT, EXTRACT_REFUSED or
-            EXTRACT_EXPIRED (each a 409): the extract that refused the query,
+            EXTRACT_EXPIRED (each a 409), or EXTRACT_QUERY_NOT_RUNNABLE (a 400): the extract that refused the query,
             and, by reason, its refusing finding's code or its generation,
             `dataAsOf` and `freshness.max`. Absent otherwise.
         reason:
@@ -11642,7 +11658,16 @@ components:
             never answered live: not from its origin, and not from a table of
             the managed database that shares the target's name. Each is
             deferred, not wrong: the same query succeeds once the extract's
-            state changes. The message names the target as the model writes it
+            state changes.
+
+            EXTRACT_QUERY_NOT_RUNNABLE, on a 400 from a query (in development),
+            means the query is rooted at the extract query itself (REST
+            `queryName`, an ad-hoc `run:`, MCP), which only the extract's build
+            runs; read the extract through its target's `.table()`.
+            EXTRACT_SQL_REFUSED, on a 400 from a query (in development), means
+            SQL the query runs on a connection the package extracts into (an
+            ad-hoc `sql_*` expression included) reads past what its extracts
+            may read. Neither is retried. The message names the target as the model writes it
             (`credible.orders`) and the extract query, never a physical table.
 
             MATERIALIZATION_REFUSED means a valid materialization declaration
@@ -11792,7 +11817,7 @@ components:
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_NOT_BUILT, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
+            EXTRACT_QUERY_NOT_RUNNABLE, EXTRACT_SQL_REFUSED, MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
@@ -12750,8 +12775,8 @@ components:
             True when the refused declaration is an extract (`#(extract)
             into=`), whose readers fail closed rather than answering live
             while it is refused. Absent means false: the refused source
-            answers live, as every other refusal does. Not emitted by this
-            release: Publisher sets it only once every serving surface fails
+            answers live, as every other refusal does. Not emitted by any
+            release yet: Publisher sets it only once it builds extracts and every serving surface fails
             an extract's readers closed.
         extractFinding:
           $ref: "#/components/schemas/ExtractFinding"
@@ -13129,8 +13154,8 @@ components:
             (`EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never
             a fallback to the origin. Absent means false: the table is a cache
             of a live source, as every other entry is. A host must not plan or
-            serve a `neverLive` entry with a live fallback. Not emitted by this
-            release: Publisher sets it only once every serving surface fails
+            serve a `neverLive` entry with a live fallback. Not emitted by any
+            release yet: Publisher sets it only once it builds extracts and every serving surface fails
             an extract's readers closed.
         extract:
           $ref: "#/components/schemas/ExtractPlan"
@@ -13284,9 +13309,9 @@ components:
           description: >-
             In development; not yet emitted by any release. The declaration's `freshness.max=`, in seconds: the age past which
             readers fail `EXTRACT_EXPIRED`, measured from the bound
-            generation's manifest entry's `dataAsOf`. Only an extract's plan
-            entry sets it today (stored tables may later declare their own
-            `freshness.max` here). It comes from the declaration, never from a
+            generation's manifest entry's `dataAsOf`. Present only where a
+            declaration sets it; today only an extract's plan entry (stored
+            tables may later declare their own `freshness.max` here). It comes from the declaration, never from a
             manifest: Publisher enforces this value and no other, per query.
             Optional, and never defaulted by Publisher or a platform: absent,
             the last good generation answers however old it is, while
@@ -15252,19 +15277,23 @@ components:
       type: object
       description: >-
         In development; not yet emitted by any release. What a 409 with
-        `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`
-        says about the extract that refused the query (v0: the error body's
+        `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
+        or a 400 with `EXTRACT_QUERY_NOT_RUNNABLE`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the extract query, never a physical table. A router
         retries `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` once on another
         replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
-        version's own and is not retried. The body's `message` reads:
+        version's own and is not retried, nor is `EXTRACT_QUERY_NOT_RUNNABLE`
+        (a 400, not a 409), which answers a query rooted at the extract query
+        itself (REST `queryName`, an ad-hoc `run:`, MCP): only the extract's
+        build runs that query. The body's `message` reads:
         `<reason>: the extract into <target> (query <queryName> in
         <modelPath>) cannot answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
         table here yet", "it was refused when the package loaded" or "its
-        table is older than its freshness.max=", and `<detail>` is, for
+        table is older than its freshness.max=" or "its query runs only in
+        its build; read it through its target's .table()", and `<detail>` is, for
         `EXTRACT_REFUSED`, `<code>: <the finding's message>`, and for
         `EXTRACT_EXPIRED`, `its rows are <n>s old; freshness.max="<max>"`.
       required: [target, queryName, modelPath]

@@ -116,7 +116,8 @@ describe("the extracts contract", () => {
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");
             expect(field?.description).toContain("Absent means false");
-            expect(field?.description).toContain("Not emitted");
+            expect(field?.description).toContain("Not emitted by any");
+            expect(field?.description).toContain("builds extracts");
          }
          const extract = schemas.ExtractPlan;
          expect(keys(extract)).toEqual(
@@ -140,7 +141,24 @@ describe("the extracts contract", () => {
                : schemas.Freshness.properties?.maxSeconds;
          expect(max?.type).toBe("integer");
          expect(max?.description).toContain("never from a manifest");
-         expect(max?.description).toContain("Only an extract's plan");
+         expect(max?.description).toContain(
+            "Present only where a declaration sets it; today only",
+         );
+         if (name === "v1") {
+            // A manifest entry's freshness never carries maxSeconds.
+            const entryFreshness = propertyOf(
+               schemas.ManifestEntry,
+               "freshness",
+            );
+            expect(entryFreshness?.$ref).toBe(ref("Freshness"));
+            expect(entryFreshness?.description).toContain(
+               "never carries `maxSeconds`",
+            );
+         } else {
+            expect(
+               propertyOf(schemas.ManifestEntry, "freshnessMaxSeconds"),
+            ).toBeUndefined();
+         }
          expect(plan.required ?? []).not.toContain("freshnessMaxSeconds");
          if (name === "v1") {
             expect(plan.properties?.freshness?.$ref).toBe(ref("Freshness"));
@@ -298,6 +316,8 @@ describe("the extracts contract", () => {
             "EXTRACT_NOT_BUILT",
             "EXTRACT_REFUSED",
             "EXTRACT_EXPIRED",
+            "EXTRACT_QUERY_NOT_RUNNABLE",
+            "EXTRACT_SQL_REFUSED",
          ];
          if (name === "v0") {
             expect(schemas.Error.properties?.extract?.$ref).toBe(
@@ -332,6 +352,35 @@ describe("the extracts contract", () => {
             sorted(["modelPath", "queryName", "target"]),
          );
          expect(details.description).toContain("not retried");
+         // Only the build runs an extract query; a query rooted at it is refused.
+         // EXTRACT_QUERY_NOT_RUNNABLE is a 400, not a 409, and never retried.
+         expect(details.description).toContain(
+            "nor is `EXTRACT_QUERY_NOT_RUNNABLE` (a 400, not a 409)",
+         );
+         expect(details.description).toContain(
+            "or a 400 with `EXTRACT_QUERY_NOT_RUNNABLE`",
+         );
+         expect(details.description).toContain(
+            `"its query runs only in its build; read it through its target's .table()"`,
+         );
+         if (name === "v0") {
+            const responses = parse(
+               readFileSync(resolve(REPO_ROOT, "api-doc.yaml"), "utf8"),
+            ).components.responses as Record<string, { description: string }>;
+            expect(responses.BadRequest.description).toContain(
+               "EXTRACT_QUERY_NOT_RUNNABLE",
+            );
+            expect(responses.BadRequest.description).toContain(
+               "EXTRACT_SQL_REFUSED",
+            );
+            const conflicts = Object.values(responses)
+               .map((r) => r.description)
+               .filter((d) => d.includes("EXTRACT_NOT_BUILT"));
+            expect(conflicts.length).toBeGreaterThan(0);
+            for (const text of conflicts) {
+               expect(text).not.toContain("EXTRACT_QUERY_NOT_RUNNABLE");
+            }
+         }
       });
    }
 
@@ -355,11 +404,34 @@ describe("the extracts contract", () => {
       expect(docs).toContain("none (`fix: []`) for a member under an array");
    });
 
-   it("docs/extracts.md: MotherDuck's identity is the refusal phase 1 gives", () => {
-      const row =
-         docs.split("\n").find((l) => l.startsWith("| MotherDuck |")) ?? "";
-      expect(row).toContain("`extract-connection-identity-incomplete`");
-      expect(row).toContain("`organization`");
+   it("docs/extracts.md: MotherDuck is refused as an unsupported origin", () => {
+      const line = (begin: string) =>
+         docs.split("\n").find((l) => l.startsWith(begin)) ?? "";
+      expect(line("| MotherDuck |")).toBe(
+         "| MotherDuck | unsupported (see `extract-origin-unsupported`) |",
+      );
+      expect(line("| `extract-origin-unsupported`")).toContain(
+         "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches",
+      );
+      expect(line("| `extract-connection-identity-incomplete`")).not.toContain(
+         "MotherDuck",
+      );
+   });
+
+   it("docs/extracts.md states neverLive's timing once, the same everywhere", () => {
+      const statement =
+         "`neverLive` is first emitted once phase 3 builds extracts and phase 4's surfaces fail readers closed, after both phases 3 and 4";
+      const flat = docs.replace(/\s+/g, " ");
+      expect(flat.split(statement).length - 1).toBe(3);
+      expect(flat).not.toContain("phases 1 and 4");
+      expect(flat).not.toContain("`neverLive` follows phase 4");
+   });
+
+   it("docs/extracts.md: the extract query runs only in its build", () => {
+      expect(docs).toContain("## The extract query runs only in its build");
+      expect(docs).toContain(
+         "is refused with a 400\n`EXTRACT_QUERY_NOT_RUNNABLE`",
+      );
    });
 
    it("docs/extracts.md carries phase 1's wording for its codes", () => {
@@ -369,9 +441,14 @@ describe("the extracts contract", () => {
       expect(rawSql).toContain(
          "<q> reads <conn>.sql(…), whose tables an extract's table name cannot account for: read each table with <conn>.table() instead",
       );
-      expect(rawSql).toContain("`A raw SQL expression on '<connection>'");
-      expect(rawSql).toContain("a query-time refusal");
-      expect(rawSql).toContain("a load line");
+      expect(rawSql).toContain("`A raw SQL expression`");
+      expect(rawSql).toContain("Load lines, which fail the load");
+      // The query-time exception: a 400 with a typed reason; the package still loads.
+      expect(rawSql).toContain("**Query-time exception:**");
+      expect(rawSql).toContain("with a 400, `reason` `EXTRACT_SQL_REFUSED`");
+      expect(docs).toContain(
+         "One\nexception: the query-time form of `extract-raw-sql` (below) refuses a query, not the load.",
+      );
       const unqualified = row("extract-table-unqualified");
       for (const part of [
          "`schema` on Postgres and the others",
@@ -383,7 +460,6 @@ describe("the extracts contract", () => {
       }
       const identity = row("extract-connection-identity-incomplete");
       for (const part of [
-         "MotherDuck names `organization`",
          "`catalog.postgresConnection`",
          "`a configuration (it does not resolve)`",
       ]) {
