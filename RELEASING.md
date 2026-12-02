@@ -258,10 +258,10 @@ version already on npm, an image already on Docker Hub, a release already create
 partway is recovered with **Re-run failed jobs**. If nobody re-runs it, the next run finds the tag
 without a GitHub Release and finishes that release, at its tagged commit and versions, before
 releasing anything new; it checks the commit's gate marks again first, and only finishes a tag on
-the branch's own history. Never cut a new version to work around a failure.
+`main`'s own history. Never cut a new version to work around a failure.
 
-**One release runs at a time** per branch. A release run that starts while another is going waits
-for it, then finds its tags in place.
+**One release runs at a time.** A release run that starts while another is going waits for it, then
+finds its tags in place.
 
 Signing is verified before the release is created. A registry can take a few minutes to serve a new
 signature, so the verify step retries for up to ten minutes before it fails.
