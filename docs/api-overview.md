@@ -130,8 +130,9 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
 - **424 with `reason: CONNECTION_SETUP_CRASHED`:** the connection's own setup (an attached database, its setup SQL,
   a DuckLake attach, a package sandbox's session setup) crashes its DuckDB engine, so the request never ran. The
   message names the error class (`INTERNAL` or `FATAL`) but not DuckDB's text. It is the connection's
-  configuration: neither a retry nor a restart helps, and an edit of that connection clears it (an unrelated edit does
-  not). `/status` does not list it and `/health/liveness?strict=true` does not fail on it.
+  configuration: a retry and a restart rerun the same setup, and an edit of that connection clears it (an unrelated edit does
+  not). A file connection whose attach crashed also keeps its file refused until a restart: a lookup of the edited
+  connection that meets that file answers 503 `CONNECTION_UNRECOVERABLE` and is listed. `/status` does not list it and `/health/liveness?strict=true` does not fail on it.
 - **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)
   could not be reopened after a fatal error. `/health/liveness` answers `503`, so a supervised server restarts;
   retry after that.

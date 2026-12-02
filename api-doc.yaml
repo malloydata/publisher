@@ -4787,8 +4787,8 @@ components:
         connection the environment does not have) or CONNECTION_SETUP_CRASHED
         (the connection's own setup, an attached database or its setup SQL,
         crashes its DuckDB engine). The query is fine, and a retry fails the
-        same way until the connection is fixed; a server restart does not
-        help either. For CONNECTION_AUTH_FAILED the body carries a fixed
+        same way until the connection is fixed; a server restart reruns
+        the same setup. For CONNECTION_AUTH_FAILED the body carries a fixed
         message, because the driver's text can name a user; it is logged.
       content:
         application/json:
@@ -5281,7 +5281,7 @@ components:
             dead instance was still draining, when that instance closes. A
             connection whose own setup crashes DuckDB is not listed: it
             answers 424 `CONNECTION_SETUP_CRASHED`, which a restart does not
-            clear. A connection or destination the environment's
+            list and reruns. A connection or destination the environment's
             current config no longer names drops out. Names only, never paths. Present only when
             something is down, so a healthy server omits the field.
             `GET /health/liveness?strict=true` reads this same list: it answers
@@ -11631,8 +11631,11 @@ components:
             INTERNAL or FATAL error; the message names the class but not
             DuckDB's text, which can quote a value. It is the connection's
             configuration, so no request reruns the setup and a retry or a
-            server restart fails the same way. Fix the connection; an edit of
-            that connection clears it, and an unrelated edit does not.
+            server restart reruns the same setup. Fix the connection; an edit of
+            that connection clears the latch, and an unrelated edit does not.
+            A file connection whose attach crashed also keeps its file refused
+            until a restart: a lookup of the edited connection that meets that
+            file answers 503 `CONNECTION_UNRECOVERABLE` and is listed.
             `/status` `unrecoverable` does not list it and
             `/health/liveness?strict=true` does not fail on it.
 
