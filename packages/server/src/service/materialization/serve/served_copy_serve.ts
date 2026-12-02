@@ -213,6 +213,7 @@ import {
    type SameCatalogTables,
 } from "./same_catalog_reads";
 import { sameCatalogScope } from "../../same_catalog_destination";
+import { carryJoinedAnnotationsByName } from "../../governance/ir/joined_field_output";
 import type { ScopeLane } from "./scope_facts";
 import { compileStarted } from "./compile_timing";
 
@@ -3230,6 +3231,11 @@ export class ServedCopyServe {
       const { servedDef, servedRuntime, materializer, leftOut } = built;
       const { files, config, rerooted, aliased, throughBase } = built;
       const sameCatalogReads = built.sameCatalogReads ?? [];
+      // Each record that stands for a join (an inlined join_one, a pair
+      // table's join_many) gets the joined fields' notes, before any query
+      // compiles against the copy, so a query that returns one returns
+      // live's column (checkRecordJoins declines one that still does not).
+      carryJoinedAnnotationsByName(servedDef, modelDef);
       // Every declaration the model reaches, imported ones included.
       const optOutIDs = new Set<string>();
       for (const node of servedMap.nodes()) {

@@ -70,8 +70,9 @@ type SkipReason = components["schemas"]["SkipReason"];
  * - `served_copy_count_semantics`: the query aggregates at the grain of a
  *   join the copy answers from stored columns (an inlined join_one), which
  *   only live's join computes. `served_copy_joined_annotations`: the query
- *   returns a field of such a join that the author annotated, whose notes
- *   its record cannot carry, so the table lacks the field as live returns it.
+ *   returns a field of such a join that the author annotated without its
+ *   notes (a view the copy compiled before its record was given them), so
+ *   the table lacks the field as live returns it.
  * - `served_copy_column_left_out`: the query reads a stored column the
  *   re-root leaves out of its table's type, since no cast reads what the
  *   table holds as the source declares it.
