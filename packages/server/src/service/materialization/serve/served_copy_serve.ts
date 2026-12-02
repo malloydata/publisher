@@ -776,8 +776,12 @@ export class ServedCopyServe {
       const compiled = this.lanes.kept(0);
       const out = new Set<string>();
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return out;
+      const map = SourceMap.of(this.host.modelDef());
       for (const b of compiled.rerooted) {
-         if (this.gateCannotGraft(compiled, b.sourceName)) {
+         if (
+            this.gateCannotGraft(compiled, b.sourceName) ||
+            this.gateDeclinesEveryReader(compiled, map, b.sourceIDs ?? [])
+         ) {
             for (const id of b.sourceIDs ?? []) out.add(id);
          }
       }
@@ -813,6 +817,34 @@ export class ServedCopyServe {
          ...(compiled?.optOutIDs ?? []),
          ...(compiled?.unsafeIDs ?? []),
       ]);
+   }
+
+   /**
+    * Whether a re-rooted source this model does not name (an import of an
+    * import: held only as the base of the sources it names) is read here
+    * only through sources whose row-level gate the copy cannot graft: every
+    * query that would read its table is declined and answered live, so the
+    * model does not read it.
+    */
+   private gateDeclinesEveryReader(
+      compiled: Compiled,
+      map: SourceMap,
+      sourceIDs: readonly string[],
+   ): boolean {
+      if (sourceIDs.some((id) => map.node(id)?.name !== undefined)) {
+         return false;
+      }
+      const reach = this.ancestorReach(map);
+      const readers = [
+         ...new Set(sourceIDs.flatMap((id) => reach.get(id) ?? [])),
+      ].map((id) => map.node(id)?.name);
+      return (
+         readers.length > 0 &&
+         readers.every(
+            (name) =>
+               name !== undefined && this.gateCannotGraft(compiled, name),
+         )
+      );
    }
 
    /** Whether the author's model names a row-level gate at all; read once. */
@@ -1942,6 +1974,12 @@ export class ServedCopyServe {
             add(read.sourceID);
             for (const a of chainOf(read.sourceID, readURL)) {
                if (map.node(a.sourceID)) add(a.sourceID);
+            }
+         } else if (stage?.hop === "query" && stage.sourceID === undefined) {
+            // A stage over an inline extension (`d is q extend { … } -> { … }`)
+            // names no source: the held sources that extension is built on.
+            for (const id of map.chainOf(stage.def)) {
+               if (map.node(id)) add(id);
             }
          }
       }
@@ -3709,6 +3747,11 @@ function rerootsLosing(
       leftOut
          .filter((l) => chain.has(l.declaration ?? l.name))
          .map((l) => l.name);
+   const leftOutWhole = new Set(
+      leftOut
+         .filter((l) => l.keyword === "source" && l.declaration === undefined)
+         .map((l) => l.name),
+   );
    const lossOf = (c: (typeof state.candidates)[number]) => {
       const excused = new Set([
          ...leftOutOn(chainNames(c.reroot.sourceID, c.reroot.sourceName)),
@@ -3721,6 +3764,11 @@ function rerootsLosing(
       if (descendants) {
          if (descendants.length === 0) return "fields" as const;
          for (const d of descendants) {
+            // One the copy left out whole (a join across connections it
+            // could not cut alone) is answered live and warned on its own,
+            // as through a direct import: nothing here reads the table
+            // through it.
+            if (leftOutWhole.has(map.node(d)?.name ?? "")) continue;
             // What the copy left out of `d`'s own chain is excused on `d`
             // alone, as on a source this model reaches directly: a join one
             // descendant cannot keep leaves the others served.

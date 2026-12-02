@@ -1438,9 +1438,9 @@ imports it) but does not read its table, with `reasons`:
   database a `%{ x -> { … } }` reads its table. Elsewhere, persist the `.sql()` source itself with
   the same `storage=` as what it reads, or drop `storage=` from what it reads; on a DuckLake or
   managed connection, build what it reads into a warehouse table read with `.table()`;
-- `inherited_gate` alone when no warning names one because the copy re-roots the source, or reads it
-  through a re-rooted base, but cannot graft a row-level gate (`#(access_filter)`) declared on a
-  source the re-root replaces: its queries are declined and answered live, under that gate, and no
+- `inherited_gate`, last, beside any reason a warning names (alone when none does), because the copy
+  re-roots the source, or reads it through a re-rooted base, but cannot graft a row-level gate
+  (`#(access_filter)`) declared on a source the re-root replaces: its queries are declined and answered live, under that gate, and no
   stored table answers them. Declare the gate on the stored source itself to serve it from its table;
 - `through_base` alone when no warning names one because the source is left as written by design:
   declared by refinement alone, it reads the re-rooted source it refines by name, so that source's
