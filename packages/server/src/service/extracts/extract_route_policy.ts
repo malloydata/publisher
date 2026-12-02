@@ -32,7 +32,7 @@
  * Pure but for reading the package's declarations.
  */
 
-import { BadRequestError } from "../../errors";
+import { BadRequestError, ServiceUnavailableError } from "../../errors";
 import { foldedTablePathParts } from "../quoting";
 import { extractBinderOf } from "./extract_binding";
 
@@ -55,7 +55,15 @@ export async function routeExtractTargets(
 ): Promise<ReadonlySet<string>> {
    const binder = extractBinderOf(config);
    if (!binder) return new Set();
-   return binder.targetsOf(connection);
+   // Unread declarations are not "none": the route refuses until they read.
+   try {
+      return await binder.targetsOf(connection);
+   } catch (error) {
+      throw new ServiceUnavailableError(
+         `The package's #(extract) declarations could not be read, so its routes on ${connection} are refused until they can: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
+         { cause: error },
+      );
+   }
 }
 
 /** Refuse raw SQL on `connection` at package `packageName`'s scope when it binds extracts there. */

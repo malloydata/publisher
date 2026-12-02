@@ -100,7 +100,6 @@ import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
 import {
    formatExtractFindings,
-   NO_EXTRACTS,
    scanExtracts,
    type ExtractDeclaration,
    type ExtractScan,
@@ -1110,9 +1109,12 @@ export class ExtractBinder {
       return (await this.current()).declarations;
    }
 
-   /** The targets `connection` binds in the served models' scan, lower case. */
+   /**
+    * The targets `connection` binds in the served models' scan, lower case.
+    * Throws when the scan cannot be read, never answering none.
+    */
    async targetsOf(connection: string): Promise<ReadonlySet<string>> {
-      const scan = await this.current().catch(() => NO_EXTRACTS);
+      const scan = await this.current();
       return new Set(
          scan.declarations
             .filter((d) => d.connection === connection)
@@ -1122,14 +1124,15 @@ export class ExtractBinder {
 
    /**
     * Every physical table the served models' scan binds, lower case, to the
-    * target it binds (`credible.orders`). A connection that cannot be looked
-    * up binds nothing a model compiled against.
+    * target it binds (`credible.orders`). Throws when the scan cannot be
+    * read or a declaring connection cannot be looked up, never answering
+    * none.
     */
    async boundPhysicals(): Promise<ReadonlyMap<string, string>> {
-      const scan = await this.current().catch(() => NO_EXTRACTS);
+      const scan = await this.current();
       const out = new Map<string, string>();
       for (const name of new Set(scan.declarations.map((d) => d.connection))) {
-         const bound = await this.lookup(name, scan).catch(() => undefined);
+         const bound = await this.lookup(name, scan);
          if (bound instanceof ExtractBoundConnection) {
             for (const [physical, target] of bound.boundTargets) {
                out.set(physical, target);
