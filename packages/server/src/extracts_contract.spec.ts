@@ -401,7 +401,7 @@ describe("the extracts contract", () => {
       );
    });
 
-   it("raw-SQL operations list the extract reasons the per-statement check answers", () => {
+   it("package-scoped raw-SQL and introspection routes refuse with a 400, never a 409", () => {
       type Op = {
          operationId?: string;
          description?: string;
@@ -417,35 +417,112 @@ describe("the extracts contract", () => {
          ).flatMap((item) => Object.values(item));
       const find = (file: string, id: string) =>
          opsOf(file).find((o) => o?.operationId === id);
-      const conflicts = [
-         "EXTRACT_NOT_BUILT",
-         "EXTRACT_REFUSED",
-         "EXTRACT_EXPIRED",
-      ];
+      const flat = (text: string | undefined) =>
+         (text ?? "").replace(/\s+/g, " ");
 
-      const v1Op = find("api-doc.v1.yaml", "run-sql-in-version");
-      const badRequest = v1Op?.responses?.["400"]?.description ?? "";
-      const conflict = v1Op?.responses?.["409"]?.description ?? "";
-      expect(badRequest).toContain("`EXTRACT_SQL_REFUSED`");
-      for (const reason of conflicts) {
-         expect(conflict).toContain(`\`${reason}\``);
-         expect(badRequest).not.toContain(reason);
-      }
-      // Raw SQL is never rooted at an extract query.
-      expect(badRequest).not.toContain("EXTRACT_QUERY_NOT_RUNNABLE");
-
+      // Phase 4 refuses every statement on these routes: one 400, no 409.
       for (const id of [
          "post-sqlsource-in-package",
          "post-querydata-in-package",
          "post-temporarytable-in-package",
       ]) {
          const op = find("api-doc.yaml", id);
-         const text = (op?.description ?? "").replace(/\s+/g, " ");
-         expect(text).toContain("400 `reason` EXTRACT_SQL_REFUSED");
-         for (const reason of conflicts) expect(text).toContain(reason);
-         expect(op?.responses?.["409"]?.$ref).toBe(
-            "#/components/responses/Conflict",
+         const text = flat(op?.description);
+         expect(text).toContain(
+            "every statement is refused, whatever it names, and no SQL runs: 400 `reason` EXTRACT_SQL_REFUSED",
          );
+         expect(text).not.toContain("EXTRACT_NOT_BUILT");
+         expect(text).not.toContain("each statement is checked");
+         expect(op?.responses?.["409"]).toBeUndefined();
+      }
+      // A declared target is not a table at package scope.
+      for (const id of ["get-table-in-package", "get-table-stats-in-package"]) {
+         expect(flat(find("api-doc.yaml", id)?.description)).toContain(
+            "400 `reason` EXTRACT_TARGET_REFUSED (`extract-target-introspection`)",
+         );
+      }
+      expect(
+         flat(find("api-doc.yaml", "list-tables-in-package")?.description),
+      ).toContain("This listing leaves it out");
+
+      // v1's version routes reach only the duckdb sandbox, which binds no extract.
+      const v1Op = find("api-doc.v1.yaml", "run-sql-in-version");
+      expect(v1Op?.responses?.["409"]).toBeUndefined();
+      expect(flat(v1Op?.responses?.["400"]?.description)).toContain(
+         "No extract reason: a version's connections are its `duckdb` sandbox, which binds no extract.",
+      );
+   });
+
+   it("EXTRACT_SQL_REFUSED and EXTRACT_TARGET_REFUSED are defined alike in both specs", () => {
+      const flat = (text: string | undefined) =>
+         (text ?? "").replace(/\s+/g, " ");
+      const sqlDefinition =
+         "SQL on a connection the package extracts into that the package may not run: a model query's statement reading past its extracts' scope, or any statement on a package-scoped raw-SQL route";
+      const v0Responses = parse(
+         readFileSync(resolve(REPO_ROOT, "api-doc.yaml"), "utf8"),
+      ).components.responses as Record<string, { description: string }>;
+      for (const text of [
+         flat(v0Responses.BadRequest.description),
+         flat(v0.Error.properties?.reason?.description),
+         flat(v1.ErrorReason.description),
+      ]) {
+         expect(text).toContain(sqlDefinition);
+         expect(text).toContain("EXTRACT_TARGET_REFUSED");
+      }
+      expect(v1.ErrorReason.enum).toContain("EXTRACT_TARGET_REFUSED");
+      expect(flat(v0Responses.BadRequest.description)).toContain(
+         "`search_database_schema`",
+      );
+      const raw = flat(
+         docs.split("\n").find((l) => l.startsWith("| `extract-raw-sql`")),
+      );
+      expect(raw).toContain(
+         "any** statement on a package-scoped raw-SQL route (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`)",
+      );
+      expect(raw).toContain(
+         "extract-raw-sql: raw SQL on <connection> is refused in package <package>, which declares extracts into it",
+      );
+      expect(flat(docs)).toContain(
+         "a read of its columns, collations or stats answers 400 `EXTRACT_TARGET_REFUSED` (`extract-target-introspection`",
+      );
+      expect(flat(docs)).toContain(
+         "`EXTRACT_TARGET_REFUSED` on its `extract-target-introspection` refusal",
+      );
+   });
+
+   it("the host's questions: empty bind, activation gate, one address, dataAsOf, reclaim", () => {
+      const flat = (text: string | undefined) =>
+         (text ?? "").replace(/\s+/g, " ");
+      for (const schemas of [v0, v1]) {
+         const fields = flat(schemas.ExtractManifestFields.description);
+         // C1: an empty manifest is a valid bind that unbinds.
+         expect(fields).toContain(
+            'A manifest with no entries (v0 `{"entries": {}}`, v1 an external manifest `[]`) is a valid bind',
+         );
+         // C3: one address per target; two entries for one target bind neither.
+         expect(fields).toContain("so it plans one `address` per target");
+         expect(fields).toContain("Publisher never picks one");
+         // C4: dataAsOf is an instant.
+         expect(fields).toContain(
+            "`dataAsOf` is read as an instant (RFC 3339, compared by time to the millisecond), never byte for byte",
+         );
+         // C5: Publisher reclaims only what its runs record.
+         expect(fields).toContain("It never scans the destination");
+         // C2: the digest is required, the URI is not enough.
+         const status = flat(schemas.ExtractStatus.description);
+         expect(status).toContain(
+            "AND the version's bound-manifest digest (v0 `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256 of the bytes the host wrote",
+         );
+         expect(status).toContain("The bound URI alone is not sufficient");
+      }
+      for (const phrase of [
+         "**An empty manifest**",
+         "**One address per target.**",
+         "**`dataAsOf` is an instant.**",
+         "it never scans the destination",
+         "The bound URI alone is not sufficient",
+      ]) {
+         expect(flat(docs)).toContain(phrase);
       }
    });
 
@@ -546,7 +623,7 @@ describe("the extracts contract", () => {
       expect(rawSql).toContain("`A raw SQL expression`");
       expect(rawSql).toContain("Load lines, which fail the load");
       // The query-time exception: a 400 with a typed reason; the package still loads.
-      expect(rawSql).toContain("**Query-time exception:**");
+      expect(rawSql).toContain("**Query-time exceptions,**");
       expect(rawSql).toContain("with a 400, `reason` `EXTRACT_SQL_REFUSED`");
       expect(docs).toContain(
          "One\nexception: the query-time form of `extract-raw-sql` (below) refuses a query, not the load.",

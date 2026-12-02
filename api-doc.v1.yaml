@@ -3822,15 +3822,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
           description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
-            `QUERY_REJECTED`.
-            `EXTRACT_SQL_REFUSED` (in development): the statement runs on an extract-bound connection and reads past its extracts' scope."
-        "409":
-          $ref: "#/components/responses/Conflict"
-          description: "An extract table the statement reads cannot answer (in development; not yet emitted by any release).
-            `reason`:
-            `EXTRACT_NOT_BUILT`: no table for its target here yet, or the statement names a declared target in `main`.
-            `EXTRACT_REFUSED`: the extract was refused when the version loaded.
-            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
+            `QUERY_REJECTED`. No extract reason: a version's connections are its `duckdb` sandbox, which binds no extract."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "The database ran the statement and storage refused its read. `reason`: `STORAGE_ACCESS_DENIED`
@@ -5964,10 +5956,14 @@ components:
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
         EXTRACT_QUERY_NOT_RUNNABLE (400, also in development) means the query is rooted at an extract query itself (by
         `queryName`, an ad-hoc `run:` or MCP): only the extract's build runs it; read the extract through its target's
-        `.table()`. EXTRACT_SQL_REFUSED (400, also in development) means SQL a query runs on a connection the package
-        extracts into (an ad-hoc `sql_*` expression included) reads past what its extracts may read; its message names
-        the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
-        package's table. Neither is retried."
+        `.table()`. EXTRACT_SQL_REFUSED (400, also in development) means SQL on a connection the package extracts into
+        that the package may not run: a model query's statement reading past its extracts' scope, or any statement on a
+        package-scoped raw-SQL route; its message names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
+        package's table. EXTRACT_TARGET_REFUSED (400, also in development) means a package-scoped read of a declared
+        target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
+        out. None of the three is retried. In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
+        form, and no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
+        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -5978,6 +5974,7 @@ components:
         - EXTRACT_EXPIRED
         - EXTRACT_QUERY_NOT_RUNNABLE
         - EXTRACT_SQL_REFUSED
+        - EXTRACT_TARGET_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY
@@ -6137,7 +6134,16 @@ components:
         `PersistSourcePlan.freshness.maxSeconds`).
 
 
-        A manifest names at most one generation per target. A version's
+        A manifest with no entries (v0 `{"entries": {}}`, v1 an external
+        manifest `[]`) is a valid bind: it replaces the previous manifest, and
+        every target reports `not_built` (readers 409 `EXTRACT_NOT_BUILT`).
+        That is how a host unbinds a version's extracts.
+
+
+        A version declares one extract query per target
+        (`extract-target-duplicate`), so it plans one `address` per target; a
+        changed query has a new address only in a new version. A manifest
+        names at most one generation per target. A version's
         manifest may name a generation built for another version whose plan
         has the same `address`, with no build. An entry Publisher cannot
         accept (an `address` that is not this version's plan's, a name that
@@ -6145,12 +6151,20 @@ components:
         target's catalog, two entries for one target, an extract entry with
         no `dataAsOf`) binds nothing for its
         target, which reports `not_built` on `/status` with `problem` saying
-        why; the rest of the manifest binds as usual.
+        why; the rest of the manifest binds as usual. Two entries for one
+        target, two generations or two addresses alike, bind neither:
+        Publisher never picks one. `dataAsOf` is read as an instant (RFC 3339,
+        compared by time to the millisecond), never byte for byte, so the same
+        instant echoed at another precision or offset is the same `dataAsOf`.
 
 
         A host may drop the table `<address>__g<n>` only when no stored
         manifest bound to a loaded version names it AND no serving replica's
-        `/status` reports it as an extract's `generation`.
+        `/status` reports it as an extract's `generation`. Publisher's own
+        reclaim drops only what its run records name: a failed run's tables,
+        and a deleted run's. It never scans the destination, so a generation
+        a build wrote that no manifest names (built but never bound, or not
+        bindable) is the host's to drop, under the same rule.
       required: [target, address, generation]
       properties:
         target:
@@ -6180,8 +6194,11 @@ components:
         until each serving replica's `/status` reports, for each of the
         version's targets, `state: bound` with `generation` equal to the
         generation the host built (so `manifestGeneration` equal to
-        `generation`), beside a `manifestBinding` whose digest confirms the
-        manifest the host wrote.
+        `generation`), AND the version's bound-manifest digest (v0
+        `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256
+        of the bytes the host wrote. The bound URI alone is not sufficient: a
+        host that rewrites one URI in place cannot tell two builds apart by
+        it.
       required: [target, queryName, modelPath, address, state]
       properties:
         target:

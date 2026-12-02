@@ -27,6 +27,14 @@ serves). The destination must build into its own `destinationSchema`, never `mai
 managed connection reads. A package reads only its own extracts; `.sql()` and `sql_*` are refused
 on a connection a package extracts into.
 
+At package scope, a connection the package extracts into does not show a declared target in `main`
+as a table: a listing leaves it out, and a read of its columns, collations or stats answers 400
+`EXTRACT_TARGET_REFUSED` (`extract-target-introspection`: `<connection> table <path> is refused in
+package <package>, which declares it an extract target: the package reads it only from its extract,
+and the database's own table of that name is not the extract.`), MCP `search_database_schema`
+included. Raw SQL on such a connection at package scope is refused whatever it names
+(`EXTRACT_SQL_REFUSED`, below). The environment-scoped routes read the database as it is.
+
 ## The extract query runs only in its build
 
 Only the extract's build runs the extract query. A query rooted at it, whether REST `queryName`
@@ -161,8 +169,23 @@ that is not this version's, a name that is not `<address>__g<generation>`, a des
 the target's catalog, two entries for one target, an extract entry with no `dataAsOf`) binds nothing for its target, which reports
 `not_built` with `problem`; the rest of the manifest binds as usual.
 
+**An empty manifest** (v0 `{"entries": {}}`, v1 an external manifest `[]`) is a valid bind: it
+replaces the previous manifest, every target reports `not_built`, and readers answer 409
+`EXTRACT_NOT_BUILT`. That is how a host unbinds a version's extracts.
+
+**One address per target.** A version declares one extract query per target
+(`extract-target-duplicate`), so it plans one `address` per target; a changed query has a new
+address only in a new version. Two entries for one target, two generations or two addresses
+alike, bind neither: Publisher never picks one.
+
+**`dataAsOf` is an instant.** It is read as RFC 3339 and compared by time, to the millisecond,
+never byte for byte, so the same instant echoed at another precision or offset is the same.
+
 **Garbage collection.** A host may drop `<address>__g<n>` only when no stored manifest bound to a
 loaded version names it AND no serving replica's `/status` reports it as an extract's `generation`.
+Publisher's own reclaim drops only what its run records name (a failed run's tables, a deleted
+run's); it never scans the destination, so a generation a build wrote that no manifest names,
+built but never bound or not bindable, is the host's to drop, under the same rule.
 
 ### `/status`: extracts per version
 
@@ -175,7 +198,9 @@ on a declaration finding (`loadErrors` names it).
 activation gate, which waits for an extract to be built AND bound on every serving replica, holds
 until each serving replica reports, for each of the version's targets, `state: bound` with
 `generation` equal to the generation the host built (so `manifestGeneration` equals
-`generation`), beside a `manifestBinding` whose digest confirms the manifest the host wrote.
+`generation`), AND the version's bound-manifest digest (v0 `boundManifestDigest`, v1
+`manifestBinding.digest`) equals the sha256 of the bytes the host wrote. The bound URI alone is not
+sufficient: a host that rewrites one URI in place cannot tell two builds apart by it.
 
 | Field | | Meaning |
 |---|---|---|
@@ -218,7 +243,7 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | `extract-refined` | declaration | `<name> refines <q>, an extract query, and would extract into its target again: write <name> as its own query, or read the extract through its target's .table()` |
 | `extract-query-referenced` | declaration | `<name> reads <q>, an extract query, whose rows exist only in its build: read the extract through its target's .table() instead` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
-| `extract-raw-sql` | declaration (one query-time exception) | Load lines, which fail the load: a `.sql()` source on the extract-bound connection, `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.`; a model's `sql_*` expression on it, the same message beginning `A raw SQL expression`; and a `.sql()` or `.virtual()` in an extract's reads, `<q> reads <conn>.sql(…), whose tables an extract's table name cannot account for: read each table with <conn>.table() instead`. **Query-time exception:** SQL a query itself runs on the extract-bound connection (an ad-hoc query's `sql_*` expression included) is checked per statement and, when it reads past what the connection's extracts may read, refuses that query alone with a 400, `reason` `EXTRACT_SQL_REFUSED`; the package still loads, and the message (no `<file>:<line>: [<code>]` prefix) names what the statement read, the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table |
+| `extract-raw-sql` | declaration (one query-time exception) | Load lines, which fail the load: a `.sql()` source on the extract-bound connection, `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.`; a model's `sql_*` expression on it, the same message beginning `A raw SQL expression`; and a `.sql()` or `.virtual()` in an extract's reads, `<q> reads <conn>.sql(…), whose tables an extract's table name cannot account for: read each table with <conn>.table() instead`. **Query-time exceptions,** each refusing one request with a 400, `reason` `EXTRACT_SQL_REFUSED`, while the package still loads: a statement a model query runs on the extract-bound connection (an ad-hoc query's `sql_*` expression included) that reads past what the connection's extracts may read; and **any** statement on a package-scoped raw-SQL route (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`) on that connection, whatever it names, with no SQL run: `extract-raw-sql: raw SQL on <connection> is refused in package <package>, which declares extracts into it (<connection>.<target>[, …]): an extract is read only through the package's models, and <connection>'s own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's <connection> connection, which reads the database as it is.` The model-query form's message (no `<file>:<line>: [<code>]` prefix) names what the statement read, the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table |
 | `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection) |
 | `extract-reader-stored` (phase 4) | declaration | `<name> stores a table over <reader>, which reads the extract into <target>: an extract's refresh would not rebuild it. Read <reader> live, or store over the extract query's own source` |
 
@@ -319,5 +344,7 @@ This contract is chosen here, and the phase PRs match it:
 - phase 3: `BuildInstruction.extract`, the write-once rule, `auto` mode's generation above both
   the manifest store and the destination listing, the manifest entry's `extract` with its required
   `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind.
-- phase 4 (#2199): `extract-reader-stored` as worded above; `EXTRACT_QUERY_NOT_RUNNABLE` for
+- phase 4 (#2199): `extract-reader-stored` as worded above; the `EXTRACT_SQL_REFUSED` reason on
+  its package-scoped raw-SQL refusal (it answers a 400 with no `reason` today);
+  `EXTRACT_TARGET_REFUSED` on its `extract-target-introspection` refusal (likewise); `EXTRACT_QUERY_NOT_RUNNABLE` for
   every query rooted at an extract query (REST `queryName`, ad-hoc `run:`, MCP); and `neverLive` is first emitted once phase 3 builds extracts and phase 4's surfaces fail readers closed, after both phases 3 and 4.

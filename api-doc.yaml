@@ -1199,6 +1199,11 @@ paths:
       description: |
         Retrieves a list of all tables and views available in the specified
         database schema, resolved in the context of the named package.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into, a declared target in `main` is not one of the
+        package's tables. This listing leaves it out
+        (`extract-target-introspection`).
       parameters:
         - name: environmentName
           in: path
@@ -1270,6 +1275,11 @@ paths:
       description: |
         Retrieves a table from the specified database schema, resolved in
         the context of the named package.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into, a declared target in `main` is not one of the
+        package's tables. A read of its columns or collations answers
+        400 `reason` EXTRACT_TARGET_REFUSED (`extract-target-introspection`).
       parameters:
         - name: environmentName
           in: path
@@ -1369,6 +1379,11 @@ paths:
         connections; any other answers `status` `unsupported`. A `publisher`
         proxy connection forwards the request and relays the answer with
         `method` `host`.
+
+        In development; not yet emitted by any release: on a connection the
+        package extracts into, a declared target in `main` is not one of the
+        package's tables. A read of its stats answers
+        400 `reason` EXTRACT_TARGET_REFUSED (`extract-target-introspection`).
       parameters:
         - name: environmentName
           in: path
@@ -1436,15 +1451,11 @@ paths:
         connection, resolved in the context of the named package.
 
         In development; not yet emitted by any release: on a connection the
-        package extracts into (`#(extract) into=`), each statement is checked
-        before it runs. One that reads past what the package's extracts may
-        read answers 400 `reason` EXTRACT_SQL_REFUSED (its message names the
-        tables as the caller wrote them, never a bound physical name or
-        another package's table). One that reads an extract table that cannot
-        answer answers 409 `reason` EXTRACT_NOT_BUILT (none built here yet,
-        or a declared target named in `main`), EXTRACT_REFUSED (refused when
-        the package loaded) or EXTRACT_EXPIRED (older than its
-        `freshness.max=`), with the body's `extract`.
+        package extracts into (`#(extract) into=`), every statement is
+        refused, whatever it names, and no SQL runs: 400 `reason`
+        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
+        through the package's models; the environment-scoped route reads the
+        database as it is.
       parameters:
         - name: environmentName
           in: path
@@ -1484,8 +1495,6 @@ paths:
                 $ref: "#/components/schemas/SqlSource"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -1516,15 +1525,11 @@ paths:
         rule on a DuckDB-backed connection: any other statement answers 400.
 
         In development; not yet emitted by any release: on a connection the
-        package extracts into (`#(extract) into=`), each statement is checked
-        before it runs. One that reads past what the package's extracts may
-        read answers 400 `reason` EXTRACT_SQL_REFUSED (its message names the
-        tables as the caller wrote them, never a bound physical name or
-        another package's table). One that reads an extract table that cannot
-        answer answers 409 `reason` EXTRACT_NOT_BUILT (none built here yet,
-        or a declared target named in `main`), EXTRACT_REFUSED (refused when
-        the package loaded) or EXTRACT_EXPIRED (older than its
-        `freshness.max=`), with the body's `extract`.
+        package extracts into (`#(extract) into=`), every statement is
+        refused, whatever it names, and no SQL runs: 400 `reason`
+        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
+        through the package's models; the environment-scoped route reads the
+        database as it is.
       parameters:
         - name: environmentName
           in: path
@@ -1583,8 +1588,6 @@ paths:
                 $ref: "#/components/schemas/QueryData"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -1617,15 +1620,11 @@ paths:
         database connection, resolved in the context of the named package.
 
         In development; not yet emitted by any release: on a connection the
-        package extracts into (`#(extract) into=`), each statement is checked
-        before it runs. One that reads past what the package's extracts may
-        read answers 400 `reason` EXTRACT_SQL_REFUSED (its message names the
-        tables as the caller wrote them, never a bound physical name or
-        another package's table). One that reads an extract table that cannot
-        answer answers 409 `reason` EXTRACT_NOT_BUILT (none built here yet,
-        or a declared target named in `main`), EXTRACT_REFUSED (refused when
-        the package loaded) or EXTRACT_EXPIRED (older than its
-        `freshness.max=`), with the body's `extract`.
+        package extracts into (`#(extract) into=`), every statement is
+        refused, whatever it names, and no SQL runs: 400 `reason`
+        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
+        through the package's models; the environment-scoped route reads the
+        database as it is.
       parameters:
         - name: environmentName
           in: path
@@ -1665,8 +1664,6 @@ paths:
                 $ref: "#/components/schemas/TemporaryTable"
         "400":
           $ref: "#/components/responses/BadRequest"
-        "409":
-          $ref: "#/components/responses/Conflict"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -2735,8 +2732,8 @@ paths:
         target as the model writes it and the extract query, never a physical table. A query
         rooted at the extract query itself (`queryName` naming it, or an ad-hoc `run:` that
         starts from it) is refused 400 EXTRACT_QUERY_NOT_RUNNABLE: only the extract's build
-        runs it, and its rows are read through the target's `.table()`. SQL a query runs on
-        the extract-bound connection that reads past its extracts' scope is refused 400
+        runs it, and its rows are read through the target's `.table()`. A statement the query
+        runs on the extract-bound connection that reads past its extracts' scope is refused 400
         EXTRACT_SQL_REFUSED.
       parameters:
         - name: environmentName
@@ -4649,12 +4646,18 @@ components:
             or MCP). Only the extract's build runs that query; read the
             extract through its target's `.table()`. The body carries
             `extract` (`ExtractUnavailableDetails`). Not retried.
-          * EXTRACT_SQL_REFUSED: SQL a query runs on a connection the package
-            extracts into (an ad-hoc query's `sql_*` expression included)
-            reads past what that connection's extracts may read. The query
-            itself is wrong; not retried. Its message names the tables as the
-            caller or model wrote them, never a bound physical name
+          * EXTRACT_SQL_REFUSED: SQL on a connection the package extracts
+            into that the package may not run: a model query's statement
+            reading past its extracts' scope, or any statement on a
+            package-scoped raw-SQL route (`sqlQuery`, `sqlSource`,
+            `sqlTemporaryTable` in a package). Not retried. Its message names the tables
+            as the caller or model wrote them, never a bound physical name
             (`<address>__g<n>`) or another package's table.
+          * EXTRACT_TARGET_REFUSED: a package-scoped read of a declared
+            extract target's table in `main` (its columns, collations or
+            stats; `extract-target-introspection`), also through MCP
+            `search_database_schema`. The database's table of that name is
+            not the extract. Listings leave the target out. Not retried.
       content:
         application/json:
           schema:
@@ -11705,13 +11708,18 @@ components:
             means the query is rooted at the extract query itself (REST
             `queryName`, an ad-hoc `run:`, MCP), which only the extract's build
             runs; read the extract through its target's `.table()`.
-            EXTRACT_SQL_REFUSED, on a 400 from a query (in development), means
-            SQL the query runs on a connection the package extracts into (an
-            ad-hoc `sql_*` expression included) reads past what its extracts
-            may read; its message names the tables as the caller or model
-            wrote them, never a bound physical name (`<address>__g<n>`) or
-            another package's table. Neither is retried. The message names the target as the model writes it
-            (`credible.orders`) and the extract query, never a physical table.
+            EXTRACT_SQL_REFUSED, on a 400 (in development), means SQL on a
+            connection the package extracts into that the package may not run:
+            a model query's statement reading past its extracts' scope, or any
+            statement on a package-scoped raw-SQL route;
+            its message names the tables as the caller or model wrote them,
+            never a bound physical name (`<address>__g<n>`) or another
+            package's table. EXTRACT_TARGET_REFUSED, on a 400 (in
+            development), means a package-scoped read of a declared target's
+            table in `main` (columns, collations, stats), which is not the
+            extract. None of the three is retried. The EXTRACT_* messages name
+            the target as the model writes it (`credible.orders`) and the
+            extract query, never a physical table.
 
             MATERIALIZATION_REFUSED means a valid materialization declaration
             this server will not build, and the body's `refusalReason` is the
@@ -11860,7 +11868,8 @@ components:
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_NOT_BUILT, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            EXTRACT_QUERY_NOT_RUNNABLE, EXTRACT_SQL_REFUSED, MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
+            EXTRACT_QUERY_NOT_RUNNABLE, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED,
+            MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
             VERSION_CONFLICT, PACKAGE_IS_VERSIONED, PACKAGE_NOT_VERSIONED,
@@ -15045,7 +15054,16 @@ components:
         `PersistSourcePlan.freshness.maxSeconds`).
 
 
-        A manifest names at most one generation per target. A version's
+        A manifest with no entries (v0 `{"entries": {}}`, v1 an external
+        manifest `[]`) is a valid bind: it replaces the previous manifest, and
+        every target reports `not_built` (readers 409 `EXTRACT_NOT_BUILT`).
+        That is how a host unbinds a version's extracts.
+
+
+        A version declares one extract query per target
+        (`extract-target-duplicate`), so it plans one `address` per target; a
+        changed query has a new address only in a new version. A manifest
+        names at most one generation per target. A version's
         manifest may name a generation built for another version whose plan
         has the same `address`, with no build. An entry Publisher cannot
         accept (an `address` that is not this version's plan's, a name that
@@ -15053,12 +15071,20 @@ components:
         target's catalog, two entries for one target, an extract entry with
         no `dataAsOf`) binds nothing for its
         target, which reports `not_built` on `/status` with `problem` saying
-        why; the rest of the manifest binds as usual.
+        why; the rest of the manifest binds as usual. Two entries for one
+        target, two generations or two addresses alike, bind neither:
+        Publisher never picks one. `dataAsOf` is read as an instant (RFC 3339,
+        compared by time to the millisecond), never byte for byte, so the same
+        instant echoed at another precision or offset is the same `dataAsOf`.
 
 
         A host may drop the table `<address>__g<n>` only when no stored
         manifest bound to a loaded version names it AND no serving replica's
-        `/status` reports it as an extract's `generation`.
+        `/status` reports it as an extract's `generation`. Publisher's own
+        reclaim drops only what its run records name: a failed run's tables,
+        and a deleted run's. It never scans the destination, so a generation
+        a build wrote that no manifest names (built but never bound, or not
+        bindable) is the host's to drop, under the same rule.
       required: [target, address, generation]
       properties:
         target:
@@ -15088,8 +15114,11 @@ components:
         until each serving replica's `/status` reports, for each of the
         version's targets, `state: bound` with `generation` equal to the
         generation the host built (so `manifestGeneration` equal to
-        `generation`), beside a `manifestBinding` whose digest confirms the
-        manifest the host wrote.
+        `generation`), AND the version's bound-manifest digest (v0
+        `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256
+        of the bytes the host wrote. The bound URI alone is not sufficient: a
+        host that rewrites one URI in place cannot tell two builds apart by
+        it.
       required: [target, queryName, modelPath, address, state]
       properties:
         target:
