@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
    recordAuthorizeAdmitAllGate,
    recordAuthorizeBypass,
+   recordAuthorizeBypassPreviousSecret,
    recordAuthorizeGuardRejection,
    recordLockDecision,
    recordRowLevelGateDecision,
@@ -117,6 +118,18 @@ describe("authorize_metrics", () => {
          await harness.collectCounter("publisher_authorize_bypass_total", {
             entry_point: "runnable",
          }),
+      ).toBe(2);
+   });
+
+   it("publisher_authorize_bypass_previous_secret_total ticks per call", async () => {
+      recordAuthorizeBypassPreviousSecret();
+      recordAuthorizeBypassPreviousSecret();
+
+      expect(
+         await harness.collectCounter(
+            "publisher_authorize_bypass_previous_secret_total",
+            {},
+         ),
       ).toBe(2);
    });
 
