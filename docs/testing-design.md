@@ -34,7 +34,7 @@ joins, access rules and what an agent is told can be tested, not only tables.
    compiles against, what fixtures are checked against, and what the warehouse relation is checked
    against.
 3. **Tests are Malloy.** A test is a query. No YAML dialect, no templating.
-4. **One result format.** Every check (compile, unit, data, contract, freshness, reconciliation)
+4. **One result format.** Every check (compile, unit, data, recency, contract, reconciliation)
    reports through the dbt roadmap's
    [shared check result format](dbt-roadmap.md#the-shared-check-result-format): stable kebab-case
    codes, a severity, a subject, exit codes 0 / 1 / 2, `--format text|github|json`.
@@ -77,7 +77,7 @@ but the query runs in the warehouse and column types are read from live relation
 | **Unit test** | given these rows, this query returns these rows | in-process DuckDB, fixtures | unit tests |
 | **Data test** | a property holds on real data (unique, not null, a query returns nothing) | the warehouse, or fixtures | generic and singular data tests |
 | **Contract check** | a shape has not changed in a breaking way, upstream (source against relation) and downstream (a view's output, an entry point's fields) | compiler and a manifest diff | contracts, versions |
-| **Freshness check** | data is newer than a bound | the warehouse | source freshness |
+| **Recency test** | the upstream data a source reads is newer than a bound | the warehouse | source freshness |
 | **Reconciliation** | two definitions agree: a stored table against a live query, a Malloy measure against a MetricFlow metric, a rollup against its base | the warehouse, or fixtures | none |
 | **Access test** | a caller with given values sees exactly these rows and fields | in-process DuckDB, fixtures | none |
 | **Agent eval** | a question, asked of an agent over a fixture set, gets this answer | in-process DuckDB, fixtures | none |
@@ -227,6 +227,14 @@ source: orders is shop.table('orders')::OrdersT extend {
 - **Which route.** The sketch uses the default `#` route, which Malloy's renderer also reads. A
   `#(test)` route would be Publisher's own, covered by its closed key sets and near-miss warnings
   as `#(materialize)` is ([open question 8](#7-open-questions)).
+- **Recency** (decided) is dbt's source freshness, and it is a test on a source, not a freshness
+  setting: `#(test) recency.field="loaded_at" recency.warn="6h" recency.error="24h"` warns when the
+  newest `loaded_at` is older than 6 hours and fails past 24. There is no `#(freshness)` tag:
+  "freshness" means only a stored table's age, set by the `freshness.*` keys on the tag that stores
+  it ([row 5](#8-one-developer-experience-consistency-across-dbt-extracts-and-testing)). The tag
+  parses today on a `source:`: it reads back as `recency { field = loaded_at warn = "6h" error =
+  "24h" }`, with no parse log and no compile problem. A test on a source uses the `#(test)` route
+  whatever open question 8 decides for field tests.
 - `on=fixtures` (the default for `*.test.malloy` queries), `on=data` (the default for field tests),
   or `on=both`: the same test runs hermetically in CI and against the warehouse on a schedule.
 - **A test never runs an extract's own query.** Running it directly is refused with
@@ -235,8 +243,8 @@ source: orders is shop.table('orders')::OrdersT extend {
   the sources that read the extract instead.
 - **Custom generic tests** are parameterized queries in a package (`test.<name>` resolves to a query
   template taking the source and field), so packages can ship test libraries. The standard library
-  covers dbt's four core tests plus the common `dbt_utils` set (expression is true, recency,
-  row-count bounds, compound uniqueness, distribution bounds).
+  covers dbt's four core tests plus the common `dbt_utils` set (expression is true,
+  row-count bounds, compound uniqueness, distribution bounds); recency is the built-in test above.
 
 **Test files and the loader today.** Publisher compiles every `.malloy` and `.malloynb` file in a
 package at load (it walks the whole package tree, skipping only dot-files and dot-directories), and
@@ -326,7 +334,7 @@ warehouse. The checks below are proposed.
 | Test configs | yes | failing rows are a managed, governed table |
 | Contracts | yes | checked offline; both edges (upstream relation and downstream view) |
 | Versions and breaking changes | yes | classified from the compiled output space, not from YAML |
-| Source freshness | yes | shares the freshness vocabulary stored tables and extracts use ([row 5](#8-one-developer-experience-consistency-across-dbt-extracts-and-testing)) |
+| Source freshness | yes, as recency | a recency test (`#(test) recency.*`) declared on the source it guards, beside its docs; "freshness" keeps one meaning, a stored table's age ([row 5](#8-one-developer-experience-consistency-across-dbt-extracts-and-testing)) |
 | Slim CI | yes | content-addressed; needs no production manifest |
 | `--empty` | superseded | the offline compile check proves shapes with no query at all |
 | Static analysis | yes | fully offline against declared shapes |
@@ -351,7 +359,7 @@ warehouse. The checks below are proposed.
 | Phase | Contents | Depends on |
 |---|---|---|
 | **T1 hermetic runner** | the fixture connection and sets; `#(test)` queries with `expect.rows` / `expect.file` / `expect=empty`; a tag that does not parse is a failing finding; the loader skips `*.test.malloy` and fixtures; `malloy-pub test`; the shared result format; `--update` | in-process DuckDB (exists); the shared check format's JSON document (dbt roadmap P0 and P3) |
-| **T2 field data tests** | `test.unique`, `not_null`, `accepted_values`, `relationships`, range; `on=data`; severity and thresholds; warn-stream codes; `store_failures` | T1 |
+| **T2 field data tests** | `test.unique`, `not_null`, `accepted_values`, `relationships`, range; `on=data`; severity and thresholds; warn-stream codes; `store_failures`; recency tests on sources | T1 |
 | **T3 declared shapes** | shapes for sources; fixtures checked against shapes; the offline `check`; the upstream contract at load | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins |
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage | T3 |
 | **T5 access and join tests** | `givens.*` in tests; generated join-integrity tests | T1 |
@@ -402,7 +410,7 @@ and 5 are decided. Rows 3, 6, 7 and 8 stand as the verdicts below, with row 8's 
 | 2 | **Who carries the producer tag** (decided) | the producer tag sits on the declared shape (`type:`), not the source: `#(dbt) unique_id=…`, an ingestion tag, or nothing (a plain relation). Fixtures are never declared in the model; a test run supplies them | #2063: `#(dbt) unique_id="…"` on the **source**; in the virtual form the `unique_id` is the handle itself (`shop.virtual('model.jaffle_shop.orders')`); its fixtures live in `fixtures/<set>/<shape>.csv` and are named by `#(test) fixtures=`, so (by inference; it does not say so) never in the model. #2198: `#(extract) into=` sits on a named **query**, and readers use `<connection>.table('<name>')` with no shape | **DISAGREE** with #2063 as it stood, which put `unique_id` on the source; decided for the shape, applied in #2063. AGREE on fixtures. Not applicable to #2198: an extract's producer is a query, not a shape |
 | 3 | **The finding shape** | one shape: the shared check format plus `why` and `fix[]` (ordered alternatives, each an ordered list of edits, flagged `requiresConfirmation` when it changes answers). Every family uses it: `dbt-*`, `extract-*`, `type-*`, `fixture-*`, `test-*`, `contract-*` | #2063's check format: `problems[]` of `severity` (`error`/`warn`), `code`, `message`, `file`, `line`, `column`, `endLine`, `endColumn` (1-based positions), `environment`, `package`, `model`, `subject`, `upstream`, `detail`; no `why`, no `fix`. #2198's `ExtractFinding`: `code`, `severity` (`error`/`info`), `location { file, line (0-based), query, column }` where `column` is an **output column name**, `message`, `why`, `fix[]` (each fix `{ requiresConfirmation, edits }`, at least one edit). Declaration findings are load-error lines `<file>:<line>: [<code>] <message>`, 1-based | **DISAGREE** as the two stand: they differ in `why`/`fix`, in the severity enum, in line base, and `column` means a position in one and a column name in the other. Resolved by rendering, with no rename in #2198 ([below](#rows-1-and-3-against-2198)) |
 | 4 | **The static check command** (decided) | one front door, `malloy-pub check`: compile offline, then every static family that applies (dbt drift when a `dbt` block exists, extract declarations, contracts, coverage). `dbt check` stays the narrow name for the same code path. `malloy-pub test` runs tests. No `lint` | #2063: `malloy-pub dbt check` is "the one check"; `publisher --check` exists (#1934 has merged); contracts "start in `malloy-pub lint`", and the format serves "later `malloy-pub lint`". #2198: no command; its declaration findings fail the load, so `publisher --check` will report them once a release binds extracts (none does yet) | **DISAGREE** with #2063 as it stood on `lint`; decided for no `lint`, applied in #2063. AGREE with `dbt check` as the narrow, dbt-only form. `malloy-pub check` must also say how it relates to the shipped `publisher --check`, which compiles against real connections |
-| 5 | **Freshness words** (decided) | `freshness.window`: past it the data is late, and that is signalled everywhere. `freshness.max`: past it the answer is an error everywhere; optional, no default. `freshness.fallback` stays, on stored tables only: it chooses what answers between window and max (`live`, or the stale table with `stale_ok`). On an extract it is refused with a finding. Stored tables gain an optional `freshness.max` with the same meaning. A source-freshness test is `#(freshness) loaded_at=<field> window=… max=…` (the same two words, unprefixed under their own route), reported through the same serve-verdict reasons | #2198: window "a signal that a refresh is due, never a refusal"; `freshness.max` gives `EXTRACT_EXPIRED`, "there is never a default", and `max` shorter than `window` is `extract-invalid`. The max is on the plan entry (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1 `freshness.maxSeconds`), and "stored tables may later declare their own `freshness.max` there". On `fallback`: "a `freshness.fallback=` written on `#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model file or the package is ignored". #2063: no freshness vocabulary of its own (S7 serves the last good table or answers live with `upstream_rebuilding`) | **AGREE** with #2198 on `window`, `max` and `fallback` ("refused with a finding" is its `extract-unknown-key` on a declared fallback; an inherited default is ignored). No conflict with #2063. The stored-table side is new work (below) |
+| 5 | **Freshness words** (decided) | `freshness.window`: past it the data is late, and that is signalled everywhere. `freshness.max`: past it the answer is an error everywhere; optional, no default. `freshness.fallback` stays, on stored tables only: it chooses what answers between window and max (`live`, or the stale table with `stale_ok`). On an extract it is refused with a finding. Stored tables gain an optional `freshness.max` with the same meaning. These keys say only how old a stored table may be. The age of upstream data is not freshness but recency, a test: `#(test) recency.field=… recency.warn=… recency.error=…` on a source (decided). There is no `#(freshness)` tag | #2198: window "a signal that a refresh is due, never a refusal"; `freshness.max` gives `EXTRACT_EXPIRED`, "there is never a default", and `max` shorter than `window` is `extract-invalid`. The max is on the plan entry (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1 `freshness.maxSeconds`), and "stored tables may later declare their own `freshness.max` there". On `fallback`: "a `freshness.fallback=` written on `#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model file or the package is ignored". #2063: no freshness vocabulary of its own (S7 serves the last good table or answers live with `upstream_rebuilding`) | **AGREE** with #2198 on `window`, `max` and `fallback` ("refused with a finding" is its `extract-unknown-key` on a declared fallback; an inherited default is ignored). No conflict with #2063. The stored-table side is new work (below) |
 | 6 | **"New data arrived"** | one event with one payload (tables changed, tables failed, as of). Every producer emits it; `on=data` tests and dependent stored tables subscribe to it. "Upstream rebuilding" and "the last good table serves" are one verdict | #2063 S6: `POST …/packages/{pkg}/table-changes` with `{changedTables[], failedTables[]}`, already "dbt-agnostic", callable by any orchestrator; S7: mid-run, a stored table keeps its last good table or answers live with `upstream_rebuilding`. #2198: a new generation binds when the host's manifest names it; a lagging replica "keeps serving the one it has" (`bound`, `manifestGeneration` ahead); there is no event | **AGREE**: `table-changes` is already producer-neutral, and #2198 contradicts nothing. Unifying the verdicts is additive: #2198's state lives on `/status` extracts, not on a serve verdict |
 | 7 | **What a broken binding does** | a source whose binding is broken fails alone at load, with a finding and a fix; a publish is rejected only for a finding with no fix; nothing falls back to an answer the author did not declare | #2198: a refusal refuses "that extract alone" and the rest of the package serves; "a publish carrying a refusal whose `fix` is empty is rejected" (a host rule); but a declaration finding fails the whole package's load. #2063: in the `conn.table()::T` form a mismatch is Malloy's compile error, which "fail[s] the binding file and every file that imports it"; in the virtual form Publisher's check "refuses that source alone"; S4 "refuses or warns" at publish; drift "never blocks serving on its own" | **AGREE** with #2198's refusals and with #2063's virtual form. **DISAGREE** with #2063's `conn.table()::T` form, where failing alone is not possible: a compile error takes the file and its importers with it |
 | 8 | **Environments** | one concept, named later in #2063's S10, for where a package's shapes resolve for this run (`local`, `pr-123`, `prod`): dbt relations, extract tables and fixture sets all resolve through it; a test run is the one whose relations are fixtures; unchanged things defer to the serving one everywhere | #2063 S10: a schema per version or pull request, deferring to the serving schema; "the mechanism's name waits for its design". #2198: extracts are scoped to a package, and an unchanged extract's table is reused by a later version | **AGREE** on the concept; its name is chosen in #2063's S10, applied there. The name must not collide with a word #2063 or #2198 already uses |
@@ -496,7 +504,7 @@ test         malloy-pub test            offline: fixture sets on DuckDB
 resolve      publish / load             each shape resolved to the relation that fills it; a
                                         mismatch fails that source alone, with a fix
 serve        queries, agents            stored tables, extracts and live sources by one verdict
-watch        on "new data arrived"      data tests, freshness, reconciliation into the warn stream
+watch        on "new data arrived"      data and recency tests, reconciliation into the warn stream
 ```
 
 The same model file runs in every row. Only what fills each shape changes between a laptop, CI, a
