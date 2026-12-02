@@ -5303,7 +5303,7 @@ components:
                 description: >-
                   The connection's or destination's configured name, or the
                   package's name.
-              version:
+              versionId:
                 type: string
                 description: >-
                   With `kind: package`, the id of the loaded version whose

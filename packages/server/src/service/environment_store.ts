@@ -123,7 +123,7 @@ export type UnrecoverableEntry = NonNullable<
  * name, each once: its connection (the scope's root is the environment's
  * path) or storage destination (the destination root) that its current
  * config still names, or its package's sandbox (the package's directory,
- * with the version id of a loaded version). The roots the sharing module
+ * with the `versionId` of a loaded version). The roots the sharing module
  * records are mapped here and never leave it. A scope nothing live owns (a
  * deleted environment, a connection or destination the config no longer
  * names, a package version not loaded, a connection test's temp root, a

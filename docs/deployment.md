@@ -154,9 +154,10 @@ A connection that is down answers `503` with `reason: CONNECTION_UNRECOVERABLE` 
 server restarts or is redeployed, so a router reruns its queries on another replica. The server's other
 connections keep serving. `GET /api/v0/status` and the MCP `get_status` list each one under `unrecoverable`, by
 `environment`, `kind` (`connection`, a storage `destination`, or a `package`, whose private `duckdb` sandbox is
-down) and `name`, and omit the field when none is down. `?strict=true` reads that same list, so the probe fails
+down), `name` and, for a package loaded as a version, its `versionId`, and omit the field when none is down. `?strict=true` reads that same list, so the probe fails
 exactly while the list is non-empty. An edit clears an entry only when it opens the connection under a new file or
-new settings; the same file stays refused, so reverting the edit lists it again.
+new settings; the same file stays refused, so reverting the edit lists it again. The entry clears at the connection's
+first lookup after the edit, not at the edit itself: until then it stays listed and the strict probe keeps failing.
 
 Two consequences follow. A file `duckdb` connection with any `ATTACH` is one fatal query from down on a server.
 And the cap is process-wide and counts every abandon, a file's included: past it, any in-memory catalog

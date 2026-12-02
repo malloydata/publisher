@@ -1587,7 +1587,7 @@ export class Environment {
    /** The loaded package whose directory is `path`, with its version id when it is a loaded version rather than the single slot; never loads anything. */
    public loadedPackageAt(
       path: string,
-   ): { name: string; version?: string } | undefined {
+   ): { name: string; versionId?: string } | undefined {
       for (const pkg of this.packages.values()) {
          if (pkg.getPackagePath() === path) {
             return { name: pkg.getPackageName() };
@@ -1595,7 +1595,7 @@ export class Environment {
       }
       for (const [name, version, pkg] of this.versionService?.cache.entries() ??
          []) {
-         if (pkg.getPackagePath() === path) return { name, version };
+         if (pkg.getPackagePath() === path) return { name, versionId: version };
       }
       return undefined;
    }

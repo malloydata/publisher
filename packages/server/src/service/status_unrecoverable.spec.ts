@@ -237,7 +237,7 @@ describe("/status unrecoverable", () => {
       ]);
    });
 
-   it("lists a held-down package sandbox by its package name and loaded version, once, whatever the sandbox's kind", async () => {
+   it("lists a held-down package sandbox by its package name and loaded versionId, once, whatever the sandbox's kind", async () => {
       // A published package is held as a version, which the list reaches too.
       const packagePath = (await environmentOf("sales"))
          .peekVersion("orders", "1.0.0")!
@@ -258,7 +258,7 @@ describe("/status unrecoverable", () => {
             environment: "sales",
             kind: "package",
             name: "orders",
-            version: "1.0.0",
+            versionId: "1.0.0",
          },
       ]);
    });
@@ -378,9 +378,9 @@ describe("/status unrecoverable", () => {
       expect(await expectProbeFollowsList()).toHaveLength(1);
    });
 
-   it("names no version for a package held in the single unversioned slot, and one entry per loaded version", () => {
+   it("names no versionId for a package held in the single unversioned slot, and one entry per loaded version", () => {
       const environment = (
-         at: Record<string, { name: string; version?: string }>,
+         at: Record<string, { name: string; versionId?: string }>,
       ) =>
          ({
             getEnvironmentPath: () => "/env",
@@ -400,24 +400,24 @@ describe("/status unrecoverable", () => {
                "sales",
                environment({
                   "/p": { name: "orders" },
-                  "/p@1": { name: "orders", version: "1.0.0" },
-                  "/p@2": { name: "orders", version: "2.0.0" },
+                  "/p@1": { name: "orders", versionId: "1.0.0" },
+                  "/p@2": { name: "orders", versionId: "2.0.0" },
                }),
             ],
          ]),
-      ).toEqual([
+      ).toStrictEqual([
          { environment: "sales", kind: "package", name: "orders" },
          {
             environment: "sales",
             kind: "package",
             name: "orders",
-            version: "1.0.0",
+            versionId: "1.0.0",
          },
          {
             environment: "sales",
             kind: "package",
             name: "orders",
-            version: "2.0.0",
+            versionId: "2.0.0",
          },
       ]);
    });

@@ -9,7 +9,6 @@
  * without a cycle.
  */
 
-import type { ErrorReason } from "./errors";
 import { lazyCounter, lazyInstrument, publisherMeter } from "./telemetry";
 
 /** Why a dead instance was kept for good. */
@@ -50,7 +49,8 @@ export function recordDuckDBReplacement(): void {
    replacements().add(1);
 }
 
-export function recordDuckDBRefusal(reason: ErrorReason): void {
+/** The caller passes the wire `reason` code the refusal answered with. */
+export function recordDuckDBRefusal(reason: string): void {
    refusals().add(1, { reason });
 }
 
