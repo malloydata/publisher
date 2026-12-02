@@ -241,9 +241,12 @@ it is the merge base and not the tag.
 ### The workflows
 
 - **`release-check.yml`** is the `Release` check, on `pull_request` and `merge_group`, with no secret.
-  `scripts/release/check.mjs` holds the rules: a conventional title; a breaking change only into a
-  `window/0.N` branch or as that branch's landing; changesets that parse and name real packages; and
-  a window's landing refused while `pending-breaks.json` still promises a break for its line.
+  `scripts/release/check.mjs` holds the rules: a conventional title; a breaking change carries a
+  changeset, never goes into `release/*`, and, when the `RELEASE_WINDOWS` repository variable is
+  `true`, goes only into a `window/0.N` branch or as that branch's landing; changesets that parse and
+  name real packages; and a window's landing refused while `pending-breaks.json` still promises a
+  break for its line. The variable is off (unset) by default, and `window.mjs` does nothing while it
+  is off.
 - **`release.yml`** routes each event to its jobs (`route`):
 
   | Event | Jobs |

@@ -22,8 +22,9 @@ acting. This skill is the short list of what an agent is asked to do and how.
   newest commit since the last release whose marks pass and publishes `latest`, the Docker image and
   the GitHub Release from it.
 - The "Next release" issue (label `release-preview`) shows what the next release would publish.
-- Publisher is pre-1.0: a patch is everything that is not breaking; a minor is the six-week breaking
-  release, which lands only through a `window/0.N` branch.
+- Publisher is pre-1.0: a patch is everything that is not breaking; a minor is a breaking release.
+  The `RELEASE_WINDOWS` repository variable decides how breaks land: off (the default), a `!` PR
+  into `main`; `true`, only through a six-week `window/0.N` branch.
 - `package.json` versions read `0.0.0-dev`; there is no `CHANGELOG.md`. Nobody sets a version or
   creates a release tag by hand.
 
@@ -33,8 +34,8 @@ The squash commit is the PR title, and the release reads it. Conventional, alway
 
 - `feat(scope): …` for something new, `fix(scope): …` for a fix, `perf:`, `refactor:`, `chore:`,
   `docs:`, `test:`, `ci:`, `build:`, `style:`, `revert:` for the rest.
-- `!` before the colon only for a breaking change, and only into a `window/0.N` branch. The `Release`
-  check refuses it anywhere else.
+- `!` before the colon only for a breaking change, always with a changeset. With windows on, only
+  into a `window/0.N` branch; the `Release` check refuses it anywhere else.
 - Judge "breaking" by RELEASING.md's *What counts as breaking*: something that worked fails or
   behaves differently without the user changing anything. Read what the change does, not how big the
   diff is.
@@ -55,15 +56,17 @@ The note: what they will notice, what to do, where the docs are.
 ```
 
 - Name the package whose users notice the change; the release adds the packages the PR's paths
-  touch. `patch` always, except `minor` for a breaking change in a window. Never `major`.
+  touch. `patch` always, except `minor` for a breaking change. Never `major`.
 - A breaking change must carry one; its note is the migration step.
 - To give an already-merged PR the note it lacked, add a changeset in a new PR ending
   `Covers #<that PR>`. It replaces that PR's entry before the release.
 - A routine change needs none: it ships listed by its title.
 
-## A breaking change between windows
+## A breaking change
 
-Land it so it breaks nothing, and register it:
+With windows off (`RELEASE_WINDOWS` unset), open it into `main` with a `!` title and a `minor`
+changeset whose note is the migration step; the next daily release is a minor. With windows on,
+land it so it breaks nothing, and register it:
 
 1. Ship the new behavior behind an opt-in (old default kept), or deprecate the old thing so it keeps
    working and warns.

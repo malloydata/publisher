@@ -905,6 +905,7 @@ jobs:
           node-version: "24"
       - env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_WINDOWS: ${{ vars.RELEASE_WINDOWS }}
         run: node scripts/release/window.mjs
 
   next:

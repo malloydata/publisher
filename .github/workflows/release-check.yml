@@ -3,8 +3,9 @@
 
 # The `Release` check: the PR title is a conventional commit title, a breaking
 # change goes only into a window/0.N branch, changesets parse and name real
-# packages, and a window lands on main only once every break promised for its
-# line is made or moved. RELEASING.md, "The Release check", is the prose;
+# packages, a breaking change goes only into a window/0.N branch when the
+# RELEASE_WINDOWS repository variable is "true", and a window lands on main
+# only once every break promised for its line is made or moved. RELEASING.md, "The Release check", is the prose;
 # scripts/release/check.mjs is the rule set.
 #
 # It holds no secret, so a PR from a fork gets the same check. On a merge-queue
@@ -81,6 +82,9 @@ jobs:
 
       - name: Check
         env:
+          # "true" holds breaking changes to window/0.N branches; unset lets
+          # them into main (RELEASING.md, "Breaking changes").
+          RELEASE_WINDOWS: ${{ vars.RELEASE_WINDOWS }}
           BASE: ${{ steps.pr.outputs.base }}
           BASE_BRANCH: ${{ steps.pr.outputs.base_branch }}
           HEAD_BRANCH: ${{ steps.pr.outputs.head_branch }}

@@ -23,14 +23,20 @@ describe("checkPullRequest", () => {
     ).toHaveLength(1);
   });
 
-  it("holds a breaking title to a window branch", () => {
+  it("with windows on, holds a breaking title to a window branch", () => {
     const changesets = [{ path: ".changeset/a.md", text: MINOR }];
     expect(
-      checkPullRequest({ ...base, title: "feat!: flip a default", changesets }),
+      checkPullRequest({
+        ...base,
+        windows: true,
+        title: "feat!: flip a default",
+        changesets,
+      }),
     ).toHaveLength(1);
     expect(
       checkPullRequest({
         ...base,
+        windows: true,
         baseBranch: "window/0.20",
         title: "feat!: flip a default",
         changesets,
@@ -38,23 +44,52 @@ describe("checkPullRequest", () => {
     ).toEqual([]);
   });
 
-  it("holds a minor changeset to a window branch, whatever the title says", () => {
-    const changesets = [{ path: ".changeset/a.md", text: MINOR }];
-    expect(
-      checkPullRequest({ ...base, title: "fix: sneaky", changesets }),
-    ).toHaveLength(1);
-  });
-
-  it("lets a window land on main with its breaks on the due date", () => {
+  it("with windows on, holds a minor changeset to a window branch, whatever the title says", () => {
     const changesets = [{ path: ".changeset/a.md", text: MINOR }];
     expect(
       checkPullRequest({
+        ...base,
+        windows: true,
+        title: "fix: sneaky",
+        changesets,
+      }),
+    ).toHaveLength(1);
+  });
+
+  it("with windows on, lets a window land on main with its breaks on the due date", () => {
+    const changesets = [{ path: ".changeset/a.md", text: MINOR }];
+    expect(
+      checkPullRequest({
+        windows: true,
         baseBranch: "main",
         headBranch: "window/0.20",
         title: "feat!: the 0.20 breaking release",
         changesets,
       }),
     ).toEqual([]);
+  });
+
+  it("with windows off, the default, lets a breaking change into main with its changeset", () => {
+    const changesets = [{ path: ".changeset/a.md", text: MINOR }];
+    expect(
+      checkPullRequest({ ...base, title: "feat!: flip a default", changesets }),
+    ).toEqual([]);
+    expect(
+      checkPullRequest({ ...base, title: "fix: honest", changesets }),
+    ).toEqual([]);
+    expect(
+      checkPullRequest({ ...base, title: "feat!: flip a default" }).join(),
+    ).toContain("migration step");
+  });
+
+  it("with windows off, still refuses a breaking backport", () => {
+    const problems = checkPullRequest({
+      ...base,
+      baseBranch: "release/0.19.x",
+      title: "fix!: x",
+      changesets: [{ path: ".changeset/a.md", text: MINOR }],
+    });
+    expect(problems.join()).toContain("release branch");
   });
 
   it("requires a breaking change to carry a changeset", () => {
@@ -139,6 +174,7 @@ describe("the cutover", () => {
     expect(
       checkPullRequest({
         ...base,
+        windows: true,
         title: "feat(release): x",
         files,
         changesets,
@@ -150,6 +186,7 @@ describe("the cutover", () => {
     expect(
       checkPullRequest({
         ...base,
+        windows: true,
         title: "feat(release): x",
         files: files.slice(1),
         changesets,
