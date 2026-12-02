@@ -156,6 +156,16 @@ export function changesetsBetween(base, ref = "HEAD", cwd = process.cwd()) {
   return changesets;
 }
 
+/** Whether `sha` is on `ref`'s history. */
+export function isAncestor(sha, ref = "HEAD", cwd = process.cwd()) {
+  try {
+    git(["merge-base", "--is-ancestor", sha, ref], cwd);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The release tags on one commit. */
 export function tagsAt(sha, cwd = process.cwd()) {
   return git(["tag", "--points-at", sha], cwd).split("\n").filter(Boolean);

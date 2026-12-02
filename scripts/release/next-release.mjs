@@ -24,6 +24,7 @@ import {
   changesetsBetween,
   commitOf,
   commitsBetween,
+  isAncestor,
   lastRelease,
   releaseTags,
   shaOf,
@@ -115,10 +116,12 @@ export function nextRelease({
 
 /**
  * A release that was tagged but not finished: the newest tag of a line whose
- * commit's release tags have no GitHub Release. Null when every release is
- * finished.
+ * commit's release tags have no GitHub Release. Only a tag on `ref`'s own
+ * history counts, so a tag on a commit the branch never held is not finished
+ * for it. Null when every release is finished.
  */
 export async function unfinishedRelease({
+  ref = "HEAD",
   series = null,
   cwd = process.cwd(),
   hasRelease,
@@ -127,6 +130,7 @@ export async function unfinishedRelease({
     const [newest] = releaseTags(line, { series, cwd });
     if (!newest) continue;
     const sha = shaOf(newest.tag, cwd);
+    if (!isAncestor(sha, ref, cwd)) continue;
     const tags = tagsAt(sha, cwd).filter((tag) =>
       LINES.some((l) => tag.startsWith(l.tagPrefix)),
     );
@@ -146,7 +150,10 @@ export async function unfinishedRelease({
  * PRs they credit. `tagged` (resume) maps a line id to the version its tag on
  * this commit already names.
  */
-export function releasePlan(next, { repoUrl, authors = new Map(), tagged = null }) {
+export function releasePlan(
+  next,
+  { repoUrl, authors = new Map(), tagged = null },
+) {
   const released = next.lines.filter((l) =>
     tagged ? tagged.has(l.line.id) : l.version,
   );
@@ -166,7 +173,10 @@ export function releasePlan(next, { repoUrl, authors = new Map(), tagged = null 
       const key = entry.sha ?? entry.changesets.map((c) => c.id).join(",");
       if (seen.has(key)) continue;
       seen.add(key);
-      entries.push({ ...entry, author: entry.author ?? authors.get(entry.pr) ?? null });
+      entries.push({
+        ...entry,
+        author: entry.author ?? authors.get(entry.pr) ?? null,
+      });
     }
   }
   const [primary, ...others] = released;
@@ -208,7 +218,10 @@ export function releasePlan(next, { repoUrl, authors = new Map(), tagged = null 
 /** Write a plan's plan.json and notes.md to a directory. */
 export function writePlan(out, plan) {
   mkdirSync(out, { recursive: true });
-  writeFileSync(path.join(out, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
+  writeFileSync(
+    path.join(out, "plan.json"),
+    `${JSON.stringify(plan, null, 2)}\n`,
+  );
   writeFileSync(path.join(out, "notes.md"), plan.notes ?? "");
 }
 

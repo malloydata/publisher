@@ -34,7 +34,11 @@ export function previewBody(plan, notes) {
     "",
   ];
   if (!plan.releases.length) {
-    return [...lead, "Nothing that ships has merged since the last release.", ""].join("\n");
+    return [
+      ...lead,
+      "Nothing that ships has merged since the last release.",
+      "",
+    ].join("\n");
   }
   const table = [
     "| Package | Last release | Next |",
@@ -50,8 +54,17 @@ export function previewBody(plan, notes) {
     const headings = notes
       .split("\n")
       .filter((line) => /^#{3,4} /.test(line))
-      .map((line) => (line.startsWith("### ") ? `\n**${line.slice(4)}**\n` : `- ${line.slice(5)}`));
-    body = [...lead, ...table, "The notes are too long for an issue; their headings:", ...headings].join("\n");
+      .map((line) =>
+        line.startsWith("### ")
+          ? `\n**${line.slice(4)}**\n`
+          : `- ${line.slice(5)}`,
+      );
+    body = [
+      ...lead,
+      ...table,
+      "The notes are too long for an issue; their headings:",
+      ...headings,
+    ].join("\n");
   }
   return body.slice(0, LIMIT);
 }
@@ -61,7 +74,11 @@ async function findIssue() {
     "GET",
     `/repos/${repo()}/issues?state=open&labels=${LABEL}&per_page=10`,
   );
-  return issues.find((issue) => !issue.pull_request && issue.body?.startsWith(MARKER)) ?? null;
+  return (
+    issues.find(
+      (issue) => !issue.pull_request && issue.body?.startsWith(MARKER),
+    ) ?? null
+  );
 }
 
 function option(name) {
@@ -84,7 +101,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const body = previewBody(plan, readFileSync(option("notes"), "utf8"));
     const issue = await findIssue();
     if (issue) {
-      await request("PATCH", `/repos/${repo()}/issues/${issue.number}`, { body });
+      await request("PATCH", `/repos/${repo()}/issues/${issue.number}`, {
+        body,
+      });
       console.log(`updated #${issue.number}`);
     } else {
       try {

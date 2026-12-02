@@ -178,6 +178,22 @@ describe("a release tagged but not finished", () => {
     expect(resumed.prs).toEqual([14]);
   });
 
+  it("is not reported for a tag on a commit the branch never held", async () => {
+    git("checkout", "-q", "-b", "elsewhere");
+    land("fix(server): never reviewed (#16)", {
+      "packages/server/src/z.ts": "1",
+    });
+    git("tag", "v0.19.9");
+    git("checkout", "-q", "main");
+    expect(
+      await unfinishedRelease({
+        cwd: dir,
+        hasRelease: async (tag: string) => tag !== "v0.19.9",
+      }),
+    ).toBeNull();
+    git("tag", "-d", "v0.19.9");
+  });
+
   it("is not reported once its GitHub Release exists", async () => {
     expect(
       await unfinishedRelease({ cwd: dir, hasRelease: async () => true }),

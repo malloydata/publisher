@@ -56,7 +56,9 @@ export async function newestPassing(shas, marksOf, gates = GATES) {
 export function destinations(branch, plan) {
   const publisher = plan.releases.find((r) => r.line === "publisher");
   const series = seriesOf(branch);
-  const line = publisher ? publisher.version.split(".").slice(0, 2).join(".") : "";
+  const line = publisher
+    ? publisher.version.split(".").slice(0, 2).join(".")
+    : "";
   return {
     dist_tag: series ? `release-${series}.x` : "latest",
     docker_tags: publisher ? (series ? line : `latest ${line}`) : "",
@@ -111,6 +113,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let action = "none";
   const released = await releasedTags();
   const unfinished = await unfinishedRelease({
+    ref: head,
     series,
     hasRelease: async (tag) => released.has(tag),
   });

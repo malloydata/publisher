@@ -93,7 +93,8 @@ deletes the entry and its markers, and adds a `minor` changeset whose note is th
 Only a security or critical fix, only to the line just before the current one.
 
 1. Fix it on `main` first.
-2. Create `release/0.N.x` from the last `v0.N.*` tag if it does not exist.
+2. If `release/0.N.x` does not exist, run the `Release` workflow with task `release-branch` and line
+   `0.N`. It creates the branch at that line's newest tag; nothing else can create one.
 3. Open a `fix:` PR into it cherry-picking the change. The `Release` check refuses a breaking one.
 4. Merging it runs the gates on the branch and, once they pass, tags `v0.N.M` there and publishes
    under `release-0.N.x`, never `latest`. Only the Publisher packages are released from a branch.
@@ -109,6 +110,10 @@ versions, or re-tag to work around a failure.
   and completes that release before anything new.
 - A gate failing holds nothing: the release takes the newest commit that passed. Fix the cause on
   `main`; the next gate run marks the fixed commit.
+- npm's trusted publishing cannot move a dist-tag. Moving `latest` back after a bad release is a
+  person with npm rights acting by hand; otherwise fix forward.
+- Never delete a GitHub Release or a release tag: the next run treats a tag without a Release as
+  unfinished and recreates it.
 
 ## Check your work
 

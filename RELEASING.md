@@ -87,8 +87,9 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 A prerelease version is the version the next release will have, then the commit's merge time and its
 short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
 merged. Merges do not wait for one another's prereleases, and a tag only moves forward: a prerelease
-that finishes after a newer one leaves the tag where it is. When a release publishes, `canary` is
-moved to it as well, so `@canary` never trails `@latest`.
+that finishes after a newer one is published without moving the tag. A dist-tag is only ever set by
+a publish, because npm's trusted publishing cannot move one, so after a release `@canary` keeps
+naming the last canary until the next push publishes a newer one.
 
 The npm canary is published for every push; the Docker canary is the expensive part, a multi-arch
 build and a signature, so an hourly job publishes the newest `main` commit when it has changed since
@@ -272,10 +273,14 @@ access can post a status, and a workflow on any branch can post one with its own
 workflows on `main` and `release/0.N.x` can use that App, and it can do nothing else.
 
 **Publishing is idempotent.** Each step skips what already exists: a tag already on the commit, a
-version already on npm, a release already created. A run that fails partway is recovered with
-**Re-run failed jobs**. If nobody re-runs it, the next run finds the tag without a GitHub Release and
-finishes that release, at its tagged commit and versions, before releasing anything new. Never cut a
-new version to work around a failure.
+version already on npm, an image already on Docker Hub, a release already created. A run that fails
+partway is recovered with **Re-run failed jobs**. If nobody re-runs it, the next run finds the tag
+without a GitHub Release and finishes that release, at its tagged commit and versions, before
+releasing anything new; it checks the commit's gate marks again first, and only finishes a tag on
+the branch's own history. Never cut a new version to work around a failure.
+
+**One release runs at a time** per branch. A release run that starts while another is going waits
+for it, then finds its tags in place.
 
 Signing is verified before the release is created. A registry can take a few minutes to serve a new
 signature, so the verify step retries for up to ten minutes before it fails.
@@ -353,7 +358,9 @@ The window runs from the milestone's due date; the release App does the schedule
    maintainer or an agent, to resolve.
 3. **On the due date**, the App opens the PR merging `window/0.N` into `main` and turns on
    auto-merge. Once it lands, the next release is `0.N.0`, its notes open with the migration notes,
-   and the next day's run releases it like any other once the gates pass on it.
+   and the next day's run releases it like any other once the gates pass on it. In its notes, each
+   break's changeset is credited to the window's landing PR, which is the commit that brings it to
+   `main`.
 
 ### Fixes for older versions
 
@@ -366,8 +373,10 @@ ships from `main`.
 weeks, to migrate. Older lines get nothing. A backport works like this:
 
 1. The fix lands on `main` first.
-2. A maintainer, or an agent acting for one, creates `release/0.19.x` from the last 0.19 tag if it
-   does not exist yet. A branch is created only when the first backport needs it.
+2. If `release/0.19.x` does not exist yet, run the `Release` workflow with the task
+   `release-branch` and the line `0.19`. It creates the branch at 0.19's newest tag. Only the line
+   just before the current one can get a branch, and nothing else can create one, so a release
+   branch never holds a commit that was not released or reviewed.
 3. A PR into `release/0.19.x` cherry-picks the change. The `Release` check refuses a breaking one
    there.
 4. The merge into `release/0.19.x` runs the gates on it, and once they pass, `release.yml` tags it
@@ -407,12 +416,13 @@ published. Each ref therefore has a ruleset that applies to admins too:
 |---|---|---|---|
 | `main` | — | Squash-merged PRs through the merge queue only, with an approving review and every required check green on the PR and in the queue, including `Release`; no force push | Nobody |
 | `window/*` | The release GitHub App, on the milestone's schedule, or a maintainer | PRs only, with the same review and checks; no force push | The release GitHub App, once it has merged |
-| `release/0.*` | Maintainers | PRs only, with the same review and checks; the `Release` check refuses breaking changes; no force push | Admins, once that line's support ends |
+| `release/0.*` | The release GitHub App, through the `release-branch` task, at the line's newest tag | PRs only, with the same review and checks; the `Release` check refuses breaking changes; no force push | Admins, once that line's support ends |
 | Tags `v*` and `@malloy-publisher/*@*` | The release GitHub App | Never | Never |
 
 - **Branch creation is restricted** because a push to `release/0.N.x` publishes and a `window/0.N`
-  branch lands on `main`. Only the release App and maintainers can create any `release/` or
-  `window/` branch, so no branch can look like a release line without being one.
+  branch lands on `main`. Only the release App creates a `release/` branch, and only at a release
+  tag, so no branch can look like a release line without being one. The release App or a
+  maintainer can create a `window/` branch, which reaches `main` only through a reviewed PR.
 - **Every PR needs one approving review.** A maintainer or a reviewing agent can give it; the
   reviewer is never the identity that opened the PR.
 - **Tags never move, and only the release App creates them.** A release tag is the release: it names
@@ -489,6 +499,16 @@ is fixed on `main` like any other, and the next day's gates mark the fixed commi
 Re-run the failed jobs; steps that already succeeded skip themselves. A run nobody re-runs is
 finished by the next one, which sees the tag without its GitHub Release. Do not tag, merge or edit
 anything to work around it.
+
+**A release is bad.**
+Fix forward: the fix ships in the next release, and a dispatched `release` ships it as soon as its
+gates pass. Moving `latest` back to an older version takes someone with npm rights acting by hand
+(`npm dist-tag add`); the workflow cannot move a dist-tag. Do not delete the GitHub Release or the
+tag. A deleted GitHub Release is recreated by the next run, which finds its tag unfinished.
+
+**A gate keeps failing for reasons that are not the code.**
+Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds
+releases until it ends. There is no way to release past the gates, on purpose.
 
 **I didn't write a changeset.**
 Nothing is lost: the change ships in the next release, listed by its PR title. If it deserves a

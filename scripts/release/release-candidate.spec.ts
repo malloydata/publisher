@@ -4,11 +4,7 @@
 // Choosing the commit a release takes, from the marks commits carry.
 
 import { describe, expect, it } from "bun:test";
-import {
-  destinations,
-  newestPassing,
-  seriesOf,
-} from "./release-candidate.mjs";
+import { destinations, newestPassing, seriesOf } from "./release-candidate.mjs";
 import { GATES, latestByContext, passed } from "./statuses.mjs";
 
 const APP = "publisher-release[bot]";
@@ -80,14 +76,14 @@ describe("where a release goes", () => {
 
   it("a release branch: its own dist-tag and line, never latest", () => {
     expect(seriesOf("release/0.19.x")).toBe("0.19");
-    expect(
-      destinations("release/0.19.x", plan("publisher", "0.19.8")),
-    ).toEqual({
-      dist_tag: "release-0.19.x",
-      docker_tags: "0.19",
-      publisher_version: "0.19.8",
-      latest: "false",
-    });
+    expect(destinations("release/0.19.x", plan("publisher", "0.19.8"))).toEqual(
+      {
+        dist_tag: "release-0.19.x",
+        docker_tags: "0.19",
+        publisher_version: "0.19.8",
+        latest: "false",
+      },
+    );
   });
 
   it("a skills-only release: no image, and not GitHub's latest release", () => {

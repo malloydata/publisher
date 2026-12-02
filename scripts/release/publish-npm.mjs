@@ -12,10 +12,14 @@
 // `workspace:*` dependency is rewritten to `^` the version that workspace
 // declares in this same checkout (npm does not understand the protocol).
 //
-// With --forward-only the package is published under the `build` tag, and
-// <dist-tag> is moved to it only if that is newer than where the tag points:
-// prerelease runs do not wait for one another, and one that finishes after a
-// newer one must not move the tag back. Prints the published "name@version"s.
+// A dist-tag is only ever set by the publish itself: trusted publishing
+// authenticates `npm publish` and nothing else, so `npm dist-tag add` is not
+// available here. With --forward-only, a version older than what <dist-tag>
+// already names is published under the `build` tag instead, so a prerelease
+// run that finishes after a newer one leaves the tag alone. The check runs
+// right before each publish; two runs racing through it can leave the tag one
+// prerelease behind, which the next push's prerelease corrects. Prints the
+// published "name@version"s.
 //
 // Authentication is npm trusted publishing (OIDC) from the calling workflow;
 // there is no npm token.
@@ -69,6 +73,15 @@ function workspaceVersions(root) {
   return versions;
 }
 
+/**
+ * The dist-tag a publish sets: `tag`, unless `current` (what the tag names now,
+ * for --forward-only) is already newer, in which case `build`, which nothing
+ * installs from.
+ */
+export function publishTag(tag, version, current) {
+  return current && compareVersions(version, current) <= 0 ? "build" : tag;
+}
+
 /** Rewrite `workspace:` ranges in a package.json text to `^<version>`. */
 export function resolveWorkspaceRanges(text, versions) {
   return text.replace(/"(@[^"]+)": "workspace:[^"]*"/g, (whole, name) => {
@@ -105,40 +118,28 @@ function main(args) {
 
     if (isPublished(name, version)) {
       console.error(`${name}@${version} is already on npm; skipping it`);
-    } else {
-      writeFileSync(file, resolveWorkspaceRanges(before, versions));
-      try {
-        npm(
-          [
-            "publish",
-            "--access",
-            "public",
-            "--tag",
-            forwardOnly ? "build" : tag,
-          ],
-          {
-            cwd: dir,
-            stdio: "inherit",
-            env: { ...process.env, NODE_AUTH_TOKEN: "" },
-          },
-        );
-      } finally {
-        writeFileSync(file, before);
-      }
-      console.log(`${name}@${version}`);
+      continue;
     }
-
-    if (forwardOnly) {
-      const current = distTag(name, tag);
-      if (!current || compareVersions(version, current) > 0) {
-        npm(["dist-tag", "add", `${name}@${version}`, tag], {
-          stdio: "inherit",
-        });
-      } else {
-        console.error(
-          `${name}'s ${tag} is ${current}, newer than ${version}; leaving it`,
-        );
-      }
+    const target = publishTag(
+      tag,
+      version,
+      forwardOnly ? distTag(name, tag) : null,
+    );
+    if (target !== tag) {
+      console.error(
+        `${name}'s ${tag} already names a newer version; publishing ${version} under ${target}`,
+      );
     }
+    writeFileSync(file, resolveWorkspaceRanges(before, versions));
+    try {
+      npm(["publish", "--access", "public", "--tag", target], {
+        cwd: dir,
+        stdio: "inherit",
+        env: { ...process.env, NODE_AUTH_TOKEN: "" },
+      });
+    } finally {
+      writeFileSync(file, before);
+    }
+    console.log(`${name}@${version}`);
   }
 }

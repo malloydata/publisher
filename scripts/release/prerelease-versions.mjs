@@ -32,7 +32,12 @@ export function prereleaseVersions(next, channel) {
   for (const l of next.lines) {
     let version = l.last.version;
     if (channel === "canary" && l.version) {
-      version = prereleaseVersion(l.version, "canary", next.committedAt, next.sha);
+      version = prereleaseVersion(
+        l.version,
+        "canary",
+        next.committedAt,
+        next.sha,
+      );
     } else if (channel === "next" && l.line.id === "publisher") {
       version = prereleaseVersion(
         bumpVersion(l.last.version, "minor"),
