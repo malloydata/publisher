@@ -44,7 +44,14 @@ import { PACKAGE_LOAD_PROTOCOL_VERSION } from "./protocol";
 import { observeUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { PackageLoadProtocolError } from "./protocol_decode";
 import { failsFirstStartMarker } from "./test_fixtures/fails_first_start_marker";
-import { DatabaseBusyError, internalErrorToHttpError } from "../errors";
+import {
+   DatabaseBusyError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
+   internalErrorToHttpError,
+} from "../errors";
+import { packageLoadFailureStatus } from "../service/package";
 import { loadOutcomeOrThrow } from "../service/package_load_gates";
 import { memoryDuckdbConfig } from "../test_helpers/memory_duckdb";
 import { installSettings, withSettings } from "../test_helpers/settings_env";
@@ -609,7 +616,7 @@ describe("PackageLoadPool (work for the main thread)", () => {
          await pool.shutdown();
          await duckdb.close();
       };
-      return { duckdb, tableFetches, load, tearDown };
+      return { duckdb, malloyConfig, tableFetches, load, tearDown };
    }
 
    const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -1080,6 +1087,399 @@ source: orders is duckdb.table('shared_t') extend {
       );
       expect(Math.max(...reads.values())).toBe(1);
    }, 30_000);
+
+   describe("a refusal of the DuckDB instance", () => {
+      const refusals: Array<
+         [
+            string,
+            () => Error,
+            string,
+            "connection_replacing" | "connection_unrecoverable",
+         ]
+      > = [
+         [
+            "being replaced",
+            () => new DuckDBInstanceReplacingError(),
+            "CONNECTION_REPLACING",
+            "connection_replacing",
+         ],
+         [
+            "lost until a restart",
+            () => new DuckDBInstanceUnrecoverableError(),
+            "CONNECTION_UNRECOVERABLE",
+            "connection_unrecoverable",
+         ],
+         [
+            "a lost DuckLake catalog",
+            () => new DuckLakeCatalogUnavailableError("lake"),
+            "CONNECTION_REPLACING",
+            "connection_replacing",
+         ],
+      ];
+
+      /** The 503 `error` answers with, and the status label its load metric carries. */
+      const answered = (error: unknown) => {
+         const http = internalErrorToHttpError(error as Error, { log: false });
+         return {
+            status: http.status,
+            reason: (http.json as { reason?: string }).reason,
+            label: packageLoadFailureStatus(error),
+         };
+      };
+
+      it.each(refusals)(
+         "stops a load whose schema read reports it only as text, %s, with the typed refusal and not a compile error",
+         async (_name, make, reason, label) => {
+            const { outcome, reads } = await loadRefused(
+               make().message,
+               Infinity,
+            );
+            const err = (outcome as { err?: unknown }).err;
+            expect(err).toBeInstanceOf(make().constructor);
+            expect(answered(err)).toEqual({ status: 503, reason, label });
+            // Not read again: nothing here clears within a retry's wait.
+            expect(Math.max(...reads.values())).toBe(1);
+         },
+         30_000,
+      );
+
+      it.each(refusals)(
+         "stops a load whose schema read throws it, %s, with the typed refusal",
+         async (_name, make, reason, label) => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               `source: s is duckdb.table('refused_t')\n`,
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            duckdb.fetchSchemaForTables = async () => {
+               throw make();
+            };
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(make().constructor);
+               expect(answered(err)).toEqual({ status: 503, reason, label });
+            } finally {
+               await tearDown();
+            }
+         },
+         30_000,
+      );
+
+      it.each(refusals)(
+         "stops a load whose connection lookup is refused, %s, with the typed refusal",
+         async (_name, make, reason, label) => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               `source: s is duckdb.table('refused_t')\n`,
+            );
+            const { malloyConfig, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            const connections = malloyConfig.connections as unknown as {
+               lookupConnection(name: string): Promise<unknown>;
+            };
+            connections.lookupConnection = async () => {
+               throw make();
+            };
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(make().constructor);
+               expect(answered(err)).toEqual({ status: 503, reason, label });
+            } finally {
+               await tearDown();
+            }
+         },
+         30_000,
+      );
+
+      it.each(refusals)(
+         "stops a load whose .sql() read reports it only as text, %s, with the typed refusal",
+         async (_name, make, reason, label) => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               `source: q is duckdb.sql("select 4 as a")\n`,
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            duckdb.fetchSchemaForSQLStruct = async () => ({
+               error: make().message,
+            });
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(make().constructor);
+               expect(answered(err)).toEqual({ status: 503, reason, label });
+            } finally {
+               await tearDown();
+            }
+         },
+         30_000,
+      );
+
+      describe("when a read of the load killed the instance", () => {
+         const KILLER =
+            "INTERNAL Error: Attempted to dereference shared_ptr that is NULL!";
+         // A busy answer the pool does not read again (one it reads again is re-asked, with the retry's own order of reads).
+         const BUSY =
+            "Client has encountered a connection error and is not queryable";
+
+         it.each(refusals)(
+            "keeps the compile error when the first table's read raises the fatal error and its siblings come back with the text of %s",
+            async (_name, make) => {
+               fs.writeFileSync(
+                  path.join(tempDir, "m.malloy"),
+                  [0, 1, 2]
+                     .map(
+                        (i) => `source: s${i} is duckdb.table('killed_t${i}')`,
+                     )
+                     .join("\n") + "\n",
+               );
+               const { duckdb, load, tearDown } = await setUp(() =>
+                  Promise.resolve(),
+               );
+               duckdb.fetchSchemaForTables = async (tables) => ({
+                  schemas: {},
+                  errors: Object.fromEntries(
+                     Object.keys(tables).map((key, i) => [
+                        key,
+                        i === 0 ? `${KILLER}` : make().message,
+                     ]),
+                  ),
+               });
+               try {
+                  const outcome = await loadOutcomeOrThrow(load(false)).then(
+                     (ok) => ({ ok }),
+                     (err: unknown) => ({ err }),
+                  );
+                  expect((outcome as { err?: unknown }).err).toBeUndefined();
+                  const { models } = (
+                     outcome as {
+                        ok: { models: { compilationError?: unknown }[] };
+                     }
+                  ).ok;
+                  expect(models.map((m) => m.compilationError)).toEqual([
+                     expect.anything(),
+                  ]);
+               } finally {
+                  await tearDown();
+               }
+            },
+            30_000,
+         );
+
+         /** The error a load settles with when m0's read answers `firstMessage` and, once the job has logged `firstLogged` for it, m1's read answers `secondMessage`. */
+         async function loadWithReadsInOrder(
+            firstMessage: string,
+            firstLogged: string,
+            secondMessage: string,
+         ): Promise<unknown> {
+            for (const i of [0, 1]) {
+               fs.writeFileSync(
+                  path.join(tempDir, `m${i}.malloy`),
+                  `source: s${i} is duckdb.table('ordered_t${i}')\n`,
+               );
+            }
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            // Both reads are in flight at once; m1's answers the fatal error only once m0's refusal has been recorded on the job, which the pool logs as it sets it.
+            const { logger } = await import("../logger");
+            let recorded!: () => void;
+            const refusalRecorded = new Promise<void>((r) => (recorded = r));
+            const warn = spyOn(logger, "warn").mockImplementation(((
+               message: unknown,
+            ) => {
+               if (String(message).includes(firstLogged)) recorded();
+               return logger;
+            }) as never);
+            let m1Called!: () => void;
+            const m1Asked = new Promise<void>((r) => (m1Called = r));
+            duckdb.fetchSchemaForTables = async (tables) => {
+               const keys = Object.keys(tables);
+               const first = Object.values(tables)[0] === "ordered_t0";
+               if (first) {
+                  await m1Asked;
+               } else {
+                  m1Called();
+                  await refusalRecorded;
+               }
+               const message = first ? firstMessage : secondMessage;
+               return {
+                  schemas: {},
+                  errors: Object.fromEntries(keys.map((k) => [k, message])),
+               };
+            };
+            try {
+               return await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+            } finally {
+               warn.mockRestore();
+               await tearDown();
+            }
+         }
+
+         it.each([
+            [
+               "a refusal",
+               new DuckDBInstanceReplacingError().message,
+               "its connection refused a read",
+            ],
+            ["a busy refusal", BUSY, "its database is busy"],
+         ])(
+            "a fatal read takes back %s an earlier read set",
+            async (_name, earlier, logged) => {
+               expect(
+                  await loadWithReadsInOrder(earlier, logged, KILLER),
+               ).toBeUndefined();
+            },
+            30_000,
+         );
+
+         it("keeps the compile error when the siblings of the fatal read report a busy database", async () => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               [0, 1, 2]
+                  .map((i) => `source: s${i} is duckdb.table('busy_t${i}')`)
+                  .join("\n") + "\n",
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            duckdb.fetchSchemaForTables = async (tables) => ({
+               schemas: {},
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key, i) => [
+                     key,
+                     i === 0 ? KILLER : BUSY,
+                  ]),
+               ),
+            });
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeUndefined();
+            } finally {
+               await tearDown();
+            }
+         }, 30_000);
+
+         it("settles unrecoverable when one read reports the instance replaced and a sibling unrecoverable", async () => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               [0, 1]
+                  .map((i) => `source: s${i} is duckdb.table('lost_t${i}')`)
+                  .join("\n") + "\n",
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            duckdb.fetchSchemaForTables = async (tables) => ({
+               schemas: {},
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key, i) => [
+                     key,
+                     i === 0
+                        ? new DuckDBInstanceReplacingError().message
+                        : new DuckDBInstanceUnrecoverableError().message,
+                  ]),
+               ),
+            });
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+            } finally {
+               await tearDown();
+            }
+         }, 30_000);
+
+         it("settles unrecoverable when a read answers it after another reported the instance replaced", async () => {
+            expect(
+               await loadWithReadsInOrder(
+                  new DuckDBInstanceReplacingError().message,
+                  "its connection refused a read",
+                  new DuckDBInstanceUnrecoverableError().message,
+               ),
+            ).toBeInstanceOf(DuckDBInstanceUnrecoverableError);
+         }, 30_000);
+
+         it("does not mark the job for another database's text that starts like the fatal error", async () => {
+            fs.writeFileSync(
+               path.join(tempDir, "m.malloy"),
+               [0, 1, 2]
+                  .map((i) => `source: s${i} is duckdb.table('other_t${i}')`)
+                  .join("\n") + "\n",
+            );
+            const { duckdb, load, tearDown } = await setUp(() =>
+               Promise.resolve(),
+            );
+            // A Postgres function that RAISEs the words, behind the prefix its schema read adds.
+            duckdb.fetchSchemaForTables = async (tables) => ({
+               schemas: {},
+               errors: Object.fromEntries(
+                  Object.keys(tables).map((key, i) => [
+                     key,
+                     i === 0
+                        ? "Error fetching schema for other_t0: INTERNAL Error: raised by the table's own function"
+                        : new DuckDBInstanceReplacingError().message,
+                  ]),
+               ),
+            });
+            try {
+               const err = await loadOutcomeOrThrow(load(false)).then(
+                  () => undefined,
+                  (e: unknown) => e,
+               );
+               expect(err).toBeInstanceOf(DuckDBInstanceReplacingError);
+            } finally {
+               await tearDown();
+            }
+         }, 30_000);
+
+         it("reaches the pool from DuckDB's own table and SQL reads without a prefix", async () => {
+            const { duckdb, tearDown } = await setUp(() => Promise.resolve());
+            try {
+               const table = await duckdb.fetchSchemaForTables(
+                  { k: "no_such_table" },
+                  {},
+               );
+               const sql = await duckdb.fetchSchemaForSQLStruct(
+                  { selectStr: "select * from no_such_table" } as never,
+                  {},
+               );
+               expect(table.errors.k).toMatch(/^Catalog Error: /);
+               expect((sql as { error: string }).error).toMatch(
+                  /^Catalog Error: /,
+               );
+            } finally {
+               await tearDown();
+            }
+         }, 30_000);
+      });
+
+      it("keeps a table that merely quotes a refusal's words a compile error", async () => {
+         const quoted = `Catalog Error: Table with name "${new DuckDBInstanceReplacingError().message}" does not exist`;
+         const { outcome } = await loadRefused(quoted, Infinity);
+         expect("ok" in outcome).toBe(true);
+      }, 30_000);
+   });
 
    it("stops a load on a dropped session once its retries are spent, as a transient 503 its caller retries", async () => {
       const { outcome, reads } = await loadRefused(

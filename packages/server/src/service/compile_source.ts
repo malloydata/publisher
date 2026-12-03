@@ -19,7 +19,7 @@ import {
    AccessDeniedError,
    BadRequestError,
    CompileRefusedError,
-   DatabaseBusyError,
+   isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
    PackageManifestError,
@@ -770,7 +770,7 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
             ...result.problems,
             ...ctx.tagProblems([
                materializationCheckSkipped(
-                  error instanceof ServiceUnavailableError
+                  isLoadRefusal(error)
                      ? error.message
                      : "the package did not compile with this file in it",
                ),
@@ -1573,13 +1573,13 @@ async function loadPackageInWorker(ctx: CompileContext) {
    } catch (error) {
       // Same split as Package.loadViaWorker: compile errors and an
       // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage. A busy database
-      // keeps its own 503 kind, which names the connection.
+      // infrastructure failure reads as a worker outage. A refusal (a busy
+      // database, a DuckDB instance being replaced) keeps its own 503 kind.
       if (
          error instanceof MalloyError ||
          error instanceof ModelCompilationError ||
          error instanceof PackageManifestError ||
-         error instanceof DatabaseBusyError
+         isLoadRefusal(error)
       ) {
          throw error;
       }
