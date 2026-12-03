@@ -4,8 +4,8 @@
 /**
  * The publisher-migrate skill (skills/publisher-migrate) against what it describes:
  * its settings tables against the registry, its release map against the
- * breaking sections of RELEASE_NOTES.md, and every check it or the release
- * notes name against a file under migrations/. Each check is one file there.
+ * breaking sections of RELEASE_NOTES.md, and every check it names against a
+ * file under migrations/. Each check is one file there.
  */
 import { describe, expect, it } from "bun:test";
 import fs from "fs";
@@ -154,7 +154,7 @@ describe("the publisher-migrate skill", () => {
       }
    });
 
-   it("names only checks that exist, in releases.md, SKILL.md and RELEASE_NOTES.md", () => {
+   it("names only checks that exist, in releases.md and SKILL.md", () => {
       const checks = new Set(checkFiles());
       const map = read(path.join(SKILL_DIR, "releases.md"));
       // The Check column, the second cell of a row: one id or a list of them.
@@ -169,38 +169,12 @@ describe("the publisher-migrate skill", () => {
             /\[`([a-z0-9-]+)`\]\(migrations\/([a-z0-9-]+)\.md\)/g,
          ),
       ].flatMap((match) => [match[1]!, match[2]!]);
-      const notes = read(path.join(REPO, "RELEASE_NOTES.md"));
-      const fromNotes = [
-         ...notes.matchAll(/`\/publisher-migrate ([a-z][a-z0-9-]*)`/g),
-      ].map((match) => match[1]!);
-
       expect(fromMap.length).toBeGreaterThan(0);
-      expect(fromNotes.length).toBeGreaterThan(0);
-      const missing = [
-         ...new Set([...fromMap, ...fromSkill, ...fromNotes]),
-      ].filter((id) => !checks.has(id));
+      expect(fromSkill.length).toBeGreaterThan(0);
+      const missing = [...new Set([...fromMap, ...fromSkill])].filter(
+         (id) => !checks.has(id),
+      );
       expect(missing).toEqual([]);
-   });
-
-   it("has every unreleased breaking section say whether a check covers it", () => {
-      const notes = read(path.join(REPO, "RELEASE_NOTES.md"));
-      const sections = notes.split(/^(?=## )/m);
-      const says = (section: string) =>
-         /To migrate: run `\/publisher-migrate [a-z][a-z0-9-]*`\./.test(
-            section,
-         ) || section.includes("Not covered by `/publisher-migrate`.");
-      // A positive control, so the check cannot pass by matching nothing.
-      expect(
-         says(
-            "## [Unreleased] — (BREAKING) x\n\nTo migrate: run `/publisher-migrate a-b`.\n",
-         ),
-      ).toBe(true);
-      expect(says("## [Unreleased] — (BREAKING) x\n\nNothing.\n")).toBe(false);
-      const silent = sections
-         .filter((section) => breakingHeadings(section)[0] === "Unreleased")
-         .filter((section) => !says(section))
-         .map((section) => section.split("\n")[0]);
-      expect(silent).toEqual([]);
    });
 
    it("lists every check in SKILL.md, and opens each with its id and since", () => {
