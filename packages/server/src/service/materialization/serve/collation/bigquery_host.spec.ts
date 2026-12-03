@@ -370,10 +370,11 @@ describe("a BigQuery build's strings, on a publisher proxy", () => {
    async function buildBinary(
       answer: HostTableCollations | Error,
       sqlOf: (sql: string) => string = (sql) => sql,
+      table = "proj.d.t",
    ) {
       const { connection, sql: sent } = proxyBigQuery("proj");
       const model = new SingleConnectionRuntime({ connection }).loadModel(
-         "source: s is bq.table('proj.d.t')",
+         `source: s is bq.table('${table}')`,
       );
       const { sql } = await model
          .loadQuery("run: s -> { select: * }")
@@ -447,6 +448,16 @@ describe("a BigQuery build's strings, on a publisher proxy", () => {
       ).toMatchObject({
          binary: false,
          unread: [{ reason: "host_read_failed", dataset: "d", table: "t" }],
+      });
+   });
+
+   it("is not binary, settled, for a table the host cannot answer for, and asks it nothing", async () => {
+      expect(
+         await buildBinary(plain, undefined, "`proj.d.events_*`"),
+      ).toMatchObject({
+         binary: false,
+         unread: [{ reason: "table_unplaceable" }],
+         asked: [],
       });
    });
 

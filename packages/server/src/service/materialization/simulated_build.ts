@@ -489,17 +489,21 @@ async function noted<T>(
  * `publisher` proxy, from the host it forwards to ({@link HOST_COLLATIONS}),
  * whose own build would read its own catalog. `reads` is the simulation's,
  * shared by its tables, so a dataset several read is read once. A table
- * with no string column reads nothing: there is nothing to judge.
+ * with no string column reads nothing: there is nothing to judge. `signal`
+ * is the read budget's: a host read that outlives it is aborted, not left
+ * open.
  */
-function simulatedBigQueryRead(
+export function simulatedBigQueryRead(
    connection: MalloyConnection,
    source: PersistSource,
    sql: string,
    tell: (unread: BigQueryBuildUnread) => void,
    reads: Map<string, Promise<unknown>>,
+   signal?: AbortSignal,
 ): ReturnType<typeof bigqueryReadOf> {
    const host = HOST_COLLATIONS.proxies(connection)
-      ? (path: string) => HOST_COLLATIONS.tableCollations(connection, path)
+      ? (path: string) =>
+           HOST_COLLATIONS.tableCollations(connection, path, signal)
       : undefined;
    const read = bigqueryReadOf(
       (args) =>
@@ -581,7 +585,7 @@ async function tableReads(
       live = await noted(
          context.budget,
          noteOf("collations"),
-         () =>
+         (signal) =>
             liveCollationsOf(
                connection,
                readSQL,
@@ -591,6 +595,7 @@ async function tableReads(
                   readSQL,
                   (unread) => noteOf("collations")()(unread.reason),
                   context.bigqueryReads,
+                  signal,
                ),
             )(names.strings),
          retry,

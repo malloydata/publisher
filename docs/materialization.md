@@ -2424,7 +2424,9 @@ table the host could read only through `tables.get` is one its own build cannot 
 an earlier release says neither. So until the host runs the release that added these fields, every
 BigQuery table behind a proxy answers live. A `STRUCT` column, or an array of one, is proved by its
 fields: the host lists each by dotted path with its own collation, and the table is proved only when
-a field is listed for every `STRING` the column's type holds. When the destination `storage=` names is not
+a field is listed for every `STRING` the column's type holds.
+
+When the destination `storage=` names is not
 declared on this server, the table is still simulated, its queries are answered live, and a
 `destination` fact says so. A `publisher` destination entry's type is not
 recorded yet: no destination connection is built for it, so the coming simulation reads the lake's

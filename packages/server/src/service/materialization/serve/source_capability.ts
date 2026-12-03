@@ -545,10 +545,14 @@ interface CapabilityReadArgs {
 export interface HostCollationReader {
    /** Whether `connection` is a proxy whose host this reads. */
    proxies(connection: Connection): boolean;
-   /** The table's collations as the host reports them; throws when it does not answer. */
+   /**
+    * The table's collations as the host reports them; throws when it does
+    * not answer, or when `signal` aborts the read.
+    */
    tableCollations(
       connection: Connection,
       tablePath: string,
+      signal?: AbortSignal,
    ): Promise<HostTableCollations>;
 }
 

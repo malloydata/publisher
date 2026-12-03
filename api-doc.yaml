@@ -12048,7 +12048,9 @@ components:
             materialization's column contract records it: `binary` for byte
             order, else the engine's identity (`postgres:…`,
             `bigquery:und:ci`, `duckdb:nocase`). Null for a column that is not
-            a string. A record's members carry neither field.
+            a string. A record's members carry neither field, except on a
+            BigQuery table, where each field below a `STRUCT` column is listed
+            by dotted path with both (see `relationKind`).
         storedAsDouble:
           type: boolean
           description: With `include=collations`, present and true on a DuckLake 128-bit integer column, whose files hold it as a DOUBLE.

@@ -456,6 +456,59 @@ describe("ConnectionController metadata operations", () => {
          ["req.url", "STRING", "bigquery:und:ci"],
       ]);
    });
+
+   it("lists a column once when the read spells its name in another case", async () => {
+      globalThis.fetch = (async (_url: unknown) =>
+         new Response(
+            JSON.stringify({
+               resource: "s.t",
+               source: '{"fields":[]}',
+               asOf: "2026-11-28T00:00:00.000Z",
+               relationKind: "table",
+               collationRead: "catalog",
+               defaultCollation: "binary",
+               columns: [
+                  { name: "region", nativeType: "STRING", collation: "binary" },
+               ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+         )) as typeof fetch;
+      const malloy = {
+         name: "lake",
+         dialectName: "standardsql",
+         fetchTableSchema: async (name: string, tablePath: string) => ({
+            type: "table",
+            name,
+            tablePath,
+            connection: "lake",
+            dialect: "standardsql",
+            fields: [{ type: "string", name: "Region" }],
+         }),
+      } as unknown as Connection;
+      const { controller } = controllerOn(
+         {
+            name: "lake",
+            type: "publisher",
+            publisherConnection: {
+               connectionUri:
+                  "https://host.example/api/v0/projects/p/connections/lake",
+            },
+         },
+         malloy,
+      );
+      const table = await controller.getTable(
+         "e",
+         "lake",
+         "s",
+         "s.t",
+         undefined,
+         undefined,
+         COLLATIONS,
+      );
+      expect(
+         table.columns?.map((c) => [c.name, c.nativeType, c.collation]),
+      ).toEqual([["Region", "STRING", "binary"]]);
+   });
 });
 
 describe("a locked environment DuckDB connection's metadata reads", () => {

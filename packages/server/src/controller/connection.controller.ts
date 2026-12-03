@@ -534,10 +534,11 @@ function columnNamed<C extends { name: string }>(
 /**
  * `table` with a collation read merged in: each column the read names gains
  * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
- * record's members, which the read does not name, gain neither. A column the
- * read names that `table` does not list (a BigQuery field the listing left
- * out) is added after them, so the answer holds every collation the read
- * found. The table gains `method`, `asOf`, `relationKind` and
+ * column the read does not name gains neither. A column the read names that
+ * matches no listed column (a BigQuery field the listing left out) is added
+ * after them, so the answer holds every collation the read found; matched
+ * exactly or case-blind, as {@link columnNamed} matches, so no column is
+ * listed twice. The table gains `method`, `asOf`, `relationKind` and
  * `collationRead` where they were read, and `defaultCollation` or
  * `collationUnsupported`.
  */
@@ -547,24 +548,25 @@ function mergedCollations(
 ): ApiTable {
    const readColumns = read.columns ?? [];
    const listed = table.columns ?? [];
+   const matched = new Set<(typeof readColumns)[number]>();
+   const merged = listed.map((c) => {
+      const own = c.name ? columnNamed(readColumns, c.name) : undefined;
+      if (!own) return c;
+      matched.add(own);
+      return {
+         ...c,
+         nativeType: own.nativeType,
+         ...(own.collation !== undefined ? { collation: own.collation } : {}),
+         ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
+      };
+   });
    const unlisted = readColumns.filter(
-      (r) => !listed.some((c) => c.name === r.name),
+      (r) => !matched.has(r) && !listed.some((c) => c.name === r.name),
    );
    return {
       ...table,
       columns: [
-         ...listed.map((c) => {
-            const own = c.name ? columnNamed(readColumns, c.name) : undefined;
-            if (!own) return c;
-            return {
-               ...c,
-               nativeType: own.nativeType,
-               ...(own.collation !== undefined
-                  ? { collation: own.collation }
-                  : {}),
-               ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
-            };
-         }),
+         ...merged,
          ...unlisted.map((r) => ({
             name: r.name,
             nativeType: r.nativeType,

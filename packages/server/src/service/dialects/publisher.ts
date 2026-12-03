@@ -431,12 +431,14 @@ async function tableCollationsForPublisher(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
+   signal?: AbortSignal,
 ): Promise<ForwardedCollations> {
    const a = objectOf(
       await fetchFromPublisherDataplane<unknown>(
          connection,
          `${remoteTablePath(schemaName, tablePath)}?include=collations`,
          METADATA_MAX_BYTES,
+         signal,
       ),
    );
    const fields = relayedCollationFields(a);

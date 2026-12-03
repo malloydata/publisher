@@ -418,9 +418,12 @@ export async function forwardedTableCollations(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
+   signal?: AbortSignal,
 ): Promise<ForwardedCollations | undefined> {
    const forward = introspectorFor(connection).tableCollations;
-   return forward ? forward(connection, schemaName, tablePath) : undefined;
+   return forward
+      ? forward(connection, schemaName, tablePath, signal)
+      : undefined;
 }
 
 const AZURE_SUPPORTED_SCHEMES = ["https://", "http://", "abfss://", "az://"];

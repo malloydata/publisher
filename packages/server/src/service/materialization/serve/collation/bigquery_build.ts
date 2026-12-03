@@ -114,8 +114,8 @@ export async function bigqueryBuildCompareBinary(args: {
  * {@link bigqueryBuildCompareBinary} for known tables on a `publisher` proxy:
  * true when the host reports every one holding no collated column; false,
  * settled, when one holds one; false, told why, when the SQL names a
- * `COLLATE`, a table is on another connection, or the host did not answer
- * for one in a way that proves it ({@link hostCollated}).
+ * `COLLATE`, a table is on another connection or names no one table, or the
+ * host did not answer for one in a way that proves it ({@link hostCollated}).
  */
 async function hostCompareBinary(
    args: Parameters<typeof bigqueryBuildCompareBinary>[0],
@@ -127,35 +127,45 @@ async function hostCompareBinary(
       args.onUnread?.({ reason: "collate_in_sql" });
       return false;
    }
+   const placed: { path: string; table: PlacedTable }[] = [];
    for (const t of tables) {
       if (connectionName !== undefined && t.connectionName !== connectionName) {
          args.onUnread?.({ reason: "table_on_other_connection" });
          return false;
       }
+      // A wildcard, or a path of one segment or more than three, names no
+      // one table the host could answer for; settled, as a direct read is.
+      const table = placeTable(t.table, []);
+      if (table === undefined) {
+         args.onUnread?.({ reason: "table_unplaceable" });
+         return false;
+      }
+      placed.push({ path: t.table, table });
    }
    const answers = await Promise.all(
-      tables.map(async (t) => ({
-         t,
-         answered: await host(t.table).then(
+      placed.map(async ({ path, table }) => ({
+         table,
+         answered: await host(path).then(
             (answer) => ({ answer, collated: hostCollated(answer) }),
             () => undefined,
          ),
       })),
    );
-   for (const { t, answered } of answers) {
-      const collated = answered?.collated;
-      if (collated === undefined) {
-         const p = placeTable(t.table, []);
+   let binary = true;
+   for (const { table, answered } of answers) {
+      if (answered?.collated === undefined) {
          args.onUnread?.({
             reason: answered
                ? hostUnreadReason(answered.answer)
                : "host_unreachable",
-            ...(p ? { dataset: p.datasetName, table: p.name } : {}),
+            dataset: table.datasetName,
+            table: table.name,
          });
          return false;
       }
+      if (answered.collated.size > 0) binary = false;
    }
-   return answers.every(({ answered }) => answered!.collated!.size === 0);
+   return binary;
 }
 
 /**
