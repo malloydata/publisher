@@ -2853,11 +2853,17 @@ export function deriveBuildPlan(
          // leaving the plan; by a code, never the message, which may quote SQL.
          // A gate failing with an error (not a refusal) is told apart from the
          // rest of the projection.
+         // A source withheld for an address shared across connections says
+         // so, so a host can refuse and unbind what it holds at the address.
+         const code = errorCodeOf(err);
          const reason: OmittedSourceReason = isUnkeyable(source)
             ? "unkeyable"
-            : err instanceof EligibilityCheckFailed
-              ? "eligibility_check_failed"
-              : "projection_failed";
+            : code === "address_shared_across_connections" ||
+                code === "upstream_address_shared_across_connections"
+              ? code
+              : err instanceof EligibilityCheckFailed
+                ? "eligibility_check_failed"
+                : "projection_failed";
          reportPlanDiagnostic(
             "warn",
             "persist_projection_failed",
@@ -3164,10 +3170,15 @@ export function finishBuildPlan(
    };
    // Each `storage=` source's stored columns read as its build writes them.
    const tableFolds = foldDistinctTableNames(plan, storedColumnNames);
+   // A failed `#@ persist` leg's sources left the plan, but the compiler
+   // still keys them: they count toward a key's connections.
+   const alsoKeyed = Object.fromEntries(
+      Object.entries(parts.tables).filter(([id]) => !(id in kept.tables)),
+   );
    const full = {
       ...plan,
       tableFolds,
-      addresses: planAddresses({ ...plan, tableFolds }),
+      addresses: planAddresses({ ...plan, tableFolds, alsoKeyed }),
    };
    const refused = refuseCollidingMaterialize(refuseRewrittenNames(full));
    const known = refuseMissingContainers(

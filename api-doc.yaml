@@ -12771,7 +12771,16 @@ components:
             the source's build: an unbound parameter or a given with no
             value); `eligibility_check_failed` (an eligibility gate failed
             with an error rather than a refusal); `projection_failed` (the
-            plan entry could not otherwise be computed);
+            plan entry could not otherwise be computed, among others because
+            the source's connection did not resolve);
+            `address_shared_across_connections` (a source on another
+            connection compiles to the same content address, or to the key
+            the compiler files its table under, so no stored table at it is
+            told apart by connection: the source is neither built nor served,
+            and a host should not serve or bind what it holds at that
+            address); `upstream_address_shared_across_connections` (the
+            source reads such a source, or shares a table with one: likewise
+            neither built nor served);
             `rollup_companion_failed` (the generated `#(rollup)` rollup
             companion, which also plans v1 `#@ preaggregate` rollups, did not
             plan or compile); `rollup_companion_blanking_failed` (that companion was
@@ -14429,8 +14438,21 @@ components:
             instructed source ends in `entries` or `failures`: one the run's
             plan refused since the caller read it is a refusal carrying the
             plan's reason, and any other unmatched instruction fails with this
-            code; none is dropped. An open set; absent for a failure that has
-            none.
+            code; none is dropped. `upstream_connection_unproven` (the build
+            reads a stored upstream whose entry, carried or in
+            `referenceManifest`, does not prove it was built on this source's
+            connection: it names no `connectionName` while another configured
+            connection may share that connection's digest, or it names another
+            connection). Never a refusal: `refused` and `refusalReason` are
+            absent. Deterministic, `retryable: false`: the same references
+            fail the same way until the host sets `connectionName` on every
+            entry and reference (or gives the connections distinct
+            fingerprints). Except when the only cause is a connection digest
+            that could not be read (a proxy tunnel that did not open in time):
+            then `retryable: true`, and its `reason` says the digest could
+            not be read.
+            The source's table is not written. An open set; absent for a
+            failure that has none.
         staleUpstreams:
           type: array
           items:
