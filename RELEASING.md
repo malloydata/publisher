@@ -460,7 +460,8 @@ a version published by hand carries no tag or record, and the next release would
 **What about the nightly stress and upgrade tests?**
 They run on `main` every night and report a failure as any scheduled run does, but they gate no
 release: a release takes the newest commit that passed the release gates (macOS and Windows, and the
-main-thread check). Making the upgrade test a gate is a planned follow-up; the stress test stays
+main-thread check). Making the upgrade test a gate is planned
+([#2223](https://github.com/malloydata/publisher/issues/2223)); the stress test stays
 informational, since one flaky night should not hold a release. The main-thread check has no skip
 switch, on purpose: while it fails, the release takes the newest commit that passed it.
 
