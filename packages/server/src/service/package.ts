@@ -50,7 +50,6 @@ import { findingSeverity } from "./annotation_reader";
 import {
    Connection,
    ConnectionRuntime,
-   contextOverlay,
    EmptyURLReader,
    FixedConnectionMap,
    MalloyConfig,
@@ -69,6 +68,8 @@ import {
 } from "./entities/extract";
 import type { SourceAddress } from "./entities/internal_types";
 import { toApiEntities } from "./entities/to_api";
+import { indexedDimensionsOf } from "./entities/index_reach_record";
+import type { IndexedDimension } from "./materialization/domain/index_upstreams";
 import { isUnconditionalDenyAuthorize } from "./entities/access_gates";
 import { splitSourcePath } from "./entities/explore_walk";
 import { components } from "../api";
@@ -96,18 +97,38 @@ import {
    BadRequestError,
    BuildPlanRefreshingError,
    DatabaseBusyError,
+   isDuckDBRefusal,
+   type LoadRefusal,
    ModelCompilationError,
    PackageManifestError,
    PackageNotFoundError,
    ServiceUnavailableError,
+   ConnectionSetupCrashedError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
    SkillSetsUnavailableError,
    type SkillSetNotFoundReason,
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
-import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
-import { closeMalloyConfig, ownDuckDBConnection } from "./duckdb_hard_close";
-import { withDuckDBIsolationScope } from "./duckdb_instance_sharing";
+import {
+   authorSqlRefusals,
+   duckDBInstanceId,
+   sandboxedDuckDBOptions,
+} from "./duckdb_lockdown";
+import {
+   closeMalloyConfig,
+   retireEvictedDuckDBConnection,
+   invalidatedInstanceOf,
+   isDuckDBConnectionClosed,
+   ownDuckDBConnection,
+} from "./duckdb_hard_close";
+import { fatalErrorType, watchDuckDBKillers } from "./duckdb_fatal";
+import {
+   logSetupCrash,
+   mustEvictDuckDBConnection,
+   withDuckDBIsolationScope,
+} from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import {
    recordReportDiscovery,
@@ -121,6 +142,7 @@ import { recordManifestBindDegraded } from "../materialization_metrics";
 import {
    LOAD_DURATION_BUCKETS_MS,
    recordEntitiesFindings,
+   recordIndexUpstreamsUnknown,
    recordPackageLoadPhaseDurations,
    recordPackageLoadPhases,
    type PackageLoadStatus,
@@ -486,7 +508,7 @@ type PackageConnectionInput =
  * The failure `status` label shared by the load-duration histogram and the
  * per-phase load metrics, so both slice failures identically.
  */
-function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
+export function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    if (error instanceof ModelCompilationError || error instanceof MalloyError) {
       return "compilation_error";
    }
@@ -498,6 +520,12 @@ function packageLoadFailureStatus(error: unknown): PackageLoadStatus {
    }
    if (error instanceof DatabaseBusyError) {
       return "database_busy";
+   }
+   // Before the 503 below: a replacement is one too, but no pool is short.
+   if (isDuckDBRefusal(error)) {
+      return error instanceof DuckDBInstanceUnrecoverableError
+         ? "connection_unrecoverable"
+         : "connection_replacing";
    }
    if (error instanceof ServiceUnavailableError) {
       return "pool_unavailable";
@@ -534,6 +562,20 @@ const JOIN_BYPASS_NOTE =
    "Each gate governs only the source a query enters through, so exposing these rows to every " +
    "caller this entry admits is the author's choice, and a compliance review flags it; " +
    "otherwise apply the fix above.";
+
+/**
+ * A package's in-memory DuckDB sandbox. Caller SQL and model text reach it, so
+ * it runs under Malloy's sandboxed policy: no network, its filesystem confined
+ * to the package directory (duckdb_lockdown.ts). Takes the options Malloy's
+ * `duckdb` factory is given (duckdb_connection_parity.spec.ts).
+ */
+export function buildPackageSandbox(packagePath: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name: "duckdb",
+      databasePath: ":memory:",
+      ...sandboxedDuckDBOptions(packagePath),
+   });
+}
 
 /**
  * How long a {@link Package.replanIfContainersAppeared} check is reused: a
@@ -601,6 +643,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * planned on the main thread rather than taking the load worker's plan.
     */
    private entitiesPlannedHere: readonly string[] = [];
+   /**
+    * The fingerprinted `#(index)` dimensions of {@link entities}, with the
+    * build IDs each fingerprint compile recorded, for the build plan's
+    * `indexes` ({@link recordIndexUpstreams}); and the ms those recordings
+    * took, wherever the entities were planned.
+    */
+   private indexedDimensions: IndexedDimension[] = [];
+   private indexReachMs = 0;
    private packagePath: string;
    private malloyConfig: MalloyConfig;
    /**
@@ -1947,6 +1997,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ReturnType<PackageMaterialization["applyLoadBuildPlan"]>
       >;
       let entitiesMs: number;
+      let indexUpstreamsMs: number;
       try {
          reportTimings = await pkg.discoverReports("load");
          // After discovery: which findings a tile explains depends on the reports.
@@ -1969,6 +2020,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          const entitiesStarted = performance.now();
          await pkg.computeEntities(Package.entityPlansOf(outcome));
          entitiesMs = performance.now() - entitiesStarted;
+         indexUpstreamsMs = pkg.recordIndexUpstreams();
          pkg.logEmptyDiscoveryWarnings();
          // Compiled against them, bound to none yet (see `database`).
          if (compiledFor) {
@@ -2014,6 +2066,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          lint: reportTimings.lintMs,
          build_plan: buildPlanMs,
          entities: entitiesMs,
+         index_upstreams: indexUpstreamsMs,
          total: performance.now() - startTime,
       });
       return pkg;
@@ -2134,6 +2187,46 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The persist build plan, or null when the package declares no persist source. */
    public getBuildPlan(): BuildPlan | null {
       return this.mz.getBuildPlan();
+   }
+
+   /**
+    * The build plan as a host reads it (`GET …/build-plan`): with each
+    * `#(index)` dimension's upstreams (`indexes`), rendered against the plan
+    * in force. A package that declares no persist source answers an empty
+    * plan, its indexes listed all the same.
+    */
+   public getServedBuildPlan(): BuildPlan {
+      return this.mz.withIndexUpstreams(
+         this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+      );
+   }
+
+   /** The plan of a package that declares no persist source. */
+   private static readonly EMPTY_BUILD_PLAN: BuildPlan = Object.freeze({
+      graphs: [],
+      sources: {},
+      refusedSources: {},
+      omittedSources: [],
+      omittedFiles: [],
+   });
+
+   /**
+    * Record each fingerprinted `#(index)` dimension's reach against the plan
+    * now in force, counting the dimensions the plan lists as unknown. Never
+    * fails the load: what it cannot compute is unknown. Returns the ms the
+    * reach took, the fingerprint compiles' recordings included.
+    */
+   private recordIndexUpstreams(): number {
+      const started = performance.now();
+      const unknown = this.mz.recordIndexUpstreams(this.indexedDimensions);
+      if (unknown.length > 0) {
+         logger.info("Package indexes whose upstreams are unknown", {
+            packageName: this.packageName,
+            reasons: unknown,
+         });
+         if (!this.dryRun) recordIndexUpstreamsUnknown(unknown);
+      }
+      return this.indexReachMs + (performance.now() - started);
    }
 
    /** Whether the build plan could not be derived at load, so `getBuildPlan` says nothing. */
@@ -2358,14 +2451,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private async computeEntities(
       plans?: ReadonlyMap<string, ModelEntitiesPlan>,
    ): Promise<void> {
-      const { results, findings, plannedHere } = await extractPackageEntities({
-         packageRoot: this.packagePath,
-         packageName: this.packageName,
-         modelFiles: await this.entitiesModelFiles(),
-         queryRoute: this.entitiesQueryRoute(),
-         connections: this.malloyConfig.connections,
-         plans,
-      });
+      const { results, findings, plannedHere, indexReachMs } =
+         await extractPackageEntities({
+            packageRoot: this.packagePath,
+            packageName: this.packageName,
+            modelFiles: await this.entitiesModelFiles(),
+            queryRoute: this.entitiesQueryRoute(),
+            connections: this.malloyConfig.connections,
+            plans,
+         });
       this.entitiesPlannedHere = Object.freeze(plannedHere);
       this.entitiesWarnings = findings.map((finding) => ({
          model: finding.modelPath,
@@ -2384,6 +2478,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          }
       }
       this.entities = Object.freeze(toApiEntities(results));
+      this.indexedDimensions = indexedDimensionsOf(results);
+      this.indexReachMs = indexReachMs;
       logger.info("Package entities computed", {
          packageName: this.packageName,
          models: this.entities.length,
@@ -3940,9 +4036,14 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             }),
          );
       } catch (error) {
+         // Only a busy database or a DuckDB refusal keeps the models; any other 503 (a failed worker pool) is the caller's to retry.
          if (
-            error instanceof DatabaseBusyError &&
-            (await this.keepModelsThroughBusyReload(error, entries, observed))
+            (error instanceof DatabaseBusyError || isDuckDBRefusal(error)) &&
+            (await this.keepModelsThroughRefusedReload(
+               error,
+               entries,
+               observed,
+            ))
          ) {
             return false;
          }
@@ -4123,8 +4224,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * A reload whose database was busy compiled nothing, but this package
-    * serves: keep serving its models, as a reload whose every file failed
+    * A reload the database (busy) or its DuckDB instance (being replaced or
+    * lost) refused compiled nothing, but this package serves: a lookup has
+    * already waited out a replacement before refusing, so the caller's own
+    * retries would only take the version out of service. Keep serving its
+    * models, as a reload whose every file failed
     * to compile keeps them ({@link keepLastGoodModels}). Each model that
     * compiled is kept, with `error` as its compile error; its sources whose
     * upstream changed stop serving their stored tables and answer live
@@ -4135,10 +4239,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Only when no file a kept model read changed on disk since it compiled:
     * an author's edit is never served from the model before it. Returns
     * false, keeping nothing, otherwise or when no model compiled; the
-    * caller then answers the busy database as a load would.
+    * caller then answers the refusal as a load would.
     */
-   private async keepModelsThroughBusyReload(
-      error: DatabaseBusyError,
+   private async keepModelsThroughRefusedReload(
+      error: LoadRefusal,
       entries: FreshnessManifest,
       observed: Awaited<
          ReturnType<PackageMaterialization["readDatabaseColumns"]>
@@ -4171,8 +4275,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             .sort(),
       }));
       logger.warn(
-         "The database was busy during a reload; serving the models compiled before it",
-         { packageName: this.packageName, modelCount: kept.length },
+         "A reload was refused; serving the models compiled before it",
+         {
+            packageName: this.packageName,
+            modelCount: kept.length,
+            refusal: error.kind,
+         },
       );
       // Busy is a refresh that could not read: an upstream it cannot read
       // keeps its stored tables serving (keepUnread), so the busy database
@@ -5352,44 +5460,94 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
    ): MalloyConfig {
-      const malloyConfig = new MalloyConfig(
-         {
-            connections: {
-               // Caller SQL and model text reach the sandbox, so it runs
-               // under Malloy's sandboxed policy: no network, its filesystem
-               // confined to the package directory (duckdb_lockdown.ts).
-               duckdb: {
-                  is: "duckdb",
-                  databasePath: ":memory:",
-                  ...sandboxedDuckDBOptions(packagePath),
+      const malloyConfig = new MalloyConfig({ connections: {} });
+      // One sandbox per package config, built on its first lookup.
+      let sandbox: DuckDBConnection | undefined;
+      // Set when the sandbox's own session setup crashes its engine: a fresh one would crash the same way, so no lookup of this package load builds another.
+      let setupCrash: ConnectionSetupCrashedError | undefined;
+      const crashed = (killer?: Error) => {
+         if (killer && !setupCrash) {
+            setupCrash = new ConnectionSetupCrashedError(
+               fatalErrorType(killer),
+            );
+            logSetupCrash(
+               {
+                  owner: "package",
+                  root: packagePath,
+                  connection: "duckdb",
+                  kind: "sandbox",
                },
-            },
-         },
-         {
-            config: contextOverlay({ rootDirectory: packagePath }),
-         },
-      );
+               setupCrash.fatalType,
+            );
+         }
+         return setupCrash;
+      };
 
-      malloyConfig.wrapConnections((base) => ({
+      malloyConfig.wrapConnections(() => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {
-               // Built in this package's isolation scope, by its configured
-               // path: two packages never share a sandbox instance, even
-               // when their directories resolve to one (symlinks).
-               const connection = await withDuckDBIsolationScope(
-                  { owner: "package", root: packagePath, kind: "sandbox" },
-                  () => base.lookupConnection(name),
-               );
-               // The package's own sandbox: releasing the package frees it.
-               ownDuckDBConnection(malloyConfig, connection);
-               // Pin the sandbox against implicit auto-install too, or
-               // EXTENSION_FETCH_POLICY local-only would have a network hole.
-               if (connection instanceof DuckDBConnection) {
-                  await applyExtensionSessionSettings(connection);
+               for (let attempt = 0; ; attempt++) {
+                  if (setupCrash) throw setupCrash;
+                  // A sandbox whose instance died is disowned, closed and
+                  // replaced, as the environment's cache evicts one.
+                  if (sandbox && mustEvictDuckDBConnection(sandbox)) {
+                     const dead = sandbox;
+                     sandbox = undefined;
+                     const diedInstance = invalidatedInstanceOf(dead)?.instance;
+                     await retireEvictedDuckDBConnection(malloyConfig, dead, {
+                        connection: "duckdb",
+                        origin: "package-sandbox",
+                        reason: diedInstance ? "invalidated" : "draining",
+                        instance: diedInstance
+                           ? duckDBInstanceId(dead, diedInstance)
+                           : undefined,
+                     });
+                  }
+                  // A closed sandbox (a model still holding a released package)
+                  // is rebuilt, as Malloy's managed lookup did after its close.
+                  if (!sandbox || isDuckDBConnectionClosed(sandbox)) {
+                     // In this package's isolation scope, by its configured path: two packages never share a sandbox, even through a symlink.
+                     sandbox = withDuckDBIsolationScope(
+                        {
+                           owner: "package",
+                           root: packagePath,
+                           kind: "sandbox",
+                        },
+                        () => buildPackageSandbox(packagePath),
+                     );
+                     // The package's own sandbox: releasing the package frees it.
+                     ownDuckDBConnection(malloyConfig, sandbox);
+                  }
+                  const connection = sandbox;
+                  // Pin the sandbox against implicit auto-install too, or
+                  // EXTENSION_FETCH_POLICY local-only would have a network hole.
+                  const step = watchDuckDBKillers(
+                     () => applyExtensionSessionSettings(connection),
+                     // Latched the moment the killer is marked, ahead of any concurrent lookup.
+                     (killer) => crashed(killer),
+                  );
+                  try {
+                     await step.done;
+                  } catch (error) {
+                     // A killer is not retried: the step would rerun it on the fresh sandbox.
+                     const latched = crashed(step.killer());
+                     if (latched) throw latched;
+                     if (!mustEvictDuckDBConnection(connection)) throw error;
+                  }
+                  // A killer the step swallowed counts too.
+                  const swallowed = crashed(step.killer());
+                  if (swallowed) throw swallowed;
+                  // A death inside the step, one it swallowed too, replaces the sandbox once.
+                  if (mustEvictDuckDBConnection(connection)) {
+                     if (attempt > 0) {
+                        throw new DuckDBInstanceReplacingError();
+                     }
+                     continue;
+                  }
+                  // The sandbox is a DuckDB connection the package owns, which a
+                  // `storage=` build cannot read (materialization eligibility).
+                  return recordConnectionType(connection, "duckdb");
                }
-               // The sandbox is a DuckDB connection the package owns, which a
-               // `storage=` build cannot read (materialization eligibility).
-               return recordConnectionType(connection, "duckdb");
             }
             // The *current* environment config, so a connection swap needs no reload.
             return getEnvironmentMalloyConfig().connections.lookupConnection(
