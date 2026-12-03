@@ -6,10 +6,11 @@
  * extract finding follows: a kebab-case `code`, a `location` in model names
  * (never a physical table), a `message`, a `why`, and `fix`, ordered
  * alternatives each an ordered list of edits, first preferred. An
- * alternative that changes answers (a `bytewise` entry, a rounding cast)
- * carries `requiresConfirmation`: an agent applies only unflagged ones and
- * asks about the rest. Edits are `set_query_column` and `add_bytewise`
- * (`docs/extracts.md`, `ExtractFinding` in the API documents).
+ * alternative that changes answers (a `#(column) compare="exact"`, a
+ * rounding cast) carries `requiresConfirmation`: an agent applies only
+ * unflagged ones and asks about the rest. Edits are `set_query_column` and
+ * `set_column_compare`; every fix makes at least one (`docs/extracts.md`,
+ * `ExtractFinding` in the API documents).
  *
  * Every finding refuses its extract: at load that extract alone, and a host
  * rejects a publish carrying one whose `fix` is empty. What refuses nothing
@@ -23,7 +24,7 @@ export type ExtractFindingCode =
    | "extract-type-unmapped"
    /** A Postgres `numeric` with no fixed scale (a bare column, `avg`, arithmetic). */
    | "extract-numeric-unconstrained"
-   /** Text that compares differently for equality, or compares unknown, not listed in `bytewise=`. */
+   /** Text that compares differently for equality, or compares unknown, on a column not declared `#(column) compare="exact"`. */
    | "extract-collation-unacknowledged"
    /** The origin could not describe the query. */
    | "extract-origin-unreachable"
@@ -40,10 +41,11 @@ export type ExtractEdit =
         readonly expression: string;
      }
    | {
-        /** Adds each path in `value` to the extract annotation's `bytewise=` list, without duplicates. */
-        readonly kind: "add_bytewise";
+        /** Sets `#(column) compare=` on output `column` of the extract query. */
+        readonly kind: "set_column_compare";
         readonly query?: string;
-        readonly value: readonly string[];
+        readonly column: string;
+        readonly value: "exact";
      };
 
 /** One alternative fix: its edits, applied in order. */
@@ -77,30 +79,38 @@ export interface ExtractFinding {
  * Something the describe notes that refuses nothing: text whose equality
  * is unchanged but whose sort order differs once extracted. It is never an
  * {@link ExtractFinding}; the load reports it as a `warn` package warning,
- * `<file>:<line>: [extract-collation-order] <message>` with a 1-based line.
+ * `<file>:<line>: [extract-collation-order] <message>: <why>` with a 1-based
+ * line (a warning has no field for `why`). A column declared
+ * `#(column) compare="exact"` has acknowledged it, and gets none.
  */
 export interface ExtractNotice {
    readonly code: "extract-collation-order";
    readonly message: string;
+   readonly why: string;
    /** The extract query, when known. */
    readonly query?: string;
    /** The output column, or a path into it (`rec.field`, `tags[]`). */
    readonly path: string;
 }
 
-/** The fix that lists `path` in `bytewise=`: always the author's call. */
-export function bytewiseFix(
+/**
+ * The fix that declares output `column` `#(column) compare="exact"`: always
+ * the author's call. It covers every text value in the column, a record's
+ * and an array's included.
+ */
+export function compareExactFix(
    query: string | undefined,
-   path: string,
+   column: string,
 ): ExtractFix {
    return {
       requiresConfirmation: true,
-      note: "extracted, the column compares byte for byte; a filter, a grouping, a join or an access gate over it may answer differently",
+      note: "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
       edits: [
          {
-            kind: "add_bytewise",
+            kind: "set_column_compare",
             ...(query !== undefined ? { query } : {}),
-            value: [path],
+            column,
+            value: "exact",
          },
       ],
    };

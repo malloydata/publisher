@@ -7,7 +7,7 @@
  * as (which holds every value exactly), and how each text leaf compares at
  * the origin; and the findings that refuse a column no DuckDB type holds, a
  * numeric with no fixed scale, or text whose equality changes once it
- * compares bytes and that `bytewise=` does not acknowledge.
+ * compares exactly and that `#(column) compare="exact"` does not acknowledge.
  *
  * Postgres and BigQuery describe; any other origin is refused with
  * `extract-origin-unsupported`, and an origin that cannot describe the query
@@ -23,14 +23,14 @@ import type { Connection } from "@malloydata/malloy";
 import {
    type ExtractColumnShape,
    extractColumnShapes,
-} from "../governance/ir/extract_columns";
+} from "../governance/ir/extract_query_shape";
 import { describeBigQueryColumns } from "./bigquery_describe";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
    DescribeDeadline,
 } from "./describe_timeout";
 import {
-   type DescribedColumn,
+   type OriginColumn,
    type ExtractDescription,
    judgeExtractColumns,
 } from "./extract_types";
@@ -40,7 +40,7 @@ import {
 } from "./postgres_describe";
 
 export type {
-   ExtractColumn,
+   DescribedExtractColumn,
    ExtractDescription,
    ExtractStringPath,
    TextComparison,
@@ -67,8 +67,12 @@ export interface DescribeExtractOptions {
    readonly file?: string;
    /** The extract query's name, for findings and fixes. */
    readonly query?: string;
-   /** The `bytewise=` list: text paths (`name`, `rec.field`, `tags[]`) acknowledged to compare byte-wise. */
-   readonly bytewise?: readonly string[];
+   /**
+    * The output columns declared `#(column) compare="exact"` (the plan's
+    * `exactCompare`): each accepts that the stored copy compares its text
+    * exactly, every text value in a record or array column included.
+    */
+   readonly exactCompare?: readonly string[];
    /**
     * The most the describe waits on its origin, in milliseconds
     * ({@link DEFAULT_DESCRIBE_TIMEOUT_MS} unless given): the connect, a lock,
@@ -150,7 +154,7 @@ export async function describeExtractColumns(
       connectionName: connection.name,
       ...(options.file !== undefined ? { file: options.file } : {}),
       ...(options.query !== undefined ? { query: options.query } : {}),
-      bytewise: options.bytewise ?? [],
+      exactCompare: options.exactCompare ?? [],
    };
    const location = {
       ...(options.file !== undefined ? { file: options.file } : {}),
@@ -161,7 +165,7 @@ export async function describeExtractColumns(
    const deadline = new DescribeDeadline(
       options.timeoutMs ?? DEFAULT_DESCRIBE_TIMEOUT_MS,
    );
-   let described: DescribedColumn[];
+   let described: OriginColumn[];
    try {
       if (dialect === "postgres") {
          const statement = `extract_describe_${crypto.randomBytes(6).toString("hex")}`;

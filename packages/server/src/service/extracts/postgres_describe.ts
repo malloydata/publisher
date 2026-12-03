@@ -31,12 +31,8 @@ import { unfinalizedPostgresSQL } from "../materialization";
 import type {
    ExtractColumnOrigin,
    ExtractColumnShape,
-} from "../governance/ir/extract_columns";
-import type {
-   DescribedColumn,
-   OriginType,
-   TextComparison,
-} from "./extract_types";
+} from "../governance/ir/extract_query_shape";
+import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
 
 /** The part of a `pg` client the describe uses. */
 export interface PgDescribeSession {
@@ -548,7 +544,7 @@ async function aggregateNumeric(
          fix: {
             cast: `::"numeric(${DUCKDB_MAX_PRECISION},${m[2]})"`,
             changesValues: true,
-            note: `keeps the column's scale, ${m[2]}; a sum past 38 digits cannot be held, so the cast fails at the origin when the sum outgrows it`,
+            note: "keeps the column's scale; a sum past 38 digits cannot be held",
          },
       };
    }
@@ -570,7 +566,7 @@ export async function describePostgresColumns(
    shapes: ReadonlyMap<string, ExtractColumnShape>,
    statement: string,
    timeoutMs: number,
-): Promise<DescribedColumn[]> {
+): Promise<OriginColumn[]> {
    const body = unfinalizedPostgresSQL(sql);
    await session.query("BEGIN READ ONLY");
    try {
@@ -584,7 +580,7 @@ export async function describePostgresColumns(
          name: statement,
          text: `SELECT * FROM (${body}) AS extract_describe LIMIT 0`,
       });
-      const out: DescribedColumn[] = [];
+      const out: OriginColumn[] = [];
       for (const f of described.fields) {
          const shape = shapes.get(f.name);
          const declared =

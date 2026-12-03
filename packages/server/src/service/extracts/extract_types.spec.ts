@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-   type DescribedColumn,
+   type OriginColumn,
    duckdbTypeOf,
    judgeExtractColumns,
    type OriginType,
@@ -13,7 +13,7 @@ const CTX = {
    connectionName: "pg",
    file: "orders.malloy",
    query: "orders_extract",
-   bytewise: [] as string[],
+   exactCompare: [] as string[],
 };
 
 const text = (
@@ -68,8 +68,8 @@ describe("duckdbTypeOf", () => {
 });
 
 describe("judgeExtractColumns", () => {
-   it("refuses equality-changing and unknown text until bytewise= lists the path, and notes a sort-order change", () => {
-      const columns: DescribedColumn[] = [
+   it('refuses equality-changing and unknown text until its column is declared compare="exact", and notes a sort-order change', () => {
+      const columns: OriginColumn[] = [
          { name: "name", type: text("equality") },
          { name: "note", type: text("unknown") },
          { name: "city", type: text("order") },
@@ -95,7 +95,8 @@ describe("judgeExtractColumns", () => {
          {
             code: "extract-collation-order",
             message:
-               "orders_extract.city orders by en_US on pg, by bytes extracted",
+               "orders_extract.city orders by en_US on pg; its stored copy compares exactly, in codepoint order",
+            why: "equality is unchanged; order_by, min, max and range filters over it can differ",
             query: "orders_extract",
             path: "city",
          },
@@ -103,19 +104,32 @@ describe("judgeExtractColumns", () => {
       expect(refused.findings[0].fix).toEqual([
          {
             requiresConfirmation: true,
-            note: "extracted, the column compares byte for byte; a filter, a grouping, a join or an access gate over it may answer differently",
+            note: "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
             edits: [
                {
-                  kind: "add_bytewise",
+                  kind: "set_column_compare",
                   query: "orders_extract",
-                  value: ["name"],
+                  column: "name",
+                  value: "exact",
                },
             ],
          },
       ]);
-      expect(refused.findings[1].message).toBe(
-         "could not determine how orders_extract.note compares on pg (the read failed); confirm it is safe to compare exactly",
+      expect(refused.findings[0].message).toBe(
+         `orders_extract.name is citext on pg, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on name to accept that`,
       );
+      expect(refused.findings[1].message).toBe(
+         'could not determine how orders_extract.note compares on pg (the read failed); declare #(column) compare="exact" on note if it may compare exactly',
+      );
+      // An array's declaration is on the column; the fix names it.
+      expect(refused.findings[2].fix[0].edits).toEqual([
+         {
+            kind: "set_column_compare",
+            query: "orders_extract",
+            column: "tags",
+            value: "exact",
+         },
+      ]);
       expect(refused.columns.map((c) => c.duckdbType)).toEqual([
          undefined,
          undefined,
@@ -125,10 +139,16 @@ describe("judgeExtractColumns", () => {
 
       const acknowledged = judgeExtractColumns(columns, {
          ...CTX,
-         bytewise: ["name", "note", "tags[]"],
+         exactCompare: ["name", "note", "tags"],
       });
       expect(acknowledged.findings).toEqual([]);
       expect(acknowledged.notices.map((n) => n.path)).toEqual(["city"]);
+      // A column declared exact has acknowledged its order too: no notice.
+      const all = judgeExtractColumns(columns, {
+         ...CTX,
+         exactCompare: ["name", "note", "tags", "city"],
+      });
+      expect(all.notices).toEqual([]);
       expect(acknowledged.columns.map((c) => c.duckdbType)).toEqual([
          "VARCHAR",
          "VARCHAR",

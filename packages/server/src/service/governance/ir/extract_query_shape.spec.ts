@@ -4,7 +4,7 @@
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { extractColumnShapes } from "./extract_columns";
+import { extractColumnShapes } from "./extract_query_shape";
 
 const MODEL = `
 source: customers is duckdb.table('xc_customers')
