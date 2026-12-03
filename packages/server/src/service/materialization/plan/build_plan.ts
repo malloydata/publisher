@@ -48,6 +48,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { readsTable } from "../domain/table_name";
+import { neverLiveField } from "../domain/never_live";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -114,6 +115,7 @@ import {
 } from "../domain/table_plans";
 import {
    materializeRefusalFinding,
+   inlineColumnLiveFinding,
    pairFullRefreshFinding,
    extensionRefusal,
    extensionFullRefreshFinding,
@@ -835,6 +837,12 @@ async function collectGeneratedMaterialize(
             pairFullRefreshFinding(plan, plan.pairFullRefresh, args.modelPath),
          );
       }
+      const inlineLive = inlineColumnLiveFinding(
+         plan,
+         authorDef.contents ?? {},
+         args.modelPath,
+      );
+      if (inlineLive) addAnnotationFinding(parts, inlineLive);
       const reseeds = extensionFullRefreshFinding(plan, args.modelPath);
       if (reseeds) addAnnotationFinding(parts, reseeds);
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);
@@ -2933,6 +2941,9 @@ function wireSourceOf(
       ...planDynamicFields(source),
       annotationFields,
       modelPath,
+      // An extract's table is never live. No table this plan holds is one
+      // (extracts are bound at load, not yet planned), so none is marked.
+      ...neverLiveField(false),
    };
 }
 
@@ -3941,6 +3952,13 @@ function refuseIncrementalUnbuildable<
 }
 
 /**
+ * An extract's address (`<target>__x<16 hex>`, or `<target>__xrefused` for
+ * one refused at load), which its readers compile to: a stored source
+ * reading one reads an extract's reader.
+ */
+const EXTRACT_TABLE = /__x(?:[0-9a-f]{16}|refused)"?$/i;
+
+/**
  * The compiled plan less every source a table of whose `reads` has no
  * reading (`unread: "read_failed"`: its catalog read failed, after the
  * reader's retries, and this process holds no earlier reading of it), each
@@ -3971,16 +3989,28 @@ function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
       const tables = unread
          .map((t) => `"${t.table}" on connection "${t.connectionName}"`)
          .join(", ");
+      const finding = notBuiltFinding(
+         compiled,
+         sourceID,
+         "upstream_unread",
+         `the columns of ${tables}, which its build reads, could not be ` +
+            "read from the warehouse's catalog, so its table's address is " +
+            "not known; it is planned once a reload, or a plan refresh, " +
+            "reads them",
+      );
+      // A source over an extract's reader is answered from its author's
+      // model, which reads the extract's own table and never its origin, so
+      // "live" would mislead: say what answers it instead.
       findings.push(
-         notBuiltFinding(
-            compiled,
-            sourceID,
-            "upstream_unread",
-            `the columns of ${tables}, which its build reads, could not be ` +
-               "read from the warehouse's catalog, so its table's address is " +
-               "not known; it is planned once a reload, or a plan refresh, " +
-               "reads them",
-         ),
+         unread.some((t) => EXTRACT_TABLE.test(t.table))
+            ? {
+                 ...finding,
+                 message: finding.message.replace(
+                    /, so (?:it is answered|the source is served|the view is served|its measures are answered) live:/,
+                    ", so it is answered from the extract it reads (never from the extract's origin), and fails until that extract is built:",
+                 ),
+              }
+            : finding,
       );
    }
    return withoutSources(compiled, findings, dropped);

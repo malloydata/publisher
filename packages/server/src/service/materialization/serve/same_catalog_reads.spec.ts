@@ -11,10 +11,8 @@
 import { MalloyConfig } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
 import { MAIN_ONLY, managedSchemas } from "../../connection_type";
-import {
-   destinationTablePath,
-   readThroughDestination,
-} from "./same_catalog_reads";
+import { destinationTablePath } from "../domain/destination_table_path";
+import { readThroughDestination } from "./same_catalog_reads";
 import { servedCopyAlias, servedCopyConfig } from "./served_copy_config";
 
 const MOVE = {

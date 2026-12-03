@@ -323,6 +323,9 @@ async function failedPackageFindings(
          packageName,
          packageDir,
          () => environment.getEnvironmentMalloyConfig(),
+         // A reader of an extract compiles against its binding, as the
+         // load does, so an unbuilt extract is no compile error here.
+         environment.extractEnvironment(),
       );
       const findings = models.flatMap(({ modelPath, problems }) =>
          problems.map((problem) =>

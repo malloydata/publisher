@@ -678,6 +678,16 @@ export class ServedCopyServe {
    }
 
    /**
+    * Whether the copy has judged before and is no longer the one a query
+    * pinned now reads ({@link isCurrent}): an invalidation dropped it, or
+    * the tables moved since. Its last judgment is still what verdicts read
+    * until it is compiled again.
+    */
+   isStale(pinned: Pinned = this.current()): boolean {
+      return this.lanes.stale(0, this.freshBindings(pinned));
+   }
+
+   /**
     * The bindings the compiled copy re-rooted that are still read at `atMs`
     * (all of them when it is absent). Past a table's freshness edge, and
     * before the commit at that edge replaces the copy, the copy kept still
@@ -697,7 +707,7 @@ export class ServedCopyServe {
     * from storage; undefined before the first compile.
     */
    rerootedSourceIDs(atMs?: number): ReadonlySet<string> | undefined {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       if (!compiled) return undefined;
       return new Set(
          this.rerootedAt(compiled, atMs).flatMap((b) => b.sourceIDs ?? []),
@@ -724,7 +734,7 @@ export class ServedCopyServe {
     * before the first compile.
     */
    rerootedOnDatabaseOnly(atMs?: number): ReadonlySet<string> | undefined {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       if (!compiled) return undefined;
       const rerooted = this.rerootedAt(compiled, atMs);
       const onStorage = new Set(
@@ -748,7 +758,7 @@ export class ServedCopyServe {
     * load-time checks flag: those are declined at query time.
     */
    servedThroughBaseSourceIDs(atMs?: number): ReadonlySet<string> {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       if (!compiled?.throughBase) return new Set();
       const rerooted = this.rerootedAt(compiled, atMs);
       const ids = new Set(rerooted.flatMap((b) => b.sourceIDs ?? []));
@@ -774,7 +784,7 @@ export class ServedCopyServe {
     * ({@link gateCannotGraft}): their queries are declined and answered live.
     */
    gateDeclinedSourceIDs(): ReadonlySet<string> {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       const out = new Set<string>();
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return out;
       const map = SourceMap.of(this.host.modelDef());
@@ -801,7 +811,7 @@ export class ServedCopyServe {
     * compile.
     */
    gateDeclinesSource(name: string): boolean {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       if (!compiled || !this.mayHaveRowLevelGates(compiled)) return false;
       return this.gateCannotGraft(compiled, name);
    }
@@ -813,7 +823,7 @@ export class ServedCopyServe {
     * classify or carry. Empty before the first compile.
     */
    chainDeclinedSourceIDs(): ReadonlySet<string> {
-      const compiled = this.lanes.kept(0);
+      const compiled = this.lanes.judged(0);
       return new Set([
          ...(compiled?.optOutIDs ?? []),
          ...(compiled?.unsafeIDs ?? []),
@@ -887,7 +897,7 @@ export class ServedCopyServe {
 
    /** Why the last compile left sources unserved; empty before the first. */
    problems(): readonly ServedCopyProblem[] {
-      return this.lanes.kept(0)?.problems ?? [];
+      return this.lanes.judged(0)?.problems ?? [];
    }
 
    /** The served copy's compiled model, compiling it first; for reading only. */
@@ -1611,6 +1621,7 @@ export class ServedCopyServe {
       let columns: ServedColumn[];
       let inlinedJoins: InlinedJoin[] = [];
       let columnsLeftOut: string[] = [];
+      let joinedLeftOut: string[] = [];
       const leftOutWhy = new Map<string, string>();
       const subject: RerootSubject = {
          binding,
@@ -1627,7 +1638,7 @@ export class ServedCopyServe {
       if (plan) {
          const stored = materializedColumnsOf(subject, plan);
          if (!stored) return undefined;
-         ({ columns, columnsLeftOut, inlinedJoins } = stored);
+         ({ columns, columnsLeftOut, inlinedJoins, joinedLeftOut } = stored);
       } else {
          const stored = persistColumnsOf(subject);
          if (!stored) return undefined;
@@ -1724,12 +1735,10 @@ export class ServedCopyServe {
             ? { readTimeTerms: plan.readTimeTerms }
             : {}),
          ...(inlinedJoins.length > 0 ? { inlinedJoins } : {}),
-         ...(columnsLeftOut.length > 0
-            ? {
-                 columnsLeftOut,
-                 leftOutWhy: leftOutWhyOf(subject, columnsLeftOut),
-              }
-            : {}),
+         // The inlined joins' fields left out join the source's own here,
+         // past every reader of the own columns: a query reading one fails
+         // its compile on the copy by its name, as for an own column.
+         ...withLeftOut(subject, [...columnsLeftOut, ...joinedLeftOut]),
          // An `except:` naming a column the table does not store has nothing
          // to exclude on any re-root, v1 or `#(materialize)`.
          dropsUnstoredExcepts: true as const,
@@ -4132,6 +4141,16 @@ function columnRefOf(
    return (name) => (hidden.has(name) ? HIDDEN_COLUMN : `column \`${name}\``);
 }
 
+/** A re-root's `columnsLeftOut` and why, when it leaves any out. */
+function withLeftOut(
+   subject: RerootSubject,
+   columns: readonly string[],
+): { columnsLeftOut?: string[]; leftOutWhy?: Map<string, string> } {
+   if (columns.length === 0) return {};
+   const unique = [...new Set(columns)];
+   return { columnsLeftOut: unique, leftOutWhy: leftOutWhyOf(subject, unique) };
+}
+
 /** Why each of `columns` is left out, by name, for a decline's detail. */
 function leftOutWhyOf(
    subject: RerootSubject,
@@ -4164,8 +4183,9 @@ function leftOutDetail(
 /**
  * A `#(materialize)` re-root's columns: exactly what the build stored, the
  * plan's columns, and its inlined joins' records. Undefined, with a
- * `column_types` problem, when the table does not hold what the plan says
- * or a joined column has no faithful read.
+ * `column_types` problem naming the column, when the table does not hold
+ * what the plan says. A column no stored declaration reads back as live's,
+ * the source's own or an inlined join's, is left out instead.
  */
 function materializedColumnsOf(
    subject: RerootSubject,
@@ -4175,6 +4195,8 @@ function materializedColumnsOf(
         columns: ServedColumn[];
         columnsLeftOut: string[];
         inlinedJoins: InlinedJoin[];
+        /** The inlined joins' fields left out of their records, by name. */
+        joinedLeftOut: string[];
      }
    | undefined {
    const { binding, node, sourceName, def, problems } = subject;
@@ -4223,68 +4245,74 @@ function materializedColumnsOf(
    if (!own) return undefined;
    const { columns, columnsLeftOut } = own;
    const joined = inlinedJoinsOf(plan, def.fields, stored, lineage);
-   if (
-      joined === undefined ||
-      joined.some((j) =>
-         j.columns.some((c) => storedMalloyType(c.type) === undefined),
-      )
-   ) {
-      const undeclared = undeclaredJoinedColumns(def.fields, joined ?? []);
+   if ("missing" in joined) {
       problems.push({
          sourceName,
          sourceID: node.sourceID,
          reason: "column_types",
-         ...(undeclared.length > 0 ? { detail: undeclared.join("; ") } : {}),
+         detail: joined.missing,
       });
       return undefined;
    }
+   // An inlined join's column no stored declaration reads back as live's
+   // (one live types as warehouse-native or JSON, one no read keeps exact,
+   // one whose stored type drifted) is left out of the join's record, as
+   // the source's own are: only a query reading it answers live, named, and
+   // every other query reads the table.
+   const joinedLeftOut: string[] = [];
+   const leaveOut = (name: string, why: string) => {
+      joinedLeftOut.push(name);
+      if (!subject.leftOutWhy.has(name)) subject.leftOutWhy.set(name, why);
+   };
+   for (const c of joined.leftOut) leaveOut(c.name, c.why);
    // A joined big-integer field is read through its native type in the
-   // record; one no cast reads exactly leaves the source to its
-   // fallback.
+   // record; one no cast reads exactly is left out.
    const readOptions = bigIntegerOptionsOf(def, binding);
-   const joinedReads = joined.map((j) => {
+   inlinedJoins = joined.joins.flatMap((j) => {
       const fields = joinedFieldsAt(def.fields, [j.join]);
-      return storedColumnReadPlan(
-         j.columns.map((c) => ({ name: c.column, type: c.type })),
-         j.columns.map((c) => ({
+      const fieldOf = (name: string) =>
+         fields.find((f) => fieldNameOf(f) === name);
+      const ref = (name: string) =>
+         joinedColumnRef(j, fieldOf(name), `${j.join}.${name}`);
+      const declarable = j.columns.filter((c) => {
+         if (
+            storedMalloyType(c.type) !== undefined &&
+            !liveTypesAsNative(fieldOf(c.name))
+         ) {
+            return true;
+         }
+         leaveOut(c.name, leftOutPhrase(ref(c.name), fieldOf(c.name), c.type));
+         return false;
+      });
+      const read = storedColumnReadPlan(
+         declarable.map((c) => ({ name: c.column, type: c.type })),
+         declarable.map((c) => ({
             name: c.column,
             type: "",
-            field: fields.find((f) => fieldNameOf(f) === c.name),
+            field: fieldOf(c.name),
          })),
          { ...readOptions, ducklake: !isDatabase(binding) },
       );
-   });
-   // A joined field live types as a warehouse-native type has no
-   // stored declaration that reads back as live's either.
-   const joinedNative = joined.some((j) => {
-      const fields = joinedFieldsAt(def.fields, [j.join]);
-      return j.columns.some((c) =>
-         liveTypesAsNative(fields.find((f) => fieldNameOf(f) === c.name)),
-      );
-   });
-   if (
-      joinedNative ||
-      joinedReads.some(
-         (plan) => plan.refusals.length > 0 || plan.leftOut.length > 0,
-      )
-   ) {
-      problems.push({
-         sourceName,
-         sourceID: node.sourceID,
-         reason: "column_types",
-      });
-      return undefined;
-   }
-   inlinedJoins = joined.map((j, i) => ({
-      ...j,
-      columns: j.columns.map((c) => {
-         const nativeCast = joinedReads[i].casts.find(
+      const unread = new Set([
+         ...read.refusals.map((r) => r.column),
+         ...read.leftOut.map((m) => m.column),
+      ]);
+      const columns = declarable.flatMap((c) => {
+         if (unread.has(c.column)) {
+            leaveOut(
+               c.name,
+               leftOutPhrase(ref(c.name), fieldOf(c.name), c.type),
+            );
+            return [];
+         }
+         const nativeCast = read.casts.find(
             (r) => r.column === c.column,
          )?.castTo;
-         return nativeCast ? { ...c, nativeCast } : c;
-      }),
-   }));
-   return { columns, columnsLeftOut, inlinedJoins };
+         return [nativeCast ? { ...c, nativeCast } : c];
+      });
+      return columns.length > 0 ? [{ ...j, columns }] : [];
+   });
+   return { columns, columnsLeftOut, inlinedJoins, joinedLeftOut };
 }
 
 /**
@@ -4403,34 +4431,19 @@ function materializedOwnColumns(
 }
 
 /**
- * Each inlined-join column no `type:` declares, as a caller's detail names
- * it: through its join, unless the join or the field is hidden.
+ * How a caller's detail names an inlined join's column: through its join
+ * (`path`), unless the join or the field is hidden.
  */
-function undeclaredJoinedColumns(
-   fields: unknown[] | undefined,
-   joined: readonly {
-      join: string;
-      access?: unknown;
-      columns: readonly { name: string; type: string }[];
-   }[],
-): string[] {
-   return joined.flatMap((j) => {
-      const joinFields = joinedFieldsAt(fields, [j.join]);
-      return j.columns
-         .filter((c) => storedMalloyType(c.type) === undefined)
-         .map((c) => {
-            const field = joinFields.find((f) => fieldNameOf(f) === c.name);
-            const hidden =
-               j.access !== undefined ||
-               (field as { accessModifier?: unknown } | undefined)
-                  ?.accessModifier !== undefined;
-            return leftOutPhrase(
-               hidden ? HIDDEN_COLUMN : `column \`${j.join}.${c.name}\``,
-               field,
-               c.type,
-            );
-         });
-   });
+function joinedColumnRef(
+   join: { access?: unknown },
+   field: unknown,
+   path: string,
+): string {
+   const hidden =
+      join.access !== undefined ||
+      (field as { accessModifier?: unknown } | undefined)?.accessModifier !==
+         undefined;
+   return hidden ? HIDDEN_COLUMN : `column \`${path}\``;
 }
 
 /**
@@ -5448,15 +5461,20 @@ function bigIntegerOptionsOf(
  * stored type and the joined field's timeframe, and the join's own access
  * modifier when the author hides it, read off the author's compiled source. A join whose joined source
  * filters by a given is left out (kept as written, so each caller's read
- * applies the filter through the join). Undefined when the table lacks a
- * column the plan stores.
+ * applies the filter through the join). A column the table lacks because
+ * no stored column spells it (one live types as warehouse-native or JSON,
+ * a list or record), or whose stored type drifted from live's, is in
+ * `leftOut`, named with why, as the source's own are. `missing` names a
+ * column the plan stores that the table otherwise lacks.
  */
 function inlinedJoinsOf(
    plan: MaterializePlan,
    fields: unknown[] | undefined,
    stored: ReadonlyMap<string, string>,
    lineage: ReadonlyMap<string, FieldClassification>,
-): InlinedJoin[] | undefined {
+):
+   | { joins: InlinedJoin[]; leftOut: { name: string; why: string }[] }
+   | { missing: string } {
    const joinDefs = new Map(
       (
          (fields ?? []) as {
@@ -5473,9 +5491,11 @@ function inlinedJoinsOf(
          .map((f) => [String(f.as ?? f.name), f] as const),
    );
    const out: InlinedJoin[] = [];
+   const leftOut: { name: string; why: string }[] = [];
    for (const join of plan.inline ?? []) {
       const def = joinDefs.get(join);
       if (!def || givenReadingFilterTerms(def).length > 0) continue;
+      const access = hiddenAccess(def);
       const joinedFields = new Map(
          (
             (Array.isArray(def.fields) ? def.fields : []) as {
@@ -5490,11 +5510,26 @@ function inlinedJoinsOf(
       for (const c of plan.columns) {
          if (c.join !== join) continue;
          const type = stored.get(c.column);
-         if (type === undefined) return undefined;
          const field = joinedFields.get(c.dimension);
+         const ref = () =>
+            joinedColumnRef({ access }, field, `${join}.${c.dimension}`);
+         if (type === undefined) {
+            const why = leftOutPhrase(ref(), field, undefined);
+            if (liveTypesAsNative(field) || isListOrRecord(field)) {
+               leftOut.push({ name: c.dimension, why });
+               continue;
+            }
+            return { missing: why };
+         }
          // A record field has no cast to read it as live's type, so a
-         // drifted one leaves the source to its fallback.
-         if (driftsFromLive(type, field)) return undefined;
+         // drifted one is left out.
+         if (driftsFromLive(type, field)) {
+            leftOut.push({
+               name: c.dimension,
+               why: leftOutPhrase(ref(), field, type),
+            });
+            continue;
+         }
          const timeframe = field?.timeframe;
          const { notes, annotated } = joinedColumnNotes(
             field,
@@ -5509,7 +5544,6 @@ function inlinedJoinsOf(
             ...(typeof timeframe === "string" ? { timeframe } : {}),
          });
       }
-      const access = hiddenAccess(def);
       if (columns.length > 0) {
          out.push({
             join,
@@ -5519,7 +5553,7 @@ function inlinedJoinsOf(
          });
       }
    }
-   return out;
+   return { joins: out, leftOut };
 }
 
 /**

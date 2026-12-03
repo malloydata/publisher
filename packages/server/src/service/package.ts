@@ -7,6 +7,11 @@ import {
    planChainBuildText,
 } from "./materialization";
 import type { BoundTables } from "./materialization";
+import {
+   ExtractBinder,
+   extractBinderOf,
+   type ExtractEnvironment,
+} from "./extracts/extract_binding";
 import type {
    BoundStorageColumns,
    BoundStorageContract,
@@ -20,6 +25,7 @@ import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incrementa
 import {
    managedSchemas,
    managedSchemasOf,
+   extractScopeOf,
    recordConnectionType,
 } from "./connection_type";
 import {
@@ -42,7 +48,7 @@ import {
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { pathToFileURL } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 
 import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -1278,6 +1284,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
           * the schema caches, which keep it after.
           */
          refreshSchemas?: boolean;
+         /**
+          * The environment's storage destinations, which a package that
+          * declares `#(extract)` binds its targets in. Absent, nothing is
+          * bound, and a reader of a target reads the managed connection.
+          */
+         extracts?: ExtractEnvironment;
       } = {},
    ): Promise<Package> {
       return withSpan(
@@ -1301,6 +1313,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                   options.versionId,
                   options.database,
                   options.refreshSchemas === true,
+                  options.extracts,
                ),
             ),
       );
@@ -1316,6 +1329,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       versionId?: string,
       database?: Promise<FreshnessManifest | undefined>,
       refreshSchemas: boolean = false,
+      extracts?: ExtractEnvironment,
    ): Promise<Package> {
       assertSafeEnvironmentPath(packagePath);
       const startTime = performance.now();
@@ -1337,6 +1351,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             typeof environmentMalloyConfig === "function"
                ? environmentMalloyConfig
                : () => Package.toMalloyConfig(environmentMalloyConfig),
+            extracts ? { packageName, environment: extracts } : undefined,
          );
 
          return await Package.loadViaWorker(
@@ -1668,10 +1683,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packageName: string,
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
+      /**
+       * The environment's destinations, so a reader of an extract compiles
+       * against its binding, as the load does: without them every package
+       * with an extract would fail to compile here, and a reader of a target
+       * would compile against the managed connection's own table.
+       */
+      extracts?: ExtractEnvironment,
    ): Promise<{ modelPath: string; problems: unknown[] }[]> {
       const malloyConfig = Package.buildPackageMalloyConfig(
          packagePath,
          getEnvironmentMalloyConfig,
+         extracts ? { packageName, environment: extracts } : undefined,
       );
       try {
          const outcome = await getPackageLoadPool().loadPackage({
@@ -1815,6 +1838,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
+            adoptExtracts: true,
          }),
       );
       const [outcome, databases, databaseEntries] = await Promise.all([
@@ -1975,6 +1999,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.pushServedCopyContextToModels();
+         // The generation each extract's readers read, and its dataAsOf,
+         // from the entries a host binds, read per statement
+         // (extracts/extract_binding.ts).
+         extractBinderOf(malloyConfig)?.setManifestEntries(() =>
+            pkg.mz.boundTables().boundExtractEntries(),
+         );
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
          await applyLoadGates(pkg);
@@ -2976,14 +3006,38 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => managedSchemasOf(connection),
             () => managedSchemas(),
          );
+      // A connection bound to this package's extracts holds its SQL to its
+      // own scope, and refuses author SQL outright.
+      const extractScope = (connectionName: string) =>
+         this.getMalloyConnection(connectionName).then(
+            (connection) => extractScopeOf(connection),
+            () => undefined,
+         );
+      // A refusal names the package file and line of the definition it is in.
+      const modelPathOf = (url: string): string | undefined => {
+         try {
+            const relative = path.relative(
+               path.resolve(this.packagePath),
+               fileURLToPath(url),
+            );
+            return relative.startsWith("..") || path.isAbsolute(relative)
+               ? undefined
+               : relative.replace(/\\/g, "/");
+         } catch {
+            return undefined;
+         }
+      };
       for (const [modelPath, model] of this.models) {
          lines.push(
             ...(await authorSqlRefusals(modelPath, model.getModelDef(), {
                managedSchemas: schemasOf,
+               extractScope,
+               modelPathOf,
             })),
          );
       }
-      return lines.join("\n");
+      // A definition each importer compiles is refused once.
+      return [...new Set(lines)].join("\n");
    }
 
    /** The async input of {@link formatCarriesCeilingLeaks}, prepared before a listing is judged. */
@@ -3994,6 +4048,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                defaultConnectionName: "duckdb",
                buildManifest,
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
+               adoptExtracts: true,
             }),
          );
       } catch (error) {
@@ -5405,10 +5460,27 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       };
    }
 
+   /**
+    * The package's connections: its own DuckDB sandbox and the
+    * environment's. With `extracts`, the package's identity and its
+    * environment's destinations, a connection the package declares extracts
+    * into resolves to its own extract-bound connection
+    * (extracts/extract_binding.ts), whose targets every compile the load pool
+    * runs reads again.
+    */
    private static buildPackageMalloyConfig(
       packagePath: string,
       getEnvironmentMalloyConfig: () => MalloyConfig,
+      extracts?: { packageName: string; environment: ExtractEnvironment },
    ): MalloyConfig {
+      let unbound: ((name?: string) => Promise<Connection>) | undefined;
+      const binder = extracts
+         ? new ExtractBinder(
+              { packageName: extracts.packageName, packagePath },
+              extracts.environment,
+              (name) => unbound!(name),
+           )
+         : undefined;
       const malloyConfig = new MalloyConfig(
          {
             connections: {
@@ -5427,8 +5499,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          },
       );
 
-      malloyConfig.wrapConnections((base) => ({
-         lookupConnection: async (name?: string) => {
+      malloyConfig.wrapConnections((base) => {
+         unbound = async (name?: string): Promise<Connection> => {
             if (!name || name === "duckdb") {
                // Built in this package's isolation scope, by its configured
                // path: two packages never share a sandbox instance, even
@@ -5452,8 +5524,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             return getEnvironmentMalloyConfig().connections.lookupConnection(
                name,
             );
-         },
-      }));
+         };
+         const lookup = unbound;
+         return {
+            lookupConnection: async (name?: string) =>
+               (binder && name && name !== "duckdb"
+                  ? await binder.lookup(name)
+                  : undefined) ?? lookup(name),
+         };
+      });
+      binder?.register(malloyConfig);
 
       return malloyConfig;
    }

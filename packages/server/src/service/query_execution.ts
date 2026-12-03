@@ -23,6 +23,7 @@ import {
    BadRequestError,
    ConnectionError,
    databaseAccessFailure,
+   ExtractUnavailableError,
    ResultShapeError,
    storageAccessFailure,
 } from "../errors";
@@ -327,6 +328,9 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // A classified database failure (truncated page, misshapen row, exhausted
    // pool, unreachable database) keeps its own status on every run path.
    if (err instanceof ConnectionError) throw err;
+   // An extract that cannot answer keeps its own 409 and reason: it is the
+   // extract's state, never the query, and never answered live.
+   if (err instanceof ExtractUnavailableError) throw err;
    for (const passThrough of ctx.passThrough) {
       if (err instanceof passThrough) throw err;
    }

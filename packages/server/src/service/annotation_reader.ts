@@ -322,6 +322,18 @@ export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * `#(extract)`'s keys: the target it builds into (`into=`), the columns the
+ * author acknowledges compare as bytes once extracted (`bytewise=`), and its
+ * `freshness` group (`window`, `max`). A closed set: any other key is a
+ * finding that fails the load (service/extracts/extract_scan.ts).
+ */
+export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
+   "into",
+   "bytewise",
+   "freshness",
+]);
+
+/**
  * The rewrite for a `partition=` on `#@ persist` or `#(materialize)`, both of
  * which once laid a storage table out by the named columns. Partitioning was a
  * layout choice only, never isolation, so dropping the key costs scan time and
@@ -397,6 +409,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    rollup: { payload: "tag", keys: ROLLUP_ROUTE_KEYS },
    // `#(rollup)`'s deprecated spelling, read the same for one release.
    preaggregate: { payload: "tag", keys: ROLLUP_ROUTE_KEYS },
+   extract: { payload: "tag", keys: EXTRACT_KEYS },
    "!": { payload: "tag" },
    "": { payload: "tag" },
 };

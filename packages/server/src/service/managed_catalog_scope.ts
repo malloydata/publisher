@@ -36,7 +36,7 @@
  * inlined rows from a read-only attach, so this check is the control.
  */
 
-import { MAIN_ONLY } from "./connection_type";
+import { MAIN_ONLY, type BoundCatalogScope } from "./connection_type";
 import { serializeSQL } from "./single_select";
 
 /**
@@ -172,6 +172,134 @@ function refusalOfNode(
       }
    }
    return undefined;
+}
+
+/** What a statement on an extract-bound connection reads, lower case. */
+export interface BoundReads {
+   /** `[schema, table]` in the managed connection's own schemas. */
+   moved: [string, string][];
+   /** The package's own extract tables. */
+   extracts: string[];
+}
+
+/** The names a node's own `WITH` declares (its `cte_map`), lower case. */
+function cteNamesOf(record: Record<string, unknown>): string[] {
+   const map = (record.cte_map as { map?: unknown } | undefined)?.map;
+   if (!Array.isArray(map)) return [];
+   return map.flatMap((entry) => {
+      const key = (entry as { key?: unknown })?.key;
+      return typeof key === "string" ? [key.toLowerCase()] : [];
+   });
+}
+
+/**
+ * Scalar functions that disclose the session rather than compute a value:
+ * its settings and variables, the catalogs and schemas it sees, who it runs
+ * as, the build. On an extract-bound connection the session is a storage
+ * destination's, so these would describe the whole catalog's.
+ */
+export const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
+   "current_setting",
+   "getvariable",
+   "current_database",
+   "current_catalog",
+   "current_schema",
+   "current_schemas",
+   "current_user",
+   "session_user",
+   "user",
+   "current_role",
+   "version",
+   "pragma_version",
+]);
+
+/**
+ * Why a statement on a package's extract-bound connection may not run (the
+ * first reference it may not make, described as written), or what it reads.
+ * Stricter than a managed connection's own check: the statement runs on a
+ * destination's session, which reads the whole catalog with a credential no
+ * scope narrows, so every table must be named in full, in `scope.catalog`,
+ * and be either in a schema the managed connection may read or one of this
+ * package's own extracts; an unqualified name only as a CTE in scope where
+ * it is named (one its own `SELECT` or an enclosing one declares), since
+ * DuckDB reads any other unqualified name as a table of the session's own.
+ * Functions and table functions are held as on a managed connection, and a
+ * function that discloses the session ({@link SESSION_DISCLOSING_FUNCTIONS})
+ * is refused.
+ */
+export function boundCatalogReadsInParse(
+   statements: unknown,
+   scope: BoundCatalogScope,
+): { refused: string } | { reads: BoundReads } {
+   const reads: BoundReads = { moved: [], extracts: [] };
+   let refused: string | undefined;
+   const walk = (node: unknown, ctes: ReadonlySet<string>): void => {
+      if (refused || node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+         for (const child of node) walk(child, ctes);
+         return;
+      }
+      const record = node as Record<string, unknown>;
+      const declared = cteNamesOf(record);
+      const inScope =
+         declared.length > 0 ? new Set([...ctes, ...declared]) : ctes;
+      if (record.type === "BASE_TABLE") {
+         const [c, s, t] = [
+            str(record.catalog_name),
+            str(record.schema_name),
+            str(record.table_name),
+         ];
+         const shown = `'${[c, s, t].filter(Boolean).join(".")}'`;
+         if (!isPlainTableName(t)) refused = shown;
+         else if (!c && !s) {
+            if (!inScope.has(t)) refused = shown;
+         } else if (c !== scope.catalog) refused = shown;
+         else if (scope.schemas.has(s)) reads.moved.push([s, t]);
+         else if (s === scope.extractSchema && scope.extracts.has(t)) {
+            reads.extracts.push(t);
+         } else refused = shown;
+      } else if (
+         record.class === "FUNCTION" &&
+         SESSION_DISCLOSING_FUNCTIONS.has(str(record.function_name))
+      ) {
+         refused = `the function '${str(record.function_name)}'`;
+      } else if (
+         // A bare `current_user` parses as a column and binds as the function.
+         record.class === "COLUMN_REF" &&
+         Array.isArray(record.column_names) &&
+         record.column_names.length === 1 &&
+         SESSION_DISCLOSING_FUNCTIONS.has(str(record.column_names[0]))
+      ) {
+         refused = `'${str(record.column_names[0])}'`;
+      } else {
+         refused = refusalOfNode(record, scope.catalog, scope.schemas);
+      }
+      if (refused) return;
+      for (const child of Object.values(record)) walk(child, inScope);
+   };
+   walk(statements, new Set());
+   return refused !== undefined ? { refused } : { reads };
+}
+
+/**
+ * {@link boundCatalogReadsInParse} of `sql`; SQL DuckDB's parser does not
+ * serialize as SELECT statements is refused.
+ */
+export async function boundCatalogReads(
+   sql: string,
+   scope: BoundCatalogScope,
+): Promise<{ refused: string } | { reads: BoundReads }> {
+   const parsed = await serializeSQL(sql);
+   if (parsed.error || !Array.isArray(parsed.statements)) {
+      return { refused: "SQL it cannot read as a SELECT" };
+   }
+   // One SELECT: a second statement is never run beside the one checked.
+   if (parsed.statements.length !== 1) {
+      return {
+         refused: `${parsed.statements.length} statements, where it may run one SELECT`,
+      };
+   }
+   return boundCatalogReadsInParse(parsed.statements, scope);
 }
 
 /**
