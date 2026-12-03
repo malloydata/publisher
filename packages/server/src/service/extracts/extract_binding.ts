@@ -92,6 +92,7 @@ import {
    managedTablePathRefusal,
 } from "../managed_catalog_scope";
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
+import { tableGeneration } from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
 import { isSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";
@@ -407,7 +408,7 @@ export function generationOf(
          };
       }
    } else {
-      const base = generationOfTable(entry.physicalTableName, target.address);
+      const base = tableGeneration(entry.physicalTableName, target.address);
       if (base === undefined || base >= generation) {
          return {
             problem: `its entry names the table ${String(entry.physicalTableName)}, not ${target.address}__g<base> for a base generation before ${generation}, as an incremental generation's snapshot needs`,
@@ -444,22 +445,6 @@ export function generationOf(
       dataAsOf: entry.dataAsOf,
       ...(snapshot !== undefined ? { snapshot } : {}),
    };
-}
-
-/**
- * The generation `table` is a table of (`<address>__g<n>`, lower case, no
- * leading zero), or undefined when it is not one of `address`'s.
- */
-export function generationOfTable(
-   table: string | undefined,
-   address: string,
-): number | undefined {
-   const prefix = `${address}__g`;
-   if (typeof table !== "string" || !table.startsWith(prefix)) return undefined;
-   const digits = table.slice(prefix.length);
-   if (!/^[1-9][0-9]*$/.test(digits)) return undefined;
-   const n = Number(digits);
-   return Number.isSafeInteger(n) ? n : undefined;
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */

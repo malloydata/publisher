@@ -1,0 +1,442 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * An extract's builds as data and pure rules (docs/extracts.md, "Building a
+ * generation", "Incremental extracts", "Manifest entries"):
+ *
+ * - {@link PlannedExtract}: one extract as its package plans it, the shape
+ *   that crosses from the package's binding to the build plan, the run and
+ *   `/status`;
+ * - {@link checkExtractInstructions}: which of a host's instructions build an
+ *   extract, each held to the contract (a generation, its table's name, its
+ *   destination, its mode and base) or refused with a 400's text;
+ * - {@link autoGeneration}: the generation a standalone run writes, one past
+ *   every generation its manifest store, the destination's tables and the
+ *   catalog's tagged snapshots know;
+ * - {@link extractManifestEntry}: the entry a build reports for the
+ *   generation it wrote, `extract` and `dataAsOf` included.
+ *
+ * Pure: no I/O, no clock (an instant is passed in).
+ */
+
+import type { components } from "../../../api";
+import type { BuildInstruction, ManifestEntry } from "./types";
+
+type ExtractPlanWire = components["schemas"]["ExtractPlan"];
+type ExtractFields = components["schemas"]["ExtractManifestFields"];
+type ExtractFinding = components["schemas"]["ExtractFinding"];
+
+/** An incremental extract's declaration (`refresh="incremental"`). */
+export interface ExtractIncremental {
+   /** `watermark=`: the output column the delta is bounded on. */
+   watermark: string;
+   /** `merge_key=`: the output column a delta's rows replace by; absent, a range replace. */
+   mergeKey?: string;
+   /** `lookback=`, in seconds: how far below the high-water mark a delta starts. */
+   lookbackSeconds?: number;
+}
+
+/** One output column of an extract query. */
+export interface ExtractColumn {
+   name: string;
+   /** Its Malloy type (`string`, `number`, `date`, `timestamp`, …). */
+   type: string;
+}
+
+/**
+ * One extract as its package plans it: plain data, read by the wire plan,
+ * the run and `/status`. `refusal` set means it was refused at load (its
+ * readers answer `EXTRACT_REFUSED`) and is never built.
+ */
+export interface PlannedExtract {
+   /** Its plan entry's `sourceEntityId`: its content address. */
+   sourceEntityId: string;
+   /** `<queryName>@<modelPath>`. */
+   sourceID: string;
+   /** `<connection>.<name>`, as `into=` names it. */
+   target: string;
+   /** The managed connection `into=` names. */
+   connection: string;
+   /** `<name>__x<16 hex>`, lower case. */
+   address: string;
+   queryName: string;
+   /** Package-relative path of the file that declares it. */
+   modelPath: string;
+   /** 0-based line of its declaration. */
+   line: number;
+   /** The storage destination over its connection's catalog, when one is configured. */
+   destination?: { name: string; schema: string };
+   /** The connection its query's SQL runs on (its origin). */
+   originConnection: string;
+   /** The origin connection's dialect. */
+   originDialect: string;
+   /** The extract query's SQL, in the origin's dialect. */
+   sql: string;
+   columns: ExtractColumn[];
+   /**
+    * The targets of the package's own extracts it reads (a chained extract,
+    * built from their copies), lower case. Empty for one read from an origin.
+    */
+   upstreams: string[];
+   /** The upstreams' addresses, by target: what its SQL names until a build renames them. */
+   upstreamAddresses: Record<string, string>;
+   incremental?: ExtractIncremental;
+   freshnessWindowSeconds?: number;
+   freshnessMaxSeconds?: number;
+   /** The columns declared to compare exactly once extracted. */
+   exactCompare: string[];
+   /** Why it was refused at load, when it was. */
+   refusal?: { code: string; message: string; why?: string };
+}
+
+/** The table a generation of `address` is written to: `<address>__g<generation>`. */
+export function generationTable(address: string, generation: number): string {
+   return `${address}__g${generation}`;
+}
+
+/**
+ * The generation `table` is a table of (`<address>__g<n>`, lower case, no
+ * leading zero), or undefined when it is not one of `address`'s.
+ */
+export function tableGeneration(
+   table: string | undefined,
+   address: string,
+): number | undefined {
+   const prefix = `${address}__g`;
+   if (typeof table !== "string" || !table.startsWith(prefix)) {
+      return undefined;
+   }
+   const digits = table.slice(prefix.length);
+   if (!/^[1-9][0-9]*$/.test(digits)) return undefined;
+   const n = Number(digits);
+   return Number.isSafeInteger(n) ? n : undefined;
+}
+
+/** What one extract instruction builds, once checked. */
+export interface ExtractBuildOrder {
+   instruction: BuildInstruction;
+   planned: PlannedExtract;
+   generation: number;
+   /** `full` writes a new table; `incremental` commits a delta onto its base's. */
+   mode: "full" | "incremental";
+   /** For `incremental`, the generation whose table it commits onto. */
+   base?: number;
+   /** The table it writes, or commits onto. */
+   table: string;
+}
+
+const isGeneration = (n: unknown): n is number =>
+   typeof n === "number" && Number.isSafeInteger(n) && n >= 1;
+
+/**
+ * A host's instructions, split: those whose `sourceEntityId` is an extract's
+ * plan entry, each checked against the contract, and the rest, untouched.
+ * Every problem found is listed in `problems` (each the text of a 400):
+ * an extract's instruction with no `extract`, or one that is not an
+ * extract's with one; a generation that is not an integer of 1 or more; a
+ * table name that is not exactly `<address>__g<generation>`, bare (its
+ * base's for an incremental generation); a destination that is not the one
+ * over the target connection's catalog; an `incremental` mode on an extract
+ * that does not declare it, or with no base before its generation, or with
+ * `reseed`; two instructions for one extract; an extract refused at load.
+ */
+export function checkExtractInstructions(
+   instructions: readonly BuildInstruction[],
+   planned: readonly PlannedExtract[],
+): {
+   extracts: ExtractBuildOrder[];
+   others: BuildInstruction[];
+   problems: string[];
+} {
+   const byEntity = new Map(planned.map((p) => [p.sourceEntityId, p]));
+   const extracts: ExtractBuildOrder[] = [];
+   const others: BuildInstruction[] = [];
+   const problems: string[] = [];
+   const seen = new Set<string>();
+   for (const instruction of instructions) {
+      const p = byEntity.get(instruction.sourceEntityId);
+      const extract = instruction.extract;
+      if (!p) {
+         if (extract !== undefined) {
+            problems.push(
+               `buildInstructions for '${instruction.sourceEntityId}' carry extract, which only an extract's instruction takes: it is not an extract's plan entry`,
+            );
+         }
+         others.push(instruction);
+         continue;
+      }
+      const at = `buildInstructions for extract ${p.target} ('${p.sourceEntityId}')`;
+      if (seen.has(p.sourceEntityId)) {
+         problems.push(
+            `${at} appear more than once: a run builds one generation of an extract`,
+         );
+         continue;
+      }
+      seen.add(p.sourceEntityId);
+      if (p.refusal) {
+         problems.push(
+            `${at} name an extract refused when the package loaded (${p.refusal.code}): it is never built`,
+         );
+         continue;
+      }
+      if (extract === undefined) {
+         problems.push(
+            `${at} carry no extract: an extract's instruction names the generation it builds, as extract: {generation: <n>}`,
+         );
+         continue;
+      }
+      if (!isGeneration(extract.generation)) {
+         problems.push(
+            `${at} name generation ${String(extract.generation)}, which is not an integer of 1 or more`,
+         );
+         continue;
+      }
+      const generation = extract.generation;
+      const mode = extract.mode ?? "full";
+      if (mode !== "full" && mode !== "incremental") {
+         problems.push(
+            `${at} name mode ${String(mode)}, where an extract's build is full or incremental`,
+         );
+         continue;
+      }
+      let base: number | undefined;
+      if (mode === "incremental") {
+         if (!p.incremental) {
+            problems.push(
+               `${at} ask for an incremental generation of an extract that does not declare refresh="incremental"`,
+            );
+            continue;
+         }
+         if (instruction.reseed === true) {
+            problems.push(
+               `${at} ask for an incremental generation and a reseed: a reseed builds a full generation`,
+            );
+            continue;
+         }
+         if (!isGeneration(extract.base?.generation)) {
+            problems.push(
+               `${at} ask for an incremental generation with no base generation: name the generation whose table it commits onto, as base: {generation: <n>}`,
+            );
+            continue;
+         }
+         base = extract.base!.generation;
+         if (base >= generation) {
+            problems.push(
+               `${at} name base generation ${base}, which is not before generation ${generation}`,
+            );
+            continue;
+         }
+      } else if (extract.base !== undefined) {
+         problems.push(
+            `${at} name a base generation for a full generation: only an incremental one has a base`,
+         );
+         continue;
+      }
+      const table = generationTable(p.address, base ?? generation);
+      if (instruction.physicalTableName !== table) {
+         problems.push(
+            `${at} name the table ${instruction.physicalTableName}, where ${mode === "incremental" ? `an incremental generation commits onto its base's table, ${table}` : `generation ${generation} is written to ${table}`}, bare: it is written in the destination's destinationSchema`,
+         );
+         continue;
+      }
+      if (!p.destination) {
+         problems.push(
+            `${at} cannot build: no storage destination builds extracts for ${p.connection}`,
+         );
+         continue;
+      }
+      if (
+         (instruction.destination ?? "").toLowerCase() !==
+         p.destination.name.toLowerCase()
+      ) {
+         problems.push(
+            `${at} name destination ${String(instruction.destination)}, where it is built in ${p.destination.name}, the storage destination over ${p.connection}'s catalog`,
+         );
+         continue;
+      }
+      if (
+         instruction.realization !== undefined &&
+         instruction.realization !== "COPY"
+      ) {
+         problems.push(`${at} name realization ${instruction.realization}`);
+         continue;
+      }
+      extracts.push({
+         instruction,
+         planned: p,
+         generation,
+         mode,
+         ...(base !== undefined ? { base } : {}),
+         table,
+      });
+   }
+   return { extracts, others, problems };
+}
+
+/**
+ * The generation an auto-mode build of `address` writes: one past the
+ * highest it finds in its manifest store (`stored`), in a listing of the
+ * destination schema (`listed`, table names), and among the catalog's
+ * tagged snapshots (`tagged`, which see an incremental generation, which
+ * adds no table), so a generation a crashed run wrote but never recorded is
+ * skipped rather than written again.
+ */
+export function autoGeneration(
+   address: string,
+   known: {
+      stored: readonly number[];
+      listed: readonly string[];
+      tagged: readonly number[];
+   },
+): number {
+   const listed = known.listed.flatMap((t) => {
+      const g = tableGeneration(t.toLowerCase(), address);
+      return g === undefined ? [] : [g];
+   });
+   return (
+      Math.max(
+         0,
+         ...known.stored.filter(isGeneration),
+         ...listed,
+         ...known.tagged.filter(isGeneration),
+      ) + 1
+   );
+}
+
+/** A generation an earlier build wrote, as its manifest entry recorded it. */
+export interface PriorGeneration {
+   generation: number;
+   /** The table it is read from (its base's, for an incremental one). */
+   table: string;
+   watermark?: string;
+}
+
+/**
+ * How an auto-mode build of `planned` builds its next generation: an
+ * incremental extract with a prior generation of its address, whose table
+ * the destination still holds and whose watermark was recorded, commits a
+ * delta onto that table; anything else (the first build, a reseed, an
+ * extract that is not incremental, a prior generation with no watermark)
+ * writes a full generation.
+ */
+export function autoMode(
+   planned: PlannedExtract,
+   prior: PriorGeneration | undefined,
+   options: { reseed: boolean; tableHeld: (table: string) => boolean },
+): { mode: "full" } | { mode: "incremental"; base: number } {
+   if (!planned.incremental || options.reseed || !prior)
+      return { mode: "full" };
+   if (prior.watermark === undefined) return { mode: "full" };
+   const base = tableGeneration(prior.table, planned.address);
+   if (base === undefined || !options.tableHeld(prior.table)) {
+      return { mode: "full" };
+   }
+   return { mode: "incremental", base };
+}
+
+/**
+ * A chained extract's `dataAsOf`: the oldest of the upstream generations it
+ * read, so its age is never younger than the rows it was built from.
+ */
+export function chainedDataAsOf(
+   upstreams: readonly string[],
+): string | undefined {
+   let oldest: { text: string; at: number } | undefined;
+   for (const text of upstreams) {
+      const at = Date.parse(text);
+      if (Number.isNaN(at)) return undefined;
+      if (!oldest || at < oldest.at) oldest = { text, at };
+   }
+   return oldest?.text;
+}
+
+/** What a build of one generation reports, to become its manifest entry. */
+export interface ExtractBuildOutcome {
+   order: ExtractBuildOrder;
+   /** When the rows it holds were read: the build's start, or its upstreams' oldest. */
+   dataAsOf: string;
+   builtAt: string;
+   /** The snapshot the build committed. */
+   snapshot?: number;
+   /** The high-water mark an incremental extract's table reached. */
+   watermark?: string;
+   /** Each upstream generation a chained extract read. */
+   upstreams?: { target: string; generation: number }[];
+   schema: { name: string; type: string }[];
+   rowCount: number | null;
+   buildDurationMs: number;
+}
+
+/**
+ * The manifest entry of a built generation: the ordinary entry, plus
+ * `extract` and the `dataAsOf` an extract's entry always carries. An
+ * incremental generation carries its `snapshot`; a full one does not (its
+ * build's snapshot is found by its tag, extract_snapshots.ts).
+ */
+export function extractManifestEntry(
+   outcome: ExtractBuildOutcome,
+): ManifestEntry {
+   const { order } = outcome;
+   const { planned } = order;
+   const extract: ExtractFields = {
+      target: planned.target,
+      address: planned.address,
+      generation: order.generation,
+      ...(order.mode === "incremental" && outcome.snapshot !== undefined
+         ? { snapshot: outcome.snapshot }
+         : {}),
+      ...(outcome.watermark !== undefined
+         ? { watermark: outcome.watermark }
+         : {}),
+      ...(outcome.upstreams && outcome.upstreams.length > 0
+         ? { upstreams: outcome.upstreams }
+         : {}),
+   };
+   return {
+      sourceEntityId: planned.sourceEntityId,
+      sourceName: planned.queryName,
+      origin: "query",
+      materializedTableId: order.instruction.materializedTableId,
+      physicalTableName: order.table,
+      connectionName: planned.originConnection,
+      storageDestinationName: planned.destination!.name,
+      schema: outcome.schema.map((c) => ({ name: c.name, type: c.type })),
+      rowCount: outcome.rowCount,
+      buildDurationMs: outcome.buildDurationMs,
+      builtAt: outcome.builtAt,
+      dataAsOf: outcome.dataAsOf,
+      extract,
+   };
+}
+
+/** An extract's plan entry's `extract` block (`ExtractPlan`). */
+export function extractPlanWire(planned: PlannedExtract): ExtractPlanWire {
+   return {
+      target: planned.target,
+      address: planned.address,
+      queryName: planned.queryName,
+      modelPath: planned.modelPath,
+      exactCompare: [...planned.exactCompare],
+   };
+}
+
+/** A load refusal as the `ExtractFinding` `/status` and the plan carry. */
+export function extractFindingOf(
+   planned: PlannedExtract,
+): ExtractFinding | undefined {
+   const refusal = planned.refusal;
+   if (!refusal) return undefined;
+   return {
+      code: refusal.code as ExtractFinding["code"],
+      severity: "error",
+      location: {
+         file: planned.modelPath,
+         line: planned.line,
+         query: planned.queryName,
+      },
+      message: refusal.message,
+      why: refusal.why ?? "",
+      fix: [],
+   };
+}
