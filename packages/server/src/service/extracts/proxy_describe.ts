@@ -9,7 +9,20 @@
  * `POST {connectionUri}/extractDescribe`. The answer is the remote's
  * `ExtractDescription`, judged there under the same options, relayed with
  * its documented fields only, each checked and bounded, so a remote cannot
- * hand this server a finding, edit or type it would not produce itself.
+ * hand this server a finding, edit or type it would not produce itself:
+ *
+ * - only the columns this server asked about, and paths under them;
+ * - an edit's expression only as this server writes a cast of that column
+ *   (its head, then one of the closed set of cast types its own describe
+ *   writes), and every relayed fix needs confirmation, whatever the remote
+ *   says;
+ * - every location, edit and notice names the target and file this server
+ *   sent;
+ * - at most {@link ANSWER_MAX_BYTES} of answer read, and no redirect
+ *   followed;
+ * - an error relayed as a fixed message per class (could not connect, the
+ *   remote refused the query, the remote answered a status, the answer is
+ *   not a description), its detail logged here, never handed on.
  *
  * On a host the proxy is the remote connection itself, so a local plan
  * that describes through it describes exactly as the host does.
@@ -25,6 +38,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
+import { logger } from "../../logger";
 import { connectionConfigOf } from "../connection_type";
 import type { ExtractDescribeRequest } from "./describe_request";
 import type { DescribeDeadline } from "./describe_timeout";
@@ -33,7 +47,7 @@ import {
    duckdbOriginType,
    parseDuckdbType,
 } from "./duckdb_describe";
-import { duckdbTypeOf as serializedType } from "./extract_types";
+import { castHead, duckdbTypeOf as serializedType } from "./extract_types";
 import { targetFields } from "./extract_findings";
 import type {
    ExtractEdit,
@@ -68,6 +82,11 @@ const FINDING_CODES = new Set<ExtractFindingCode>([
 ]);
 
 class BadAnswer extends Error {}
+
+/** At most `n` characters of `text`, for a message. */
+function clipped(text: string, n = 80): string {
+   return text.length > n ? `${text.slice(0, n)}…` : text;
+}
 
 function str(v: unknown, what: string): string {
    if (typeof v !== "string") throw new BadAnswer(`${what} is not a string`);
@@ -163,11 +182,13 @@ function relayedDuckdbType(text: string): string {
    try {
       parsed = parseDuckdbType(text);
    } catch {
-      throw new BadAnswer(`a DuckDB type that does not parse (${text})`);
+      throw new BadAnswer(
+         `a DuckDB type that does not parse (${clipped(text)})`,
+      );
    }
    if (!mappedType(parsed)) {
       throw new BadAnswer(
-         `a DuckDB type this server does not map to (${text})`,
+         `a DuckDB type this server does not map to (${clipped(text)})`,
       );
    }
    // The text this server writes for the parsed type, every struct field
@@ -176,7 +197,9 @@ function relayedDuckdbType(text: string): string {
       duckdbOriginType(parsed, () => ({ kind: "bytewise" })),
    );
    if (written === undefined) {
-      throw new BadAnswer(`a DuckDB type this server cannot write (${text})`);
+      throw new BadAnswer(
+         `a DuckDB type this server cannot write (${clipped(text)})`,
+      );
    }
    return written;
 }
@@ -251,16 +274,17 @@ function edit(v: unknown): ExtractEdit {
    throw new BadAnswer("an edit of an unknown kind");
 }
 
+/**
+ * A relayed fix. It always needs confirmation: whether an edit changes
+ * answers is this server's call, never the remote's.
+ */
 function fix(v: unknown): ExtractFix {
    const f = obj(v, "a fix");
-   if (typeof f.requiresConfirmation !== "boolean") {
-      throw new BadAnswer("requiresConfirmation is not a boolean");
-   }
    const edits = list(f.edits, "a fix's edits").map(edit);
    if (edits.length === 0) throw new BadAnswer("a fix with no edit");
    const note = optStr(f.note, "a note");
    return {
-      requiresConfirmation: f.requiresConfirmation,
+      requiresConfirmation: true,
       ...(note !== undefined ? { note } : {}),
       edits,
    };
@@ -341,49 +365,90 @@ async function cappedText(
    return Buffer.concat(chunks).toString("utf8");
 }
 
-/** A column path's column: `tags[]` and `rec.field` are of `tags` and `rec`. */
-function rootOf(path: string): string {
-   return path.split(/[.[]/)[0];
+/** Whether `path` is column `name` or a path under it (`name.field`, `name[]`). */
+function isUnder(path: string, name: string): boolean {
+   return (
+      path === name ||
+      path.startsWith(`${name}.`) ||
+      path.startsWith(`${name}[`)
+   );
 }
 
 /**
- * `d`, when every column, location, notice and edit it names is one of the
- * columns this server asked about, and every expression an edit sets is a
- * cast of that column's own Malloy text; throws otherwise. A request with no
+ * The cast types a describe on this server writes, a closed set: `text`,
+ * `float8` and `numeric(p,s)` (Postgres), `STRING` and `NUMERIC` (BigQuery),
+ * `VARCHAR` (DuckDB), and `DECIMAL(p,s)`, each `p` at most 38 and `s` at
+ * most `p`.
+ */
+export function isServerCastType(type: string): boolean {
+   if (["text", "float8", "STRING", "NUMERIC", "VARCHAR"].includes(type)) {
+      return true;
+   }
+   const m = /^(?:numeric|DECIMAL)\(([1-9]\d?),(0|[1-9]\d?)\)$/.exec(type);
+   return !!m && Number(m[1]) <= 38 && Number(m[2]) <= Number(m[1]);
+}
+
+/**
+ * `d`, when every column it describes is one this server asked about, every
+ * location's column and notice's path is one of those or a path under one,
+ * every edit names an asked column exactly, and every expression an edit
+ * sets is exactly what this server writes to cast that column: its head
+ * ({@link castHead} of the code it sent), `::`, and a quoted type of
+ * {@link isServerCastType}'s closed set. Throws otherwise. A request with no
  * columns (a query whose shape this server could not read) admits none.
  */
-function matchingRequest(
+export function matchingRequest(
    d: ExtractDescription,
    request: ExtractDescribeRequest,
 ): ExtractDescription {
    const asked = new Map(request.columns.map((c) => [c.name, c]));
-   const known = (path: string | undefined, what: string) => {
-      if (path !== undefined && !asked.has(rootOf(path))) {
+   const askedPath = (path: string | undefined, what: string) => {
+      if (
+         path !== undefined &&
+         ![...asked.keys()].some((name) => isUnder(path, name))
+      ) {
          throw new BadAnswer(
-            `${what} ${path} is not a column it was asked about`,
+            `${what} ${clipped(path)} is not a column it was asked about`,
          );
       }
    };
-   for (const c of d.columns) known(c.name, "a column");
-   for (const n of d.notices) known(n.path, "a notice's path");
+   for (const c of d.columns) {
+      if (!asked.has(c.name)) {
+         throw new BadAnswer(
+            `a column ${clipped(c.name)} is not a column it was asked about`,
+         );
+      }
+      for (const s of c.strings) {
+         if (!isUnder(s.path, c.name)) {
+            throw new BadAnswer(
+               `a string path ${clipped(s.path)} is not under ${clipped(c.name)}`,
+            );
+         }
+      }
+   }
+   for (const n of d.notices) askedPath(n.path, "a notice's path");
    for (const f of d.findings) {
-      known(f.location.column, "a finding's column");
+      askedPath(f.location.column, "a finding's column");
       for (const x of f.fix) {
          for (const e of x.edits) {
-            known(e.column, "an edit's column");
-            if (e.kind !== "set_query_column") continue;
             const col = asked.get(e.column);
-            const code = col?.code ?? e.column;
-            const casts = [code, `(${code})`, e.column].some(
-               (head) =>
-                  e.expression.startsWith(head) &&
-                  /^::"[A-Za-z0-9_(), .]+"$/.test(
-                     e.expression.slice(head.length),
-                  ),
-            );
-            if (!casts) {
+            if (!col) {
                throw new BadAnswer(
-                  `an edit's expression is not a cast of ${e.column}`,
+                  `an edit's column ${clipped(e.column)} is not a column it was asked about`,
+               );
+            }
+            if (e.kind !== "set_query_column") continue;
+            const head = `${castHead(col.code ?? col.name)}::"`;
+            const type = e.expression.startsWith(head)
+               ? e.expression.slice(head.length, -1)
+               : undefined;
+            if (
+               type === undefined ||
+               !e.expression.endsWith('"') ||
+               !isServerCastType(type)
+            ) {
+               throw new BadAnswer(
+                  `an edit's expression is not this server's cast of ${clipped(e.column)}`,
                );
             }
          }
@@ -438,16 +503,55 @@ function pinnedTo(
    };
 }
 
-/** `url` with any userinfo dropped, for a message. */
+/** `url` with any userinfo and query dropped, for the log. */
 function redacted(url: string): string {
    try {
       const u = new URL(url);
       u.username = "";
       u.password = "";
+      u.search = "";
       return u.toString();
    } catch {
       return "the remote";
    }
+}
+
+/**
+ * A remote's failure, as the caller reads it: a fixed message for its
+ * class. The detail (the URL, a status, a body excerpt, a driver's text) is
+ * logged here and never handed on.
+ */
+class RemoteFailure extends Error {}
+
+/**
+ * The remote refused its connection as an origin (400,
+ * `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: a DuckDB, DuckLake or MotherDuck
+ * connection): permanent, so `extract-origin-unsupported`, never
+ * `extract-origin-unreachable`.
+ */
+export class ProxyOriginRefused extends Error {}
+
+/** The `reason` of an error body, when it has one. */
+function reasonOf(text: string): string | undefined {
+   try {
+      const reason = (JSON.parse(text) as { reason?: unknown } | null)?.reason;
+      return typeof reason === "string" ? reason : undefined;
+   } catch {
+      return undefined;
+   }
+}
+
+function failed(
+   message: string,
+   url: string,
+   detail: Record<string, unknown>,
+): RemoteFailure {
+   logger.warn("extract describe through a publisher proxy failed", {
+      remote: redacted(url),
+      failure: message,
+      ...detail,
+   });
+   return new RemoteFailure(message);
 }
 
 /** Whether `connection` was resolved as a `publisher` proxy, with its config. */
@@ -481,27 +585,59 @@ export async function describeThroughProxy(
    }
    const controller = new AbortController();
    const work = (async () => {
-      const response = await fetch(url, {
-         method: "POST",
-         headers,
-         body: JSON.stringify(request),
-         signal: controller.signal,
-         // A redirect would send the request, and the token, elsewhere.
-         redirect: "error",
-      });
-      const text = await cappedText(response, () => controller.abort());
-      if (text === undefined) {
-         throw new Error(`${redacted(url)} answered more than it may`);
+      let response: Response;
+      let text: string | undefined;
+      try {
+         response = await fetch(url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(request),
+            signal: controller.signal,
+            // A redirect would send the request, and the token, elsewhere.
+            redirect: "error",
+         });
+         text = await cappedText(response, () => controller.abort());
+      } catch (err) {
+         throw failed("could not connect to the remote", url, {
+            error: err instanceof Error ? err.message : String(err),
+         });
       }
+      if (text === undefined) {
+         throw failed("the remote answered more than it may", url, {
+            status: response.status,
+         });
+      }
+      const excerpt = text.slice(0, 200);
       if (response.status === 404) {
-         throw new Error(
-            `${redacted(url)} does not describe extracts (404): the remote predates extracts`,
+         throw failed(
+            "the remote does not describe extracts (404): it predates extracts",
+            url,
+            { status: 404, body: excerpt },
          );
+      }
+      if (
+         response.status === 400 &&
+         reasonOf(text) === "EXTRACT_DESCRIBE_ORIGIN_REFUSED"
+      ) {
+         failed("the remote refused its connection as an origin", url, {
+            status: 400,
+            body: excerpt,
+         });
+         throw new ProxyOriginRefused(
+            "the remote refused its connection as an origin",
+         );
+      }
+      if (response.status === 400) {
+         throw failed("the remote refused the extract query (400)", url, {
+            status: 400,
+            body: excerpt,
+         });
       }
       if (!response.ok) {
-         throw new Error(
-            `${redacted(url)} answered ${response.status}: ${text.slice(0, 200)}`,
-         );
+         throw failed(`the remote answered ${response.status}`, url, {
+            status: response.status,
+            body: excerpt,
+         });
       }
       try {
          return pinnedTo(
@@ -509,8 +645,10 @@ export async function describeThroughProxy(
             request,
          );
       } catch (err) {
-         throw new Error(
-            `${redacted(url)} answered something other than a description: ${err instanceof Error ? err.message : String(err)}`,
+         throw failed(
+            "the remote answered something other than a description",
+            url,
+            { error: err instanceof Error ? err.message : String(err) },
          );
       }
    })();

@@ -27,7 +27,11 @@ import {
 import { describeBigQueryColumns } from "./bigquery_describe";
 import { connectionTypeOf } from "../connection_type";
 import { describeDuckdbColumns } from "./duckdb_describe";
-import { describeThroughProxy, proxyConfigOf } from "./proxy_describe";
+import {
+   describeThroughProxy,
+   ProxyOriginRefused,
+   proxyConfigOf,
+} from "./proxy_describe";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
    DescribeDeadline,
@@ -65,6 +69,13 @@ import {
 /** The contract's `why` of `extract-origin-unsupported` for MotherDuck. */
 const MOTHERDUCK_UNSUPPORTED =
    "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads";
+
+/**
+ * The `why` of `extract-origin-unsupported` for a proxy whose remote refused
+ * its connection as an origin (`EXTRACT_DESCRIBE_ORIGIN_REFUSED`).
+ */
+const PROXY_DUCKDB_UNSUPPORTED =
+   "a publisher proxy's remote never describes a DuckDB, DuckLake or MotherDuck connection: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds. Retrying fails the same; extract from the data's own warehouse, or on the remote itself";
 
 /** An extract query, compiled against its origin connection. */
 export interface ExtractQuery {
@@ -239,6 +250,9 @@ export async function describeExtractColumns(
          );
       }
    } catch (err) {
+      if (err instanceof ProxyOriginRefused) {
+         return unsupported(PROXY_DUCKDB_UNSUPPORTED);
+      }
       return {
          columns: [],
          notices: [],

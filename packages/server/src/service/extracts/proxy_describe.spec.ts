@@ -14,9 +14,11 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import { SingleConnectionRuntime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import sinon from "sinon";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { logger } from "../../logger";
 import { recordConnectionType } from "../connection_type";
 import {
    describeExtractColumns,
@@ -24,7 +26,7 @@ import {
    extractQueryOf,
 } from "./describe_extract";
 import { extractDescribeRequestOf } from "./describe_request";
-import { relayedDescription } from "./proxy_describe";
+import { matchingRequest, relayedDescription } from "./proxy_describe";
 
 type Mode =
    | "describe"
@@ -36,6 +38,9 @@ type Mode =
    | "quotedfield"
    | "unknowncol"
    | "badexpr"
+   | "smuggle"
+   | "unconfirmed"
+   | "refused"
    | "redirect"
    | "huge";
 
@@ -141,6 +146,25 @@ describe("describeExtractColumns through a publisher proxy", () => {
             });
             if (mode === "badexpr") {
                return Response.json(fix("secret_table.col"));
+            }
+            if (mode === "smuggle") {
+               return Response.json(fix('m::"VARCHAR) AS c, (SELECT 42"'));
+            }
+            if (mode === "unconfirmed") {
+               const body = fix('m::"VARCHAR"');
+               body.findings[0].fix[0].requiresConfirmation = false;
+               return Response.json(body);
+            }
+            if (mode === "refused") {
+               return Response.json(
+                  {
+                     code: 400,
+                     reason: "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
+                     message:
+                        "'lake' is a DuckDB connection, which can read files",
+                  },
+                  { status: 400 },
+               );
             }
             if (mode === "unknowncol") {
                return Response.json({
@@ -268,8 +292,8 @@ describe("describeExtractColumns through a publisher proxy", () => {
 
    it("is an unreachable origin when the remote does not describe, answers nonsense, or never answers", async () => {
       for (const [m, says] of [
-         ["missing", /does not describe extracts/],
-         ["garbage", /something other than a description/],
+         ["missing", /the remote does not describe extracts \(404\)/],
+         ["garbage", /the remote answered something other than a description$/],
          ["hang", /did not answer within/],
       ] as const) {
          mode = m;
@@ -285,7 +309,36 @@ describe("describeExtractColumns through a publisher proxy", () => {
             }),
          ]);
          expect(d.findings[0].message).not.toContain("token");
+         expect(d.findings[0].message).not.toContain("127.0.0.1");
       }
+   });
+
+   it("is an unsupported origin, permanently, when the remote refuses a DuckDB-family connection", async () => {
+      mode = "refused";
+      const d = await describeExtractColumns(proxy(), extract, {
+         target: { queryName: "q" },
+      });
+      expect(d.columns).toEqual([]);
+      expect(d.findings).toEqual([
+         expect.objectContaining({
+            code: "extract-origin-unsupported",
+            message:
+               "remote is a duckdb connection, which an extract cannot read from",
+            fix: [],
+         }),
+      ]);
+      expect(d.findings[0].message).not.toContain("lake");
+   });
+
+   it("needs confirmation for every relayed fix, whatever the remote says", async () => {
+      mode = "unconfirmed";
+      const d = await describeExtractColumns(proxy(), extract, {
+         target: { queryName: "q" },
+      });
+      expect(d.findings[0].fix[0].requiresConfirmation).toBe(true);
+      expect(d.findings[0].fix[0].edits[0]).toEqual(
+         expect.objectContaining({ expression: 'm::"VARCHAR"' }),
+      );
    });
 
    it("names only the target and file it sent, whatever the remote says", async () => {
@@ -320,18 +373,42 @@ describe("describeExtractColumns through a publisher proxy", () => {
 
    it("is an unreachable origin when the remote maps a column to a type this server never maps to", async () => {
       mode = "badtype";
-      const d = await describeExtractColumns(proxy(), extract, {
-         target: { queryName: "q" },
-      });
+      const warn = sinon.stub(logger, "warn");
+      let d;
+      try {
+         d = await describeExtractColumns(proxy(), extract, {
+            target: { queryName: "q" },
+         });
+         expect(JSON.stringify(warn.args)).toContain(
+            "a DuckDB type this server does not map to (MAP(VARCHAR, INTEGER))",
+         );
+      } finally {
+         warn.restore();
+      }
       expect(d.columns).toEqual([]);
       expect(d.findings).toEqual([
          expect.objectContaining({
             code: "extract-origin-unreachable",
-            message: expect.stringContaining(
-               "a DuckDB type this server does not map to",
-            ),
+            message:
+               "remote could not describe q: the remote answered something other than a description",
          }),
       ]);
+      // A refused type is clipped in the detail.
+      const long = `MAP(VARCHAR, ${"INTEGER".repeat(200)})`;
+      let detail = "";
+      try {
+         relayedDescription({
+            columns: [
+               { name: "m", originType: "x", duckdbType: long, strings: [] },
+            ],
+            findings: [],
+            notices: [],
+         });
+      } catch (err) {
+         detail = (err as Error).message;
+      }
+      expect(detail).toContain("…)");
+      expect(detail.length).toBeLessThan(160);
    });
 
    it("writes a relayed type itself, quoting a struct field name that needs it", async () => {
@@ -345,25 +422,138 @@ describe("describeExtractColumns through a publisher proxy", () => {
       );
    });
 
-   it("is an unreachable origin when the answer names a column it was not asked about, sets an expression that is not a cast of the column, redirects, or runs long", async () => {
-      for (const [m, says] of [
-         ["unknowncol", /not_asked is not a column it was asked about/],
-         ["badexpr", /not a cast of m/],
-         ["redirect", /could not describe|redirect/i],
-         ["huge", /answered more than it may/],
-      ] as const) {
-         mode = m;
-         const d = await describeExtractColumns(proxy(), extract, {
-            target: { queryName: "q" },
-         });
-         expect(d.columns, m).toEqual([]);
-         expect(d.findings, m).toEqual([
-            expect.objectContaining({
-               code: "extract-origin-unreachable",
-               message: expect.stringMatching(says),
-            }),
-         ]);
+   it("is an unreachable origin when the answer names a column it was not asked about, sets an expression that is not this server's cast of the column, redirects, or runs long; the detail is logged, never relayed", async () => {
+      const warn = sinon.stub(logger, "warn");
+      try {
+         for (const [m, says, detail] of [
+            [
+               "unknowncol",
+               /something other than a description$/,
+               /not_asked is not a column it was asked about/,
+            ],
+            [
+               "badexpr",
+               /something other than a description$/,
+               /not this server's cast of m/,
+            ],
+            [
+               "smuggle",
+               /something other than a description$/,
+               /not this server's cast of m/,
+            ],
+            ["redirect", /could not connect to the remote$/, /redirect/i],
+            ["huge", /the remote answered more than it may$/, /^/],
+         ] as const) {
+            mode = m;
+            warn.resetHistory();
+            const d = await describeExtractColumns(proxy(), extract, {
+               target: { queryName: "q" },
+            });
+            expect(d.columns, m).toEqual([]);
+            expect(d.findings, m).toEqual([
+               expect.objectContaining({
+                  code: "extract-origin-unreachable",
+                  message: expect.stringMatching(says),
+               }),
+            ]);
+            expect(d.findings[0].message, m).not.toContain("127.0.0.1");
+            expect(JSON.stringify(warn.args), m).toMatch(detail);
+         }
+      } finally {
+         warn.restore();
       }
+   });
+
+   it("admits only the exact casts this server writes, on the head it writes", () => {
+      const answer = (column: string, expression: string) => ({
+         columns: [],
+         notices: [],
+         findings: [
+            {
+               code: "extract-type-unmapped" as const,
+               severity: "error" as const,
+               location: { column },
+               message: "m",
+               why: "w",
+               fix: [
+                  {
+                     requiresConfirmation: true,
+                     edits: [
+                        {
+                           kind: "set_query_column" as const,
+                           column,
+                           expression,
+                        },
+                     ],
+                  },
+               ],
+            },
+         ],
+      });
+      const request = {
+         sql: "SELECT 1",
+         columns: [
+            { name: "total", code: "a + b" },
+            { name: "m", code: "m" },
+            { name: "f", code: "lower(x)" },
+         ],
+      };
+      const admits = (column: string, expression: string) => {
+         try {
+            matchingRequest(answer(column, expression), request);
+            return true;
+         } catch {
+            return false;
+         }
+      };
+      // A compound head is parenthesized, exactly as castExpression writes it.
+      expect(admits("total", '(a + b)::"numeric(38,9)"')).toBe(true);
+      expect(admits("total", 'a + b::"numeric(38,9)"')).toBe(false);
+      // Never the output name as the head, when the code differs.
+      expect(admits("total", 'total::"text"')).toBe(false);
+      expect(admits("f", 'lower(x)::"text"')).toBe(true);
+      // The closed set of cast types, nothing smuggled into the quotes.
+      for (const t of ["text", "float8", "STRING", "NUMERIC", "VARCHAR"]) {
+         expect(admits("m", `m::"${t}"`), t).toBe(true);
+      }
+      expect(admits("m", 'm::"DECIMAL(38,2)"')).toBe(true);
+      expect(admits("m", 'm::"numeric(39,2)"')).toBe(false);
+      expect(admits("m", 'm::"numeric(10,11)"')).toBe(false);
+      expect(admits("m", 'm::"VARCHAR) AS c, (SELECT 42"')).toBe(false);
+      expect(admits("m", 'm::"VARCHAR"::"text"')).toBe(false);
+      expect(admits("m", 'm::"INTEGER"')).toBe(false);
+      // A path under an asked column is a location; never an edit's column.
+      expect(() =>
+         matchingRequest(
+            {
+               columns: [],
+               notices: [],
+               findings: [
+                  {
+                     ...answer("m", 'm::"text"').findings[0],
+                     location: { column: "m.a" },
+                  },
+               ],
+            },
+            request,
+         ),
+      ).not.toThrow();
+      expect(() =>
+         matchingRequest(
+            {
+               columns: [],
+               notices: [],
+               findings: [
+                  {
+                     ...answer("m", 'm::"text"').findings[0],
+                     location: { column: "mx" },
+                  },
+               ],
+            },
+            request,
+         ),
+      ).toThrow(/not a column it was asked about/);
+      expect(admits("m.a", 'm::"text"')).toBe(false);
    });
 
    it("relays only a description's documented fields", () => {

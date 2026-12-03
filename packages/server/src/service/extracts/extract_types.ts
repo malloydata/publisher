@@ -188,11 +188,17 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
    }
 }
 
+/**
+ * The head a cast of Malloy `code` is written on: `code` when it is a name
+ * or a call, `(code)` otherwise.
+ */
+export function castHead(code: string): string {
+   return /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code) ? code : `(${code})`;
+}
+
 /** The Malloy text of `column` with `cast` applied. */
 function castExpression(column: OriginColumn, cast: string): string {
-   const code = column.code ?? column.name;
-   const simple = /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code);
-   return `${simple ? code : `(${code})`}${cast}`;
+   return `${castHead(column.code ?? column.name)}${cast}`;
 }
 
 /** The fixed scale a numeric fix casts to when nothing fixes one. */
