@@ -13,6 +13,12 @@ import {
    resetAuthorizeGuardTelemetryForTesting,
 } from "./authorize_metrics";
 import {
+   BYPASS_AUTHORIZE_HEADER,
+   BYPASS_AUTHORIZE_PREVIOUS_SECRET_ENV,
+   BYPASS_AUTHORIZE_SECRET_ENV,
+   readBypassAuthorize,
+} from "./authorize_bypass_header";
+import {
    hasCallerAuthorizeAnnotation,
    lastCallerGuardRefusalKind,
    setMalloyParserLoaderForTest,
@@ -21,6 +27,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
+import { installSettings } from "./test_helpers/settings_env";
 
 describe("authorize_metrics", () => {
    let harness: MetricsHarness;
@@ -118,6 +125,32 @@ describe("authorize_metrics", () => {
             entry_point: "runnable",
          }),
       ).toBe(2);
+   });
+
+   it("readBypassAuthorize counts the previous secret, and only the previous secret", async () => {
+      const { restore } = installSettings({
+         env: {
+            [BYPASS_AUTHORIZE_SECRET_ENV]: "new",
+            [BYPASS_AUTHORIZE_PREVIOUS_SECRET_ENV]: "old",
+         },
+      });
+      try {
+         const read = (value: string) =>
+            readBypassAuthorize({
+               headers: { [BYPASS_AUTHORIZE_HEADER]: value },
+            });
+         expect(read("new")).toBe(true);
+         expect(read("old")).toBe(true);
+         expect(read("wrong")).toBeUndefined();
+      } finally {
+         restore();
+      }
+      expect(
+         await harness.collectCounter(
+            "publisher_authorize_bypass_previous_secret_total",
+            {},
+         ),
+      ).toBe(1);
    });
 
    it("publisher_authorize_row_level_total ticks per call, labeled by decision", async () => {
