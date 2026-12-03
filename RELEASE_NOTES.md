@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — an index rebuild writes only the retrieval rows that changed
+
+**[fix] A package's index rebuild now updates the stored retrieval rows as a diff, in one transaction per table, instead of deleting them all and inserting them again (pre-existing, 0.18.10 and earlier).** `catalog_nodes`, `catalog_edges`, `dimension_values` and `dimension_value_reads` each insert the rows that are new, update the ones whose content changed, delete the ones that are gone and leave the rest unwritten. A rebuild that fails part-way leaves the previous rows instead of an empty or half-written table. Searches read the same rows as before; the embedding tables are untouched by this write, and their own sync still refreshes a changed row and removes a deleted one. No setting, API or stored layout changes.
+
 ## [Unreleased] — a fatal DuckDB error no longer breaks a connection until restart
 
 **[fix] A DuckDB `INTERNAL` or `FATAL` error now costs the statements in flight, not the connection (pre-existing, 0.18.10 and earlier).** The error invalidated the shared DuckDB instance, and every later query on that connection failed on that server until it restarted; its other connections were unaffected. Now the statement that crashed the instance answers a `400` (`reason: CONNECTION_CRASHED_BY_QUERY`, below). Every other statement in flight on that instance is interrupted, so a long query does not hold the replacement, and answers a retryable `503` (`reason: CONNECTION_REPLACING`, `Retry-After: 5`), since the same query succeeds on the fresh instance. The next lookup gets a fresh instance. What recovers:
