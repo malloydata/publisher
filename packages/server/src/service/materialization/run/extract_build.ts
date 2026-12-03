@@ -409,7 +409,7 @@ async function buildFromOrigin(
                session,
                planned.sql,
                (deltaSQL) =>
-                  issuePassthroughRead(
+                  (context.deps?.read ?? issuePassthroughRead)(
                      session,
                      sourceType,
                      handle,
