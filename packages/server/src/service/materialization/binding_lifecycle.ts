@@ -21,6 +21,10 @@
  */
 
 import {
+   digestSharedConnections,
+   digestSharedConnectionsOf,
+} from "../connection_digest_peers";
+import {
    type ColumnContract,
    compatible,
    contractWithoutPassedKeys,
@@ -91,6 +95,8 @@ import {
    applyObservedColumns,
    type DriftDeclaration,
    bindDatabaseEntries,
+   connectionsByAddress,
+   type ConnectionGuard,
    bindStorageEntries,
    deriveDatabaseServeBindings,
    holdStorageToContracts,
@@ -1161,6 +1167,9 @@ export class BindingLifecycle implements BoundTables {
     * always has.
     */
    async bindCompiled(update: BindUpdate) {
+      // Which connections may share a digest, read before the bind holds an
+      // entry to them (connectionGuard); unread, every one may.
+      await digestSharedConnections(this.owner.malloyConfig?.());
       await this.commit(() => this.applyBind(update), update.models);
       this.afterBind(update);
    }
@@ -2047,12 +2056,19 @@ export class BindingLifecycle implements BoundTables {
    private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
       const eligibility = this.plan.databaseSourceEligibility;
       const dialects = new Map<string, string>();
-      for (const source of Object.values(this.plan.buildPlan?.sources ?? {})) {
+      const planned = Object.values(this.plan.buildPlan?.sources ?? {});
+      for (const source of planned) {
          if (source.sourceEntityId && source.dialect) {
             dialects.set(source.sourceEntityId, source.dialect);
          }
       }
-      const admitted = bindDatabaseEntries({ entries, eligibility, dialects });
+      const admitted = bindDatabaseEntries({
+         entries,
+         eligibility,
+         dialects,
+         connections: connectionsByAddress(planned),
+         guard: this.connectionGuard(),
+      });
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();
       for (const decline of admitted.declined) {
          recordSourceDeclined(decline.reason);
@@ -2111,6 +2127,7 @@ export class BindingLifecycle implements BoundTables {
          destinationSchema: this.destinationSchema(),
          eligibility: this.plan.sourceEligibility,
          kindOf: this.bindingKinds(),
+         guard: this.connectionGuard(),
       });
       // Once per stored table: a source's alias names share its binding's
       // virtual handle.
@@ -2231,7 +2248,20 @@ export class BindingLifecycle implements BoundTables {
          persistSchema: (sourceID) =>
             persistStoredColumnsOf(this.declarationLookup(sourceID)),
          notPersist: (sourceID) => viewBuilds.has(sourceID),
+         guard: this.connectionGuard(),
       });
+   }
+
+   /**
+    * What every bind holds an entry's connection to: the plan's withheld
+    * keys, and the configured connections that may share a digest.
+    */
+   connectionGuard(): ConnectionGuard {
+      return {
+         withheld: this.plan.withheldKeys,
+         // A spec's owner may hold no config: then none is known to share.
+         digestShared: digestSharedConnectionsOf(this.owner.malloyConfig?.()),
+      };
    }
 
    /** Every model's persisted views' generated build sources, by sourceID. */
