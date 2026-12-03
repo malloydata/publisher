@@ -116,6 +116,9 @@ class TruthMode(unittest.TestCase):
         self.assertFalse((tmp / "truth-model" / "history.malloy").exists())
         self.assertIsNone(spawned[0]["mcp_url"])
         self.assertEqual(spawned[0]["cwd"], tmp / "truth-model")
+        # What each derivation cost travels with its case.
+        (case,) = [json.loads(l) for l in (tmp / "new_cases.jsonl").read_text().splitlines()]
+        self.assertEqual(case["deriveCostUsd"], 0.4213)
 
     def test_a_pinned_version_is_read_for_the_model_and_every_query(self):
         """`-opt`'s latest can be a version without the truth model (a version
@@ -272,6 +275,12 @@ class JsonAndCost(unittest.TestCase):
         rc, _, _ = self.run_main("source: t is x.table('e')", "--allow-unparsed-json")
         self.assertEqual(rc, 0)
 
+    def test_each_question_and_the_run_print_their_cost(self):
+        rc, out, err = self.run_main("dimension: c is json_value!(payload, '$.c')")
+        self.assertEqual(rc, 0)
+        self.assertIn("$0.25", out)
+        self.assertIn('"cost_usd": 0.25', out)
+        self.assertIn("derived 1 question(s): $0.25 in all", err)
 
 if __name__ == "__main__":
     unittest.main()

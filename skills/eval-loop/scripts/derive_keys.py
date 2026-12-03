@@ -242,6 +242,10 @@ def target_texts(a) -> list[str]:
     return [f.read_text(errors="replace") for f in config.malloy_files(pathlib.Path(root))]
 
 
+def money(usd: float | None) -> str:
+    return "cost unknown" if usd is None else f"${usd:.2f}"
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--candidates", required=True, type=pathlib.Path)
@@ -310,9 +314,14 @@ def main(argv: list[str]) -> int:
             mcp_url=None if truth else a.mcp_url,
             tools=truth_tools() if truth else TOOLS, cwd=cwd, turns=30,
             timeout=max(60, int(deadline - time.monotonic()) + 120))
-        return to_case(c, agent_harness.last_json_object(r.text or ""), a.source)
+        case, outcome = to_case(c, agent_harness.last_json_object(r.text or ""), a.source)
+        # What deriving it cost, kept with the case as provenance.
+        case["deriveCostUsd"] = None if r.cost_usd is None else round(r.cost_usd, 4)
+        return case, outcome
 
     counts: dict[str, int] = {}
+    spent: list[float] = []
+    unknown = 0
     with futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as pool, out.open("a") as f:
         for res in pool.map(derive, todo):
             if res is None:
@@ -322,8 +331,17 @@ def main(argv: list[str]) -> int:
             f.write(json.dumps(case) + "\n")
             f.flush()
             counts[outcome] = counts.get(outcome, 0) + 1
-            print(f"{case['qid']}  {case['split']:<8} {outcome}")
-    print(json.dumps({"written_to": str(out), **counts}))
+            cost = case.get("deriveCostUsd")
+            if cost is None:
+                unknown += 1
+            else:
+                spent.append(cost)
+            print(f"{case['qid']}  {case['split']:<8} {outcome:<14} {money(cost)}")
+    total = round(sum(spent), 4) if spent else None
+    print(f"# derived {sum(counts.values())} question(s): {money(total)} in all"
+          + (f" ({unknown} with no cost reported)" if unknown else ""), file=sys.stderr)
+    print(json.dumps({"written_to": str(out), **counts, "cost_usd": total,
+                      "cost_unreported": unknown}))
     return 0 if not counts.get("not_started") else 3
 
 
