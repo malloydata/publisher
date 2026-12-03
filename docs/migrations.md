@@ -323,6 +323,12 @@ The embedded store's engine sets three limits worth knowing before writing the S
   history against every release's schema, and that `checksums.ts` matches the files. A new migration usually needs a case
   here for the store it changes: seed the old shape, call `forgetMigrationLedger` from
   `src/test_helpers/pre_ledger_store.ts` if the shape predates the ledger, migrate, and read the rows back.
+- `tests/integration/store_migrations/ledger_scenarios.integration.spec.ts`: one real server and one server root
+  walked through what an operator meets: fresh, restart, a ledger row deleted, renamed and given another
+  checksum, each repair this page gives, a newer release's row (compatible, then not), and a drifted retrieval
+  cache table cleared by `--initialize-storage`. After each step it asserts the server's answer (ready, or
+  refused with readiness 503, liveness 200 and the reason in `/api/v0/status`) and the ledger, and prints the
+  ledger.
 - `tests/integration/store_migrations/`: the stores 0.10.7, 0.17.1 and 0.18.10 wrote, as gzipped fixtures,
   upgraded by a second process and read back row by row; and a migration killed mid-transaction by `SIGKILL`.
   To add a release's store, run `bun hammer/store/build_fixtures.ts <version>` with `HAMMER_STORE_WORK_DIR`
