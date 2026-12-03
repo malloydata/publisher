@@ -612,6 +612,20 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
             self.assertIn("no golden.rubric: q0, q1", out.getvalue())
             self.assertIn("Fix: write each one's rubric", out.getvalue())
 
+    def test_a_value_free_key_with_no_status_promotes_like_a_provisional_one(self):
+        self.write({"kind": "unanswerable", "rubric": "names the gap"},
+                   {"kind": "criteria"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            r = verify(self.tmp, None, "samples", promote=True)
+        self.assertEqual(r["promoted"], ["q0"])
+        stored = [json.loads(l) for l in (self.tmp / "cases.jsonl").read_text().splitlines()]
+        self.assertEqual(stored[0]["golden"]["status"], "verified")
+        self.assertNotIn("status", stored[1]["golden"])   # no rubric: left as it was
+        self.assertIn("q0: unanswerable, settled by its rubric (no value to re-derive); it had no "
+                      "status, read as provisional", out.getvalue())
+        self.assertIn("no golden.rubric: q1", out.getvalue())
+
     def test_a_promoted_value_free_key_says_why(self):
         self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap"})
         out = io.StringIO()

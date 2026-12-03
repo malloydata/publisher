@@ -1588,8 +1588,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     if promote:
         for c in keyed:
             g = c["golden"]
+            # A key with no status at all is one nobody has verified: it
+            # promotes as a provisional one does.
             if (g.get("kind") in ("unanswerable", "criteria")
-                    and g.get("status") == "provisional"):
+                    and g.get("status") in ("provisional", None)):
                 # Settled by its own text: there is no value to re-derive, and
                 # the refusal (or the clauses) is the whole key. Left
                 # provisional, the answer judge refused a verdict on exactly
@@ -1598,11 +1600,13 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 if not str(g.get("rubric") or "").strip():
                     no_rubric.append(c["qid"])
                     continue
+                had_status = g.get("status") is not None
                 g["status"] = "verified"
                 g["verifiedBy"] = "authored_criteria"
                 promoted.append(c["qid"])
                 value_free_reasons.append(
-                    f"{c['qid']}: {g['kind']}, settled by its rubric (no value to re-derive)")
+                    f"{c['qid']}: {g['kind']}, settled by its rubric (no value to re-derive)"
+                    + ("" if had_status else "; it had no status, read as provisional"))
 
     # Promotion through the ledger. `verified` here means two derivations of
     # the value agree (the second derivation, as always) AND every definition

@@ -92,8 +92,8 @@
                "size": 36726
             },
             "scripts/verify_goldens.py": {
-               "digest": "sha256:ef8d51d679f423c85a59d201ce6fd68afd5ad75542b231c51b5b4c1064683b9a",
-               "size": 104883
+               "digest": "sha256:250adc2407aa96b0e83dcc6d60bc5f9312f64d89ac8682c5992cbf2dd0f841b7",
+               "size": 105159
             }
          },
          "bodies": {
