@@ -22,7 +22,13 @@ describe("checkPullRequest", () => {
     expect(
       checkPullRequest({ title: "feat!: flip a default", changesets }),
     ).toEqual([]);
-    expect(checkPullRequest({ title: "fix: honest", changesets })).toEqual([]);
+  });
+
+  it("refuses a minor changeset on a title that is not breaking", () => {
+    const changesets = [{ path: ".changeset/a.md", text: MINOR }];
+    expect(
+      checkPullRequest({ title: "feat: add a flag", changesets }).join(),
+    ).toContain('a feature or a fix is "patch"');
   });
 
   it("requires a breaking change to carry a changeset", () => {
