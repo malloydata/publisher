@@ -525,6 +525,10 @@ export function emitMeasureExpr(e: MeasureExpr): string {
          return `(${emitMeasureExpr(e.expr)})`;
       case "partial":
          return `${identifier(e.column)}.${reaggregateText(e.reaggregate)}()`;
+      case "distinct_partial":
+         // The grain column holds each value of the counted field; a group
+         // whose partial is 0 had no row the leaf's filters kept.
+         return `count(${identifier(e.counted)}) { where: ${identifier(e.column)} > 0 }`;
    }
 }
 
