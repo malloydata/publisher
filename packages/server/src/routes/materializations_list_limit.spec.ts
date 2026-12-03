@@ -37,7 +37,7 @@ describe("GET …/materializations ?limit", () => {
       expect((seen[0] as { limit?: number }).limit).toBeUndefined();
    });
 
-   for (const bad of ["abc", "0", "-1", "1.5", "", "5x", "NaN"]) {
+   for (const bad of ["abc", "0", "-1", "1.5", "5x", "NaN"]) {
       it(`refuses limit=${JSON.stringify(bad)} with a 400 rather than an unbounded or empty list`, async () => {
          const { app: a, seen } = app();
          const res = await request(a).get(`${LIST}?limit=${bad}`);
@@ -46,6 +46,12 @@ describe("GET …/materializations ?limit", () => {
          expect(seen).toHaveLength(0);
       });
    }
+
+   it("reads an empty limit as unset, as an absent one", async () => {
+      const { app: a, seen } = app();
+      expect((await request(a).get(`${LIST}?limit=`)).status).toBe(200);
+      expect((seen[0] as { limit?: number }).limit).toBeUndefined();
+   });
 
    it("refuses a repeated limit", async () => {
       const { app: a } = app();
