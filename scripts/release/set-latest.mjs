@@ -166,7 +166,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     });
     // Each scaffolder version's package.json names the server it pins.
     const registry = await fetch(
-      `https://registry.npmjs.org/${SCAFFOLDER.replace("/", "%2f")}`,
+      `https://registry.npmjs.org/${SCAFFOLDER.replaceAll("/", "%2f")}`,
     );
     if (!registry.ok) {
       throw new Error(

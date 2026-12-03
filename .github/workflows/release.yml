@@ -72,7 +72,8 @@ env:
 permissions: {}
 
 # One release at a time, from its plan to its last mark: a second run waits,
-# then finds what the first one left. The plan job relies on it: it alone reads
+# then finds what the first one left (a third replaces the waiting one, and
+# finds the same). The plan job relies on it: it alone reads
 # and changes the drafts and tags. Canaries and the scheduled image job are not
 # releases and stay out of it.
 concurrency:
@@ -85,6 +86,9 @@ concurrency:
 jobs:
   route:
     name: Route
+    # Only main releases. The environments admit only main as well; this stops
+    # a dispatch from another branch before any job starts.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -365,7 +369,7 @@ jobs:
             --creator "$EVIDENCE_BOT"
 
   # The release, in three phases (RELEASING.md, "How a release happens"):
-  # stage (build, pack, check, sign; nothing public, everything in a draft
+  # stage (build, pack, check, sign; nothing released, everything in a draft
   # GitHub Release), commit (the tags), publish (only what was staged). A run
   # that fails while staging claimed nothing; the next run deletes its draft. A
   # run that fails after tagging is finished by the next run, from the draft.

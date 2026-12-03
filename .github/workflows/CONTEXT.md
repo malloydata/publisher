@@ -71,9 +71,8 @@ A nightly failure is reported the way every scheduled run is today, by GitHub's 
 the failed run. Slack reporting for the nightly workflows is tracked separately and will be a step of
 its own in each of them.
 
-The two npm publish workflows below do re-run their own package's suite, against the exact ref being
-published, because a PR run proves nothing about the ref a dispatch actually targets. What they do
-not repeat is the server suites and the Linux-only e2e suite.
+A release does not re-run the suites: it releases a commit already on `main`, whose PR passed them,
+and `stage-npm` builds and checks the packages from that commit (Publishing, below).
 
 `app-playwright.yml` runs the browser suite on every PR, whatever its base (a PR stacked on another
 PR's branch included), against a server where every package outside the authoring environments is a

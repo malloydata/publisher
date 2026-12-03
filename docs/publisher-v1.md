@@ -877,7 +877,7 @@ R is the last 0.x minor before 1.0.0, the first release in which steps 4, 5 and 
 
 ### Step 8: the 1.0.0 release (no earlier than R + 90 days)
 
-The first major release, which removes `/api/v0` and every deprecated feature: one release, one **BREAKING** section in `RELEASE_NOTES.md`, the spec, clients and docs updated in the same PRs. What it removes is [section 5](#5-what-10-removes); 1.1 deletes the readers of the manifest keys and annotations 1.0 refused. From 1.0.0 the contracts in [What 1.0 promises](#what-10-promises) are in force.
+The first major release, which removes `/api/v0` and every deprecated feature: one release, its breaking changeset carrying the migration notes ([RELEASING.md](../RELEASING.md)), the spec, clients and docs updated in the same PRs. What it removes is [section 5](#5-what-10-removes); 1.1 deletes the readers of the manifest keys and annotations 1.0 refused. From 1.0.0 the contracts in [What 1.0 promises](#what-10-promises) are in force.
 
 ### Track B: the rest of the storage design
 
@@ -1107,7 +1107,7 @@ Acceptance: setting every old variable changes no setting and logs one warning e
 
 ## 5. What 1.0 removes
 
-The 1.0.0 release (step 8) is one release with one **BREAKING** section in `RELEASE_NOTES.md`; the spec, clients and docs are updated in the same PRs. Everything below is counted by then (section 4, step 4 adds the counters), so the release notes can say what the community still used.
+The 1.0.0 release (step 8) is one release whose breaking changeset carries the migration notes; the spec, clients and docs are updated in the same PRs. Everything below is counted by then (section 4, step 4 adds the counters), so the release notes can say what the community still used.
 
 ### How usage is measured
 

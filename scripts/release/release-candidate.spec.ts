@@ -72,10 +72,9 @@ describe("where a release goes", () => {
     primary: { line },
   });
 
-  it("a Publisher release: npm latest, Docker latest and the line, GitHub's latest", () => {
+  it("a Publisher release: npm latest, its version, GitHub's latest", () => {
     expect(destinations(plan("publisher", "0.19.1"))).toEqual({
       dist_tag: "latest",
-      docker_tags: "latest 0.19",
       publisher_version: "0.19.1",
       latest: "true",
     });
@@ -88,7 +87,6 @@ describe("where a release goes", () => {
       ),
     ).toEqual({
       dist_tag: "latest",
-      docker_tags: "latest 0.19",
       publisher_version: "0.19.5",
       latest: "true",
     });
@@ -97,7 +95,6 @@ describe("where a release goes", () => {
   it("a skills-only release: no image, and not GitHub's latest release", () => {
     expect(destinations(plan("skills", "0.1.66"))).toEqual({
       dist_tag: "latest",
-      docker_tags: "",
       publisher_version: "",
       latest: "false",
     });
