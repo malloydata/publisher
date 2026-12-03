@@ -723,10 +723,11 @@ describe("the extracts contract", () => {
       );
       const unqualified = row("extract-table-unqualified");
       for (const part of [
-         "`schema` on Postgres and the others",
+         "`schema` on Postgres",
          "`project` on BigQuery",
-         "`database and schema` on Snowflake",
-         "`absolute path`",
+         "`database and schema` on Snowflake and SQL Server (where `dbo` is never assumed)",
+         "`database` on MySQL",
+         "`catalog and schema` on Trino and Databricks",
       ]) {
          expect(unqualified).toContain(part);
       }
@@ -884,6 +885,59 @@ describe("the extracts contract", () => {
       ]) {
          expect(d).toContain(phrase);
       }
+   });
+
+   it("origins, identity and phase 1's settled wording", () => {
+      for (const schemas of [v0, v1]) {
+         const plan = schemas.ExtractPlan.properties ?? {};
+         expect(flat(plan.target?.description)).toContain(
+            "Each part matches `^[A-Za-z_][A-Za-z0-9_]*$`",
+         );
+         expect(flat(plan.address?.description)).toContain(
+            "for a `.sql()` origin, its SQL text and its connection's identity; for a `publisher` proxy, the remote connection's identity as the remote reports it",
+         );
+         expect(flat(schemas.ExtractManifestFields.description)).toContain(
+            "a `dataAsOf` that is not an ISO 8601 timestamp with a date, a time and a zone, or one more than five minutes ahead of the server's clock",
+         );
+         expect(
+            flat(
+               schemas.ExtractFinding.properties?.location?.properties?.line
+                  ?.description,
+            ),
+         ).toContain(
+            "the target's declaration (the query, view or source, not its `#(extract)` annotation)",
+         );
+      }
+      const d = flat(docs);
+      const row = (begin: string) =>
+         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+      for (const phrase of [
+         "An extract reads from every connection type but MotherDuck",
+         "DuckLake is an origin only for a chained extract",
+         "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches; a file read by URL, by the URL and its ETag",
+         "the remote connection's identity, as the remote reports it, never the proxy's `connectionUri`",
+         "for a `.sql()` origin of a generated extract, its SQL text and the connection's identity",
+         "A joined source's gate counts, at any depth. This is stricter than a stored table's build",
+         "not its `#(extract)` annotation's",
+         "a `dataAsOf` that is not an ISO 8601 timestamp with a date, a time and a zone, or one more than five minutes ahead of the server's clock",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      expect(row("| `extract-into-invalid`")).toContain(
+         "each a letter or underscore followed by letters, digits and underscores",
+      );
+      expect(row("| `extract-table-unqualified`")).toContain(
+         "a path that escapes the root, or an absolute local path, is refused",
+      );
+      expect(row("| `extract-table-unqualified`")).not.toContain(
+         "must be a URL or an absolute path",
+      );
+      expect(row("| `extract-origin-unsupported`")).toContain(
+         "every type but MotherDuck is an origin",
+      );
+      expect(row("| `extract-raw-sql`")).toContain(
+         "`A statement on '<connection>' reads <what>, which it may not: in a package that declares extracts into '<connection>', SQL on it reads only one SELECT over the package's own extracts and the tables of <connection>'s main schema or one its readableSchemas lists`",
+      );
    });
 
    it("docs/extracts.md words every finding code with its class", () => {

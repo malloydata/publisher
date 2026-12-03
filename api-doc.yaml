@@ -14999,7 +14999,8 @@ components:
             The logical name readers write, `<connection>.<name>` as `into=`
             names it (`credible.orders`): `credible.table('orders')` in this
             package reads the extract. One extract per target per package.
-            `<name>` is letters, digits and underscores.
+            Each part matches `^[A-Za-z_][A-Za-z0-9_]*$`: a letter or
+            underscore, then letters, digits and underscores.
         address:
           type: string
           pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
@@ -15008,8 +15009,11 @@ components:
             `<name>` lower-cased. The hash covers the extract query's text and
             the text of every definition it reads (its upstream sources and
             queries, transitively), its `into=` target, the dataset identity
-            of each connection it reads (never a credential or a principal),
-            and the environment and package. It does not cover the package
+            of each connection it reads (never a credential or a principal;
+            for a `.sql()` origin, its SQL text and its connection's
+            identity; for a `publisher` proxy, the remote connection's
+            identity as the remote reports it), and the environment and
+            package. It does not cover the package
             version or the SQL Malloy emits, so a new version whose extract is
             unchanged has the same address, and a host builds an address once
             and binds its tables to every version of the package that plans
@@ -15136,7 +15140,9 @@ components:
         accept (an `address` that is not this version's plan's, a name that
         is not `<address>__g<generation>`, a destination that is not over the
         target's catalog, two entries for one target, an extract entry with
-        no `dataAsOf`) binds nothing for its
+        no `dataAsOf`, a `dataAsOf` that is not an ISO 8601 timestamp with a
+        date, a time and a zone, or one more than five minutes ahead of the
+        server's clock) binds nothing for its
         target, which reports `not_built` on `/status` with `problem` saying
         why; the rest of the manifest binds as usual. Two entries for one
         target, two generations or two addresses alike, bind neither:
@@ -15355,7 +15361,8 @@ components:
             line:
               type: integer
               description: >-
-                0-based line of the extract query's declaration, when known.
+                0-based line of the target's declaration (the query, view or
+                source, not its `#(extract)` annotation), when known.
                 Structured line fields are 0-based (LSP, as in Malloy,
                 `/compile`, `compile_model` and v1 `Range`); rendered
                 `<file>:<line>:` text is 1-based.
