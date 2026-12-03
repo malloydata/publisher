@@ -2760,6 +2760,10 @@ paths:
         The submitted source is appended to the full model content, giving it
         access to all sources, imports, and queries defined in the model.
         Relative imports resolve correctly against sibling model files.
+        A notebook (`.malloynb`) path is accepted at scope `append`, where the source is
+        appended to the notebook's code cells, in order, the model `/query`
+        runs text against on that path, and at scope `package` with no source.
+        Scope `file`, and scope `package` with a source, refuse it.
         Returns compilation status and any problems (errors or warnings) found.
 
         When the submitted source (scope `append`) carries a model-level

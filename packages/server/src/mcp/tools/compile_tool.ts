@@ -21,7 +21,7 @@ const compileShape = {
    modelPath: z
       .string()
       .describe(
-         "Path to the .malloy model the check targets: the namespace the source is appended to (scope append), or the file it replaces (scope file / package-with-source).",
+         "Path to the .malloy model the check targets: the namespace the source is appended to (scope append), or the file it replaces (scope file / package-with-source). A .malloynb notebook is taken at scope append, against its code cells.",
       ),
    source: z
       .string()

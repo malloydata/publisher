@@ -14,6 +14,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { recordAuthorizeGuardRejection } from "../authorize_metrics";
+import { MalloySQLStatementType } from "@malloydata/malloy-sql";
+import { parseMalloynb } from "./deprecated/malloynb";
 import { NOTEBOOK_FILE_SUFFIX } from "../constants";
 import {
    AccessDeniedError,
@@ -405,15 +407,17 @@ function assertValidCompileRequest({
          throw err;
       }
    }
-   // A notebook (.malloynb) is markdown + cells, not a model, so compiling
-   // against it only yields a confusing parse error.
+   // A notebook (.malloynb) is markdown + cells. Text appended to it is
+   // compiled against its code cells, the model /query runs it in; it has no
+   // file text to replace.
    if (
       modelName.endsWith(NOTEBOOK_FILE_SUFFIX) &&
-      (scope !== "package" || source !== undefined)
+      (scope === "file" || (scope === "package" && source !== undefined))
    ) {
       throw new BadRequestError(
-         `Cannot compile against a notebook ("${modelName}"). ` +
-            `/compile takes a .malloy model path.`,
+         `Cannot compile a notebook ("${modelName}") at scope "${scope}". ` +
+            `Fix: use scope "append" to check text against the notebook's ` +
+            `cells, or name a .malloy model to replace its text.`,
       );
    }
 }
@@ -466,12 +470,22 @@ async function openCompileContext(
    const substitute = scope !== "package" || source !== undefined;
    const overlaid = overlayByUrl(packagePath, overlay);
    const diskReader = packageURLReader(packagePath);
+   // A notebook is read as its code cells wherever the append compiles it.
+   const notebookUri = modelName.endsWith(NOTEBOOK_FILE_SUFFIX)
+      ? pathToFileURL(modelPath).toString()
+      : undefined;
    const interceptingReader = {
       readURL: async (url: URL) => {
          if (substitute && url.toString() === virtualUri) {
             return fullSource;
          }
-         return overlaid.get(overlayKey(url)) ?? diskReader.readURL(url);
+         const text =
+            overlaid.get(overlayKey(url)) ?? (await diskReader.readURL(url));
+         if (url.toString() !== notebookUri) return text;
+         return notebookMalloyText(
+            typeof text === "string" ? text : text.contents,
+            modelName,
+         );
       },
    };
 
@@ -602,15 +616,15 @@ async function appendToSavedModel(
    source: string | undefined,
    virtualUri: string,
 ): Promise<{ fullSource: string; callerRegion: CallerRegion }> {
+   const notebook = modelPath.endsWith(NOTEBOOK_FILE_SUFFIX);
    let modelContent = "";
    try {
       // Confined: a saved model that links out of the package is not read.
-      modelContent = await readPackageURL(
-         packagePath,
-         pathToFileURL(modelPath),
-      );
+      const saved = await readPackageURL(packagePath, pathToFileURL(modelPath));
+      modelContent = notebook ? notebookMalloyText(saved, modelPath) : saved;
    } catch {
-      // Empty content; a missing model is refused by `loadAppendBase`.
+      // Empty content; a missing model (or an unparseable notebook) is
+      // refused by `loadAppendBase`.
    }
    const fullSource = modelContent
       ? `${modelContent}\n${source}`
@@ -634,11 +648,23 @@ async function appendToSavedModel(
       // 0-based: the appended text starts on the line after the model's.
       fromLine: modelContent ? modelContent.split("\n").length : 0,
       text: source ?? "",
-      ...(modelContent
+      // A notebook's cells do not sit where they do in its file.
+      ...(modelContent && !notebook
          ? { savedUrl: pathToFileURL(modelPath).toString() }
          : {}),
    };
    return { fullSource, callerRegion };
+}
+
+/**
+ * A notebook's code cells, in order, as one model's text: the model the
+ * notebook's cells compile to, one cell extending the last.
+ */
+function notebookMalloyText(fileText: string, modelPath: string): string {
+   return parseMalloynb(fileText, modelPath)
+      .statements.filter((s) => s.type === MalloySQLStatementType.MALLOY)
+      .map((s) => s.text)
+      .join("\n");
 }
 
 /**

@@ -127,4 +127,47 @@ describe("inherited where: declared in a file imported by name only (HTTP E2E)",
       const text = await res.text();
       expect({ status: res.status, text }).toMatchObject({ status: 200 });
    });
+
+   describe("a notebook path", () => {
+      const NOTEBOOK = "joined/ACTIVITY.malloynb";
+      const QUERY = "run: turn_activity -> { aggregate: calls }";
+
+      it("/compile at scope append checks text against the notebook's cells, as /query runs it", async () => {
+         const compiled = await post("compile", { source: QUERY }, NOTEBOOK);
+         const text = await compiled.text();
+         expect({ status: compiled.status, text }).toMatchObject({
+            status: 200,
+         });
+         expect(JSON.parse(text)).toMatchObject({ status: "success" });
+         const rows = await rowsOf(
+            await post("query", { query: QUERY, compactJson: true }, NOTEBOOK),
+         );
+         expect(rows).toEqual([{ calls: 2 }]);
+      });
+
+      it("/compile at scope append reports a name the notebook does not define", async () => {
+         const res = await post(
+            "compile",
+            { source: "run: turn_activity -> { aggregate: nope }" },
+            NOTEBOOK,
+         );
+         const body = (await res.json()) as {
+            status: string;
+            problems?: { message: string }[];
+            diagnostics?: { message: string }[];
+         };
+         expect(body.status).toBe("error");
+         expect(JSON.stringify(body)).toContain("nope");
+      });
+
+      it("/compile at scope file still refuses a notebook, saying which scope to use", async () => {
+         const res = await post(
+            "compile",
+            { source: QUERY, scope: "file" },
+            NOTEBOOK,
+         );
+         expect(res.status).toBe(400);
+         expect(await res.text()).toContain('use scope \\"append\\"');
+      });
+   });
 });

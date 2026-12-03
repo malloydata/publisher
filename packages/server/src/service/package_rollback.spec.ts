@@ -170,10 +170,11 @@ describe("publish-validation rollback (real Environment)", () => {
    // DEPRECATED FEATURE COVERAGE — delete together with
    // `.malloynb` notebooks (see RELEASE_NOTES deprecations).
    describe("deprecated: .malloynb notebooks", () => {
-      it("compileSource rejects a notebook path; a model path still compiles", async () => {
-         // /compile appends source to the target MODEL's content for context; a
-         // notebook isn't a valid target and must be rejected up front (not left to
-         // a confusing downstream parse error).
+      it("compileSource checks a notebook path at append, refuses it at file, and a model path still compiles", async () => {
+         // At append, /compile checks the text against the notebook's Malloy
+         // cells, as /query runs it. At file scope a notebook is not Malloy
+         // text, so it is refused up front rather than left to a confusing
+         // downstream parse error.
          const env = await Environment.create("testEnv", envPath, []);
          const pkgDir = path.join(envPath, "pkg");
          await writePackageDir(pkgDir, {}, GOOD_MODEL);
@@ -183,8 +184,26 @@ describe("publish-validation rollback (real Environment)", () => {
          );
          await env.addPackage("pkg");
 
+         // This notebook has no code cells, so `ones` is not defined there.
+         const appended = await env.compileSource(
+            "pkg",
+            "report.malloynb",
+            "run: ones",
+         );
+         expect(
+            appended.problems.some(
+               (p) => p.severity === "error" && p.message.includes("ones"),
+            ),
+         ).toBe(true);
          await expect(
-            env.compileSource("pkg", "report.malloynb", "run: ones"),
+            env.compileSource(
+               "pkg",
+               "report.malloynb",
+               "run: ones",
+               false,
+               undefined,
+               "file",
+            ),
          ).rejects.toBeInstanceOf(BadRequestError);
 
          // The .malloy model still compiles ad-hoc source (no regression).
