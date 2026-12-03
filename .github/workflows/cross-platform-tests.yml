@@ -32,8 +32,8 @@ on:
         default: false
       restore_cache:
         description: >-
-          Restore and save the Bun install cache. release.yml passes false: a
-          run that gates a publish reads no Actions cache (CONTEXT.md).
+          Restore and save the Bun install cache. release-gates.yml passes
+          false: a run that gates a publish reads no Actions cache (CONTEXT.md).
         type: boolean
         required: false
         default: true

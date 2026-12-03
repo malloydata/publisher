@@ -80,7 +80,8 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 A prerelease version is the version the next release will have, then the commit's merge time and its
 short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
 merged. Merges do not wait for one another's prereleases, and a tag only moves forward: a prerelease
-that finishes after a newer one is published without moving the tag. A release publishes no canary,
+that finishes after a newer one is published without moving the tag, under the `build` dist-tag,
+since npm sets a tag on every publish. A release publishes no canary,
 so after a release `@canary` keeps naming the last canary until the next push publishes a newer one.
 
 The npm canary is published for every push; the Docker canary is the expensive part, a multi-arch
@@ -214,7 +215,7 @@ changes nothing about what ships.
                      on the schedule: newest commit since the last release whose marks pass
                                          │
                                          ▼
-                stage: build, pack, check, sign ──▶ draft GitHub Release (nothing public)
+                stage: build, pack, check, sign ──▶ draft GitHub Release (nothing released)
                                          │
                                          ▼
                 commit: tags ──▶ publish what was staged: npm @latest, Docker :latest,
@@ -246,7 +247,7 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    touch. A line with nothing shipped since its last release is not released, and with nothing to
    release, the run ends. If the newest gate run failed, the release takes an earlier commit that
    passed, a run or a few earlier, so a red run still releases what was green.
-4. **It stages the release, with nothing public yet.** It builds that commit with each package's
+4. **It stages the release, with nothing released yet.** It builds that commit with each package's
    version written in, checks the packages (the scaffolder's smoke test among them) and packs them
    into the tarballs npm will get. It builds the multi-arch Docker image, pushes it under a
    `stage-<version>` tag only, and signs and verifies it with cosign. Then it puts the tarballs, the
@@ -269,7 +270,7 @@ access can post a status, and a workflow on any branch can post one with its own
 workflows on `main` can use that App, and it can do nothing else.
 
 **A failed release either claimed nothing or is finished from its draft.** A run that fails while
-staging (step 4) made nothing public; the next run deletes its draft and stages afresh, from the
+staging (step 4) released nothing (only a `stage-<version>` image tag is visible); the next run deletes its draft and stages afresh, from the
 newest passing commit. A run that fails after tagging left a draft that holds everything already
 built and checked, and marks the commit `publisher/release` failed. A release is finished only when
 its last step marks the commit `publisher/release` with its tag, not when its GitHub Release is
@@ -285,7 +286,8 @@ the signed digest, a release already published. **Re-run failed jobs** finishes 
 a new version to work around a failure.
 
 **One release runs at a time.** A release run that starts while another is going waits for it, then
-finds what the first one left. The run that plans is the only one reading or changing the drafts and
+finds what the first one left. Only one run waits: a third replaces the waiting one, which is fine,
+since each run finds the same state. The run that plans is the only one reading or changing the drafts and
 tags.
 
 **Provenance names the release run.** npm's provenance for a release's packages names the release
@@ -366,9 +368,8 @@ nobody move or delete one:
 - **Every PR needs one approving review.** A maintainer or a reviewing agent can give it; the
   reviewer is never the identity that opened the PR.
 - **Tags never move, and only the release App creates them.** A release tag is the release: it names
-  the commit that was published and is where the next release counts from. Each npm package's
-  provenance and each release's pinned example URLs point at it, so a tag that moved would make all
-  of them wrong.
+  the commit that was published and is where the next release counts from. Each release's pinned
+  example URLs and its record point at it, so a tag that moved would make them wrong.
 - The `Release` check runs on `pull_request` and `merge_group` and uses no secrets, so a PR from a
   fork gets the same check as one from a branch here.
 - Publishing runs only in `release.yml`, and only in the `release` environment, which only `main`
@@ -450,6 +451,20 @@ the tag, so the version is never reused: the next release takes the version afte
 list the abandoned version's changes. It refuses a release that finished, and one that shipped
 anything (a version on npm, or the image's version tag), naming what shipped: that one is finished,
 not abandoned.
+
+**A fix has to ship today.**
+Merge it; its push runs the release gates on it. Once they pass, run the `Release` workflow with the
+task `release`, which releases the newest passing commit now, as the schedule would. A dispatch
+before the gates pass releases the newest earlier commit that passed, without the fix. If the
+workflow itself is what is broken, fix it with a PR the same way: there is no path around it, since
+a version published by hand carries no tag or record, and the next release would choose it again.
+
+**What about the nightly stress and upgrade tests?**
+They run on `main` every night and report a failure as any scheduled run does, but they gate no
+release: a release takes the newest commit that passed the release gates (macOS and Windows, and the
+main-thread check). Making the upgrade test a gate is a planned follow-up; the stress test stays
+informational, since one flaky night should not hold a release. The main-thread check has no skip
+switch, on purpose: while it fails, the release takes the newest commit that passed it.
 
 **A release is bad.**
 Move `latest` back, then fix forward. Run the `Release` workflow with the task `set-latest` and the

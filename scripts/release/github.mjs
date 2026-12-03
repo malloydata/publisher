@@ -20,39 +20,6 @@ export function hasToken() {
   return Boolean(token());
 }
 
-/** A GitHub GraphQL call; throws on any error the API reports. */
-export async function graphql(query, variables) {
-  const response = await fetch(`${API}/graphql`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token()}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({ query, variables }),
-  });
-  const result = await response.json();
-  if (!response.ok || result.errors) {
-    throw new Error(`graphql: ${JSON.stringify(result.errors ?? result)}`);
-  }
-  return result.data;
-}
-
-/** Turn on auto-merge for a PR, by its GraphQL node id. */
-export async function enableAutoMerge(nodeId, mergeMethod) {
-  await graphql(
-    `
-      mutation ($id: ID!, $method: PullRequestMergeMethod!) {
-        enablePullRequestAutoMerge(
-          input: { pullRequestId: $id, mergeMethod: $method }
-        ) {
-          clientMutationId
-        }
-      }
-    `,
-    { id: nodeId, method: mergeMethod },
-  );
-}
-
 /** A REST call, with the workflow's token unless `options.token` names another. */
 export async function request(method, path, body, options = {}) {
   const response = await fetch(`${API}${path}`, {

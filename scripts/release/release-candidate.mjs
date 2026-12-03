@@ -36,7 +36,7 @@
 //     and abandoned are in them.
 //
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
-// `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`, `docker_tags`,
+// `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`,
 // `latest`, and for a resume `digest` (the staged image) and `draft_id`.
 
 import { execFileSync } from "node:child_process";
@@ -114,15 +114,14 @@ export function releasesOfTags(tags) {
   return { releases, primary: releases[0] ?? null };
 }
 
-/** Where a release goes: npm dist-tag, Docker tags, GitHub's latest flag. */
+/**
+ * Where a release goes: npm dist-tag, the Publisher version (the image's
+ * tags follow from it, forward.mjs), GitHub's latest flag.
+ */
 export function destinations(plan) {
   const publisher = plan.releases.find((r) => r.line === "publisher");
-  const line = publisher
-    ? publisher.version.split(".").slice(0, 2).join(".")
-    : "";
   return {
     dist_tag: "latest",
-    docker_tags: publisher ? `latest ${line}` : "",
     publisher_version: publisher?.version ?? "",
     latest: String(plan.primary?.line === "publisher"),
   };
