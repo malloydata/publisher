@@ -1066,9 +1066,9 @@ export class DuckDBInstanceUnrecoverableError extends ConnectionError {
  * A connection's own setup (an `attachedDatabases` ATTACH, its `setupSQL`, a
  * DuckLake attach, a package sandbox's session setup) crashed its DuckDB
  * instance with an INTERNAL or FATAL error. A 424 like rejected credentials:
- * the fault is the connection's configuration, so a retry fails the same way
- * (the latch answers it) and a restart reruns the same setup. It names the
- * error class only, as
+ * the fault is usually the connection's configuration, so a retry fails the
+ * same way (the latch answers it) and a restart reruns the same setup. It
+ * names the connection and the error class only, as
  * {@link DuckDBQueryCrashedError} does, since DuckDB's text can quote a value.
  */
 export class ConnectionSetupCrashedError extends ConnectionError {
@@ -1076,9 +1076,12 @@ export class ConnectionSetupCrashedError extends ConnectionError {
       return "connection_setup_crashed";
    }
 
-   constructor(readonly fatalType: "INTERNAL" | "FATAL") {
+   constructor(
+      readonly fatalType: "INTERNAL" | "FATAL",
+      connection: string,
+   ) {
       super(
-         `This connection's own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.`,
+         `Connection "${connection}"'s own setup crashed its database engine (a DuckDB ${fatalType} error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a server restart reruns the same setup, so it helps only when the cause was outside the configuration, such as a file the setup reads.`,
          { callerSafe: true },
       );
       this.name = "ConnectionSetupCrashedError";
@@ -2286,7 +2289,7 @@ const SCHEMA_READ_PREFIXES = [
 ];
 
 /** The driver's own message inside a schema read's error. */
-function driverMessageOf(message: string): string {
+export function driverMessageOf(message: string): string {
    let driverMessage = message;
    for (const prefix of SCHEMA_READ_PREFIXES) {
       driverMessage = driverMessage.replace(prefix, "");

@@ -191,7 +191,7 @@ describe("/status unrecoverable", () => {
       await holdDown("lake", {
          owner: "environment",
          root: salesPath,
-         kind: "ducklake",
+         kind: "duckdb",
       });
 
       expect(await expectProbeFollowsList()).toEqual([
@@ -315,7 +315,7 @@ describe("/status unrecoverable", () => {
       ]);
    });
 
-   it("lists two connection types under one name and root once", async () => {
+   it("lists a held scope only for the connection type it was held as, never for a same-named connection of another type", async () => {
       const salesPath = await environmentPathOf("sales");
       await configure("sales", [
          {
@@ -327,12 +327,14 @@ describe("/status unrecoverable", () => {
       await holdDown("lake", {
          owner: "environment",
          root: salesPath,
-         kind: "duckdb",
+         kind: "ducklake",
       });
+      expect(await expectProbeFollowsList()).toBeUndefined();
+
       await holdDown("lake", {
          owner: "environment",
          root: salesPath,
-         kind: "ducklake",
+         kind: "duckdb",
       });
       expect(await expectProbeFollowsList()).toEqual([
          { environment: "sales", kind: "connection", name: "lake" },

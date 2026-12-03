@@ -2937,14 +2937,14 @@
       "status": 424,
       "json": {
         "code": 424,
-        "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.",
+        "message": "Connection \"lake\"'s own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a server restart reruns the same setup, so it helps only when the cause was outside the configuration, such as a file the setup reads.",
         "reason": "CONNECTION_SETUP_CRASHED"
       },
       "logged": false,
       "logs": []
     },
     "mcp": {
-      "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.",
+      "message": "Connection \"lake\"'s own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a server restart reruns the same setup, so it helps only when the cause was outside the configuration, such as a file the setup reads.",
       "suggestions": [
         "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
         "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again."
@@ -2953,7 +2953,7 @@
       "logs": []
     },
     "mcpSetup": {
-      "message": "This connection's own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package); a retry fails the same way, and a server restart reruns the same setup.",
+      "message": "Connection \"lake\"'s own setup crashed its database engine (a DuckDB INTERNAL error), so every request that needs it fails. Fix the connection's configuration (for a package's own sandbox, reload the package). A retry fails the same way, and a server restart reruns the same setup, so it helps only when the cause was outside the configuration, such as a file the setup reads.",
       "suggestions": [
         "The query and the model are fine. Do not rewrite them, and do not retry: this connection's own setup crashes its database engine, so it fails the same way until the connection's configuration is fixed.",
         "A server restart reruns the same setup. Report that the connection's own setup (its attached databases, setup SQL, DuckLake attach, or a package's sandbox session setup) crashes DuckDB, so the operator can fix the connection; for a package's sandbox, reloading the package tries it again."

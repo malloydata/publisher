@@ -121,8 +121,8 @@ export type UnrecoverableEntry = NonNullable<
 /**
  * The held-down scopes a live environment owns, by environment, kind and
  * name, each once: its connection (the scope's root is the environment's
- * path) or storage destination (the destination root) that its current
- * config still names, or its package's sandbox (the package's directory,
+ * path, and its kind the live connection's type) or storage destination
+ * (the destination root) that its current config still names, or its package's sandbox (the package's directory,
  * with the `versionId` of a loaded version). The roots the sharing module
  * records are mapped here and never leave it. A scope nothing live owns (a
  * deleted environment, a connection or destination the config no longer
@@ -146,7 +146,7 @@ export function unrecoverableEntries(
    >,
 ): UnrecoverableEntry[] {
    const listed = new Map<string, UnrecoverableEntry>();
-   for (const { owner, root, connection } of held) {
+   for (const { owner, root, connection, kind } of held) {
       if (
          owner !== "environment" &&
          owner !== "destination" &&
@@ -160,7 +160,9 @@ export function unrecoverableEntries(
          if (
             owner === "environment" &&
             root === environmentPath &&
-            loaded.listApiConnections().some((c) => c.name === connection)
+            loaded
+               .listApiConnections()
+               .some((c) => c.name === connection && c.type === kind)
          ) {
             entry = { environment, kind: "connection", name: connection };
          } else if (

@@ -115,8 +115,9 @@ in-process:
 - The statement that crashed it answers `400` with `reason: CONNECTION_CRASHED_BY_QUERY`. The message names
   DuckDB's error class (`INTERNAL` or `FATAL`) but not its text, which can quote a value; the log line carries the
   class too. Resending it unchanged crashes the instance again, so do not retry it, here or on another replica. A
-  lookup whose own step crashed it (an `ATTACH` in `attachedDatabases`, say) answers the same, and is not rerun on
-  a fresh instance. A raw SQL statement keeps its generalized `500`.
+  query whose compile-time schema read of a `duckdb.sql()` or `duckdb.table()` source crashed it answers the same.
+  A connection whose own setup crashed it answers `424` instead ([below](#a-connection-publisher-cannot-recover)).
+  A raw SQL statement keeps its generalized `500`.
 - Every other statement in flight on that instance is interrupted, so a long query does not hold the
   replacement, and answers a transient `503` (`reason: CONNECTION_REPLACING`, `Retry-After: 5`), which a router
   reruns on another replica.
@@ -126,7 +127,8 @@ in-process:
 A sibling request that already holds the connection when its instance dies, a table or SQL-source read, and a
 package load answer that `503` too (a load, instead of a compile error), and so does a DuckLake catalog lost from
 its locked instance, however Publisher finds it. A load whose own read crashed the instance keeps its compile
-error, and a reload refused this way keeps serving the models compiled before it. A lookup refused while Malloy
+error, which carries the same fixed words as that `400` (also in `/status` `loadErrors`) rather than DuckDB's
+text, and a reload refused this way keeps serving the models compiled before it. A lookup refused while Malloy
 compiles an inline `duckdb.table()` or `duckdb.sql()` surfaces as a translator error, a `400`, as every lookup
 refusal did before.
 
@@ -151,7 +153,8 @@ costs its connection, never the process:
   a DuckLake attach, a package sandbox's session setup) is not in this list: its configuration is the fault, so a
   restart reruns the crash. It answers `424` with `reason: CONNECTION_SETUP_CRASHED` instead, and is latched under
   that connection's own config so no request builds another instance to crash (each would be abandoned). Only an
-  edit of that connection clears it, not an unrelated edit. It is never in `/status` `unrecoverable` and never
+  edit of that connection clears it, not an unrelated edit. When the cause was outside the configuration (a file
+  the setup SQL reads, say), restart Publisher once that is fixed. It is never in `/status` `unrecoverable` and never
   fails the strict probe. A file connection whose `ATTACH` crashed also keeps its file refused until a restart, as
   the first item says, and a lookup of the edited connection that meets that file is listed like any refused file.
 - An in-memory connection (`ducklake`, MotherDuck) whose instance was abandoned is replaced on the next lookup,

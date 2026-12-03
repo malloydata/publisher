@@ -37,9 +37,30 @@ export interface WatchedStep {
 /** The step being watched in this async context. */
 const watchedSteps = new AsyncLocalStorage<WatchedStep>();
 
-/** Mark `error` as the statement that killed its instance. */
+/** What a killer's message says in place of DuckDB's text, which can quote a value or a server path. */
+const KILLER_WORDS =
+   "this statement crashed its DuckDB instance and its text is withheld";
+
+const REDACTED_KILLER = new RegExp(`^(INTERNAL|FATAL) Error: ${KILLER_WORDS}`);
+
+/** The error type of a message {@link markDuckDBKiller} wrote, or undefined for any other text: how a schema read's failure, which Malloy returns as text, is recognised as a crash. */
+export function redactedKillerType(
+   message: string,
+): "INTERNAL" | "FATAL" | undefined {
+   return REDACTED_KILLER.exec(message)?.[1] as
+      | "INTERNAL"
+      | "FATAL"
+      | undefined;
+}
+
+/** Mark `error` as the statement that killed its instance, and replace its message (and the copy in its stack) with fixed words that keep the `INTERNAL Error:` or `FATAL Error:` prefix every reader keys on. */
 export function markDuckDBKiller(error: Error): void {
    killers.add(error);
+   if (!isKillerMessage(error.message)) return;
+   const original = error.message;
+   const fixed = `${fatalErrorType(error)} Error: ${KILLER_WORDS}`;
+   error.message = fixed;
+   if (error.stack) error.stack = error.stack.replace(original, () => fixed);
 }
 
 /** Run `step`, and name the killer that claimed it ({@link claimStepKiller}), even one the step swallowed: a statement another request ran never reaches it, since the watch follows the step's own async context. `onKiller` runs once, at the instance's death, so a caller can latch the crash while concurrent lookups are still waiting. */

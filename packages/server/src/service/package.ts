@@ -5477,6 +5477,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          if (killer && !setupCrash) {
             setupCrash = new ConnectionSetupCrashedError(
                fatalErrorType(killer),
+               "duckdb",
             );
             logSetupCrash(
                {

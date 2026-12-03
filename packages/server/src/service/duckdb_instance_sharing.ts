@@ -183,7 +183,10 @@ const heldDownScopes = new Map<
    { source: HeldDownSource; dead?: DuckDBActiveInstance }
 >();
 /** Connections whose own setup crashed their database engine, by their config's key ({@link setupCrashKey}): a fault of that configuration, so only an edit of it, which changes the key, clears it. Not listed as held down: a restart reruns the crash. */
-const setupCrashes = new Map<string, "INTERNAL" | "FATAL">();
+const setupCrashes = new Map<
+   string,
+   { fatalType: "INTERNAL" | "FATAL"; connection: string }
+>();
 /** Dead instances whose lost connection is already logged. */
 const lostLogged = new WeakSet<DuckDBActiveInstance>();
 /** Dead instances a lookup has already waited a full window for without a drain. */
@@ -1059,7 +1062,7 @@ export function latchSetupCrash(
 ): void {
    if (setupCrashes.has(key)) return;
    const fatalType = fatalErrorType(killer);
-   setupCrashes.set(key, fatalType);
+   setupCrashes.set(key, { fatalType, connection: scope.connection });
    logSetupCrash(scope, fatalType);
 }
 
@@ -1067,10 +1070,10 @@ export function latchSetupCrash(
 export function setupCrashOf(
    key: string,
 ): ConnectionSetupCrashedError | undefined {
-   const fatalType = setupCrashes.get(key);
-   return fatalType === undefined
+   const crash = setupCrashes.get(key);
+   return crash === undefined
       ? undefined
-      : new ConnectionSetupCrashedError(fatalType);
+      : new ConnectionSetupCrashedError(crash.fatalType, crash.connection);
 }
 
 /**
