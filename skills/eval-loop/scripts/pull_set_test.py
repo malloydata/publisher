@@ -79,7 +79,7 @@ class PullTest(unittest.TestCase):
         for t, rs in new.items():
             record.write(local, t, "w_k1", rs)
         with mock.patch.object(pull_set, "rest_runner", lambda *a: model), redirect_stdout(io.StringIO()):
-            rc, counts = self.main("--target", "t", "--out", str(self.tmp / "set"), "--credible", "https://d",
+            rc, counts = self.main("--target", "t", "--out", str(self.tmp / "set"), "--publisher", "https://d",
                                    "--environment", "demo", "--local", str(local))
         self.assertEqual(rc, 0)
         cases = self.cases()
@@ -136,11 +136,11 @@ class PullTest(unittest.TestCase):
             made.append((pkg, model, version))
             return FakeModel(self.stored)
         with mock.patch.object(pull_set, "rest_runner", runner), redirect_stdout(io.StringIO()):
-            rc, counts = self.main("--target", "t", "--out", str(out), "--credible", "https://d",
+            rc, counts = self.main("--target", "t", "--out", str(out), "--publisher", "https://d",
                                    "--environment", "demo", "--local", str(self.tmp / "none"))
         self.assertEqual((rc, made, counts["version"]), (0, [("t-opt", "history.malloy", "0.1.2")], "0.1.2"))
         with mock.patch.object(pull_set, "rest_runner", runner), redirect_stdout(io.StringIO()):
-            self.main("--target", "t", "--out", str(out), "--credible", "https://d", "--environment", "demo",
+            self.main("--target", "t", "--out", str(out), "--publisher", "https://d", "--environment", "demo",
                       "--answers", "w", "--rows-out", str(self.tmp / "rows"))
         self.assertEqual(made[-1][2], "0.1.2")  # the stored answers come from the same version
 

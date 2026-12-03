@@ -122,8 +122,8 @@ def check_truth(cfg: config.Config) -> tuple[list[str], list[str]]:
         return problems, []
     served_at = cfg.get("truth", "publisher")
     if served_at and cfg.get("truth", "package_dir") is None:
-        # Served by someone else, over REST: on Credible, `<target>-opt`'s
-        # truth/ on the data plane. Keys are derived and verified there, so
+        # Served by someone else, over REST: `<target>-opt`'s truth/ on a
+        # host's Publisher. Keys are derived and verified there, so
         # there is no local truth package to check.
         version = cfg.get("truth", "version")
         return [], [f"truth: {name} at {served_at} ({'version ' + str(version) if version else 'latest'}), "

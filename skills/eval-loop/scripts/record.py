@@ -94,8 +94,8 @@ What is stored, and what is not:
 
 Every measurement first checks what the model server serves (`served_guards`):
 no package with models but the target, no stored table named in the target's
-models, and, when the set names its Credible environment, a baseline or
-confirm run on a model equal to the published version.
+models, and, when the set's eval.toml has a [published] section, a baseline
+or confirm run on a model equal to the published version.
 """
 from __future__ import annotations
 
@@ -1091,9 +1091,9 @@ def served_guards(a, st: State, role: str) -> None:
     2. no model of the target names a stored table (an edit that did would
        publish the key to the target's users);
     3. for a baseline or confirm run, when the set's eval.toml has a
-       [credible] section, the served models equal the published version's.
-       A chat takes over any open draft of the package, so an unmerged edit
-       can be on the draft before this run made one.
+       [published] section, the served models equal the published version's.
+       A host may hand a run an open draft of the package, so an unmerged
+       edit can be on the draft before this run made one.
 
     Skipped, with a note, when the set has no eval.toml (no server named)."""
     try:
@@ -1118,8 +1118,8 @@ def served_guards(a, st: State, role: str) -> None:
                       "start or reload the model server, then measure")
     if others:
         raise Refused(f"the model server also serves {', '.join(sorted(others))}, with models: an answerer "
-                      f"could reach them.", f"serve only {target} (on Credible: a chat whose scope is "
-                      f"{target} and optimize-agents, with no -opt draft), then measure")
+                      f"could reach them.", f"serve only {target} on the model server ({target}-opt belongs on the truth "
+                      f"server, never here), then measure")
     named = {path: sorted(set(STORED_TABLE.findall(text))) for path, text in models.items()}
     named = {k: v for k, v in named.items() if v}
     if named:
@@ -1128,17 +1128,18 @@ def served_guards(a, st: State, role: str) -> None:
                       "remove those references from the target, reload, then measure")
     if role not in ("", "baseline", "confirm") or st.get("base_candidate"):
         return
-    data_url = cfg.get("credible", "data_url") if "credible" in cfg.data else None
+    data_url = cfg.get("published", "publisher") if "published" in cfg.data else None
     if not data_url:
-        print("# no [credible] in eval.toml: the served model is not compared with the published version",
+        print("# no [published] in eval.toml: the served model is not compared with the published version",
               file=sys.stderr)
         return
-    cenv = cfg.get("credible", "environment") or env
+    cenv = cfg.get("published", "environment") or env
     try:
         published = publisher_rest.package_models(data_url, cenv, target)
     except (OSError, ValueError) as exc:
         raise Refused(f"cannot read {target}'s published models from {data_url} ({exc}).",
-                      "set CREDIBLE_TOKEN (on a laptop: export CREDIBLE_TOKEN=$(cred token)), then measure")
+                      "check [published] publisher and environment in eval.toml, and export "
+                      "EVAL_PUBLISHER_TOKEN if that server needs one (your host's setup says how), then measure")
     sha = lambda t: hashlib.sha256(t.encode()).hexdigest()  # noqa: E731
     differ = sorted(p for p in set(published) | set(models) if sha(published.get(p, "\0")) != sha(models.get(p, "\0")))
     if differ:
@@ -2364,8 +2365,8 @@ def cmd_sample_logs(a) -> int:
     if rc2 != 0:
         return rc2
     # The only writer of golden.status. It re-runs both derivations on the
-    # truth model the set's eval.toml [truth] names (on Credible, <target>-opt
-    # over REST) and marks a key verified where they agree. A refusal key has
+    # truth model the set's eval.toml [truth] names (`<target>-opt`'s truth/,
+    # often over REST) and marks a key verified where they agree. A refusal key has
     # no value to re-derive and is verified here. Exit 3 means no truth model:
     # expected, and every key with a value then needs a person's review.
     call([sys.executable, str(HERE.parent.parent / "eval-answer" / "scripts" / "verify_goldens.py"),

@@ -6,7 +6,7 @@
 Both models of the optimization package read CSVs under `data/`. A hosted
 run keeps the same tables in a managed database instead. A managed database
 takes a whole table at a time, and replacing one keeps the old one serving
-until the new one has loaded (Credible: `cred add table <db> <file> --replace`).
+until the new one has loaded (your host's setup says which command does that).
 So each export is the whole of every table, written as
 `<optimization package>/export-history/<table>.csv`, with `manifest.json`
 naming each table, its file and its row count. Loading them all again
@@ -116,9 +116,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {t['table']}: {t['rows']} rows  <- {out / t['file']}")
     pkg = write_hosted(opt, a.database)
     print(f"hosted package: {pkg}")
-    print(f"load on Credible (in the environment the package is published to):\n"
-          f"  cred add database {a.database}\n"
-          f"  cred add table {a.database} {out}/*.csv --replace\n"
+    print(f"load each CSV in {out} into the database {a.database} as a whole table, replacing "
+          f"the old one, in the environment the package is published to (your host's setup says how), "
           f"then publish {pkg}")
     return 0
 

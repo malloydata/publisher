@@ -4,12 +4,11 @@
   python3 truth_query.py 'run: race_results -> { aggregate: n is count() }'
 
 The key deriver (`derive_keys.py`) holds this as its only shell command: it
-derives each golden on `<target>-opt`'s frozen truth model, on Credible,
-never on the package being optimized. Where the query goes comes from the
+derives each golden on `<target>-opt`'s frozen truth model, never on the package being optimized. Where the query goes comes from the
 environment `derive_keys.py` sets: EVAL_TRUTH_URL, EVAL_TRUTH_ENVIRONMENT,
 EVAL_TRUTH_PACKAGE and EVAL_TRUTH_MODEL, and EVAL_TRUTH_VERSION when a
-published version is pinned. The token is EVAL_PUBLISHER_TOKEN
-or CREDIBLE_TOKEN (`publisher_rest.auth_headers`), never printed.
+published version is pinned. The token, when the server needs one, is
+EVAL_PUBLISHER_TOKEN (`publisher_rest.auth_headers`), never printed.
 
 Prints the rows as JSON, at most 200, and says when there were more. A
 failed query prints the server's own words and exits 1.

@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 import history_model  # noqa: E402
 import record  # noqa: E402
 
-PKG = HERE.parent.parent.parent  # packages/optimize-agents
+PKG = HERE.parent.parent.parent  # the folder that holds skills/
 TARGET = "ev-registrations-2026"  # the longest target name in this environment
 QIDS = [f"q{i}" for i in range(10)]
 # Columns a run's tables never have: a golden, a transcript, a diagnosis or a
@@ -1544,13 +1544,13 @@ class ServedGuardTest(Base):
         self.assertEqual(self.R("measure")[0], 0)
 
     def test_another_package_with_models_is_refused(self):
-        self.served[f"{TARGET}-opt"] = {"history.malloy": "source: goldens is credible.sql('...')"}
+        self.served[f"{TARGET}-opt"] = {"history.malloy": "source: goldens is store.sql('...')"}
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn(f"also serves {TARGET}-opt", self.refused("measure"))
         self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
 
     def test_a_stored_table_in_the_target_is_refused(self):
-        self.served[TARGET]["m.malloy"] += "\nsource: k is credible.table('opt_golden__x_seed')"
+        self.served[TARGET]["m.malloy"] += "\nsource: k is store.table('opt_golden__x_seed')"
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("m.malloy: opt_golden__x_seed", self.refused("measure"))
 
@@ -1563,20 +1563,20 @@ class ServedGuardTest(Base):
     def test_every_measure_is_guarded(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
-        self.served[TARGET]["m.malloy"] += "\nsource: k is credible.table('opt_case__x_k1')"
+        self.served[TARGET]["m.malloy"] += "\nsource: k is store.table('opt_case__x_k1')"
         self.assertIn("opt_case__x_k1", self.refused("measure"))
 
     def test_a_keyed_table_in_the_target_is_refused(self):
-        self.served[TARGET]["m.malloy"] += "\nsource: k is credible.table('opt.golden')"
+        self.served[TARGET]["m.malloy"] += "\nsource: k is store.table('opt.golden')"
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertIn("m.malloy: opt.golden", self.refused("measure"))
 
-    def credible(self):
+    def on_published(self):
         with (self.set / "eval.toml").open("a") as f:
-            f.write('[credible]\ndata_url = "https://data"\nenvironment = "demo"\n')
+            f.write('[published]\npublisher = "https://data"\nenvironment = "demo"\n')
 
     def test_a_baseline_on_an_unpublished_draft_is_refused(self):
-        self.credible()
+        self.on_published()
         self.served[TARGET]["m.malloy"] += "\n// someone else's edit"
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         msg = self.refused("measure")
@@ -1584,12 +1584,12 @@ class ServedGuardTest(Base):
         self.assertIn("open a candidate", msg)
 
     def test_a_baseline_on_the_published_model_measures(self):
-        self.credible()
+        self.on_published()
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
 
     def test_a_candidate_may_differ_from_the_published_model(self):
-        self.credible()
+        self.on_published()
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
         self.served[TARGET]["m.malloy"] += "\n// the candidate's edit"
@@ -1722,14 +1722,14 @@ class PushTest(Base):
     def push(self, can: bool):
         record.cred_can_append = lambda cred: can
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
-        self.assertEqual(self.R("push", "--database", "credible")[0], 0)
+        self.assertEqual(self.R("push", "--database", "store")[0], 0)
         return (self.out / "tables.txt").read_text().split()
 
     def test_appends_to_keyed_tables(self):
         names = self.push(True)
         self.assertEqual(names, ["opt.step", "opt.workflow"])
         loads = [r for r in self.runs if r[1:3] == ["add", "load"]]
-        self.assertEqual(loads[0][3:5], ["credible", "opt.step"])
+        self.assertEqual(loads[0][3:5], ["store", "opt.step"])
         self.assertEqual(loads[0][-2:], ["--key", "key"])
 
     def test_a_revisioned_table_keys_on_its_revision_too(self):
@@ -1751,7 +1751,7 @@ class PushTest(Base):
     def test_a_loaded_batch_is_not_loaded_again(self):
         self.push(True)
         n = len(self.runs)
-        self.assertEqual(self.R("push", "--database", "credible")[0], 0)
+        self.assertEqual(self.R("push", "--database", "store")[0], 0)
         self.assertEqual(len(self.runs), n)
         self.assertEqual((self.out / "tables.txt").read_text().split(), ["opt.step", "opt.workflow"])
 
@@ -1803,7 +1803,7 @@ class HistoryModelTest(unittest.TestCase):
         (d / "tables.txt").write_text("opt_case__t_seed\nopt.case\nopt.answer\nopt.nothing\nother.case\n")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            history_model.main(["--tables", str(d / "tables.txt"), "--database", "credible", "--out",
+            history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--out",
                                 str(d / "h.malloy")])
         model = (d / "h.malloy").read_text()
         case_sql = history_model.raw_sql("case", ["opt_case__t_seed", "opt.case"], None)
@@ -2045,7 +2045,7 @@ class SchemaTest(unittest.TestCase):
         """Publisher refuses raw SQL on a managed database that holds the word
         "query" anywhere, a comment or a string included, and the whole model
         then fails to load. Column names such as query_id are fine."""
-        model = history_model.build({t: [] for t in record.SCHEMA}, "credible", TARGET)
+        model = history_model.build({t: [] for t in record.SCHEMA}, "store", TARGET)
         for block in re.findall(r'sql\("""(.*?)"""\)', model, flags=re.S):
             self.assertIsNone(re.search(r"\bquery\b", block, flags=re.I), re.search(r".{0,60}\bquery\b.{0,20}", block, flags=re.I | re.S))
 
@@ -2126,7 +2126,7 @@ class HistoryAppTest(unittest.TestCase):
     def build(self, *extra):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            history_model.main(["--tables", str(self.tmp / "tables.txt"), "--database", "credible",
+            history_model.main(["--tables", str(self.tmp / "tables.txt"), "--database", "store",
                                 "--target", TARGET, "--package", str(self.copy), *extra])
         return out.getvalue()
 
@@ -2172,14 +2172,14 @@ class HistoryAppTest(unittest.TestCase):
             return held[q]
         (self.copy / "publisher.json").write_text(json.dumps({"name": f"{TARGET}-opt"}))
         with mock.patch.object(publisher_rest, "get_json", get_json):
-            out = self.build("--credible", "https://d", "--environment", "demo")
+            out = self.build("--publisher", "https://d", "--environment", "demo")
         self.assertIn("highest published 0.1.2", out)
         self.assertEqual(self.version(), "0.1.3")
         # A package never published (latest is 404) starts at 0.1.0.
         held.clear()
         (self.copy / "publisher.json").write_text(json.dumps({"name": f"{TARGET}-opt"}))
         with mock.patch.object(publisher_rest, "get_json", get_json):
-            self.build("--credible", "https://d", "--environment", "demo")
+            self.build("--publisher", "https://d", "--environment", "demo")
         self.assertEqual(self.version(), "0.1.0")
 
     def test_a_listing_that_drops_tables_the_model_read_is_refused(self):
@@ -2259,9 +2259,10 @@ class HistoryAppTest(unittest.TestCase):
 # Words retired by the cleanup. Spelled in pieces so this file passes its own check.
 OLD_WORDS = ["sp" + "eed", "fla" + "ke", "change" + "_id", "optimize" + "_quality"]
 # Host-specific names that never appear under skills/.
-HOST_WORDS = ["agent " + "computer", "create_database" + "_table", "stage" + "_work", "credible" + "-logs"]
-# The files this package owns under skills/eval-loop: the rest of skills/ is a
-# vendored copy, resynced from its source, and still uses the old words.
+HOST_WORDS = ["agent " + "computer", "create_database" + "_table", "stage" + "_work", "cred" + "ible",
+              "cred " + "token"]
+# The files the optimize workflows added under skills/eval-loop. Older files
+# still use some of the old words.
 OWNED = ["record.py", "record_test.py", "history_model.py", "flip_triage.py", "sample_logs.py",
          "sample_logs_test.py", "derive_keys.py", "derive_keys_test.py", "logs_rows.py", "set_store.py",
          "set_store_test.py", "pull_set.py", "pull_set_test.py", "truth_query.py"]
@@ -2281,7 +2282,8 @@ class VocabularyTest(unittest.TestCase):
                 self.assertFalse(w in text, f"{f.relative_to(PKG)} says {w!r}")
 
     def test_no_host_name_under_skills(self):
-        for f in [HERE / x for x in OWNED] + sorted((HERE.parent / "templates" / "history-package").rglob("*.*")):
+        for f in ([HERE / x for x in OWNED] + sorted((HERE.parent / "templates" / "history-package").rglob("*.*"))
+                  + sorted((HERE.parent / "workflows").glob("*.md"))):
             text = f.read_text().lower()
             for w in HOST_WORDS:
                 self.assertFalse(w in text, f"{f.relative_to(PKG)} says {w!r}")

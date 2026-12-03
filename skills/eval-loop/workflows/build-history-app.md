@@ -49,18 +49,18 @@ run begins.
 
        python3 <eval-loop>/scripts/history_model.py --target <target> \
          --database <db> --tables <out>/tables.txt --package <copy> --run <W> \
-         --set <set> [--credible <url> --environment <env> --package-name <target>-opt]
+         --set <set> [--publisher <url> --environment <env> --package-name <target>-opt]
 
    `<W>` is this workflow run's id (`state.json`'s `workflow`); leave
    `--run` out when this workflow runs on its own. It writes the model
    (`history.malloy`), puts the app in `public/` (the template's page,
    script, words and styles, and in `public/kit/` the data app kit they are
-   built on, copied whole from `publisher-skills/malloy-html-data-apps`),
+   built on, copied whole from the `malloy-html-data-apps` skill),
    names this run in `public/index.html` (the Overview then opens with a link
    to this run's page), and bumps the
    copy's version in `publisher.json`, because a published version never
    changes. The new version goes above the copy's own and the highest
-   published one (`--credible` reads it; `--published-version` names it;
+   published one (`--publisher` reads it; `--published-version` names it;
    `--new-package` only for a package never published). It prints the new
    version. It refuses, writing nothing, when the listing lacks a table the
    model it replaces read, or the set holds questions and the listing names

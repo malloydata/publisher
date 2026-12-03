@@ -62,13 +62,12 @@ SCALAR_KEYS = ("number_value", "string_value", "boolean_value", "date_value",
 
 
 def auth_headers() -> dict[str, str]:
-    """A bearer token for a hosted Publisher, from EVAL_PUBLISHER_TOKEN, else
-    CREDIBLE_TOKEN (what the agent computer exports for Credible's data plane).
+    """A bearer token for a hosted Publisher, from EVAL_PUBLISHER_TOKEN.
 
-    A local Publisher takes none, so both are unset there. A hosted one
-    (a Credible environment's data plane) answers 401 without it. The token is
-    read from the environment and never printed or written."""
-    tok = os.environ.get("EVAL_PUBLISHER_TOKEN") or os.environ.get("CREDIBLE_TOKEN")
+    A local Publisher takes none, so it is unset there. A hosted one answers
+    401 without it; your host's setup says how to get one and export it. The
+    token is read from the environment and never printed or written."""
+    tok = os.environ.get("EVAL_PUBLISHER_TOKEN")
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 

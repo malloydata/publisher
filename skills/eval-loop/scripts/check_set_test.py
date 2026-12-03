@@ -106,8 +106,8 @@ class Report(unittest.TestCase):
         self.assertIn("runs score against the keys as stored", text)
 
     def test_a_truth_model_served_over_rest_needs_no_local_package(self):
-        # The agent computer: keys are derived and verified on `<target>-opt`'s
-        # truth/ on Credible, so there is no /tmp/set/truth-package to find.
+        # A hosted run: keys are derived and verified on `<target>-opt`'s
+        # truth/ on the host, so there is no /tmp/set/truth-package to find.
         d = a_set('[model]\nenvironment = "box"\npackage = "p"\npublisher = "http://localhost:4000"\n'
                   '[truth]\nenvironment = "demo"\npublisher = "https://data.example"\nversion = "0.1.2"\n',
                   [CASE], truth="p-opt")

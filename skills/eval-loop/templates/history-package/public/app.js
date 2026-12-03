@@ -879,7 +879,7 @@ const answeredBy = (t) => (t.error ? '' : t.stored_table ? `Stored table ${t.sto
 // A bar from `from` to `to` on a track that ends at `max`: a share of time, or a noise band.
 const bar = (from, to, max, cls = '') => h('span', { class: `bar ${cls}`, 'aria-hidden': 'true' }, h('i', { style: { left: `${max ? (from / max) * 100 : 0}%`, width: `${max && to > from ? Math.max(1.5, ((to - from) / max) * 100) : 0}%` } }))
 // The goal of the latency loop, in the words every latency page and run story uses.
-const LATENCY_GOAL = 'The goal is lower latency for every query a person runs, with every answer unchanged: the typical query, the slowest 5%, and the share of queries that take over 1 second. Credible builds a table once a day (or once an hour) so that the queries people run all day are answered from it, fast: one long build a day to save seconds on a query that runs a thousand times is the trade it is meant to make. So build time is a limit, not a cost weighed against the time saved: a day’s builds must fit the build budget. How often a query ran in the measured workload only orders what to fix first.'
+const LATENCY_GOAL = 'The goal is lower latency for every query a person runs, with every answer unchanged: the typical query, the slowest 5%, and the share of queries that take over 1 second. Publisher builds a table once a day (or once an hour) so that the queries people run all day are answered from it, fast: one long build a day to save seconds on a query that runs a thousand times is the trade it is meant to make. So build time is a limit, not a cost weighed against the time saved: a day’s builds must fit the build budget. How often a query ran in the measured workload only orders what to fix first.'
 const slowWords = (o) => secs(o.slow_query_ms ?? 1000)
 const shareChange = (before, after) => (before == null || after == null ? null : `${pct(before)} → ${pct(after)}`)
 const cadence = (o) => (o.refreshes_per_day == null ? null : o.refreshes_per_day === 1 ? 'Once a day' : o.refreshes_per_day === 24 ? 'Every hour' : o.refreshes_per_day > 1 ? `${Math.round(o.refreshes_per_day * 10) / 10} times a day` : `Every ${Math.round(1 / o.refreshes_per_day)} days`)
@@ -1060,7 +1060,7 @@ async function start() {
     entities: Object.fromEntries(Object.entries(ENTITIES).map(([key, [field, label, name]]) => [key, { field, label, name }])),
     defaults: { period: 'all', compare: 'none' },
     glossary: GLOSSARY.map((g) => ({ term: g.term, match: [g.term.toLowerCase(), ...(g.match || [])], plain: g.plain })),
-    sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each workflow run recorded with record.py, in this environment’s credible database, read through this package’s history.malloy.' } },
+    sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each workflow run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
     pages: [
       page('overview', 'Overview', overview), page('runs', 'Runs', runsPage, { lists: 'run' }), page('set', 'The set', setPage), page('questions', 'Questions', questionsPage, { lists: 'question' }),
       page('candidates', 'Candidates', candidatesPage, { lists: 'candidate' }), page('latency', 'Latency', latencyPage, { lists: 'query' }), page('glossary', 'Glossary', glossaryPage),

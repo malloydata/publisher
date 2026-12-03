@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """An eval set as stored rows, and back. Stdlib only.
 
-A target's questions and goldens are data in the environment's `credible`
-database, in the tables `record.py`'s SCHEMA declares: `case`, `golden`,
+A target's questions and goldens are data in storage (eval.toml's
+[storage]), in the tables `record.py`'s SCHEMA declares: `case`, `golden`,
 `review`, `case_ask` and `set_meta`. The scripts that run an eval read a set
 directory (`cases.jsonl`, `gold/<qid>.json`, `set.json`, `slices.json`). This
 module turns one into the other, so the scripts stay as they are:

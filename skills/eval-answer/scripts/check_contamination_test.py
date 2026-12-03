@@ -157,13 +157,13 @@ class PackageTests(unittest.TestCase):
     def test_a_stored_table_is_a_breach(self):
         r = self.reasons({"name": "mcp__publisher__execute_query",
                           "input": {"packageName": "feederwatch",
-                                    "query": "run: credible.table('opt_golden__feederwatch_seed') -> {select: *}"}})
+                                    "query": "run: store.table('opt_golden__feederwatch_seed') -> {select: *}"}})
         self.assertEqual(r, ["mcp__publisher__execute_query named the stored table opt_golden__feederwatch_seed"])
 
     def test_a_keyed_table_is_a_breach(self):
         r = self.reasons({"name": "mcp__publisher__execute_query",
                           "input": {"packageName": "feederwatch",
-                                    "query": "run: credible.table('opt.golden') -> {select: *}"}})
+                                    "query": "run: store.table('opt.golden') -> {select: *}"}})
         self.assertEqual(r, ["mcp__publisher__execute_query named the stored table opt.golden"])
 
     def test_a_path_that_ends_in_opt_is_not_a_stored_table(self):

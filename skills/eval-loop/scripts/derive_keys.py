@@ -4,7 +4,7 @@ separate agent derives. Stdlib only, plus `claude`.
 
   . /tmp/eval-env.sh && python3 derive_keys.py --candidates /tmp/logs/candidates.jsonl \\
     --set /tmp/set --source "logs 2026-11-24..2026-12-01" [--minutes 7] \\
-    --truth-url $CREDIBLE_DATA_URL --truth-environment demo \\
+    --truth-url <url> --truth-environment <env> \\
     --truth-package feederwatch-opt --truth-model truth/truth.malloy [--truth-version 0.1.2]
 
 For each candidate question an agent derives the key the way `eval-import`
@@ -13,7 +13,7 @@ another route, the entities used, `status: provisional`. It answers with one
 JSON object, which this script turns into a case.
 
 Where it derives: with the --truth-* flags, on the frozen truth model in
-`<target>-opt`, on Credible, over REST. The model's text is fetched into the
+`<target>-opt`, over REST. The model's text is fetched into the
 agent's working directory, and its only shell command is `truth_query.py`,
 which runs one query there. Never on the package being optimized: a key
 derived through a model with a flaw would carry the flaw. Without them (a
@@ -221,8 +221,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
     ap.add_argument("--target-dir", type=pathlib.Path, default=None,
                     help="without --truth-url: the model's directory, the agent's working directory")
-    ap.add_argument("--truth-url", default=None, help="the Publisher serving the truth model (on Credible, "
-                    "$CREDIBLE_DATA_URL)")
+    ap.add_argument("--truth-url", default=None, help="the Publisher serving the truth model "
+                    "(the truth server, or your host's address)")
     ap.add_argument("--truth-environment", default=None)
     ap.add_argument("--truth-package", default=None, help="the package holding it: <target>-opt")
     ap.add_argument("--truth-model", default="truth.malloy", help="its path in that package")

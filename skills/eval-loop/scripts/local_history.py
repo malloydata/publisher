@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pull a local Publisher's query and build history into rows `ingest` takes.
 
-  python3 eval.py local-history --set <set-dir> --log <dir>/.credible/publisher.log --out pulled/
+  python3 eval.py local-history --set <set-dir> --log <server root>/publisher.log --out pulled/
   python3 eval.py ingest --set <set-dir> --queries pulled/queries.jsonl --builds pulled/builds.jsonl
 
 Step H1 of the optimization loop for a Publisher on this machine, such as the
@@ -200,18 +200,18 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--set", dest="set_dir", required=True)
     ap.add_argument("--log", type=pathlib.Path,
-                    help="the server's log, such as <dir>/.credible/publisher.log; <log>.1 is read too")
+                    help="the server's log, such as <server root>/publisher.log; <log>.1 is read too")
     ap.add_argument("--builds", action="store_true",
                     help="also read every materialization run's builds from the running server")
     ap.add_argument("--out", type=pathlib.Path, required=True)
     a = ap.parse_args(argv)
     if not (a.log or a.builds):
-        raise SystemExit("nothing to pull. Fix: --log <dir>/.credible/publisher.log, or --builds")
+        raise SystemExit("nothing to pull. Fix: --log <server root>/publisher.log, or --builds")
     built: list[dict[str, Any]] = []
     if a.log:
         if not log_files(a.log):
-            raise SystemExit(f"no log at {a.log}. Fix: the dev command writes .credible/publisher.log "
-                             f"in the directory it runs in")
+            raise SystemExit(f"no log at {a.log}. Fix: name the server's own log: "
+                             f"publisher.log in its server root (serve.py writes it there)")
         queries, built = from_log(a.log)
         write(a.out / "queries.jsonl", queries)
         print(f"{len(queries)} queries -> {a.out / 'queries.jsonl'}")

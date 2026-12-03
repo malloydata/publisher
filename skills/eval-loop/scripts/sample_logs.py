@@ -12,7 +12,7 @@ per distinct question text in the window, with `question`, `asks`, `users`,
 - `own_asks` counts the asks the eval harness made itself: asks by the
   identity this run acts as, made since this workflow run started. That is
   this run's own traffic (the conductor's searches, and any agent it ran
-  through Credible), which must not measure itself.
+  through the host), which must not measure itself.
 - `identity_asks` counts every ask by that identity in the window. The person
   running the optimize run may also be a real user of the target, and test
   traffic and the run share one login, so these are kept by default. Pass
@@ -256,11 +256,11 @@ def main(argv: list[str]) -> int:
     rows = [{**r, "question": (r.get("question") or "").strip()} for r in rows_of(json.loads(a.rows.read_text()))]
     if a.exclude_identity and rows and not any("identity_asks" in r for r in rows):
         print("Refused: --exclude-identity needs identity_asks in the rows.\n"
-              "Fix: add identity_asks to the logs query (credible-hosted section 8).", file=sys.stderr)
+              "Fix: add identity_asks to the logs query (your host's setup has it).", file=sys.stderr)
         return 1
     if rows and not a.allow_no_identity and not any("own_asks" in r for r in rows):
         print("Refused: the rows have no own_asks, so this run's own asks cannot be left out.\n"
-              "Fix: add own_asks to the logs query (credible-hosted section 8), or pass "
+              "Fix: add own_asks to the logs query (your host's setup has it), or pass "
               "--allow-no-identity when no identity can be named.", file=sys.stderr)
         return 1
     # The set's questions, and the ones it holds and does not measure

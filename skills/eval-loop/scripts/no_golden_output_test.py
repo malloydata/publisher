@@ -160,7 +160,7 @@ class NoGoldenIsPrinted(unittest.TestCase):
                 record.check_row(table, r)  # gives each row its key, as a stored row has
         model = pull_set_test.FakeModel(stored)
         with mock.patch.object(pull_set, "rest_runner", lambda *a: model):
-            rc, text = captured(lambda: pull_set.main(["--target", "t", "--out", str(self.tmp / "set"), "--credible",
+            rc, text = captured(lambda: pull_set.main(["--target", "t", "--out", str(self.tmp / "set"), "--publisher",
                                                        "https://d", "--environment", "demo"]))
         self.assertEqual(rc, 0)
         self.assertNoGolden(text)

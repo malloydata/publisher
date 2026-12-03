@@ -69,8 +69,8 @@ SCHEMA: dict[str, dict[str, Any]] = {
               # publishes each edit as the version publisher.json names,
               # false installs it in place. Unset, the server's default (on).
               "versioning": bool},
-    # `version`: the published version of the truth package to read (on
-    # Credible, `<target>-opt`). Unset, `latest`. Name it when the newest
+    # `version`: the published version of the truth package to read (on a
+    # published server, `<target>-opt`). Unset, `latest`. Name it when the newest
     # version is not latest: a version whose search index failed to build is
     # served but never made latest. Every read of `<target>-opt` takes it:
     # the truth model, its queries, the set and the stored answers.
@@ -157,11 +157,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # tables, both models and both apps live; the environments whose traffic is
     # the loop's own and never production (ingest_logs.py); and how many
     # production turns a night's judging samples (judge_sample.py).
-    # Where the target is published on Credible: its data plane address and
-    # environment. With it, record.py checks before a baseline that the
-    # served model is the published version (a chat takes over any open
-    # draft), and pull_set.py reads the set from `<target>-opt` there.
-    "credible": {"data_url": str, "environment": str},
+    # The server that holds the target's published version: its address
+    # and environment. With it, record.py checks before a baseline that the
+    # served model is the published version (a host may hand a run an open
+    # draft), and pull_set.py can read the set from `<target>-opt` there.
+    "published": {"publisher": str, "environment": str},
     "optimization": {"package_dir": "path", "production_environment": str,
                      "exclude_environments": "names", "judge_sample": "count"},
 }

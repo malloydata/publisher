@@ -2,9 +2,9 @@
 """Write history.malloy, the model over the optimize history that `record.py`
 writes. Stdlib only.
 
-  python3 history_model.py --tables tables.txt [--database credible] [--target T] [--out history.malloy]
+  python3 history_model.py --tables tables.txt --database DB [--target T] [--out history.malloy]
   python3 history_model.py --csv /tmp/opt [--target T] [--out history.malloy]   # read the CSVs directly
-  python3 history_model.py --tables tables.txt --database credible --target T \
+  python3 history_model.py --tables tables.txt --database DB --target T \
     --package <copy> [--run W]       # the whole app: model, page, next version
 
 With --package, the model goes to <copy>/history.malloy, the template page to
@@ -1455,7 +1455,7 @@ def semver(v) -> tuple[int, int, int] | None:
 def highest_published(base: str, environment: str, package: str) -> str | None:
     """The highest published version of `package`, or None when it has none.
 
-    Credible's data plane names only `latest`, and lists no versions. A
+    A hosted Publisher may name only `latest`, and list no versions. A
     version whose search index failed to build is published but never made
     latest, so the newest can sit above it: from latest, try the next patch
     and the next minor version until neither exists."""
@@ -1476,7 +1476,7 @@ def highest_published(base: str, environment: str, package: str) -> str | None:
     try:
         latest = exists(None)
     except urllib.error.HTTPError as exc:
-        # Credible answers 403, not 404, for a package that does not exist.
+        # A host may answer 403, not 404, for a package that does not exist.
         raise SystemExit(f"Cannot read {package} in {environment} (HTTP {exc.code}), so its highest published "
                          f"version is not known.\nFix: if it was never published, pass --new-package; else "
                          f"--published-version <v>.") from None
@@ -1506,7 +1506,7 @@ def next_version(publisher_json: pathlib.Path, published: str | None = None, new
         meta["version"] = "0.1.0"
     else:
         raise SystemExit(f"Refused: {publisher_json} names no version and no published version was given, so "
-                         f"the next one is not known.\nFix: pass --credible <data plane URL> --environment <env> "
+                         f"the next one is not known.\nFix: pass --publisher <url> --environment <env> "
                          f"to read the highest published version, or --published-version <v>; or --new-package "
                          f"for a package never published.")
     publisher_json.write_text(json.dumps(meta, indent=2) + "\n")
@@ -1569,25 +1569,26 @@ def main(argv: list[str]) -> int:
                     help="the editable copy of <target>-opt: write the whole app there and bump its version")
     ap.add_argument("--run", default=None,
                     help="with --package: the workflow run this version is built after; the Overview links to it")
-    ap.add_argument("--credible", default=None,
-                    help="with --package: the data plane, to read the highest published version of the copy")
-    ap.add_argument("--environment", default=None, help="with --credible: the Credible environment")
+    ap.add_argument("--publisher", default=None,
+                    help="with --package: the Publisher that publishes the copy, to read its highest "
+                         "published version")
+    ap.add_argument("--environment", default=None, help="with --publisher: the copy's environment")
     ap.add_argument("--published-version", default=None,
                     help="with --package: the highest published version of the copy, when it is known")
     ap.add_argument("--package-name", default=None,
-                    help="with --credible: the copy's package name, if not its directory's name")
+                    help="with --publisher: the copy's package name, if not its directory's name")
     ap.add_argument("--new-package", action="store_true",
                     help="with --package: the copy was never published, so it may start at 0.1.0")
     ap.add_argument("--set", dest="set_dir", type=pathlib.Path, default=None,
                     help="the run's set (pull_set.py's folder): when it holds questions, the tables must "
                          "include the set's")
     ap.add_argument("--published-version-of", default=None, metavar="PACKAGE",
-                    help="only print this package's highest published version (with --credible)")
+                    help="only print this package's highest published version (with --publisher)")
     a = ap.parse_args(argv)
     if a.published_version_of:
-        if not (a.credible and a.environment):
-            ap.error("--published-version-of needs --credible and --environment")
-        print(f"highest published {highest_published(a.credible, a.environment, a.published_version_of) or 'none'}")
+        if not (a.publisher and a.environment):
+            ap.error("--published-version-of needs --publisher and --environment")
+        print(f"highest published {highest_published(a.publisher, a.environment, a.published_version_of) or 'none'}")
         return 0
     if not (a.tables or a.csv) or not a.database:
         ap.error("name the tables (--tables FILE or --csv DIR) and --database")
@@ -1640,10 +1641,10 @@ def main(argv: list[str]) -> int:
                          f"pull would read none.\nFix: list the keyed tables in the `{KEYED_SCHEMA}` schema "
                          f"(`{KEYED_SCHEMA}.case`, `{KEYED_SCHEMA}.golden`, ...) with the rest, and run this again.")
     published = a.published_version
-    if a.package and a.credible and not published:
+    if a.package and a.publisher and not published:
         if not a.environment:
-            raise SystemExit("--credible needs --environment.")
-        published = highest_published(a.credible, a.environment, a.package_name or a.package.name)
+            raise SystemExit("--publisher needs --environment.")
+        published = highest_published(a.publisher, a.environment, a.package_name or a.package.name)
         print(f"highest published {published or 'none'}")
     a.out.write_text(build(batches, db, a.target))
     print(f"{a.out}: " + ", ".join(f"{t} {len(v)}" for t, v in batches.items()))
@@ -1651,7 +1652,7 @@ def main(argv: list[str]) -> int:
     if a.package:
         page = place_app(a.package, a.run)
         version = next_version(a.package / "publisher.json", published,
-                               new=a.new_package or bool(a.credible and not published))
+                               new=a.new_package or bool(a.publisher and not published))
         print(f"version {version}")
         print(f"page {page}")
     return 0

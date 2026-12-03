@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
 """Build a run's set directory from the stored eval set. Stdlib only.
 
-  # hosted, or on a laptop with CREDIBLE_TOKEN=$(cred token):
+  # through <target>-opt's model on a Publisher (a host's, with
+  # EVAL_PUBLISHER_TOKEN set, or a local one):
   python3 pull_set.py --target feederwatch --out /tmp/set \
-    --credible $CREDIBLE_DATA_URL --environment demo
-  # offline, from stored CSVs (a laptop's record.py output, or a migration):
+    --publisher <url> --environment <env>
+  # offline, from stored CSVs (local storage's folders, record.py's output, or a migration):
   python3 pull_set.py --target feederwatch --out /tmp/set --csv <dir>
   # a workflow run's stored answer rows, for `R begin --resume ... --rows`:
-  python3 pull_set.py --target feederwatch --credible ... --environment demo \
+  python3 pull_set.py --target feederwatch --publisher <url> --environment <env> \
     --answers <W> --rows-out /tmp/rows
 
-The questions and goldens live in the environment's `credible` database
-(record.py's `case`, `golden`, `review` and `set_meta` tables), and Malloy is
-the only way in: this reads them through `<target>-opt`'s model
+The questions and goldens live in storage (record.py's `case`, `golden`,
+`review` and `set_meta` tables; eval.toml's [storage] says where), and Malloy
+is the only way in: this reads them through `<target>-opt`'s model
 (`history.malloy`: the sources `questions`, `goldens`, `golden_reviews`,
-`set_meta`), over REST, with `Authorization: Bearer $CREDIBLE_TOKEN`.
+`set_meta`), over REST, with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN`
+when it is set.
 `<target>-opt` is never served to an answerer; only modelers can read it.
 
 Then it adds this run's own rows (`--local`, default /tmp/opt when it is
@@ -156,8 +158,9 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--target", required=True)
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("/tmp/set"))
-    ap.add_argument("--credible", default=None, help="the data plane: $CREDIBLE_DATA_URL")
-    ap.add_argument("--environment", default=None, help="the Credible environment")
+    ap.add_argument("--publisher", default=None,
+                    help="the Publisher serving <target>-opt (a host's address, or a local one)")
+    ap.add_argument("--environment", default=None, help="the environment <target>-opt is in")
     ap.add_argument("--package", default=None, help="default <target>-opt")
     ap.add_argument("--model", default="history.malloy")
     # A version whose search index failed to build is served but never made
@@ -173,16 +176,16 @@ def main(argv: list[str]) -> int:
                     help="instead of the set: this workflow run's stored answer rows")
     ap.add_argument("--rows-out", type=pathlib.Path, default=pathlib.Path("/tmp/rows"))
     a = ap.parse_args(argv)
-    if bool(a.credible) == bool(a.csv):
-        ap.error("name one place to read from: --credible URL --environment E, or --csv DIR")
-    if a.credible and not a.environment:
-        ap.error("--credible needs --environment")
+    if bool(a.publisher) == bool(a.csv):
+        ap.error("name one place to read from: --publisher URL --environment E, or --csv DIR")
+    if a.publisher and not a.environment:
+        ap.error("--publisher needs --environment")
     version = a.version or eval_toml_version(a.out)
-    run = rest_runner(a.credible, a.environment, a.package or f"{a.target}-opt", a.model,
-                      version) if a.credible else None
+    run = rest_runner(a.publisher, a.environment, a.package or f"{a.target}-opt", a.model,
+                      version) if a.publisher else None
     if a.answers:
         if not run:
-            ap.error("--answers reads through -opt's model: pass --credible (or a local Publisher's URL)")
+            ap.error("--answers reads through -opt's model: pass --publisher URL")
         n = write_answers(run, a.target, a.answers, a.rows_out)
         print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest"}))
         return 0
@@ -190,7 +193,7 @@ def main(argv: list[str]) -> int:
     local = from_csv([a.local]) if a.local and a.local.is_dir() else {}
     counts = set_store.write_set(a.target, merge(stored, local), a.out)
     counts["local_rows"] = sum(len(v) for v in local.values())
-    if a.credible:
+    if a.publisher:
         counts["version"] = version or "latest"
     print(json.dumps({"set": str(a.out), **counts}))
     return 0
