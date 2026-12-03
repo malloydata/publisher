@@ -21,6 +21,7 @@ import {
    columnKey,
    hostCollated,
    type HostTableCollations,
+   hostUnreadReason,
    MAX_DATASET_READS,
    type PlacedTable,
    placeTable,
@@ -136,7 +137,7 @@ async function hostCompareBinary(
       tables.map(async (t) => ({
          t,
          answered: await host(t.table).then(
-            (answer) => ({ collated: hostCollated(answer) }),
+            (answer) => ({ answer, collated: hostCollated(answer) }),
             () => undefined,
          ),
       })),
@@ -146,7 +147,9 @@ async function hostCompareBinary(
       if (collated === undefined) {
          const p = placeTable(t.table, []);
          args.onUnread?.({
-            reason: answered ? "host_table_unread" : "host_unreachable",
+            reason: answered
+               ? hostUnreadReason(answered.answer)
+               : "host_unreachable",
             ...(p ? { dataset: p.datasetName, table: p.name } : {}),
          });
          return false;

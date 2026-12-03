@@ -539,6 +539,11 @@ export type BigQueryBuildUnreadReason =
     * changes.
     */
    | "host_table_unread"
+   /**
+    * The host a `publisher` proxy forwards to answered for the table that a
+    * read of its own failed: its kind, its collations or its fields.
+    */
+   | "host_read_failed"
    /** The host a `publisher` proxy forwards to did not answer for the table. */
    | "host_unreachable"
    /** A read threw where none of the above names it. */
@@ -547,7 +552,8 @@ export type BigQueryBuildUnreadReason =
 /**
  * Whether a BigQuery build's unproved read is one a rebuild may complete: a
  * read of the catalog that failed or did not list a table the build reads,
- * or a dry run that failed. A project-wide read the caller was refused (`projectReadDenied`, a
+ * a host that did not answer or answered that its own read failed, or a dry
+ * run that failed. A project-wide read the caller was refused (`projectReadDenied`, a
  * dataset-scoped account) fails the same on every build until a grant, so
  * the reasons it causes (`project_unread`: author SQL or a view, proved only
  * project-wide; `table_types_unread`: more datasets than are read one by
@@ -568,6 +574,7 @@ export function bigqueryUnreadMayRead(unread: BigQueryBuildUnread): boolean {
       case "dataset_unread":
       case "dataset_table_not_listed":
       case "host_unreachable":
+      case "host_read_failed":
       case "read_failed":
       case "dry_run_failed":
       case "referenced_table_unread":

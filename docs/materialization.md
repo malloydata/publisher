@@ -2415,9 +2415,10 @@ host other than DuckLake: the host would read a bare name in a schema this serve
 that table's catalog is read through the proxy instead. A BigQuery source's string collations are
 read from the host too, from its `include=collations` answer, both for the source and for the table
 the simulation predicts. No catalog SQL goes through the proxy, which a host may refuse. A table the
-host does not answer for (`host_unreachable`, read again on the next save), or answers without
-proving each string's collation (`host_table_unread`, settled until a reload), is unread, and its
-string reads answer live. The answer proves a table only when it says `relationKind: "table"` and
+host does not answer for (`host_unreachable`), or answers that a read of its own failed
+(`host_read_failed`), is read again on the next save; one it answers for without proving each
+string's collation (`host_table_unread`, settled until a reload) is not. Either way the table is
+unread, and its string reads answer live. The answer proves a table only when it says `relationKind: "table"` and
 `collationRead: "catalog"`: a BigQuery view's columns can read as binary over a collated column, a
 table the host could read only through `tables.get` is one its own build cannot read, and a host on
 an earlier release says neither. So until the host runs the release that added these fields, every

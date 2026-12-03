@@ -85,6 +85,7 @@ import {
    type DatasetTable,
    hostCollated,
    type HostTableCollations,
+   hostUnreadReason,
    type PlacedTable,
    placeTable,
    TABLE_TYPES,
@@ -921,7 +922,7 @@ async function recordBigQuery(
  * table only when the host says it is one, read from the catalog a build
  * reads, so a view is never proved. A table the host did not answer for
  * (`host_unreachable`), or answered in a way {@link hostCollated} cannot
- * judge (`host_table_unread`), is absent (unknown), and told.
+ * judge ({@link hostUnreadReason}), is absent (unknown), and told.
  */
 async function recordHostBigQuery(
    io: CatalogIO,
@@ -943,13 +944,15 @@ async function recordHostBigQuery(
    const datasets = new Map<string, Map<string, DatasetTable>>();
    await eachLimited([...placed.values()], DRY_RUN_CONCURRENCY, async (p) => {
       const answered = await read(p.path).then(
-         (answer) => ({ collated: hostCollated(answer) }),
+         (answer) => ({ answer, collated: hostCollated(answer) }),
          () => undefined,
       );
       const collated = answered?.collated;
       if (collated === undefined) {
          tell({
-            reason: answered ? "host_table_unread" : "host_unreachable",
+            reason: answered
+               ? hostUnreadReason(answered.answer)
+               : "host_unreachable",
             dataset: p.datasetName,
             table: p.name,
          });

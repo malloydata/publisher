@@ -192,6 +192,37 @@ export function hostCollated(
 }
 
 /**
+ * Why a host's answer {@link hostCollated} does not prove is unread.
+ * `host_read_failed` when the answer shows a read of the host's own failed,
+ * which the next read may complete: a table whose collations or fields did
+ * not read (`relationKind: "table"` with `collationUnsupported`), or one
+ * whose collations read but whose kind did not (`collationRead` with no
+ * `relationKind`). Otherwise `host_table_unread`, an answer that is the same
+ * until the table or the host changes: a view, a table read through
+ * `tables.get`, a string field it did not list, or a host on an earlier
+ * release, which says neither field. A host on this release whose kind and
+ * collations both failed to read says neither too, and is read as one on an
+ * earlier release.
+ */
+export function hostUnreadReason(
+   answer: HostTableCollations,
+): "host_table_unread" | "host_read_failed" {
+   if (
+      answer.relationKind === "table" &&
+      answer.collationUnsupported !== undefined
+   ) {
+      return "host_read_failed";
+   }
+   if (
+      answer.relationKind === undefined &&
+      answer.collationRead !== undefined
+   ) {
+      return "host_read_failed";
+   }
+   return "host_table_unread";
+}
+
+/**
  * How many `STRING`s a BigQuery type spells, at any depth: at least the
  * string fields it holds (a field named `STRING` counts too, which only
  * asks for more than the answer lists).

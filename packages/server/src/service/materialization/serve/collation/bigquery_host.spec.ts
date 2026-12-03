@@ -195,6 +195,26 @@ describe("a BigQuery source on a publisher proxy", () => {
       }
    });
 
+   it("tells a host read that failed apart from an answer that proves nothing", async () => {
+      const columns = [binary("id", "INT64"), binary("region")];
+      for (const answer of [
+         // Its fields did not read (a COLUMN_FIELD_PATHS query throttled).
+         {
+            relationKind: "table",
+            collationUnsupported: "The catalog's field path read failed",
+            columns,
+         },
+         // Its collations read, its kind did not (a tables.get that timed out).
+         { collationRead: "catalog", columns },
+      ]) {
+         const read = await decline("proj.d.t", answer);
+         expect(read.refusal).toContain(LIVE);
+         expect(read.unread).toMatchObject([
+            { reason: "host_read_failed", dataset: "d", table: "t" },
+         ]);
+      }
+   });
+
    it("reads the catalog with SQL as before when the connection is not a proxy", async () => {
       const read = await decline(
          "proj.d.t",
@@ -415,6 +435,18 @@ describe("a BigQuery build's strings, on a publisher proxy", () => {
       expect(await buildBinary({ columns: plain.columns })).toMatchObject({
          binary: false,
          unread: [{ reason: "host_table_unread", dataset: "d", table: "t" }],
+      });
+   });
+
+   it("is not binary, to be read again, when the host answers that its own read failed", async () => {
+      expect(
+         await buildBinary({
+            collationRead: "catalog",
+            columns: plain.columns,
+         }),
+      ).toMatchObject({
+         binary: false,
+         unread: [{ reason: "host_read_failed", dataset: "d", table: "t" }],
       });
    });
 

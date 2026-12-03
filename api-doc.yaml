@@ -11544,9 +11544,10 @@ components:
             With `include=collations`: what the catalog says the relation is.
             On BigQuery, read with `tables.get`, `table` is a base table, a
             snapshot or a clone, the only relations whose columns carry their
-            own collation; any other kind answers `collationUnsupported`, its
-            columns still typed. `relation` is a kind the catalog names that
-            this list does not.
+            own collation. A view, a materialized view or an external table
+            answers `collationUnsupported` with its columns still typed.
+            `relation` is a kind the catalog names that this list does not; it
+            answers `collationUnsupported` with no columns.
             Absent when it was not read: a dialect whose catalog is not asked,
             or a BigQuery `tables.get` that failed. A caller that must know a
             column's collation is the column's own, such as a `publisher`
