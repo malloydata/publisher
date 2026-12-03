@@ -96,20 +96,48 @@ describe("parseDuckdbType", () => {
       });
    });
 
-   it("interrupts a DuckDB describe that outlasts its budget", async () => {
-      let interrupted = false;
-      const stuck = {
+   function stuckOn(instance: unknown): {
+      connection: Connection;
+      sharedInterrupted: () => boolean;
+   } {
+      let shared = false;
+      const connection = {
          name: "stuck",
          dialectName: "duckdb",
-         runSQL: () => new Promise(() => undefined),
+         ownedInstance: instance,
+         runSQL: async () => ({ rows: [{ d: "memory", s: "main", p: "" }] }),
          connection: {
             interrupt: () => {
-               interrupted = true;
+               shared = true;
             },
          },
       } as unknown as Connection;
+      return { connection, sharedInterrupted: () => shared };
+   }
+
+   it("interrupts its own connection, never the shared one, when a describe outlasts its budget", async () => {
+      let interrupted = false;
+      let closed = false;
+      let settle: (e: Error) => void = () => undefined;
+      const own = {
+         run: async () => undefined,
+         runAndReadAll: () =>
+            new Promise((_, reject) => {
+               settle = reject;
+            }),
+         interrupt: () => {
+            interrupted = true;
+            settle(new Error("INTERRUPT"));
+         },
+         closeSync: () => {
+            closed = true;
+         },
+      };
+      const { connection, sharedInterrupted } = stuckOn({
+         connect: async () => own,
+      });
       const d = await describeExtractColumns(
-         stuck,
+         connection,
          { sql: "SELECT 1 AS a", columns: [] },
          { target: { queryName: "q" }, timeoutMs: 200 },
       );
@@ -117,6 +145,23 @@ describe("parseDuckdbType", () => {
          "extract-origin-unreachable",
       ]);
       expect(interrupted).toBe(true);
+      expect(sharedInterrupted()).toBe(false);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(closed).toBe(true);
+   });
+
+   it("fails closed when the connection has no native instance to describe on", async () => {
+      const { connection, sharedInterrupted } = stuckOn(undefined);
+      const d = await describeExtractColumns(
+         connection,
+         { sql: "SELECT 1 AS a", columns: [] },
+         { target: { queryName: "q" }, timeoutMs: 200 },
+      );
+      expect(d.findings.map((f) => f.code)).toEqual([
+         "extract-origin-unreachable",
+      ]);
+      expect(d.findings[0].message).toContain("no native instance");
+      expect(sharedInterrupted()).toBe(false);
    });
 
    it("finds a column's COLLATE in its table's definition", () => {
@@ -274,6 +319,28 @@ describe("describeExtractColumns on DuckDB", () => {
          );
       } finally {
          await plain.close();
+      }
+   });
+
+   it("describes on its own connection in the shared one's schema and search path", async () => {
+      const scoped = new DuckDBConnection(
+         "duckdb",
+         path.join(dir, "scoped.duckdb"),
+      );
+      try {
+         await scoped.runSQL(
+            "CREATE SCHEMA s2; CREATE TABLE s2.only_here (k BIGINT)",
+         );
+         await scoped.runSQL("SET search_path = 's2'");
+         const d = await describeOn(
+            scoped,
+            "source: o is duckdb.table('only_here')\nquery: q is o -> { select: k }",
+            "q",
+         );
+         expect(d.findings).toEqual([]);
+         expect(types(d)).toEqual({ k: "BIGINT" });
+      } finally {
+         await scoped.close();
       }
    });
 

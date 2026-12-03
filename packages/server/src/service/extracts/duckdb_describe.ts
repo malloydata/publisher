@@ -28,7 +28,7 @@
 import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../materialization/domain/collation";
-import { runAsInternalStatement } from "../duckdb_lockdown";
+import { duckDBInstanceOf, runAsInternalStatement } from "../duckdb_lockdown";
 import { assertSingleSelect, serializeSQL } from "../single_select";
 import {
    type DescribeDeadline,
@@ -282,31 +282,102 @@ export function collationReason(collation: string): string {
       : `compares under the collation ${collation}`;
 }
 
+/** A native DuckDB connection: one the describe opens for itself. */
+export interface NativeDuckdbConnection {
+   run(sql: string): Promise<unknown>;
+   runAndReadAll(
+      sql: string,
+   ): Promise<{ getRowObjectsJson(): Record<string, unknown>[] }>;
+   interrupt(): void;
+   closeSync(): void;
+}
+
 /**
- * `work`, and when it outlasts the describe's budget, an interrupt of what
- * the DuckDB connection is running, so a describe never keeps working on a
- * shared connection after its caller, and its query slot, have moved on.
+ * The native instance `connection` runs on: its own (a shareable
+ * connection's private primary) or the one its share key holds. Undefined
+ * when it has none that can open a connection.
  */
-export async function interruptOnTimeout<T>(
+function nativeInstanceOf(
    connection: Connection,
-   work: () => Promise<T>,
-): Promise<T> {
+): { connect(): Promise<NativeDuckdbConnection> } | undefined {
+   const instance =
+      (connection as unknown as { ownedInstance?: unknown }).ownedInstance ??
+      duckDBInstanceOf(connection);
+   return instance !== null &&
+      typeof instance === "object" &&
+      typeof (instance as { connect?: unknown }).connect === "function"
+      ? (instance as { connect(): Promise<NativeDuckdbConnection> })
+      : undefined;
+}
+
+/** A SQL identifier, quoted. */
+function quoted(name: string): string {
+   return `"${name.replace(/"/g, '""')}"`;
+}
+
+/**
+ * The `DESCRIBE` of `sql` (already checked as one SELECT) on a connection
+ * the describe opens for itself on `connection`'s instance, in the same
+ * catalog, schema and search path, so names resolve as the query's would.
+ * When it outlasts the budget, that connection, and only it, is interrupted:
+ * nothing another caller runs on the shared connection is touched. Throws
+ * when `connection` has no native instance to open one on: a describe that
+ * could not be stopped never runs.
+ */
+export async function describeOnOwnConnection(
+   connection: Connection,
+   sql: string,
+   deadline: DescribeDeadline,
+): Promise<Record<string, unknown>[]> {
+   await deadline.bound(
+      "the connection's setup",
+      Promise.resolve(
+         (connection as unknown as { setup?: () => Promise<void> }).setup?.(),
+      ),
+   );
+   const [where] = await deadline.bound(
+      "the connection's context",
+      rows(
+         connection,
+         "SELECT current_database() AS d, current_schema() AS s, current_setting('search_path') AS p",
+      ),
+   );
+   const instance = nativeInstanceOf(connection);
+   if (!instance) {
+      throw new Error(
+         "its DuckDB connection has no native instance to describe on, so a describe that outlasts its budget could not be stopped",
+      );
+   }
+   const own = await deadline.bound("the connection", instance.connect());
+   let pending: Promise<unknown> = Promise.resolve();
    try {
-      return await work();
+      await own.run(
+         `USE ${quoted(String(where?.d ?? ""))}.${quoted(String(where?.s ?? ""))}`,
+      );
+      await own.run(`SET search_path = ${literal(String(where?.p ?? ""))}`);
+      const described = own
+         .runAndReadAll(`DESCRIBE ${sql}`)
+         .then((r) => r.getRowObjectsJson());
+      pending = described.catch(() => undefined);
+      return await deadline.bound("the describe", described);
    } catch (err) {
       if (err instanceof DescribeTimeoutError) {
-         const native = (
-            connection as unknown as {
-               connection?: { interrupt?: () => void } | null;
-            }
-         ).connection;
          try {
-            native?.interrupt?.();
+            own.interrupt();
          } catch {
             // Nothing running to interrupt.
          }
       }
       throw err;
+   } finally {
+      // Closed once whatever runs on it has settled, never under it.
+      void pending.finally(() => {
+         try {
+            own.closeSync();
+         } catch {
+            // Already closed.
+         }
+      });
    }
 }
 
@@ -470,17 +541,8 @@ export async function describeDuckdbColumns(
 ): Promise<OriginColumn[]> {
    await assertDuckdbOneSelect(connection.name, sql);
    // DESCRIBE of the checked statement itself, never wrapped: it plans the
-   // query and reads no row. As the caller's SQL, under the lockdown gate.
-   const described = await interruptOnTimeout(connection, () =>
-      deadline.bound(
-         "the describe",
-         connection
-            .runSQL(`DESCRIBE ${sql}`, { rowLimit: 100_000 })
-            .then(
-               (r) => (r as { rows?: Record<string, unknown>[] }).rows ?? [],
-            ),
-      ),
-   );
+   // query and reads no row, on a connection of the describe's own.
+   const described = await describeOnOwnConnection(connection, sql, deadline);
    const [setting] = await deadline.bound(
       "the collation read",
       rows(connection, "SELECT current_setting('default_collation') AS c"),
