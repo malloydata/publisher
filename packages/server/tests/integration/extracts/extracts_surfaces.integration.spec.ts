@@ -647,8 +647,25 @@ describe.skipIf(!url)("extracts: readers fail closed on every surface", () => {
             "run: orders_extract",
             "run: orders_extract -> { aggregate: c is count() }",
             "run: orders_extract + { limit: 1 }",
+            // A line comment ends only at a line feed or the end of the
+            // text: before a bare carriage return what follows is code.
+            "run: orders -> { aggregate: order_count } --x\r run: orders_extract",
+            "run: orders -> { aggregate: order_count } //x\r run: orders_extract",
+            // The review's two queries, exactly.
+            "source: s is orders extend { dimension: d is 1 --1\r } run: orders_extract",
+            "source: s is orders extend { dimension: d is 1 //1\r } run: orders_extract",
+            // Malloy runs the last run:, so a first one hides nothing.
+            "run: orders -> { aggregate: order_count }\nrun: orders_extract",
          ]) {
             expectNotRunnable(await run("sales", "sales.malloy", malloy));
+         }
+         // A name in a string or a comment is no reference: these reach the
+         // reader, whose extract is not built.
+         for (const malloy of [
+            "run: orders -> { aggregate: order_count; where: name = 'orders_extract' }",
+            "// orders_extract\nrun: orders -> { aggregate: order_count }",
+         ]) {
+            expectNotBuilt(await run("sales", "sales.malloy", malloy));
          }
          // A selective import's rename of it.
          expectNotRunnable(

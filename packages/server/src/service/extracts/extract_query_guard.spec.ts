@@ -77,6 +77,26 @@ describe("a query rooted at an extract query", () => {
          { query: "run: orders_extract + { limit: 1 }" },
          { query: "run: `orders_extract`" },
          { query: "query: q is orders_extract -> { select: id }\nrun: q" },
+         // A line comment ends only at a line feed or the end of the text:
+         // before a bare carriage return, `--` is two minus signs and `//`
+         // no comment, so what follows is code.
+         { query: "run: s -> { aggregate: n } --x\r run: orders_extract" },
+         { query: "run: s -> { aggregate: n } //x\r run: orders_extract" },
+         {
+            query: "source: t is s extend { dimension: d is 1 --1\r } run: orders_extract",
+         },
+         {
+            query: "source: t is s extend { dimension: d is 1 //1\r } run: orders_extract",
+         },
+         // The review's two queries, exactly.
+         {
+            query: "source: s is orders extend { dimension: d is 1 --1\r } run: orders_extract",
+         },
+         {
+            query: "source: s is orders extend { dimension: d is 1 //1\r } run: orders_extract",
+         },
+         // Malloy runs the last run:, so a first one hides nothing.
+         { query: "run: s -> { aggregate: n }\nrun: orders_extract" },
       ]) {
          expect([
             request,

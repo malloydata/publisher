@@ -12,8 +12,8 @@
  * A caller reaches a named query only by naming it, and a model's own
  * definition built on an extract query already fails the load
  * (`extract-refined`, `extract-query-referenced`), so the caller's names are
- * what is checked: `queryName`, and every identifier of its query text (a
- * name in a string or a comment is none). The
+ * what is checked: `queryName`, and every name of its query text as
+ * Malloy's own lexer reads it (a name in a string or a comment is none). The
  * names an extract query goes by in one model are its own and those of every
  * query that compiles to the same definition (a selective import's rename).
  * A field or source that shares an extract query's name is refused too,
@@ -22,6 +22,8 @@
  * Pure.
  */
 
+import { MalloyTranslator } from "@malloydata/malloy";
+import { ParseUtil } from "@malloydata/malloy-tag";
 import { ExtractUnavailableError } from "../../errors";
 
 /** One extract query, as a model may reach it. */
@@ -82,22 +84,82 @@ export function extractQueryNames(
 }
 
 /**
- * Malloy text's lexemes that are not names: a string ('…', "…", """…"""),
- * a comment (`//`, `--` or `/* … *\/`). A name inside one is not a reference.
+ * The tokens Malloy's own lexer reads as no name: a single- or double-quoted
+ * string and a comment. Every other token's words count, so the guard reads
+ * the text exactly as the parser will (a `--` before a bare `\r` is two
+ * minus signs, not a comment), and anything it cannot classify counts.
  */
-const NOT_A_NAME =
-   /"""[\s\S]*?"""|'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|\/\*[\s\S]*?\*\/|(?:\/\/|--)[^\n]*/;
+const NOT_A_NAME = new Set([
+   "SQ_STRING",
+   "DQ_STRING",
+   "BLOCK_COMMENT",
+   "COMMENT_TO_EOL",
+]);
 
-/** Each identifier of Malloy text, a backquoted one unquoted. */
+/** A word of Malloy text: what an identifier may be spelled as. */
+const WORD = /[A-Za-z_][A-Za-z0-9_]*/g;
+
+interface LexedToken {
+   type: number;
+   text?: string;
+}
+
+/**
+ * `text`'s tokens as Malloy's lexer reads them, each with its symbolic name,
+ * or undefined when the lexer cannot be had.
+ */
+function lexed(text: string): { name: string; text: string }[] | undefined {
+   try {
+      const url = "internal://extract-query-guard/caller.malloy";
+      const translator = new MalloyTranslator(url, null, {
+         urls: { [url]: text },
+      });
+      const parse = translator.parseStep.step(translator).parse;
+      const stream = parse?.tokenStream as unknown as
+         | {
+              fill?: () => void;
+              getTokens?: () => LexedToken[];
+              tokenSource?: {
+                 vocabulary?: { getSymbolicName(type: number): string | null };
+              };
+           }
+         | undefined;
+      stream?.fill?.();
+      const tokens = stream?.getTokens?.();
+      const vocabulary = stream?.tokenSource?.vocabulary;
+      if (!tokens || !vocabulary) return undefined;
+      return tokens.map((t) => ({
+         name: vocabulary.getSymbolicName(t.type) ?? "",
+         text: t.text ?? "",
+      }));
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * Each name Malloy text may reference: every word of every token but a
+ * string or a comment, a backquoted name unquoted. When the text cannot be
+ * lexed, every word of it, strings and comments included (fail closed).
+ */
 function identifiersOf(text: string): string[] {
+   const tokens = lexed(text);
+   if (!tokens) {
+      return [
+         ...[...text.matchAll(/`((?:[^`\\]|\\.)*)`/g)].map((m) =>
+            m[1].replace(/\\(.)/g, "$1"),
+         ),
+         ...[...text.matchAll(WORD)].map((m) => m[0]),
+      ];
+   }
    const out: string[] = [];
-   const lexemes = new RegExp(
-      `(${NOT_A_NAME.source})|\`((?:[^\`\\\\]|\\\\.)*)\`|[A-Za-z_][A-Za-z0-9_]*`,
-      "g",
-   );
-   for (const m of text.matchAll(lexemes)) {
-      if (m[1] !== undefined) continue;
-      out.push(m[2] !== undefined ? m[2].replace(/\\(.)/g, "$1") : m[0]);
+   for (const token of tokens) {
+      if (NOT_A_NAME.has(token.name)) continue;
+      if (token.name === "BQ_STRING") {
+         out.push(ParseUtil.parseString(token.text, "`"));
+         continue;
+      }
+      for (const m of token.text.matchAll(WORD)) out.push(m[0]);
    }
    return out;
 }
