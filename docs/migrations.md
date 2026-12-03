@@ -333,6 +333,11 @@ The embedded store's engine sets three limits worth knowing before writing the S
   upgraded by a second process and read back row by row; and a migration killed mid-transaction by `SIGKILL`.
   To add a release's store, run `bun hammer/store/build_fixtures.ts <version>` with `HAMMER_STORE_WORK_DIR`
   under `/tmp` (the store records absolute paths, and the fixture is committed).
+- `hammer/scenarios/store-migrations/`: the same flows as hammer scenarios against the built server, in
+  markdown: `## Stop`, `## Store` (SQL on the stopped store), `## Ledger` (asserts and prints
+  `schema_migrations`), `## Move store` (the server root moved to another directory, as a volume at a new mount
+  point, and the next boot on other ports) and `## Restart (refused)` (up, not ready, the reason cited). Run them
+  with `bun hammer/run.ts --tags store-migrations`; the grammar is in `hammer/GRAMMAR.md`.
 - `.github/workflows/store-migrations.yml`, on a pull request that changes `src/storage/` or these tests:
   `hammer/upgrade/run.ts` (the latest release builds, this build serves) and `hammer/store/downgrade.ts` (this
   build writes, the latest release must serve the store, and this build reopens it without re-migrating). The

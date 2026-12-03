@@ -16,6 +16,13 @@
 # previous release" true, and what a migration marked compatibleWithPrior
 # promises. No Docker and no warehouse.
 #
+# hammer: the store-migrations scenarios (hammer/scenarios/store-migrations):
+# a real server through what an operator does to a store, step by step, with
+# the ledger asserted and printed: fresh and restart, a store moved to another
+# mount path on other ports, ledger rows edited and repaired, a newer
+# release's migration, a deleted row, and drift cleared by
+# --initialize-storage. Needs Docker for hammer's throwaway Postgres.
+#
 # The in-process tier runs on every pull request in test:unit and
 # test:integration: each migration against every release's declared schema,
 # and the stores 0.10.7, 0.17.1 and 0.18.10 wrote, upgraded by a second
@@ -33,6 +40,9 @@ on:
       - "hammer/store/**"
       - "hammer/upgrade/**"
       - "hammer/lib/**"
+      - "hammer/run.ts"
+      - "hammer/scenarios/framework.ts"
+      - "hammer/scenarios/store-migrations/**"
       - ".github/workflows/store-migrations.yml"
   workflow_dispatch:
     inputs:
@@ -150,5 +160,48 @@ jobs:
           path: |
             ${{ runner.temp }}/downgrade-logs
             ${{ runner.temp }}/downgrade-work/**/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  hammer:
+    name: hammer (store-migrations scenarios)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the server
+        run: bun run build:server-only
+        working-directory: packages/server
+      - name: Run the store-migrations scenarios
+        env:
+          HAMMER_LOG_DIR: ${{ runner.temp }}/hammer-logs
+        run: |
+          set -o pipefail
+          mkdir -p "$HAMMER_LOG_DIR"
+          bun hammer/run.ts --tags store-migrations 2>&1 | tee "$HAMMER_LOG_DIR/hammer.log"
+      - name: Job summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/hammer-logs/hammer-report.json
+          HEADING: hammer (store-migrations)
+        run: bun hammer/summary.ts "$REPORT" "$HEADING" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hammer-store-migrations-logs
+          path: ${{ runner.temp }}/hammer-logs
           if-no-files-found: warn
           retention-days: 14
