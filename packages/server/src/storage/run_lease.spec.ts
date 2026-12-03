@@ -88,6 +88,22 @@ async function newEnvironment(manager: StorageManager): Promise<string> {
 }
 
 describe("a run's lease", () => {
+   it("shows a run the sweep failed as failed in the next run-history read, not the history cached before the sweep", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const { manager, tick } = await open(policyAt(clock));
+      const repo = manager.getRepository();
+      const envId = await newEnvironment(manager);
+      const hung = await repo.createMaterialization(envId, "pkg");
+      const before = await repo.listRunHistory!(envId, "pkg");
+      expect(before.find((run) => run.id === hung.id)?.status).toBe("PENDING");
+
+      clock.ms += LEASE_VALIDITY_MS + 1_000;
+      await tick();
+
+      const after = await repo.listRunHistory!(envId, "pkg");
+      expect(after.find((run) => run.id === hung.id)?.status).toBe("FAILED");
+   });
+
    it("fails a run whose heartbeat stopped once its lease expired, and the slot takes a new run without a restart", async () => {
       const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
       const { manager, tick } = await open(policyAt(clock));

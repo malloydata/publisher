@@ -203,17 +203,15 @@ export class StorageManager {
          if (sweeping) return;
          sweeping = true;
          const tick = openSweepDone()
-            ? runs
-                 .failExpired(LEASE_EXPIRED_RUN_ERROR)
-                 .then((settled) => {
-                    // The sweep writes runs outside the repository: the run
-                    // history it caches must not outlive the write.
-                    if (settled.length > 0) this.repository?.forgetRunHistory?.();
-                    logSettled(
-                       settled,
-                       "Marked a materialization FAILED: its lease expired",
-                    );
-                 })
+            ? runs.failExpired(LEASE_EXPIRED_RUN_ERROR).then((settled) => {
+                 // The sweep writes runs outside the repository: the run
+                 // history it caches must not outlive the write.
+                 if (settled.length > 0) this.repository?.forgetRunHistory?.();
+                 logSettled(
+                    settled,
+                    "Marked a materialization FAILED: its lease expired",
+                 );
+              })
             : failInterruptedMaterializations(connection, lease).then(() => {
                  this.repository?.forgetRunHistory?.();
                  markOpenSweepDone();

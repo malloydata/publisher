@@ -156,7 +156,7 @@ describe("a package write reads one row and loads one package", () => {
       const resident = environment.peekPackage("beta")!;
       created.length = 0;
       const controller = new PackageController(
-         fakeOf({ getEnvironment: async () => environment }),
+         fakeOf({ getEnvironment: async () => environment }) as never,
          testRetrieval(fakeOf({})),
       );
 

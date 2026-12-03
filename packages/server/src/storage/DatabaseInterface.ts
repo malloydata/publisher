@@ -463,8 +463,8 @@ export interface Materialization {
     * when it lapses unless renewed. Null on a run written by a release
     * without leases. Internal: no API response carries them.
     */
-   leaseOwner: string | null;
-   leaseExpiresAt: Date | null;
+   leaseOwner?: string | null;
+   leaseExpiresAt?: Date | null;
 }
 
 /** Narrows a materialization listing to one version's runs. */
