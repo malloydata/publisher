@@ -24,6 +24,9 @@ import type { GateReads } from "../../reads/gate_reads_types";
 
 const LIVE = "a query that reads a string under a collation";
 
+/** What a host on this release says of a table it read from its catalog. */
+const TABLE = { relationKind: "table", collationRead: "catalog" } as const;
+
 const STRING_READS: GateReads = {
    names: new Set(["region"]),
    columns: [["region"]],
@@ -120,7 +123,7 @@ async function decline(
 describe("a BigQuery source on a publisher proxy", () => {
    it("is judged byte-wise from the host's answer, with no SQL through the proxy", async () => {
       const read = await decline("proj.d.t", {
-         relationKind: "table",
+         ...TABLE,
          columns: [binary("id", "INT64"), binary("region")],
       });
       expect(read).toEqual({
@@ -135,7 +138,7 @@ describe("a BigQuery source on a publisher proxy", () => {
       const read = await decline(
          "d.t",
          {
-            relationKind: "table",
+            ...TABLE,
             columns: [binary("id", "INT64"), binary("region")],
          },
          { projectId: "{{projectId}}" },
@@ -146,7 +149,7 @@ describe("a BigQuery source on a publisher proxy", () => {
 
    it("answers live for a column the host reports collated", async () => {
       const read = await decline("proj.d.t", {
-         relationKind: "table",
+         ...TABLE,
          columns: [
             binary("id", "INT64"),
             {
@@ -160,26 +163,29 @@ describe("a BigQuery source on a publisher proxy", () => {
    });
 
    it("answers live, and tells why, when the host does not report collations or does not answer", async () => {
-      for (const answer of [
-         { collationUnsupported: "The catalog's collation read failed" },
-         new Error("connection refused"),
-      ]) {
+      for (const [answer, reason] of [
+         [
+            { collationUnsupported: "The catalog's collation read failed" },
+            "host_table_unread",
+         ],
+         [new Error("connection refused"), "host_unreachable"],
+      ] as const) {
          const read = await decline("proj.d.t", answer);
          expect(read.refusal).toContain(LIVE);
          expect(read.unread).toMatchObject([
-            {
-               connectionName: "bq",
-               reason: "host_table_unread",
-               dataset: "d",
-               table: "t",
-            },
+            { connectionName: "bq", reason, dataset: "d", table: "t" },
          ]);
       }
    });
 
-   it("answers live when the host does not say the relation is a table: a view's columns may read binary over a collated one", async () => {
+   it("answers live unless the host says it read a table from the catalog a build reads", async () => {
       const columns = [binary("id", "INT64"), binary("region")];
-      for (const answer of [{ columns }, { relationKind: "view", columns }]) {
+      for (const answer of [
+         { columns },
+         { relationKind: "view", collationRead: "catalog", columns },
+         { relationKind: "table", columns },
+         { relationKind: "table", collationRead: "tables.get", columns },
+      ]) {
          const read = await decline("proj.d.t", answer);
          expect(read.refusal).toContain(LIVE);
          expect(read.sql).toEqual([]);
@@ -192,7 +198,7 @@ describe("a BigQuery source on a publisher proxy", () => {
    it("reads the catalog with SQL as before when the connection is not a proxy", async () => {
       const read = await decline(
          "proj.d.t",
-         { relationKind: "table", columns: [binary("region")] },
+         { ...TABLE, columns: [binary("region")] },
          { proxies: false },
       );
       expect(read.asked).toEqual([]);
@@ -205,7 +211,7 @@ describe("a host's answer, judged", () => {
    it("records each collated column by its BigQuery name, and skips binary and non-string ones", () => {
       expect(
          hostCollated({
-            relationKind: "table",
+            ...TABLE,
             columns: [
                binary("id", "INT64"),
                binary("name"),
@@ -219,67 +225,114 @@ describe("a host's answer, judged", () => {
       ).toEqual(new Map([["region", "und:ci"]]));
    });
 
-   it("judges a STRUCT or ARRAY only through the members the answer lists", () => {
+   it("judges a STRUCT by its fields, and only when one is listed for each STRING its type holds", () => {
+      const judged = (
+         ...columns: NonNullable<HostTableCollations["columns"]>[number][]
+      ) => hostCollated({ ...TABLE, columns });
       const record = {
          name: "req",
-         nativeType: "STRUCT<url STRING>",
+         nativeType: "STRUCT<url STRING, q STRUCT<term STRING, n INT64>>",
          collation: null,
       };
+      const q = {
+         name: "req.q",
+         nativeType: "STRUCT<term STRING, n INT64>",
+         collation: null,
+      };
+      // No fields listed, or one of its two strings: unproved.
+      expect(judged(record)).toBeUndefined();
+      expect(judged(record, binary("req.url"), q)).toBeUndefined();
+      // Both strings listed, at any depth.
       expect(
-         hostCollated({ relationKind: "table", columns: [record] }),
-      ).toBeUndefined();
-      expect(
-         hostCollated({
-            relationKind: "table",
-            columns: [{ ...record, nativeType: "ARRAY<STRING>" }],
-         }),
-      ).toBeUndefined();
-      expect(
-         hostCollated({
-            relationKind: "table",
-            columns: [record, binary("req.url")],
+         judged(record, binary("req.url"), q, binary("req.q.term"), {
+            name: "req.q.n",
+            nativeType: "INT64",
+            collation: null,
          }),
       ).toEqual(new Map());
       expect(
+         judged(
+            record,
+            {
+               name: "req.url",
+               nativeType: "STRING",
+               collation: "bigquery:und:ci",
+            },
+            q,
+            binary("req.q.term"),
+         ),
+      ).toEqual(new Map([["req.url", "und:ci"]]));
+      // An array of a struct is judged the same way.
+      expect(
+         judged(
+            {
+               name: "hits",
+               nativeType: "ARRAY<STRUCT<page STRING>>",
+               collation: null,
+            },
+            binary("hits.page"),
+         ),
+      ).toEqual(new Map());
+   });
+
+   it("judges an ARRAY<STRING> by its own collation, and a column holding no string not at all", () => {
+      const tags = { name: "tags", nativeType: "ARRAY<STRING>" };
+      expect(
+         hostCollated({ ...TABLE, columns: [{ ...tags, collation: null }] }),
+      ).toBeUndefined();
+      expect(
          hostCollated({
-            relationKind: "table",
+            ...TABLE,
+            columns: [{ ...tags, collation: "bigquery:und:ci" }],
+         }),
+      ).toEqual(new Map([["tags", "und:ci"]]));
+      expect(
+         hostCollated({
+            ...TABLE,
             columns: [
-               record,
+               { name: "ids", nativeType: "ARRAY<INT64>", collation: null },
                {
-                  name: "req.url",
-                  nativeType: "STRING",
-                  collation: "bigquery:und:ci",
+                  name: "totals",
+                  nativeType: "STRUCT<visits INT64, hits INT64>",
+                  collation: null,
                },
             ],
          }),
-      ).toEqual(new Map([["req.url", "und:ci"]]));
+      ).toEqual(new Map());
+   });
+
+   it("proves nothing from a column with no type", () => {
+      expect(
+         hostCollated({
+            ...TABLE,
+            columns: [{ name: "region", nativeType: "", collation: "binary" }],
+         }),
+      ).toBeUndefined();
    });
 
    it("proves nothing from an answer missing a column's collation, naming another engine's, or empty", () => {
       expect(
          hostCollated({
-            relationKind: "table",
+            ...TABLE,
             columns: [{ name: "region", nativeType: "STRING" }],
          }),
       ).toBeUndefined();
       expect(
          hostCollated({
-            relationKind: "table",
+            ...TABLE,
             columns: [
                { name: "region", nativeType: "STRING", collation: "pg:C" },
             ],
          }),
       ).toBeUndefined();
-      expect(
-         hostCollated({ relationKind: "table", columns: [] }),
-      ).toBeUndefined();
+      expect(hostCollated({ ...TABLE, columns: [] })).toBeUndefined();
       expect(hostCollated(undefined)).toBeUndefined();
    });
 
    it("treats a string column the host gives a null collation as unread", () => {
       expect(
          hostCollated({
-            relationKind: "table",
+            ...TABLE,
             columns: [
                { name: "region", nativeType: "STRING", collation: null },
             ],
@@ -326,7 +379,7 @@ describe("a BigQuery build's strings, on a publisher proxy", () => {
       return { binary, unread, sent, asked };
    }
    const plain = {
-      relationKind: "table",
+      ...TABLE,
       columns: [binary("id", "INT64"), binary("region")],
    };
 
@@ -341,7 +394,7 @@ describe("a BigQuery build's strings, on a publisher proxy", () => {
 
    it("is not binary, settled, when the table holds a collated column", async () => {
       const collated = {
-         relationKind: "table",
+         ...TABLE,
          columns: [
             binary("id", "INT64"),
             {
@@ -368,7 +421,7 @@ describe("a BigQuery build's strings, on a publisher proxy", () => {
    it("is not binary, told why, when the host does not answer, or the SQL names a COLLATE", async () => {
       expect(await buildBinary(new Error("down"))).toMatchObject({
          binary: false,
-         unread: [{ reason: "host_table_unread", dataset: "d", table: "t" }],
+         unread: [{ reason: "host_unreachable", dataset: "d", table: "t" }],
       });
       expect(
          await buildBinary(plain, (sql) => `${sql} -- COLLATE`),

@@ -313,6 +313,9 @@ describe("BigQuery", () => {
          method: "catalog",
          asOf: "2026-11-28T12:00:00.000Z",
          relationKind: "table",
+         // Not the catalog a build reads, so a proxy's simulation does not
+         // trust it.
+         collationRead: "tables.get",
          columns: [
             { name: "id", nativeType: "INT64", collation: null },
             {
@@ -321,7 +324,8 @@ describe("BigQuery", () => {
                collation: "bigquery:und:ci",
             },
             { name: "code", nativeType: "STRING(4)", collation: "binary" },
-            { name: "tags", nativeType: "ARRAY<STRING>", collation: null },
+            // An ARRAY<STRING> carries its elements' collation.
+            { name: "tags", nativeType: "ARRAY<STRING>", collation: "binary" },
          ],
          defaultCollation: "bigquery:und:ci",
       });
@@ -342,7 +346,7 @@ describe("BigQuery", () => {
       });
    });
 
-   it("says what the relation is, and reports no collations for a view", async () => {
+   it("says what the relation is, and reports a view's columns typed with no collation", async () => {
       const kindOf = (type: string) => ({
          dataset: () => ({
             table: () => ({ getMetadata: async () => [{ type }] }),
@@ -378,10 +382,163 @@ describe("BigQuery", () => {
             method: "catalog",
             asOf: "2026-11-28T12:00:00.000Z",
             relationKind: kind,
+            columns: [
+               { name: "id", nativeType: "INT64" },
+               { name: "email", nativeType: "STRING" },
+            ],
             collationUnsupported: `Collations are not read for a ${kind}`,
          });
-         expect(sent).toEqual([]);
+         expect(sent.some((s) => s.includes("COLUMN_FIELD_PATHS"))).toBe(false);
       }
+   });
+
+   it("lists each field below a STRUCT by dotted path, with its own collation", async () => {
+      const nested: Rows = [
+         { table_name: "orders", column_name: "id", data_type: "INT64" },
+         {
+            table_name: "orders",
+            column_name: "req",
+            data_type: "STRUCT<url STRING, q STRUCT<term STRING>>",
+         },
+      ];
+      const fieldPaths: Rows = [
+         { field_path: "id", data_type: "INT64", collation_name: "NULL" },
+         {
+            field_path: "req",
+            data_type: "STRUCT<url STRING, q STRUCT<term STRING>>",
+            collation_name: "NULL",
+         },
+         { field_path: "req.url", data_type: "STRING", collation_name: "NULL" },
+         {
+            field_path: "req.q",
+            data_type: "STRUCT<term STRING>",
+            collation_name: "NULL",
+         },
+         {
+            field_path: "req.q.term",
+            data_type: "STRING",
+            collation_name: "und:ci",
+         },
+      ];
+      const { connection, sent } = stubConnection("standardsql", [
+         [/COLUMN_FIELD_PATHS/, fieldPaths],
+         [/data_type FROM/, nested],
+         [
+            /collation_name FROM/,
+            nested.map((c) => ({ ...c, collation_name: "NULL" })),
+         ],
+      ]);
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      expect(answer.collationRead).toBe("catalog");
+      expect(answer.columns).toEqual([
+         { name: "id", nativeType: "INT64", collation: null },
+         {
+            name: "req",
+            nativeType: "STRUCT<url STRING, q STRUCT<term STRING>>",
+            collation: null,
+         },
+         { name: "req.url", nativeType: "STRING", collation: "binary" },
+         { name: "req.q", nativeType: "STRUCT<term STRING>", collation: null },
+         {
+            name: "req.q.term",
+            nativeType: "STRING",
+            collation: "bigquery:und:ci",
+         },
+      ]);
+      expect(sent.filter((q) => q.includes("COLUMN_FIELD_PATHS"))).toEqual([
+         "SELECT field_path, data_type, collation_name FROM `proj`.`sales`.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS WHERE table_name = 'orders'",
+      ]);
+   });
+
+   it("reports no collations for a table with a STRUCT whose fields did not read", async () => {
+      const { connection } = stubConnection("standardsql", [
+         [/COLUMN_FIELD_PATHS/, new Error("Access Denied")],
+         [
+            /data_type FROM/,
+            [
+               {
+                  table_name: "orders",
+                  column_name: "req",
+                  data_type: "STRUCT<url STRING>",
+               },
+            ],
+         ],
+         [
+            /collation_name FROM/,
+            [
+               {
+                  table_name: "orders",
+                  column_name: "req",
+                  collation_name: "NULL",
+               },
+            ],
+         ],
+      ]);
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      expect(answer.collationUnsupported).toBe(
+         "The catalog's field path read failed",
+      );
+      expect(answer.collationRead).toBeUndefined();
+   });
+
+   it("lists a STRUCT's fields from tables.get when the catalog is refused", async () => {
+      const refused = Object.assign(new Error("Access Denied"), { code: 403 });
+      const bigQuery = {
+         dataset: () => ({
+            table: () => ({
+               getMetadata: async () => [
+                  {
+                     type: "TABLE",
+                     schema: {
+                        fields: [
+                           {
+                              name: "hits",
+                              type: "RECORD",
+                              mode: "REPEATED",
+                              fields: [
+                                 {
+                                    name: "page",
+                                    type: "STRING",
+                                    collation: "und:ci",
+                                 },
+                              ],
+                           },
+                        ],
+                     },
+                  },
+               ],
+            }),
+         }),
+      };
+      const { connection } = stubConnection("standardsql", [[/./, refused]], {
+         bigQuery,
+      });
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      expect(answer.collationRead).toBe("tables.get");
+      expect(answer.columns).toEqual([
+         {
+            name: "hits",
+            nativeType: "ARRAY<STRUCT<page STRING>>",
+            collation: null,
+         },
+         {
+            name: "hits.page",
+            nativeType: "STRING",
+            collation: "bigquery:und:ci",
+         },
+      ]);
    });
 
    it("reads stats from the dataset's __TABLES__, exact, with no band", async () => {

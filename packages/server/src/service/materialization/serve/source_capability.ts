@@ -133,9 +133,9 @@ export interface RecordedBigQuery {
     * `per_dataset`: every table's dataset was read in its own catalog
     * instead, so `datasets` holds every table the model reads, by type;
     * `host`: every table was read through the host a `publisher` proxy
-    * forwards to ({@link recordHostBigQuery}), which names no table type,
-    * so `datasets` holds each table it answered for, by its collated
-    * columns alone.
+    * forwards to ({@link recordHostBigQuery}), whose answer proves nothing
+    * unless the relation is a table, so `datasets` holds each table it
+    * proved, by its collated columns and fields.
     */
    readonly types:
       | ReadonlyMap<string, string>
@@ -916,11 +916,12 @@ async function recordBigQuery(
  * What {@link recordBigQuery} records, read from the host a `publisher`
  * proxy forwards to instead: each table the sources read, through the host's
  * collation route, which reads the host's own catalog. The SQL catalog reads
- * would run through the proxy, which a host may refuse. The route names no
- * table type, so the record says `host` rather than naming one, and a view
- * is judged by the columns the host reports for it. A table the host did not
- * answer for, or answered in a way {@link hostCollated} cannot judge, is
- * absent (unknown), and told.
+ * would run through the proxy, which a host may refuse. The record says
+ * `host` rather than naming a type per table: {@link hostCollated} proves a
+ * table only when the host says it is one, read from the catalog a build
+ * reads, so a view is never proved. A table the host did not answer for
+ * (`host_unreachable`), or answered in a way {@link hostCollated} cannot
+ * judge (`host_table_unread`), is absent (unknown), and told.
  */
 async function recordHostBigQuery(
    io: CatalogIO,
@@ -941,10 +942,14 @@ async function recordHostBigQuery(
    }
    const datasets = new Map<string, Map<string, DatasetTable>>();
    await eachLimited([...placed.values()], DRY_RUN_CONCURRENCY, async (p) => {
-      const collated = hostCollated(await read(p.path).catch(() => undefined));
+      const answered = await read(p.path).then(
+         (answer) => ({ collated: hostCollated(answer) }),
+         () => undefined,
+      );
+      const collated = answered?.collated;
       if (collated === undefined) {
          tell({
-            reason: "host_table_unread",
+            reason: answered ? "host_table_unread" : "host_unreachable",
             dataset: p.datasetName,
             table: p.name,
          });

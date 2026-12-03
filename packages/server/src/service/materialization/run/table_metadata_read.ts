@@ -53,10 +53,14 @@ import {
 } from "../../duckdb_lockdown";
 import { foldedTablePathParts, quotePathParts } from "../../quoting";
 import {
+   type BigQueryFieldPath,
+   bigqueryColumnCollation,
+   bigqueryHoldsOwnCollation,
    bigqueryTableGetColumns,
    collationOf,
    type TableCollations,
 } from "../domain/collation";
+import type { CollationRead } from "../../dialects/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
@@ -73,6 +77,7 @@ import {
    readsThroughDuckDBGate,
    relationKindRead,
    type RelationKind,
+   sqlString,
    type StatsNumbers,
    tableStatsRead,
 } from "./warehouse_sql";
@@ -98,6 +103,13 @@ export interface ColumnCollations {
    asOf: string;
    /** What the relation is, where the catalog was asked; absent otherwise. */
    relationKind?: RelationKind;
+   /**
+    * BigQuery: where the collations were read. `catalog` is the dataset's
+    * `INFORMATION_SCHEMA`, which a build reads too; `tables.get` is the
+    * table's own metadata, read when the catalog is refused, which a build
+    * does not read.
+    */
+   collationRead?: CollationRead;
    columns?: ColumnNativeMetadata[];
    defaultCollation?: string | null;
    collationUnsupported?: string;
@@ -294,7 +306,10 @@ async function bigqueryKindOf(
  * {@link readColumnCollations} once the relation's kind is known. On
  * BigQuery only a table's columns carry their own collation: a view's (or a
  * materialized view's, an external table's) are not documented to carry the
- * collation of what it reads, so they are not reported.
+ * collation of what it reads, so its columns are reported with their types
+ * and no collation. A table's fields below its columns are reported too, by
+ * dotted path, each with its own collation: a `STRUCT` column carries none
+ * of its own.
  */
 async function collationsOf(
    request: TableMetadataRequest,
@@ -312,14 +327,23 @@ async function collationsOf(
       return without(dialectNotRead(request, "Collations"));
    }
    const { parts, path } = resolvedTable(request);
-   if (
-      kind !== undefined &&
-      (!COLUMN_KINDS.has(kind) ||
-         (readsPerDataset(dialect) && kind !== "table"))
-   ) {
+   if (kind !== undefined && !COLUMN_KINDS.has(kind)) {
       return without(`Collations are not read for ${withArticle(kind)}`);
    }
+   const bigquery = readsPerDataset(dialect);
    const { columns: read, collations } = await readOneTable(connection, path);
+   if (bigquery && kind !== undefined && kind !== "table") {
+      // Its columns' types, and no collation: see above.
+      if ("unread" in read) {
+         return without(`Collations are not read for ${withArticle(kind)}`);
+      }
+      return {
+         method: "catalog",
+         asOf,
+         columns: typedColumns(read.columns),
+         collationUnsupported: `Collations are not read for ${withArticle(kind)}`,
+      };
+   }
    const catalogFailed =
       "unread" in read
          ? read.unread !== "not_found" && read.unread !== "unparseable"
@@ -341,11 +365,7 @@ async function collationsOf(
       logger.warn("column collations did not read", { unread: read.unread });
       return without("The catalog's column read failed");
    }
-   const typed = read.columns.map((c) => ({
-      name: c.name,
-      nativeType: c.nativeType ?? c.type ?? "",
-      ...(c.storedAsDouble ? { storedAsDouble: true } : {}),
-   }));
+   const typed = typedColumns(read.columns);
    if (dialectReadsCollations(dialect) !== true || !collations) {
       return {
          method: "catalog",
@@ -359,12 +379,116 @@ async function collationsOf(
                  : "The catalog's collation read failed",
       };
    }
+   const columns = typed.map((c) => withCollation(c, collations, dialect));
+   if (!bigquery) {
+      return {
+         method: "catalog",
+         asOf,
+         columns,
+         defaultCollation: await defaultCollationOf(
+            connection,
+            parts,
+            collations,
+         ),
+      };
+   }
+   const members = await bigqueryFieldPathsOf(connection, parts);
+   if (
+      !members &&
+      typed.some(
+         (c) =>
+            !bigqueryHoldsOwnCollation(c.nativeType) &&
+            /^\s*(STRUCT|RECORD|ARRAY)\b/i.test(c.nativeType),
+      )
+   ) {
+      // A record's fields are where its strings are; unread, the answer
+      // would report the table without them.
+      return {
+         method: "catalog",
+         asOf,
+         columns: typed,
+         collationUnsupported: "The catalog's field path read failed",
+      };
+   }
    return {
       method: "catalog",
       asOf,
-      columns: typed.map((c) => withCollation(c, collations, dialect)),
+      collationRead: "catalog",
+      columns: withMembers(columns, members ?? []),
       defaultCollation: await defaultCollationOf(connection, parts, collations),
    };
+}
+
+/** A read's columns with their native types, collations not yet read. */
+function typedColumns(
+   columns: readonly {
+      name: string;
+      nativeType?: string;
+      type?: string;
+      storedAsDouble?: boolean;
+   }[],
+): ColumnNativeMetadata[] {
+   return columns.map((c) => ({
+      name: c.name,
+      nativeType: c.nativeType ?? c.type ?? "",
+      ...(c.storedAsDouble ? { storedAsDouble: true } : {}),
+   }));
+}
+
+/**
+ * BigQuery `columns` with `members`, the table's fields below its columns,
+ * after them by path; a member that is not a string or an `ARRAY<STRING>`
+ * has a null collation, as a column does.
+ */
+function withMembers(
+   columns: readonly ColumnNativeMetadata[],
+   members: readonly BigQueryFieldPath[],
+): ColumnNativeMetadata[] {
+   return [
+      ...columns,
+      ...members
+         .filter((m) => m.path.includes("."))
+         .map((m) => ({
+            name: m.path,
+            nativeType: m.nativeType,
+            collation: bigqueryHoldsOwnCollation(m.nativeType)
+               ? m.collation
+               : null,
+         })),
+   ];
+}
+
+/**
+ * Every field path of the BigQuery table `parts` names, from its dataset's
+ * `INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`, the view a build reads its
+ * fields' collations from; undefined when the read fails or may have been
+ * cut short. Billed at least 10 MB.
+ */
+async function bigqueryFieldPathsOf(
+   connection: ReadConnection,
+   parts: readonly string[],
+): Promise<BigQueryFieldPath[] | undefined> {
+   if (parts.length < 2) return undefined;
+   const dialect = connection.dialectName;
+   try {
+      const rows = await catalogRows(
+         connection,
+         "SELECT field_path, data_type, collation_name FROM " +
+            `${quotePathParts(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS ` +
+            `WHERE table_name = ${sqlString(parts[parts.length - 1], dialect)}`,
+      );
+      if (rows.length === 0 || rows.length >= NATIVE_SCHEMA_ROW_LIMIT) {
+         return undefined;
+      }
+      return rows.map((r) => ({
+         path: String(r.field_path),
+         nativeType: String(r.data_type ?? ""),
+         collation: bigqueryColumnCollation(r.collation_name),
+      }));
+   } catch (err) {
+      logger.warn("field paths did not read", { code: errorCodeOf(err) });
+      return undefined;
+   }
 }
 
 /**
@@ -386,8 +510,10 @@ async function bigqueryTableGetCollations(
       return {
          method: "catalog",
          asOf,
-         columns: read.columns.map((c) =>
-            withCollation(c, read.collations, dialect),
+         collationRead: "tables.get",
+         columns: withMembers(
+            read.columns.map((c) => withCollation(c, read.collations, dialect)),
+            read.members,
          ),
          defaultCollation: read.defaultCollation,
       };
@@ -403,8 +529,12 @@ function withCollation(
    collations: TableCollations,
    dialect: string,
 ): ColumnNativeMetadata {
+   // A BigQuery `ARRAY<STRING>` carries its elements' collation.
    const string =
-      !column.storedAsDouble && isStringNativeType(column.nativeType, dialect);
+      !column.storedAsDouble &&
+      (isStringNativeType(column.nativeType, dialect) ||
+         (readsPerDataset(dialect) &&
+            bigqueryHoldsOwnCollation(column.nativeType)));
    return {
       ...column,
       collation: string ? collationOf(collations, column.name) : null,

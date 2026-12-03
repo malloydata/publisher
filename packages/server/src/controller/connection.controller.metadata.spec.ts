@@ -367,6 +367,95 @@ describe("ConnectionController metadata operations", () => {
       expect(stats).toMatchObject({ method: "host", rowCount: 9 });
       expect(opened.called).toBe(false);
    });
+
+   it("relays a host's nested fields and where it read them, even a field its own listing leaves out", async () => {
+      globalThis.fetch = (async (url: unknown) => {
+         const collations = String(url).endsWith("?include=collations");
+         return new Response(
+            JSON.stringify({
+               resource: "s.t",
+               source: '{"fields":[]}',
+               // The table's own listing names the record but not its field.
+               columns: [{ name: "req", type: "record" }],
+               ...(collations
+                  ? {
+                       asOf: "2026-11-28T00:00:00.000Z",
+                       relationKind: "table",
+                       collationRead: "catalog",
+                       defaultCollation: "binary",
+                       columns: [
+                          {
+                             name: "req",
+                             type: "record",
+                             nativeType: "STRUCT<url STRING>",
+                             collation: null,
+                          },
+                          {
+                             name: "req.url",
+                             type: "string",
+                             nativeType: "STRING",
+                             collation: "bigquery:und:ci",
+                          },
+                       ],
+                    }
+                  : {}),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+         );
+      }) as typeof fetch;
+      // The proxy's own listing names the record but not its field.
+      const malloy = {
+         name: "lake",
+         dialectName: "standardsql",
+         fetchTableSchema: async (name: string, tablePath: string) => ({
+            type: "table",
+            name,
+            tablePath,
+            connection: "lake",
+            dialect: "standardsql",
+            fields: [
+               {
+                  type: "record",
+                  name: "req",
+                  join: "one",
+                  dialect: "standardsql",
+                  fields: [],
+               },
+            ],
+         }),
+      } as unknown as Connection;
+      const { controller } = controllerOn(
+         {
+            name: "lake",
+            type: "publisher",
+            publisherConnection: {
+               connectionUri:
+                  "https://host.example/api/v0/projects/p/connections/lake",
+            },
+         },
+         malloy,
+      );
+      const table = await controller.getTable(
+         "e",
+         "lake",
+         "s",
+         "s.t",
+         undefined,
+         undefined,
+         COLLATIONS,
+      );
+      expect(table).toMatchObject({
+         method: "host",
+         relationKind: "table",
+         collationRead: "catalog",
+      });
+      expect(
+         table.columns?.map((c) => [c.name, c.nativeType, c.collation]),
+      ).toEqual([
+         ["req", "STRUCT<url STRING>", null],
+         ["req.url", "STRING", "bigquery:und:ci"],
+      ]);
+   });
 });
 
 describe("a locked environment DuckDB connection's metadata reads", () => {

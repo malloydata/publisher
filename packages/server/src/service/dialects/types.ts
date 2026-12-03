@@ -282,6 +282,17 @@ export const RELATION_KINDS = [
 export type RelationKind = (typeof RELATION_KINDS)[number];
 
 /**
+ * Where a BigQuery table read with `include=collations` read its collations,
+ * in `collationRead`: `catalog`, the dataset's `INFORMATION_SCHEMA`, which a
+ * build reads too; `tables.get`, the table's own metadata, which a build
+ * does not read.
+ */
+export const COLLATION_READS = ["catalog", "tables.get"] as const;
+
+/** One of {@link COLLATION_READS}. */
+export type CollationRead = (typeof COLLATION_READS)[number];
+
+/**
  * The collation fields a table read with `include=collations` carries, as a
  * proxy relays them from its remote (`method: "host"`).
  */
@@ -290,6 +301,8 @@ export interface ForwardedCollations {
    asOf: string;
    /** What the remote read the relation as; absent when it did not read it. */
    relationKind?: RelationKind;
+   /** BigQuery: where the remote read the collations. */
+   collationRead?: CollationRead;
    columns?: {
       name: string;
       nativeType: string;

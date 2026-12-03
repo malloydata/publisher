@@ -534,33 +534,51 @@ function columnNamed<C extends { name: string }>(
 /**
  * `table` with a collation read merged in: each column the read names gains
  * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
- * record's members, which the read does not name, gain neither. The table
- * gains `method`, `asOf`, `relationKind` where it was read, and
- * `defaultCollation` or `collationUnsupported`.
+ * record's members, which the read does not name, gain neither. A column the
+ * read names that `table` does not list (a BigQuery field the listing left
+ * out) is added after them, so the answer holds every collation the read
+ * found. The table gains `method`, `asOf`, `relationKind` and
+ * `collationRead` where they were read, and `defaultCollation` or
+ * `collationUnsupported`.
  */
 function mergedCollations(
    table: ApiTable,
    read: ColumnCollations | ForwardedCollations,
 ): ApiTable {
    const readColumns = read.columns ?? [];
+   const listed = table.columns ?? [];
+   const unlisted = readColumns.filter(
+      (r) => !listed.some((c) => c.name === r.name),
+   );
    return {
       ...table,
-      columns: (table.columns ?? []).map((c) => {
-         const own = c.name ? columnNamed(readColumns, c.name) : undefined;
-         if (!own) return c;
-         return {
-            ...c,
-            nativeType: own.nativeType,
-            ...(own.collation !== undefined
-               ? { collation: own.collation }
-               : {}),
-            ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
-         };
-      }),
+      columns: [
+         ...listed.map((c) => {
+            const own = c.name ? columnNamed(readColumns, c.name) : undefined;
+            if (!own) return c;
+            return {
+               ...c,
+               nativeType: own.nativeType,
+               ...(own.collation !== undefined
+                  ? { collation: own.collation }
+                  : {}),
+               ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
+            };
+         }),
+         ...unlisted.map((r) => ({
+            name: r.name,
+            nativeType: r.nativeType,
+            ...(r.collation !== undefined ? { collation: r.collation } : {}),
+            ...(r.storedAsDouble ? { storedAsDouble: true } : {}),
+         })),
+      ],
       method: read.method,
       asOf: read.asOf,
       ...(read.relationKind !== undefined
          ? { relationKind: read.relationKind }
+         : {}),
+      ...(read.collationRead !== undefined
+         ? { collationRead: read.collationRead }
          : {}),
       ...(read.collationUnsupported !== undefined
          ? { collationUnsupported: read.collationUnsupported }

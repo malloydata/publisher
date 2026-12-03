@@ -1316,6 +1316,23 @@ describe("publisher proxy introspection", () => {
       }
    });
 
+   it("relays the remote's collationRead only when it is a documented one", async () => {
+      for (const [sent, relayed] of [
+         ["catalog", "catalog"],
+         ["tables.get", "tables.get"],
+         ["a-row-value", undefined],
+      ] as const) {
+         stubFetch({
+            resource: "s.t",
+            asOf: "2026-11-28T00:00:00.000Z",
+            collationRead: sent,
+            defaultCollation: "binary",
+         });
+         const collations = await forwardedTableCollations(conn, "s", "s.t");
+         expect(collations?.collationRead).toBe(relayed);
+      }
+   });
+
    it("reads a remote table answer with no collation fields as collationUnsupported", async () => {
       stubFetch({ resource: "s.t", columns: [{ name: "a", type: "int" }] });
       expect(await forwardedTableCollations(conn, "s", "s.t")).toMatchObject({

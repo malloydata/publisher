@@ -487,25 +487,33 @@ async function noted<T>(
  * How a simulated build judges a BigQuery table's strings: as a build does
  * ({@link bigqueryReadOf}), from the catalog of the tables it reads; on a
  * `publisher` proxy, from the host it forwards to ({@link HOST_COLLATIONS}),
- * whose own build would read its own catalog.
+ * whose own build would read its own catalog. `reads` is the simulation's,
+ * shared by its tables, so a dataset several read is read once. A table
+ * with no string column reads nothing: there is nothing to judge.
  */
 function simulatedBigQueryRead(
    connection: MalloyConnection,
    source: PersistSource,
    sql: string,
    tell: (unread: BigQueryBuildUnread) => void,
+   reads: Map<string, Promise<unknown>>,
 ): ReturnType<typeof bigqueryReadOf> {
    const host = HOST_COLLATIONS.proxies(connection)
       ? (path: string) => HOST_COLLATIONS.tableCollations(connection, path)
       : undefined;
-   return bigqueryReadOf(
+   const read = bigqueryReadOf(
       (args) =>
-         bigqueryBuildCompareBinary({ ...args, ...(host ? { host } : {}) }),
+         bigqueryBuildCompareBinary({
+            ...args,
+            reads,
+            ...(host ? { host } : {}),
+         }),
       connection,
       source,
       sql,
       tell,
    );
+   return async (columns) => (columns.length === 0 ? new Map() : read(columns));
 }
 
 /** What one table's metadata reads found, from the cache or read now. */
@@ -517,6 +525,8 @@ async function tableReads(
       cache: SimulationCache;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
+      /** The simulation's BigQuery catalog reads, shared by its tables. */
+      bigqueryReads: Map<string, Promise<unknown>>;
    },
 ): Promise<CachedRead> {
    const cached = context.cache.read(planned.address, readSQL);
@@ -580,6 +590,7 @@ async function tableReads(
                   planned.source,
                   readSQL,
                   (unread) => noteOf("collations")()(unread.reason),
+                  context.bigqueryReads,
                ),
             )(names.strings),
          retry,
@@ -616,6 +627,7 @@ async function simulateTable(
       packagePath: string;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
+      bigqueryReads: Map<string, Promise<unknown>>;
       destinationAbsence?: DestinationAbsence;
       /** The contracts of the tables its build stacks on ({@link stackedOnContracts}). */
       stackedOn?: readonly (ColumnContract | undefined)[];
@@ -1145,6 +1157,7 @@ async function simulateBuildUnmetered(
    const notes: SimulationNote[] = [];
    const note = (n: SimulationNote) => notes.push(n);
    const budget = new ReadBudget(READ_BUDGET_MS, READ_TIMEOUT_MS);
+   const bigqueryReads = new Map<string, Promise<unknown>>();
    const relation = upstreamRelationOf(planned, runPlan);
    for (const p of planned) {
       let sql: string;
@@ -1181,6 +1194,7 @@ async function simulateBuildUnmetered(
          packagePath: request.packagePath,
          note,
          budget,
+         bigqueryReads,
          ...(request.destinationAbsence
             ? { destinationAbsence: request.destinationAbsence }
             : {}),

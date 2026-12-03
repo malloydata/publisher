@@ -21,6 +21,7 @@ import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
    bigqueryCollatedSql,
+   bigqueryHoldsOwnCollation,
    bigqueryResultIdentity,
    type DryRunGap,
 } from "../../domain/collation";
@@ -130,10 +131,12 @@ export interface DatasetTable {
 /**
  * A table's columns as the host a `publisher` proxy forwards to reports them
  * with `include=collations`: each column's collation identity, null for a
- * column that is not a string, and what the host read the relation as.
+ * column that is not a string, each field below a `STRUCT` by dotted path,
+ * what the host read the relation as, and where it read the collations.
  */
 export interface HostTableCollations {
    readonly relationKind?: string;
+   readonly collationRead?: string;
    readonly columns?: readonly {
       readonly name: string;
       readonly nativeType?: string;
@@ -143,45 +146,60 @@ export interface HostTableCollations {
 }
 
 /**
- * A table's collated columns, by path, as a catalog read records them
- * ({@link DatasetTable})
- * (the collation's BigQuery name), from a host's answer; undefined when the
- * answer cannot prove every string column's collation. Only a table's
- * columns carry their own collation, so an answer that does not say the
- * relation is a table proves nothing: a view's columns may read as binary
- * over a collated column, and a host on an older release, which does not
- * say, may be answering for a view. The host gives a
- * column that is not a string a null collation, a `STRUCT` or an `ARRAY`
- * included, though either may hold a collated string, so a null on one of
- * those is judged only when its members follow it, each judged by its own
- * dotted path.
+ * A table's collated columns and fields, by path, as a build's catalog read
+ * records them ({@link DatasetTable}) (the collation's BigQuery name), from
+ * a host's answer; undefined when the answer cannot prove every string's
+ * collation. It proves nothing unless it says the relation is a table, read
+ * from the catalog a build reads (`collationRead: "catalog"`): a view's
+ * columns may read binary over a collated column, a table the host read
+ * through `tables.get` is one its own build cannot read, and a host on an
+ * older release says neither. A `STRING` or an `ARRAY<STRING>` is judged by
+ * its own collation; a `STRUCT` (or an array of one) carries none, so it is
+ * judged by its fields, and only when the answer lists a string field for
+ * every `STRING` its type holds, at any depth.
  */
 export function hostCollated(
    answer: HostTableCollations | undefined,
 ): ReadonlyMap<string, string> | undefined {
    if (!answer || answer.collationUnsupported !== undefined) return undefined;
    if (answer.relationKind !== "table") return undefined;
+   if (answer.collationRead !== "catalog") return undefined;
    const columns = answer.columns;
    if (!columns || columns.length === 0) return undefined;
    const collated = new Map<string, string>();
    for (const c of columns) {
-      const { collation } = c;
-      if (collation === undefined) return undefined;
-      if (collation === null) {
-         if (!HOLDS_STRINGS.test(c.nativeType ?? "")) continue;
-         const prefix = `${c.name}.`;
-         if (!columns.some((m) => m.name.startsWith(prefix))) return undefined;
+      const nativeType = c.nativeType ?? "";
+      if (nativeType.trim() === "") return undefined;
+      if (bigqueryHoldsOwnCollation(nativeType)) {
+         const { collation } = c;
+         if (collation === undefined || collation === null) return undefined;
+         if (collation === BINARY_COLLATION) continue;
+         if (!collation.startsWith(BIGQUERY_IDENTITY)) return undefined;
+         collated.set(c.name, collation.slice(BIGQUERY_IDENTITY.length));
          continue;
       }
-      if (collation === BINARY_COLLATION) continue;
-      if (!collation.startsWith(BIGQUERY_IDENTITY)) return undefined;
-      collated.set(c.name, collation.slice(BIGQUERY_IDENTITY.length));
+      const strings = stringsIn(nativeType);
+      if (strings === 0) continue;
+      const prefix = `${c.name}.`;
+      const listed = columns.filter(
+         (m) =>
+            m.name.startsWith(prefix) &&
+            bigqueryHoldsOwnCollation(m.nativeType ?? ""),
+      ).length;
+      if (listed < strings) return undefined;
    }
    return collated;
 }
 
-/** A BigQuery native type that is, or may hold, a string. */
-const HOLDS_STRINGS = /STRING|STRUCT|RECORD|ARRAY/i;
+/**
+ * How many `STRING`s a BigQuery type spells, at any depth: at least the
+ * string fields it holds (a field named `STRING` counts too, which only
+ * asks for more than the answer lists).
+ */
+function stringsIn(nativeType: string): number {
+   return nativeType.match(/\bSTRING\b/gi)?.length ?? 0;
+}
+
 /** The prefix of a BigQuery collation's identity (`bigquery:und:ci`). */
 const BIGQUERY_IDENTITY = "bigquery:";
 

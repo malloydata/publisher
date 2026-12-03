@@ -2413,11 +2413,15 @@ host other than DuckLake: the host would read a bare name in a schema this serve
 that table's catalog is read through the proxy instead. A BigQuery source's string collations are
 read from the host too, from its `include=collations` answer, both for the source and for the table
 the simulation predicts. No catalog SQL goes through the proxy, which a host may refuse. A table the
-host does not answer for, or answers without a collation for each string column, is unread, and its
-string reads answer live (`host_table_unread`). So is a table whose answer does not say
-`relationKind: "table"`: a BigQuery view's columns can read as binary over a collated column, and a
-host on a release before 0.18.11 does not say what it read. Until the host runs 0.18.11 or later,
-every BigQuery table behind a proxy answers live. When the destination `storage=` names is not
+host does not answer for (`host_unreachable`, read again on the next save), or answers without
+proving each string's collation (`host_table_unread`, settled until a reload), is unread, and its
+string reads answer live. The answer proves a table only when it says `relationKind: "table"` and
+`collationRead: "catalog"`: a BigQuery view's columns can read as binary over a collated column, a
+table the host could read only through `tables.get` is one its own build cannot read, and a host on
+an earlier release says neither. So until the host runs the release that added these fields, every
+BigQuery table behind a proxy answers live. A `STRUCT` column, or an array of one, is proved by its
+fields: the host lists each by dotted path with its own collation, and the table is proved only when
+a field is listed for every `STRING` the column's type holds. When the destination `storage=` names is not
 declared on this server, the table is still simulated, its queries are answered live, and a
 `destination` fact says so. A `publisher` destination entry's type is not
 recorded yet: no destination connection is built for it, so the coming simulation reads the lake's

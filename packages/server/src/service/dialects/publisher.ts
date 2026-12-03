@@ -20,7 +20,7 @@ import type {
    CoreConnectionEntry,
    NamedConnection,
 } from "./types";
-import { RELATION_KINDS } from "./types";
+import { COLLATION_READS, RELATION_KINDS } from "./types";
 
 export const PUBLISHER: ConnectionDialect = Object.freeze({
    type: "publisher",
@@ -294,10 +294,14 @@ function relayedColumn(value: unknown): Record<string, unknown> | undefined {
 
 /**
  * The collation fields of a remote's answer (`columns`, `defaultCollation`,
- * `collationUnsupported`, `relationKind`), each type-checked and bounded:
- * `columns` an array of the documented column shape, strings cut,
- * `relationKind` one of {@link RELATION_KINDS}. A field of another shape is
- * dropped, so nothing the remote sends can carry a row through.
+ * `collationUnsupported`, `relationKind`, `collationRead`), each
+ * type-checked and bounded: `columns` an array of the documented column
+ * shape, strings cut, `relationKind` one of {@link RELATION_KINDS},
+ * `collationRead` one of {@link COLLATION_READS}. A field of another shape
+ * is dropped, so nothing the remote sends can carry a row through. A column
+ * the remote names with no native type (a record's member it read no type
+ * for) is dropped too, so a caller judging every string column checks the
+ * columns it needs are there.
  */
 function relayedCollationFields(
    a: Record<string, unknown>,
@@ -309,6 +313,9 @@ function relayedCollationFields(
    }
    if (RELATION_KINDS.some((k) => k === a.relationKind)) {
       out.relationKind = a.relationKind;
+   }
+   if (COLLATION_READS.some((r) => r === a.collationRead)) {
+      out.collationRead = a.collationRead;
    }
    if (a.defaultCollation === null) out.defaultCollation = null;
    else if (boundedString(a.defaultCollation) !== undefined) {

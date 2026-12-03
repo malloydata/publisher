@@ -68,6 +68,12 @@ export async function bigqueryBuildCompareBinary(args: {
    datasetReadLimit?: number;
    /** A proxy's host's answer for a table it reads, by path. */
    host?: (tablePath: string) => Promise<HostTableCollations>;
+   /**
+    * The catalog reads to share with the caller's other reads; a build's
+    * own by default. A simulation shares one across its tables, so a
+    * dataset it reads for several is read once.
+    */
+   reads?: Map<string, Promise<unknown>>;
 }): Promise<boolean | ReadonlyMap<string, boolean>> {
    const io = catalogIO(args.connection);
    const tables = sourceReads(args.source);
@@ -86,7 +92,7 @@ export async function bigqueryBuildCompareBinary(args: {
    let read: Awaited<ReturnType<typeof bigqueryCollatedPaths>>;
    try {
       read = await bigqueryCollatedPaths({
-         reads: new Map(),
+         reads: args.reads ?? new Map(),
          io,
          connectionName: args.source.connectionName,
          sql: args.sql,
@@ -129,20 +135,24 @@ async function hostCompareBinary(
    const answers = await Promise.all(
       tables.map(async (t) => ({
          t,
-         collated: hostCollated(await host(t.table).catch(() => undefined)),
+         answered: await host(t.table).then(
+            (answer) => ({ collated: hostCollated(answer) }),
+            () => undefined,
+         ),
       })),
    );
-   for (const { t, collated } of answers) {
+   for (const { t, answered } of answers) {
+      const collated = answered?.collated;
       if (collated === undefined) {
          const p = placeTable(t.table, []);
          args.onUnread?.({
-            reason: "host_table_unread",
+            reason: answered ? "host_table_unread" : "host_unreachable",
             ...(p ? { dataset: p.datasetName, table: p.name } : {}),
          });
          return false;
       }
    }
-   return answers.every(({ collated }) => collated!.size === 0);
+   return answers.every(({ answered }) => answered!.collated!.size === 0);
 }
 
 /**
