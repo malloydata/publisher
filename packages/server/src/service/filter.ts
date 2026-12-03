@@ -11,6 +11,7 @@
  * based on the provided filter values and the declared filter definitions.
  */
 
+import { editDistance } from "./annotation_reader";
 import { escapeString, quotedIdentifier } from "./malloy_text";
 
 // ---------------------------------------------------------------------------
@@ -53,9 +54,9 @@ export interface InvalidFilterNote {
    annotation: string;
    /** Why it does not parse. */
    message: string;
-   /** Whether the note carries the `required` flag. */
+   /** Whether the note means to be `required` ({@link meansFlag}). */
    required: boolean;
-   /** Whether the note carries the `implicit` flag. */
+   /** Whether the note means to be `implicit` ({@link meansFlag}). */
    implicit: boolean;
    /** Its `name=`, else its `dimension=`, when the note gives one. */
    name?: string;
@@ -168,7 +169,7 @@ export interface FilterNoteSource {
 
 /**
  * A source's `blockNotes` texts across its `extend` chain, the inherited base's
- * first, so {@link parseFilters} lets an extending source override its base by
+ * first, so {@link parseFilterNotes} lets an extending source override its base by
  * name. The query path reads filters from here and nowhere else.
  */
 export function sourceFilterNotes(
@@ -207,11 +208,6 @@ export function parseFilterNotes(annotations: string[]): ParsedFilterNotes {
    return { filters: [...byName.values()], invalid };
 }
 
-/** The well-formed `#(filter)` definitions among a source's notes. */
-export function parseFilters(annotations: string[]): FilterDefinition[] {
-   return parseFilterNotes(annotations).filters;
-}
-
 /**
  * The filters a query must apply: the well-formed definitions, plus one
  * `invalid` entry per malformed `required` or `implicit` note
@@ -233,6 +229,28 @@ export function servedFilters(notes: ParsedFilterNotes): FilterDefinition[] {
    ];
 }
 
+const FALSE_VALUES = new Set(["false", "no", "off", "0"]);
+
+/**
+ * Whether a note that does not parse means to carry `flag`. The note is
+ * malformed, and what it got wrong may be the flag itself, so read it the
+ * way its author most likely meant: the bare flag; the flag given a value
+ * that is not false (`required=true`, which the parser refuses as an unknown
+ * parameter); or a bare word within two edits of it (`requried`, `implict`).
+ * A note that might mean a required or implicit filter refuses its source,
+ * rather than being dropped and answering without it.
+ */
+function meansFlag(tokens: string[], flag: string): boolean {
+   return tokens.some((token) => {
+      const lower = token.toLowerCase();
+      const eq = lower.indexOf("=");
+      if (eq === -1) return editDistance(lower, flag) <= 2;
+      if (lower.slice(0, eq) !== flag) return false;
+      const value = lower.slice(eq + 1).replace(/^["']|["']$/g, "");
+      return !FALSE_VALUES.has(value);
+   });
+}
+
 function invalidNote(annotation: string, error: unknown): InvalidFilterNote {
    const tokens = tokenize(
       annotation.trim().slice(FILTER_ANNOTATION_PREFIX.length).trim(),
@@ -244,24 +262,10 @@ function invalidNote(annotation: string, error: unknown): InvalidFilterNote {
    return {
       annotation: annotation.trim(),
       message: error instanceof Error ? error.message : String(error),
-      required: tokens.some((t) => t.toLowerCase() === "required"),
-      implicit: tokens.some((t) => t.toLowerCase() === "implicit"),
+      required: meansFlag(tokens, "required"),
+      implicit: meansFlag(tokens, "implicit"),
       name: valueOf("name") ?? valueOf("dimension"),
    };
-}
-
-/**
- * The `#(filter)` notes a source carries under its own `notes` key, where
- * Malloy files a note written on the definition rather than on the
- * statement. {@link sourceFilterNotes} reads `blockNotes` only, so these
- * never apply.
- */
-export function unreadFilterNotes(
-   annotations: { notes?: { text: string }[] } | undefined,
-): string[] {
-   return (annotations?.notes ?? [])
-      .map((note) => note.text.trim())
-      .filter((text) => text.startsWith(FILTER_ANNOTATION_PREFIX));
 }
 
 // ---------------------------------------------------------------------------

@@ -11,12 +11,15 @@ import {
    injectFilterRefinement,
    parseFilterAnnotation,
    parseFilterNotes,
-   parseFilters,
    servedFilters,
    FilterValidationError,
    type FilterDefinition,
    type FilterParams,
 } from "./filter";
+
+/** The well-formed definitions among a source's notes. */
+const wellFormed = (annotations: string[]) =>
+   parseFilterNotes(annotations).filters;
 
 describe("service/filter", () => {
    // -----------------------------------------------------------------------
@@ -158,9 +161,9 @@ describe("service/filter", () => {
    });
 
    // -----------------------------------------------------------------------
-   // parseFilters
+   // parseFilterNotes: the well-formed definitions
    // -----------------------------------------------------------------------
-   describe("parseFilters", () => {
+   describe("parseFilterNotes, well-formed definitions", () => {
       it("extracts filter annotations from a mixed list", () => {
          const annotations = [
             "#(doc) This is a source for orders",
@@ -168,7 +171,7 @@ describe("service/filter", () => {
             "# bar_chart",
             "#(filter) dimension=region type=in required",
          ];
-         const filters = parseFilters(annotations);
+         const filters = wellFormed(annotations);
          expect(filters).toHaveLength(2);
          expect(filters[0].dimension).toBe("status");
          expect(filters[1].dimension).toBe("region");
@@ -176,7 +179,7 @@ describe("service/filter", () => {
       });
 
       it("drops a malformed note alone, keeping the well-formed notes beside it", () => {
-         const filters = parseFilters([
+         const filters = wellFormed([
             "#(filter) dimension=region type=in required",
             "#(filter) name=bad dimension=status type=between",
             "#(filter) dimension=status type=equal",
@@ -186,7 +189,7 @@ describe("service/filter", () => {
       });
 
       it("returns empty array when no filter annotations", () => {
-         const filters = parseFilters(["#(doc) some docs", "# hidden"]);
+         const filters = wellFormed(["#(doc) some docs", "# hidden"]);
          expect(filters).toHaveLength(0);
       });
 
@@ -200,7 +203,7 @@ describe("service/filter", () => {
             "#(filter) name=Manufacturer dimension=Manufacturer type=equal required",
             "#(filter) name=Subject dimension=Subject type=like",
          ];
-         const filters = parseFilters(annotations);
+         const filters = wellFormed(annotations);
          // 3 unique names: Manufacturer, Subject, Major Recall
          expect(filters).toHaveLength(3);
 
@@ -228,7 +231,7 @@ describe("service/filter", () => {
             "#(filter) name=status dimension=status type=equal required",
             "#(filter) name=status dimension=status type=equal",
          ];
-         const filters = parseFilters(annotations);
+         const filters = wellFormed(annotations);
          expect(filters).toHaveLength(1);
          expect(filters[0].name).toBe("status");
          expect(filters[0].required).toBeFalsy();
@@ -239,7 +242,7 @@ describe("service/filter", () => {
             "#(filter) name=category dimension=category type=in",
             "#(filter) name=category dimension=category type=equal required",
          ];
-         const filters = parseFilters(annotations);
+         const filters = wellFormed(annotations);
          expect(filters).toHaveLength(1);
          expect(filters[0].type).toBe("equal");
          expect(filters[0].required).toBe(true);
@@ -275,6 +278,33 @@ describe("service/filter", () => {
          expect(() =>
             buildFilterClause(filters, { region: ["US"], org: "org_a" }),
          ).toThrow(/Implicit filter "org" cannot be applied/);
+      });
+
+      it("refuses a source whose note misspells or gives a value to the required or implicit flag", () => {
+         for (const note of [
+            "#(filter) name=tenant dimension=customer_id type=equal requried",
+            "#(filter) name=tenant dimension=customer_id type=equal required=true",
+            '#(filter) name=tenant dimension=customer_id type=equal required="yes"',
+            "#(filter) name=tenant dimension=customer_id type=equal implict",
+            "#(filter) name=tenant dimension=customer_id type=equal implicit=true",
+         ]) {
+            const filters = servedFilters(parseFilterNotes([note]));
+            expect(() =>
+               buildFilterClause(filters, { tenant: "cust_a" }),
+            ).toThrow(/filter "tenant" cannot be applied/);
+         }
+      });
+
+      it("drops a malformed note that sets the flag false, and still applies the rest", () => {
+         const filters = servedFilters(
+            parseFilterNotes([
+               "#(filter) dimension=region type=in",
+               "#(filter) name=brand dimension=brand type=in required=false",
+            ]),
+         );
+         expect(buildFilterClause(filters, { region: ["US"] })).toContain(
+            "region",
+         );
       });
 
       it("drops a malformed note that is not required, and still applies the rest", () => {

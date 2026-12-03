@@ -10,9 +10,9 @@ type ApiPackageWarning = NonNullable<
 >[number];
 
 /** A `#(filter)` note that does not parse. */
-export const FILTER_ANNOTATION_INVALID = "filter-annotation-invalid";
+const FILTER_ANNOTATION_INVALID = "filter-annotation-invalid";
 /** A `#(filter)` note Malloy files where the filter walk does not read. */
-export const FILTER_ANNOTATION_NOT_READ = "filter-annotation-not-read";
+const FILTER_ANNOTATION_NOT_READ = "filter-annotation-not-read";
 
 /**
  * One warning per `#(filter)` note the query path cannot apply as written,
