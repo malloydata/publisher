@@ -239,7 +239,8 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    the next one tests the newest commit, which holds every change since. A push that ships nothing
    starts no run, and `main` never waits for one.
 3. **On its schedule, the release takes the newest commit since the last release that carries both
-   marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:00 UTC.
+   marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:21 UTC:
+   off the hour, since GitHub delays scheduled runs most at the top of the hour.
    Nothing else depends on it, so releasing more often is a change to that one line. It lists every
    PR between the last published release and that commit. A PR with a changeset is described by it; a
    PR without one is listed by its title, at the level its title implies, for the packages its paths
