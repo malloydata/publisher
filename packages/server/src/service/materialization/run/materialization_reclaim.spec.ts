@@ -1385,6 +1385,50 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(await rows()).toBe(1);
    });
 
+   it.skipIf(process.platform === "win32")(
+      "a failure between removing a package's last version row and its package row leaves both rows, and the boot after it reports no load error for the package",
+      async () => {
+         const server = await openServer();
+         await server.sweep;
+         await server.store.addEnvironment({
+            name: ENV,
+            connections: [WAREHOUSE],
+         } as never);
+         await publish(server, "1.0.0", 1);
+         const db = server.store.storageManager.getDuckDbConnection();
+         const rows = async (table: "versions" | "packages") =>
+            Number(
+               (
+                  await db.get<{ n: number }>(
+                     `SELECT count(*) AS n FROM ${table} WHERE ${table === "packages" ? "name" : "package_name"} = ?`,
+                     [PKG],
+                  )
+               )?.n,
+            );
+         expect([await rows("versions"), await rows("packages")]).toEqual([
+            1, 1,
+         ]);
+
+         // The package-row delete is the write after the version row's.
+         const failing = failNthWrite(db, 1, /^\s*DELETE FROM packages\b/i);
+         await expect(removeLastVersion(server)).rejects.toThrow(
+            "injected failure",
+         );
+         failing.restore();
+
+         // Both rows or neither: never a package row with no versions.
+         expect([await rows("versions"), await rows("packages")]).toEqual([
+            1, 1,
+         ]);
+         await closeServer(server);
+
+         const after = await openServer();
+         await after.sweep;
+         const status = await after.store.getStatus();
+         expect(JSON.stringify(status.loadErrors ?? [])).not.toContain(PKG);
+      },
+   );
+
    it("deleting a version through the controller drops its own tables and frees its id", async () => {
       const server = await openServer();
       await server.sweep;

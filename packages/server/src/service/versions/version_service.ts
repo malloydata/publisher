@@ -1148,6 +1148,8 @@ export class VersionService<P = unknown> {
       // Looked up before the lock, so a request naming a version that does
       // not exist leaves no lock behind.
       await this.getVersion(packageName, versionId);
+      let packageGone = false;
+      let purgeAttempted = false;
       const deleted = await this.withVersionWrite(
          packageName,
          versionId,
@@ -1175,11 +1177,27 @@ export class VersionService<P = unknown> {
                );
             }
             this.cache.evict(packageName, versionId);
-            const result = await this.registry.deleteVersion(
-               this.environmentId,
+            // A package's last version takes the package's rows with it in
+            // the same transaction, unless a publish of it is in flight (it
+            // places its folder in the package's, so the package goes once
+            // the last of them finishes: removePackageIfEmpty).
+            const removeWithLast =
+               (this.publishesInFlight.get(packageName) ?? 0) === 0;
+            const purge = host.purgeWithPackageRow?.bind(host);
+            const attempt = await this.deleteWithPurge(
                packageName,
-               versionId,
+               (within) =>
+                  this.registry.deleteVersion(
+                     this.environmentId,
+                     packageName,
+                     versionId,
+                     removeWithLast ? { within } : undefined,
+                  ),
+               purge,
             );
+            const result = attempt.result;
+            packageGone = result.packageRemoved === true;
+            purgeAttempted = attempt.purgeAttempted;
             // Again after the row: a load that read it before is overtaken by
             // this evict and released, and one that reads it now finds none.
             this.cache.evict(packageName, versionId);
@@ -1219,9 +1237,11 @@ export class VersionService<P = unknown> {
             error,
          });
       }
-      const packageRemoved = deleted.wasLast
-         ? await this.removePackageIfEmpty(packageName)
-         : false;
+      const packageRemoved = packageGone
+         ? await this.finishPackageRemoval(packageName, purgeAttempted)
+         : deleted.wasLast
+           ? await this.removePackageIfEmpty(packageName)
+           : false;
       return { version: deleted.version, packageRemoved };
    }
 
@@ -1241,41 +1261,72 @@ export class VersionService<P = unknown> {
       }
       this.packagesToRemove.delete(packageName);
       const host = this.requireHost();
-      const store = this.requireStore();
       return host.withPackageLock(packageName, async () => {
          if ((this.publishesInFlight.get(packageName) ?? 0) > 0) {
             this.packagesToRemove.add(packageName);
             return false;
          }
-         let purgeAttempted = false;
-         const purge = host.purgeWithPackageRow?.bind(host);
-         const within = purge
-            ? async (tx: TransactionQueries): Promise<void> => {
-                 purgeAttempted = true;
-                 await purge(packageName, tx);
-              }
-            : undefined;
-         let removed: boolean;
-         try {
-            removed = await this.registry.deletePackageIfNoVersions(
-               this.environmentId,
-               packageName,
-               within,
-            );
-         } catch (error) {
-            if (!purgeAttempted) throw error;
-            // The purge threw and rolled the delete back: without it.
-            removed = await this.registry.deletePackageIfNoVersions(
-               this.environmentId,
-               packageName,
-            );
-         }
+         const { result: removed, purgeAttempted } = await this.deleteWithPurge(
+            packageName,
+            (within) =>
+               this.registry.deletePackageIfNoVersions(
+                  this.environmentId,
+                  packageName,
+                  within,
+               ),
+            host.purgeWithPackageRow?.bind(host),
+         );
          if (!removed) return false;
+         return this.finishPackageRemoval(packageName, purgeAttempted, true);
+      });
+   }
+
+   /**
+    * Run a registry delete that removes a package's row, with the host's
+    * purge on its transaction; a purge that throws rolls it back and the
+    * delete is repeated without the purge (the host reports the failure).
+    */
+   private async deleteWithPurge<T>(
+      packageName: string,
+      run: (within?: (tx: TransactionQueries) => Promise<void>) => Promise<T>,
+      purge:
+         | ((packageName: string, tx: TransactionQueries) => Promise<void>)
+         | undefined,
+   ): Promise<{ result: T; purgeAttempted: boolean }> {
+      let purgeAttempted = false;
+      const within = purge
+         ? async (tx: TransactionQueries): Promise<void> => {
+              purgeAttempted = true;
+              await purge(packageName, tx);
+           }
+         : undefined;
+      try {
+         return { result: await run(within), purgeAttempted };
+      } catch (error) {
+         if (!purgeAttempted) throw error;
+         return { result: await run(), purgeAttempted };
+      }
+   }
+
+   /**
+    * What follows the commit that deleted a package's row: forget it, remove
+    * its folder, tell the host. Under the package lock (`locked`: the caller
+    * already holds it).
+    */
+   private async finishPackageRemoval(
+      packageName: string,
+      purgeAttempted: boolean,
+      locked = false,
+   ): Promise<boolean> {
+      const host = this.requireHost();
+      const store = this.requireStore();
+      const finish = async (): Promise<boolean> => {
          this.forgetPackage(packageName);
          await store.removePackage(packageName);
          host.packageRemoved?.(packageName, purgeAttempted);
          return true;
-      });
+      };
+      return locked ? finish() : host.withPackageLock(packageName, finish);
    }
 
    /** Publishes of each package running now, past their first step. */

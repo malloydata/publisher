@@ -112,8 +112,18 @@ export function createDuckDBRepository(
             versionId,
             status,
          ),
-      deleteVersion: (environmentId, packageName, versionId) =>
-         versions.delete(environmentId, packageName, versionId),
+      deleteVersion: (
+         environmentId,
+         packageName,
+         versionId,
+         removePackageIfLast,
+      ) =>
+         versions.delete(
+            environmentId,
+            packageName,
+            versionId,
+            removePackageIfLast,
+         ),
       deletePackageIfNoVersions: (environmentId, packageName, within) =>
          versions.deletePackageIfNoVersions(environmentId, packageName, within),
 

@@ -193,7 +193,16 @@ export interface ResourceRepository {
       environmentId: string,
       packageName: string,
       versionId: string,
-   ): Promise<{ version: Version; wasLast: boolean }>;
+      /**
+       * Given, and the version is the package's only one: the package's own
+       * rows (as deletePackageIfNoVersions deletes them) go in this same
+       * transaction, then `within` runs on it, so a crash cannot leave a
+       * package row with no versions. `packageRemoved` then says so.
+       */
+      removePackageIfLast?: {
+         within?: (tx: TransactionQueries) => Promise<void>;
+      },
+   ): Promise<{ version: Version; wasLast: boolean; packageRemoved?: boolean }>;
    /**
     * Delete a package left with no versions: its row, its ledger and its runs,
     * apart from its deleted versions' own `scope: version` auto-runs, which
