@@ -458,6 +458,9 @@ export function materializeColumns(
    const perRead = currentTimeFields(def.fields);
    // A dimension that reads a given is never stored, whoever asks.
    const perCaller = givenReadingFields(def.fields);
+   const writesOwn = ownDeclarationWrites(def);
+   // Computed dimensions the served copy can compute at read if left out.
+   const leavable = new Set<string>();
    for (const raw of def.fields ?? []) {
       const field = raw as FieldLike;
       const nested = storableNested(field);
@@ -489,6 +492,7 @@ export function materializeColumns(
             continue;
          }
       }
+      if (computed && writesOwn(field)) leavable.add(dimension);
       out.push({
          dimension,
          column: dimension,
@@ -499,7 +503,54 @@ export function materializeColumns(
          ...(access ? { access } : {}),
       });
    }
-   return out;
+   return withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension));
+}
+
+/**
+ * `columns` less each one `leavable` allows whose name another column's
+ * equals once case is ignored (`scientific_name is SCIENTIFIC_NAME`).
+ * DuckDB, a `storage=` destination and BigQuery ignore the case of a
+ * column's name, so a table holding both fails its build as ambiguous or as
+ * a duplicate. A column left out is computed at read, so only one the served
+ * copy keeps the definition of may be: a source's own computed dimension.
+ * Every other column is kept, so of two that collide and neither may be left
+ * out, both are stored as before; of two leavable, the first is kept.
+ */
+function withoutCaseFoldedDuplicates(
+   columns: MaterializeColumn[],
+   leavable: (c: MaterializeColumn) => boolean,
+): MaterializeColumn[] {
+   const taken = new Set(
+      columns.filter((c) => !leavable(c)).map((c) => c.column.toLowerCase()),
+   );
+   return columns.filter((c) => {
+      if (!leavable(c)) return true;
+      const folded = c.column.toLowerCase();
+      if (taken.has(folded)) return false;
+      taken.add(folded);
+      return true;
+   });
+}
+
+/**
+ * Whether the source's own declaration writes a field, so the served copy
+ * keeps its definition and can compute it at read; one a base declares is
+ * not in the served copy's text.
+ */
+function ownDeclarationWrites(
+   def: SourceDefLike,
+): (field: FieldLike) => boolean {
+   const declaration = declarationOf(def);
+   return (field) => {
+      const at = (
+         field as { location?: { url?: unknown; range?: MalloyRange } }
+      ).location;
+      return (
+         typeof at?.url === "string" &&
+         at.range !== undefined &&
+         withinDeclaration([{ url: at.url, range: at.range }], declaration)
+      );
+   };
 }
 
 /**
@@ -544,19 +595,9 @@ function callerDependentDimensions(
       }
    }
    const timeIR = currentTimeFields(def.fields);
-   const declaration = declarationOf(def);
    // The served copy keeps the field's definition only when the source's own
    // declaration writes it.
-   const kept = (field: FieldLike): boolean => {
-      const at = (
-         field as { location?: { url?: unknown; range?: MalloyRange } }
-      ).location;
-      return (
-         typeof at?.url === "string" &&
-         at.range !== undefined &&
-         withinDeclaration([{ url: at.url, range: at.range }], declaration)
-      );
-   };
+   const kept = ownDeclarationWrites(def);
    const leftOut: LeftOutDimension[] = [];
    const zoneFree = new Set<string>();
    for (const raw of def.fields ?? []) {
@@ -647,6 +688,9 @@ function inlinedJoinColumns(
    // Computed at read, like the source's own (Rolling windows).
    const perRead = currentTimeFields(join.fields);
    const out: MaterializeColumn[] = [];
+   // The joined source's computed dimensions: one left out is answered live
+   // (the served copy has no join to compute it through), never wrong.
+   const leavable = new Set<string>();
    for (const raw of join.fields) {
       const field = raw as FieldLike;
       const dimension = storableDimension(field);
@@ -660,6 +704,7 @@ function inlinedJoinColumns(
          if (r === undefined ? hasJoins : r.joins.size > 0 || r.nested) {
             continue;
          }
+         leavable.add(dimension);
       }
       out.push({
          dimension,
@@ -670,7 +715,7 @@ function inlinedJoinColumns(
          ...(access ? { access } : {}),
       });
    }
-   return out;
+   return withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension));
 }
 
 /** The Malloy types a pair table can store as a typed null (`null::<type>`). */
@@ -2290,7 +2335,7 @@ function storedColumnsOf(
       leftOut: new Set(dependence.leftOut.map((d) => d.dimension)),
       zoneFree: dependence.zoneFree,
    });
-   const ownColumns = new Set(columns.map((c) => c.column));
+   const ownColumns = new Set(columns.map((c) => c.column.toLowerCase()));
    const joinedColumns = [
       ...ones.flatMap((j) =>
          inlinedJoinColumns(
@@ -2311,7 +2356,9 @@ function storedColumnsOf(
          ),
       ),
    ];
-   const clash = joinedColumns.find((c) => ownColumns.has(c.column));
+   const clash = joinedColumns.find((c) =>
+      ownColumns.has(c.column.toLowerCase()),
+   );
    if (clash) {
       return new Declined(
          `the inlined column \`${clash.column}\` has the name of one of the ` +
