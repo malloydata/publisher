@@ -35,7 +35,7 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
 import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
-import { forwardedTableStats } from "../db_utils";
+import { forwardedTableCollations, forwardedTableStats } from "../db_utils";
 import { DUCKLAKE } from "../dialects/ducklake";
 import { PUBLISHER } from "../dialects/publisher";
 import { quoteIdentifier, tablePathParts } from "../quoting";
@@ -56,6 +56,7 @@ import type { PredictedColumn, PredictionMethod } from "./simulated_columns";
 import { probeSelect } from "./run/warehouse_sql";
 import { fromSubselect } from "./subselect";
 import { packageRelativeSourceID } from "./text/read_text";
+import type { HostCollationReader } from "./serve/source_capability";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -479,17 +480,7 @@ async function upstreamTableStats(
 ): Promise<TableStats> {
    const config = connectionConfigOf(connection) as ApiConnection | undefined;
    if (config?.type === PUBLISHER.type) {
-      const parts = tablePathParts(tablePath, connection.dialectName);
-      // The route's schema is the part before the table, or, for a bare
-      // name, the path itself: a DuckLake host reads a schema equal to the
-      // path as its catalog's default schema (connection.controller.ts,
-      // catalogTablePath).
-      const schemaName =
-         parts && parts.length > 1
-            ? parts[parts.length - 2]
-            : parts && remoteConnectionTypeOf(connection) === DUCKLAKE.type
-              ? tablePath
-              : undefined;
+      const schemaName = hostSchemaName(connection, tablePath);
       if (schemaName !== undefined) {
          // The budget's abort ends the request when the read loses its
          // race, rather than holding it open to the introspection timeout.
@@ -512,6 +503,50 @@ async function upstreamTableStats(
          : {}),
    });
 }
+
+/**
+ * The schema a host's table route names for `tablePath` on a `publisher`
+ * proxy: the part before the table, or, for a bare name, the path itself on
+ * a DuckLake host, which reads a schema equal to the path as its catalog's
+ * default schema (connection.controller.ts, catalogTablePath). Undefined
+ * when the route cannot name it: any other host would qualify a bare name
+ * by a schema this side does not know.
+ */
+function hostSchemaName(
+   connection: MalloyConnection,
+   tablePath: string,
+): string | undefined {
+   const parts = tablePathParts(tablePath, connection.dialectName);
+   if (parts && parts.length > 1) return parts[parts.length - 2];
+   return parts && remoteConnectionTypeOf(connection) === DUCKLAKE.type
+      ? tablePath
+      : undefined;
+}
+
+/**
+ * A `publisher` proxy's tables' collations, as the host it forwards to
+ * reports them (`include=collations`), for the bind's capability read: the
+ * host reads its own catalog, which the proxy may not run SQL against.
+ */
+export const HOST_COLLATIONS: HostCollationReader = Object.freeze({
+   proxies: (connection: MalloyConnection) =>
+      (connectionConfigOf(connection) as ApiConnection | undefined)?.type ===
+      PUBLISHER.type,
+   async tableCollations(connection: MalloyConnection, tablePath: string) {
+      const config = connectionConfigOf(connection) as ApiConnection;
+      const schemaName = hostSchemaName(connection, tablePath);
+      if (schemaName === undefined) {
+         throw new Error("the host's table route cannot name this table");
+      }
+      const read = await forwardedTableCollations(
+         config,
+         schemaName,
+         tablePath,
+      );
+      if (!read) throw new Error("the connection forwards to no host");
+      return read;
+   },
+});
 
 /** Each base table's stats, or why they cannot be read. */
 async function baseTableStats(

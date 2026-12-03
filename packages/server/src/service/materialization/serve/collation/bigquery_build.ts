@@ -19,6 +19,8 @@ import { type CatalogIO, catalogIO } from "./catalog_io";
 import {
    BigQueryCatalog,
    columnKey,
+   hostCollated,
+   type HostTableCollations,
    MAX_DATASET_READS,
    type PlacedTable,
    placeTable,
@@ -45,6 +47,10 @@ import {
  * (`sql`'s output columns), true when it compares byte-exact, false when a
  * read settled that it does not, and leaves out a column it could not judge.
  *
+ * On a `publisher` proxy (`host`), the tables are judged instead from what
+ * the host the proxy forwards to reports of each ({@link hostCompareBinary}),
+ * since the catalog reads would run through the proxy.
+ *
  * Each false, and each column left out, tells `onUnread` why and where
  * ({@link BigQueryBuildUnread}): the build's column contract then records
  * the strings compared `none`, which fails closed and refuses every
@@ -60,9 +66,14 @@ export async function bigqueryBuildCompareBinary(args: {
    onUnread?: (unread: BigQueryBuildUnread) => void;
    /** {@link MAX_DATASET_READS}, which a spec lowers. */
    datasetReadLimit?: number;
+   /** A proxy's host's answer for a table it reads, by path. */
+   host?: (tablePath: string) => Promise<HostTableCollations>;
 }): Promise<boolean | ReadonlyMap<string, boolean>> {
    const io = catalogIO(args.connection);
    const tables = sourceReads(args.source);
+   if (tables !== undefined && args.host) {
+      return hostCompareBinary(args, tables, args.host);
+   }
    if (tables === undefined) {
       return bigqueryBuildColumns({
          io,
@@ -90,6 +101,48 @@ export async function bigqueryBuildCompareBinary(args: {
       return false;
    }
    return read.collated.size === 0;
+}
+
+/**
+ * {@link bigqueryBuildCompareBinary} for known tables on a `publisher` proxy:
+ * true when the host reports every one holding no collated column; false,
+ * settled, when one holds one; false, told why, when the SQL names a
+ * `COLLATE`, a table is on another connection, or the host did not answer
+ * for one in a way that proves it ({@link hostCollated}).
+ */
+async function hostCompareBinary(
+   args: Parameters<typeof bigqueryBuildCompareBinary>[0],
+   tables: NonNullable<ReturnType<typeof sourceReads>>,
+   host: (tablePath: string) => Promise<HostTableCollations>,
+): Promise<boolean> {
+   const { connectionName } = args.source;
+   if (/\bcollate\b/i.test(args.sql)) {
+      args.onUnread?.({ reason: "collate_in_sql" });
+      return false;
+   }
+   for (const t of tables) {
+      if (connectionName !== undefined && t.connectionName !== connectionName) {
+         args.onUnread?.({ reason: "table_on_other_connection" });
+         return false;
+      }
+   }
+   const answers = await Promise.all(
+      tables.map(async (t) => ({
+         t,
+         collated: hostCollated(await host(t.table).catch(() => undefined)),
+      })),
+   );
+   for (const { t, collated } of answers) {
+      if (collated === undefined) {
+         const p = placeTable(t.table, []);
+         args.onUnread?.({
+            reason: "host_table_unread",
+            ...(p ? { dataset: p.datasetName, table: p.name } : {}),
+         });
+         return false;
+      }
+   }
+   return answers.every(({ collated }) => collated!.size === 0);
 }
 
 /**

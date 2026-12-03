@@ -1181,11 +1181,14 @@ function suppliedAtWrongTier(
  * failed in a way a rebuild may not ({@link bigqueryUnreadMayRead}), so
  * the contract records its `none` as unread rather than read.
  */
-function bigqueryReadOf(
+export function bigqueryReadOf(
    read: NonNullable<BuildEnvironment["bigqueryBuildCompareBinary"]>,
    connection: MalloyConnection,
    source: PersistSource,
    sql: string,
+   /** Told each unproved read; a build logs it, a simulation notes it. */
+   tell: (unread: BigQueryBuildUnread) => void = (unread) =>
+      logBigQueryBuildUnread(source, unread),
 ): (
    columns: string[],
 ) => Promise<boolean | "unread" | ReadonlyMap<string, Collation>> {
@@ -1198,7 +1201,7 @@ function bigqueryReadOf(
          columns,
          onUnread: (unread) => {
             mayRead = bigqueryUnreadMayRead(unread);
-            logBigQueryBuildUnread(source, unread);
+            tell(unread);
          },
       });
       if (typeof binary === "boolean") {

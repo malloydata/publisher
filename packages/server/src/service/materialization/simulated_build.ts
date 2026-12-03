@@ -31,7 +31,13 @@ import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
 import { quoteTablePath } from "../quoting";
-import type { Collation, TableCollations } from "./domain/collation";
+import type {
+   BigQueryBuildUnread,
+   Collation,
+   TableCollations,
+} from "./domain/collation";
+import { bigqueryReadOf } from "./run/source_build";
+import { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
 import {
    type ColumnContract,
    dialectReadsCollations,
@@ -76,6 +82,7 @@ import {
    simulationFacts,
    type SimulationNote,
    TIMED_OUT,
+   HOST_COLLATIONS,
 } from "./simulation_facts";
 
 type MaterializationFact = components["schemas"]["MaterializationFact"];
@@ -476,6 +483,31 @@ async function noted<T>(
    }
 }
 
+/**
+ * How a simulated build judges a BigQuery table's strings: as a build does
+ * ({@link bigqueryReadOf}), from the catalog of the tables it reads; on a
+ * `publisher` proxy, from the host it forwards to ({@link HOST_COLLATIONS}),
+ * whose own build would read its own catalog.
+ */
+function simulatedBigQueryRead(
+   connection: MalloyConnection,
+   source: PersistSource,
+   sql: string,
+   tell: (unread: BigQueryBuildUnread) => void,
+): ReturnType<typeof bigqueryReadOf> {
+   const host = HOST_COLLATIONS.proxies(connection)
+      ? (path: string) => HOST_COLLATIONS.tableCollations(connection, path)
+      : undefined;
+   return bigqueryReadOf(
+      (args) =>
+         bigqueryBuildCompareBinary({ ...args, ...(host ? { host } : {}) }),
+      connection,
+      source,
+      sql,
+      tell,
+   );
+}
+
 /** What one table's metadata reads found, from the cache or read now. */
 async function tableReads(
    planned: PlannedInstruction,
@@ -539,7 +571,17 @@ async function tableReads(
       live = await noted(
          context.budget,
          noteOf("collations"),
-         () => liveCollationsOf(connection, readSQL)(names.strings),
+         () =>
+            liveCollationsOf(
+               connection,
+               readSQL,
+               simulatedBigQueryRead(
+                  connection,
+                  planned.source,
+                  readSQL,
+                  (unread) => noteOf("collations")()(unread.reason),
+               ),
+            )(names.strings),
          retry,
       );
       // A collation read that fails answers no column rather than throwing

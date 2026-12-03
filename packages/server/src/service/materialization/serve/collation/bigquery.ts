@@ -128,6 +128,58 @@ export interface DatasetTable {
 }
 
 /**
+ * A table's columns as the host a `publisher` proxy forwards to reports them
+ * with `include=collations`: each column's collation identity, null for a
+ * column that is not a string.
+ */
+export interface HostTableCollations {
+   readonly columns?: readonly {
+      readonly name: string;
+      readonly nativeType?: string;
+      readonly collation?: string | null;
+   }[];
+   readonly collationUnsupported?: string;
+}
+
+/**
+ * A table's collated columns, by path, as a catalog read records them
+ * ({@link DatasetTable})
+ * (the collation's BigQuery name), from a host's answer; undefined when the
+ * answer cannot prove every string column's collation. The host gives a
+ * column that is not a string a null collation, a `STRUCT` or an `ARRAY`
+ * included, though either may hold a collated string, so a null on one of
+ * those is judged only when its members follow it, each judged by its own
+ * dotted path.
+ */
+export function hostCollated(
+   answer: HostTableCollations | undefined,
+): ReadonlyMap<string, string> | undefined {
+   if (!answer || answer.collationUnsupported !== undefined) return undefined;
+   const columns = answer.columns;
+   if (!columns || columns.length === 0) return undefined;
+   const collated = new Map<string, string>();
+   for (const c of columns) {
+      const { collation } = c;
+      if (collation === undefined) return undefined;
+      if (collation === null) {
+         if (!HOLDS_STRINGS.test(c.nativeType ?? "")) continue;
+         const prefix = `${c.name}.`;
+         if (!columns.some((m) => m.name.startsWith(prefix))) return undefined;
+         continue;
+      }
+      if (collation === BINARY_COLLATION) continue;
+      if (!collation.startsWith(BIGQUERY_IDENTITY)) return undefined;
+      collated.set(c.name, collation.slice(BIGQUERY_IDENTITY.length));
+   }
+   return collated;
+}
+
+/** A BigQuery native type that is, or may hold, a string. */
+const HOLDS_STRINGS = /STRING|STRUCT|RECORD|ARRAY/i;
+/** The prefix of a BigQuery collation's identity (`bigquery:und:ci`). */
+const BIGQUERY_IDENTITY = "bigquery:";
+
+/**
  * Every table of BigQuery dataset `dataset` (`project.dataset`, or a dataset
  * of the job's own project) the read sees, with its type and its collated
  * columns and `STRUCT` fields by path. One `INFORMATION_SCHEMA` query over

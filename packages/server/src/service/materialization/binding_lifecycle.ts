@@ -122,6 +122,7 @@ import {
    splitSourceID,
 } from "./domain/table_plans";
 import { queryTimezoneOf } from "../governance/ir/compiled_model";
+import { HOST_COLLATIONS } from "./simulation_facts";
 import type {
    BuildManifest,
    FreshnessManifest,
@@ -2709,4 +2710,5 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       ...args,
       onUnread: logStringCapabilityUnread,
       onDryRunFallback: logDryRunFallback,
+      host: HOST_COLLATIONS,
    });

@@ -488,6 +488,11 @@ export type BigQueryBuildUnreadReason =
    | "dataset_unread"
    /** A dataset's own read did not list the table, or not as a table. */
    | "dataset_table_not_listed"
+   /**
+    * The host a `publisher` proxy forwards to did not report the table's
+    * collations, or not in a way that proves each string column's.
+    */
+   | "host_table_unread"
    /** A read threw where none of the above names it. */
    | "read_failed";
 
@@ -512,6 +517,7 @@ export function bigqueryUnreadMayRead(unread: BigQueryBuildUnread): boolean {
       case "table_not_listed":
       case "dataset_unread":
       case "dataset_table_not_listed":
+      case "host_table_unread":
       case "read_failed":
       case "dry_run_failed":
       case "referenced_table_unread":
