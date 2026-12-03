@@ -22,12 +22,18 @@ import {
    declaredStorage,
    generatedNameOwner,
    plannedAddressOf,
+   type PlanAddresses,
+   withheldKeysOf,
+   withoutWithheldKeys,
 } from "./run_plan";
 import { type MaterializePlan } from "../domain/table_plans";
 import type { ChainBuildRequest, ChainBuildText } from "../domain/chain_build";
 import type { Connection, PersistSource } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
-import { ChainedShapeNotCarriedError } from "../../../errors";
+import {
+   ChainedShapeNotCarriedError,
+   UpstreamConnectionUnprovenError,
+} from "../../../errors";
 import { logger } from "../../../logger";
 import { ManifestEntry, RefusedSource, SourceFailure } from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
@@ -86,6 +92,28 @@ export interface ChainedPlanFacts {
    /** The plan's source names at each content address, for messages. */
    namesByAddress?: Record<string, readonly string[]>;
    /**
+    * The connections the plan's sources at each content address are on. An
+    * entry built on another connection is not their table
+    * ({@link upstreamEntryIsCurrent}). Absent without a plan.
+    */
+   connectionsByAddress?: Record<string, readonly string[]>;
+   /**
+    * The keys the plan withheld because sources on two connections share
+    * them (`withheldKeysOf`): no manifest handed to the compiler holds one
+    * ({@link manifestForCompiler}), since Malloy substitutes a table by its
+    * key alone.
+    */
+   withheldKeys?: ReadonlySet<string>;
+   /**
+    * The configured connections that may share a digest with another
+    * (connection_digest_peers.ts): an entry that names no connection is never
+    * read as an upstream on one ({@link upstreamEntryIsCurrent}).
+    */
+   digestSharedConnections?: {
+      has(connectionName: string): boolean;
+      unread?(connectionName: string): boolean;
+   };
+   /**
     * Whether the host instructed this run (orchestrated), supplying its
     * manifest and references. A host-supplied upstream entry at the wrong tier
     * is then refused by name ({@link HostSuppliedWrongTierError}): a host
@@ -125,13 +153,18 @@ export const NO_PLAN_FACTS: ChainedPlanFacts = {
  * tier or of another age. Absent, the first source with an entry fills it.
  */
 export function manifestForCompiler(
-   full: Manifest["buildManifest"],
+   given: Manifest["buildManifest"],
    planFacts: Pick<
       ChainedPlanFacts,
-      "addressBySourceId" | "compilerKeyBySourceId"
+      "addressBySourceId" | "compilerKeyBySourceId" | "withheldKeys"
    >,
    reached?: ReadonlySet<string>,
 ): Manifest["buildManifest"] {
+   // A key sources on two connections share is never handed to the
+   // compiler: it would substitute one connection's table for the other's.
+   const withheld = planFacts.withheldKeys ?? new Set<string>();
+   const kept = withoutWithheldKeys(given.entries, withheld);
+   const full = kept === given.entries ? given : { ...given, entries: kept };
    const entries = { ...full.entries };
    let changed = false;
    // A reached source's key holds a reached source's own table, or nothing:
@@ -449,6 +482,7 @@ export function chainedPlanFacts(
    const compilerKeyBySourceId: Record<string, string | undefined> = {};
    const declaredTiersByAddress: Record<string, (string | null)[]> = {};
    const namesByAddress: Record<string, string[]> = {};
+   const connectionsByAddress: Record<string, string[]> = {};
    const { tables } = plan;
    for (const [sourceID, { source }] of Object.entries(tables)) {
       let sourceEntityId: string | undefined;
@@ -488,6 +522,10 @@ export function chainedPlanFacts(
          const tiers = (declaredTiersByAddress[sourceEntityId] ??= []);
          if (!tiers.includes(tier)) tiers.push(tier);
          (namesByAddress[sourceEntityId] ??= []).push(source.name);
+         const connections = (connectionsByAddress[sourceEntityId] ??= []);
+         if (!connections.includes(source.connectionName)) {
+            connections.push(source.connectionName);
+         }
       }
    }
    return {
@@ -499,6 +537,10 @@ export function chainedPlanFacts(
       sourceIDsFor: planSourceIds(planSourcesById),
       declaredTiersByAddress,
       namesByAddress,
+      connectionsByAddress,
+      withheldKeys: withheldKeysOf(
+         (plan as { addresses?: PlanAddresses }).addresses,
+      ),
    };
 }
 
@@ -516,8 +558,34 @@ export function chainedPlanFacts(
 export function upstreamEntryIsCurrent(
    address: string,
    entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
-   planFacts: Pick<ChainedPlanFacts, "declaredTiersByAddress">,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      | "declaredTiersByAddress"
+      | "connectionsByAddress"
+      | "withheldKeys"
+      | "digestSharedConnections"
+   >,
 ): boolean {
+   // An address sources on two connections share names neither's table.
+   if (planFacts.withheldKeys?.has(address)) return false;
+   // Built on a connection none of the address's sources is on: another
+   // connection's table, whatever its tier.
+   const connections = planFacts.connectionsByAddress?.[address];
+   if (
+      connections &&
+      entry.connectionName !== undefined &&
+      !connections.includes(entry.connectionName)
+   ) {
+      return false;
+   }
+   // Naming no connection, on a connection whose digest another may share:
+   // its address does not say which connection built it.
+   if (
+      entry.connectionName === undefined &&
+      connections?.some((c) => planFacts.digestSharedConnections?.has(c))
+   ) {
+      return false;
+   }
    const tiers = planFacts.declaredTiersByAddress?.[address];
    if (!tiers || tiers.length === 0) return true;
    return tiers.includes(entryTier(entry));
@@ -557,6 +625,135 @@ export function currentUpstreamEntries(
          upstreamEntryIsCurrent(address, entry, planFacts),
       ),
    );
+}
+
+/**
+ * Why `entry`, the run's entry for the upstream `name` at `address`, does not
+ * prove it was built on the connection the plan's sources there are on, or
+ * undefined when it does or the plan does not know the address: it names
+ * another connection, or none while another configured connection may share
+ * that connection's digest, or the address is withheld. The cases
+ * {@link upstreamEntryIsCurrent} leaves out for their connection, not tier.
+ */
+export function upstreamConnectionUnproven(
+   name: string,
+   address: string,
+   entry: Pick<ManifestEntry, "connectionName">,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      "connectionsByAddress" | "withheldKeys" | "digestSharedConnections"
+   >,
+): string | undefined {
+   if (planFacts.withheldKeys?.has(address)) {
+      return (
+         `'${name}' shares its content address with a source on another ` +
+         `connection, so no stored table at it is told apart by connection`
+      );
+   }
+   const connections = planFacts.connectionsByAddress?.[address];
+   if (!connections) return undefined;
+   if (
+      entry.connectionName !== undefined &&
+      !connections.includes(entry.connectionName)
+   ) {
+      return (
+         `'${name}' is read on ${connections.map((c) => `'${c}'`).join(" or ")}, ` +
+         `but its manifest entry was built on '${entry.connectionName}'`
+      );
+   }
+   if (
+      entry.connectionName === undefined &&
+      connections.some((c) => planFacts.digestSharedConnections?.has(c))
+   ) {
+      if (digestUnread(connections, planFacts)) {
+         return (
+            `'${name}''s manifest entry names no connectionName, and the ` +
+            `digest of a connection that could share ` +
+            `${connections.map((c) => `'${c}'`).join(" or ")}'s could not be ` +
+            `read, so its address does not say which connection built it ` +
+            `(a later run reads the digests again)`
+         );
+      }
+      return (
+         `'${name}''s manifest entry names no connectionName, and another ` +
+         `configured connection may share the digest of ` +
+         `${connections.map((c) => `'${c}'`).join(" or ")}, so its address ` +
+         `does not say which connection built it`
+      );
+   }
+   return undefined;
+}
+
+/**
+ * Whether `connections` have peers only because a digest could not be read
+ * (`DigestPeers.unread`).
+ */
+function digestUnread(
+   connections: readonly string[],
+   planFacts: Pick<ChainedPlanFacts, "digestSharedConnections">,
+): boolean {
+   const peers = planFacts.digestSharedConnections;
+   return connections.some(
+      (c) => peers?.has(c) && (peers.unread?.(c) ?? false),
+   );
+}
+
+/**
+ * Refuse a build that reads an upstream whose entry does not prove its
+ * connection ({@link upstreamConnectionUnproven}), with
+ * {@link UpstreamConnectionUnprovenError}: never a recompute, never a read of
+ * another connection's rows.
+ */
+export function refuseUnprovenUpstreams(
+   sourceName: string,
+   reached: readonly { name: string; sourceID: string }[],
+   builtEntries: Readonly<Record<string, ManifestEntry>>,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      | "addressBySourceId"
+      | "connectionsByAddress"
+      | "withheldKeys"
+      | "digestSharedConnections"
+   >,
+): void {
+   const unproven: {
+      name: string;
+      detail: string;
+      address: string;
+      unread: boolean;
+   }[] = [];
+   for (const { name, sourceID } of reached) {
+      const address = planFacts.addressBySourceId[sourceID];
+      if (address === undefined) continue;
+      const entry = builtEntries[address];
+      if (!entry) continue;
+      const detail = upstreamConnectionUnproven(
+         name,
+         address,
+         entry,
+         planFacts,
+      );
+      if (detail !== undefined) {
+         const connections = planFacts.connectionsByAddress?.[address] ?? [];
+         unproven.push({
+            name,
+            detail,
+            address,
+            unread:
+               entry.connectionName === undefined &&
+               !planFacts.withheldKeys?.has(address) &&
+               digestUnread(connections, planFacts),
+         });
+      }
+   }
+   if (unproven.length > 0) {
+      throw new UpstreamConnectionUnprovenError(
+         sourceName,
+         unproven,
+         [...new Set(unproven.map((u) => u.address))].sort(),
+         unproven.every((u) => u.unread),
+      );
+   }
 }
 
 /**
@@ -621,8 +818,44 @@ export function wrongTierDetail(
    name: string,
    address: string,
    entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
-   planFacts: Pick<ChainedPlanFacts, "declaredTiersByAddress">,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      | "declaredTiersByAddress"
+      | "connectionsByAddress"
+      | "withheldKeys"
+      | "digestSharedConnections"
+   >,
 ): string {
+   // Not current for its connection, not its tier: say so.
+   if (planFacts.withheldKeys?.has(address)) {
+      return (
+         `'${name}' shares its content address with a source on another ` +
+         `connection, so no stored table is told apart by connection and ` +
+         `this build does not use its manifest entry`
+      );
+   }
+   const connections = planFacts.connectionsByAddress?.[address];
+   if (
+      connections &&
+      entry.connectionName !== undefined &&
+      !connections.includes(entry.connectionName)
+   ) {
+      return (
+         `'${name}' is read on ${connections.map((c) => `'${c}'`).join(" or ")}, ` +
+         `but its manifest entry was built on '${entry.connectionName}', so ` +
+         `this build does not use it`
+      );
+   }
+   if (
+      entry.connectionName === undefined &&
+      connections?.some((c) => planFacts.digestSharedConnections?.has(c))
+   ) {
+      return (
+         `'${name}''s manifest entry names no connection, and another ` +
+         `configured connection may share its connection's digest, so this ` +
+         `build does not use it`
+      );
+   }
    const declared = planFacts.declaredTiersByAddress?.[address] ?? [];
    const where = declared.length
       ? declared.map(tierLabel).join(" or ")
@@ -651,6 +884,14 @@ export interface BuildEnvironment {
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
    getEnvironmentPath(): string;
+   /**
+    * The configured connections that may share a digest with another
+    * (connection_digest_peers.ts). Absent in test doubles: none.
+    */
+   digestSharedConnections?(): Promise<{
+      has(connectionName: string): boolean;
+      unread?(connectionName: string): boolean;
+   }>;
    /**
     * The scope managed connection `connectionName`'s storage secret was built
     * with when it attached (`managedScopeOf`), attaching it first; undefined
