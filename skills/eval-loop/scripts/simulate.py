@@ -629,6 +629,23 @@ def apply_summary(tables: list[dict[str, Any]], summary: Any) -> None:
                 t[f"{key}_band"] = [fact_number(band.get("low")), fact_number(band.get("high"))]
 
 
+def block_tables(tables: list[dict[str, Any]],
+                 blocked: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tables an option may use: every table except those on a source the
+    router blocked for a string comparison it cannot prove
+    (rules.string_gate_blocks). Each one left out is named in that source's
+    entry of `blocked`, under `tables`, so the report says what was not
+    proposed and why."""
+    kept = []
+    for t in tables:
+        b = blocked.get(str(t.get("source")))
+        if b and t.get("kind") in ("rollup", "materialized"):
+            b.setdefault("tables", []).append(table_name(t))
+            continue
+        kept.append(t)
+    return kept
+
+
 def served_coverage(tables: list[dict[str, Any]], served: list[dict[str, Any]]) -> list[str]:
     """Which queries each table answers, read off a replay of the candidate
     under simulated materialization: the path report's table, matched to a
@@ -1470,6 +1487,11 @@ def report(sim: dict[str, Any]) -> str:
     if base and base.get("cost_method"):
         lines.append(f"cost: {base['cost_method']}; today ${base['usd_per_day']:.4g} a day"
                      if base["usd_per_day"] is not None else f"cost: {base['cost_method']}")
+    for src, b in (sim.get("gate_blocked") or {}).items():
+        lines.append(f"{rules.STRING_GATE_SAYS}: {src} ({b['reason']} on {', '.join(map(str, b['qids'][:5]))}"
+                     + (f"; the router said: {b['detail']}" if b.get("detail") else "") + "). "
+                     + (f"Not proposed: {', '.join(b['tables'])}. " if b.get("tables") else "")
+                     + rules.STRING_GATE_FIX[0].upper() + rules.STRING_GATE_FIX[1:] + ".")
     lines.append("")
     for x in sim["options"]:
         band = (f" [{x['objective_low']:g} to {x['objective_high']:g}]"
@@ -1692,6 +1714,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="a query replay of the candidate on a server that simulates "
                          "materialization: which queries each table answers is read from it "
                          "(exact) instead of the grain rule")
+    ap.add_argument("--blocked-by", action="append", default=[],
+                    help="a replay whose path reports passed over a table for a string comparison it "
+                         "cannot prove (ROW_LEVEL_GATE): no table is proposed on that source again "
+                         "(repeatable; the --from and --served replays are always read)")
     ap.add_argument("--check", help="a simulation's label, to compare with --against")
     ap.add_argument("--against", help="with --check: a replay of the built candidate")
     ap.add_argument("--option", help="with --check: the option to compare (default: the first "
@@ -1826,6 +1852,15 @@ def main(argv: list[str] | None = None) -> int:
         for name in served_coverage(tables, served_rows):
             print(f"  ! {name}: another candidate of the same kind on the same source, so its "
                   f"coverage stays the grain rule's (predicted)", file=sys.stderr)
+    # A source whose table the router passed over for a string comparison it
+    # cannot prove serves no table under that filter, whatever the grain:
+    # beside the grain rule, never instead of it. Read from every replay
+    # this run was given.
+    gate_rows = rows + (served_rows if a.served else [])
+    for m in a.blocked_by:
+        gate_rows += read_replay(runs / m)
+    blocked = rules.string_gate_blocks(gate_rows)
+    tables = block_tables(tables, blocked)
     for t in tables:
         if obj.get("refused_fields"):
             t.setdefault("refused_fields", obj["refused_fields"])
@@ -1860,7 +1895,8 @@ def main(argv: list[str] | None = None) -> int:
            # when its workload named one (rules.by_surface).
            "weighted_ms_by_surface": rules.by_surface(rows),
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),
-           "packageErrors": errors, "options": opts, "predictions": preds}
+           "packageErrors": errors, "options": opts, "predictions": preds,
+           "gate_blocked": blocked}
     write(sims / label, sim)
     print(report(sim))
     if a.to_history:

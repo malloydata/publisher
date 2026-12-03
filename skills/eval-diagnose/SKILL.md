@@ -69,7 +69,9 @@ never "C1" / "C2" / "C3":
 
 `owner` is separate: `model`, `package-skill`, `retrieval`, `agent-skill`, or
 `dataset`. There is no environment owner: an environment failure stops the run
-before diagnosis (see the boundary above), so no issue can carry it.
+before diagnosis (see the boundary above), so no issue can carry it. One speed
+finding, `GATE-BLOCKED`, is owned by `publisher`: no model edit fixes it, so an
+improve loop never acts on it.
 
 `package-skill` and `agent-skill` are both "the guidance was wrong", split by
 who can fix it here. A package can ship its own guides in its `default` skill
@@ -321,6 +323,7 @@ without spawning an agent, one issue per source the queries read, component
 | `PERSIST-NOT-BUILT` | a query reads a persisted source with no bound table, slow or not: build and replay again before editing anything | model |
 | `SLOW-QUERY` | a query's median is over `budget_ms`, and neither of the above applies | model |
 | `LIVE-FALLBACK` | `servedFrom: live_fallback`: a `storage=` table failed at query time and the query ran live | model |
+| `GATE-BLOCKED` | the path report passed over a table with `ROW_LEVEL_GATE` (or `COMPARISON_SEMANTICS`): a string comparison in the source's `where:` or the query's filter that the stored table cannot prove compares as the warehouse does (a collation). Not a grain problem. No table on that source serves under that filter until Publisher can prove it | publisher |
 | `HOT-SOURCE` | the unpersisted source that takes at least 30% of the replay's time, each query counted as often as it ran, when no code above names it. Nothing is over a budget, so nothing is wrong: it is where a persist would pay most, if one pays at all | model |
 
 Before proposing a persist for a `SLOW-QUERY` group, read the source's build

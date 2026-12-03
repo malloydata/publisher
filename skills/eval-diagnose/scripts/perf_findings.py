@@ -13,6 +13,9 @@ model's annotations), with the codes skill:eval-diagnose defines:
   PERSIST-NOT-BUILT  a query reads a persisted source with no bound table
   SLOW-QUERY         a query's median is over `budget_ms`, and neither of the above
   LIVE-FALLBACK      `servedFrom: live_fallback`: the stored table failed and the query ran live
+  GATE-BLOCKED       the path report passed over a table for a string comparison it cannot prove
+                     on the stored table (ROW_LEVEL_GATE, a collation): owned by Publisher, not
+                     the model, and no other table on that source serves under that filter
   HOT-SOURCE         the source the replay spent most of its time on, when it is
                      not persisted and none of the above names it. Over no
                      budget, so nothing is wrong: it is where a persist would
@@ -31,6 +34,8 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 import ledger  # noqa: E402
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-loop" / "scripts"))
+import rules  # noqa: E402
 
 BY = "perf_findings.py"
 
@@ -91,6 +96,15 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
                        "live. Read the server log's storage lines before the model."),
             severity="medium", confidence="high", diagnosedBy=BY,
             evidence={"source": src}))
+    for src, b in sorted(rules.string_gate_blocks(rows).items()):
+        out.append(ledger.event(
+            "issue", issue_id=f"perf-gate-{src}", qids=sorted(map(str, b["qids"])),
+            primary_code="GATE-BLOCKED", component="performance", owner="publisher",
+            diagnosis=(f"{rules.STRING_GATE_SAYS} on `{src}` ({b['reason']}"
+                       + (f": {b['detail']}" if b.get("detail") else "") + "). It is not a grain "
+                       f"problem; {rules.STRING_GATE_FIX}."),
+            severity="medium", confidence="high", diagnosedBy=BY,
+            evidence={"source": src, "reason": b["reason"], "detail": b.get("detail")}))
     hot = hot_source(rows, persisted | refused, {(i.get("evidence") or {}).get("source")
                                                  for i in out})
     if hot:

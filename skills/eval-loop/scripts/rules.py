@@ -101,3 +101,34 @@ def by_surface(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
             s["runs"] += n
             s["weighted_ms"] = round(s["weighted_ms"] + r["median_ms"] * n, 1)
     return dict(sorted(out.items(), key=lambda kv: -kv[1]["weighted_ms"]))
+
+
+# A table the router passed over because a string comparison its source's
+# `where:` (or the query's filter) makes cannot be proven to compare the same
+# on the stored table as on the warehouse (a collation). Not a grain problem:
+# no table on that source serves under that filter, whatever its grain.
+# Publisher 0.18.8 says ROW_LEVEL_GATE for it; later releases split the
+# query-filter case out as COMPARISON_SEMANTICS.
+STRING_GATE_REASONS = ("ROW_LEVEL_GATE", "COMPARISON_SEMANTICS")
+STRING_GATE_SAYS = "blocked: a string comparison the stored table can't prove (collation)"
+STRING_GATE_FIX = ("the fix is in Publisher, not the model: the router has to be able to prove the stored "
+                   "table compares this string as the warehouse does. Until it can, no table on this "
+                   "source serves under this filter, so propose no other table for it")
+
+
+def string_gate_blocks(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per source, the queries whose path report passed over a table for a
+    string comparison it cannot prove (STRING_GATE_REASONS), with the
+    router's own words. Read from a replay row's `skipped` (the path
+    report's `considered[]`: `outcome`, `reason`, `detail`)."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        for k in r.get("skipped") or []:
+            if k.get("reason") not in STRING_GATE_REASONS:
+                continue
+            src = (r.get("shape") or {}).get("sourceName") or r.get("source") or "(other)"
+            b = out.setdefault(str(src), {"qids": [], "reason": k["reason"], "detail": k.get("detail")})
+            if r.get("qid") not in b["qids"]:
+                b["qids"].append(r.get("qid"))
+            b["detail"] = b["detail"] or k.get("detail")
+    return out

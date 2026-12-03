@@ -54,8 +54,22 @@ class Findings(unittest.TestCase):
 
     def test_the_codes_are_the_skills_codes(self):
         skill = (pathlib.Path(pf.__file__).resolve().parent.parent / "SKILL.md").read_text()
-        for code in ("PERSIST-REFUSED", "PERSIST-NOT-BUILT", "SLOW-QUERY", "LIVE-FALLBACK"):
+        for code in ("PERSIST-REFUSED", "PERSIST-NOT-BUILT", "SLOW-QUERY", "LIVE-FALLBACK", "GATE-BLOCKED"):
             self.assertIn(f"| `{code}` |", skill)
+
+    def test_a_string_comparison_the_table_cannot_prove_is_publishers_not_a_grain_problem(self):
+        # Seen through a proxy on Publisher 0.18.8: the path report's
+        # considered[] names ROW_LEVEL_GATE for a rollup whose source filters
+        # on a string. Every other path field may be missing.
+        r = {**row("g", "events", 40, False), "shape": {"sourceName": "events"},
+             "skipped": [{"kind": "rollup", "outcome": "skipped", "reason": "ROW_LEVEL_GATE",
+                          "detail": "the where: compares `country` as the table may not"}]}
+        (self.run / "results.jsonl").write_text(json.dumps(r) + "\n")
+        (issue,) = [i for i in pf.findings(self.run) if i["primary_code"] == "GATE-BLOCKED"]
+        self.assertEqual((issue["qids"], issue["owner"]), (["g"], "publisher"))
+        self.assertIn("string comparison the stored table can't prove (collation)", issue["diagnosis"])
+        self.assertIn("not a grain problem", issue["diagnosis"])
+        self.assertIn("compares `country`", issue["diagnosis"])
 
     def test_a_rerun_replaces_its_own_issues(self):
         pf.write(self.run)

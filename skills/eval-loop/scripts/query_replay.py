@@ -299,14 +299,18 @@ def table_time(sb: dict[str, Any]) -> bool | None:
 
 
 def skipped(path: Any) -> list[dict[str, Any]]:
-    """Each table the router passed over for this query, and why (`reason`,
-    such as GRAIN_TOO_COARSE or MISSING_FIELD, `code` for NOT_SERVED, and the
-    server's sentence in `detail`)."""
+    """Each table the router passed over for this query, and why: the path
+    report's `considered[]`, with its `outcome`, `reason` (GRAIN_TOO_COARSE,
+    MISSING_FIELD, ROW_LEVEL_GATE, ...), `code` for NOT_SERVED, and the
+    server's sentence in `detail`. Every field is optional: a live answer
+    has `servedFrom` null, and `measuredOn`, `mode` and `tableSql` appear
+    only when a table is routed."""
     out, seen = [], set()
     for c in (path or {}).get("considered") or [] if isinstance(path, dict) else []:
         if not isinstance(c, dict) or not c.get("reason"):
             continue
-        item = {k: c.get(k) for k in ("kind", "tableId", "reason", "code", "detail") if c.get(k)}
+        item = {k: c.get(k) for k in ("kind", "tableId", "outcome", "reason", "code", "detail")
+                if c.get(k)}
         key = json.dumps(item, sort_keys=True)
         if key not in seen:
             seen.add(key)

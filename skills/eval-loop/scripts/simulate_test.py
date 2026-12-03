@@ -132,6 +132,24 @@ class Options(unittest.TestCase):
         self.assertEqual(base["bytes_unreported"], 0)
         self.assertGreater(base["warehouse_bytes_per_day"], 0)
 
+    def test_no_table_is_proposed_on_a_source_the_router_blocked_for_a_string_comparison(self):
+        blocked_row = {**ROWS[0], "skipped": [{"kind": "rollup", "outcome": "skipped",
+                                               "reason": "ROW_LEVEL_GATE", "detail": "collation"}]}
+        blocked = sim.rules.string_gate_blocks([blocked_row])
+        self.assertEqual(list(blocked), ["order_items"])
+        tables = sim.proposed_tables(ROWS)
+        self.assertTrue(tables)
+        self.assertEqual(sim.block_tables(tables, blocked), [])
+        self.assertEqual(len(blocked["order_items"]["tables"]), len(tables))
+        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
+                           "packageErrors": [], "gate_blocked": blocked})
+        self.assertIn("blocked: a string comparison the stored table can't prove (collation)", text)
+        self.assertIn("propose no other table", text)
+        # A grain skip blocks nothing.
+        grain = {**ROWS[0], "skipped": [{"reason": "GRAIN_TOO_COARSE"}]}
+        self.assertEqual(sim.rules.string_gate_blocks([grain]), {})
+
     def test_p95_counts_each_query_as_often_as_it_ran(self):
         self.assertEqual(sim.rules.weighted_percentile([(10, 99), (1000, 1)], 0.95), 10)
         self.assertEqual(sim.rules.weighted_percentile([(10, 90), (1000, 10)], 0.95), 1000)

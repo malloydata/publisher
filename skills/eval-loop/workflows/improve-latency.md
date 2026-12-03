@@ -63,6 +63,17 @@ effect is measured after a person publishes.
       no_table_serves|worse_than_predicted`, and back to 1. `constraint` is
       for a limit the dry run showed broken (the build budget), never for
       "the build takes longer than it saves".
+      **A string comparison the table cannot prove.** When a replay's path
+      report passes over the candidate's table with `ROW_LEVEL_GATE` (or
+      `COMPARISON_SEMANTICS`), the source's `where:`, or the query's filter,
+      compares a string the stored table may not compare as the warehouse
+      does (a collation). That is not a grain problem, and no other table on
+      that source serves under that filter. Reject the candidate
+      (`--reason no_table_serves`), pass that replay to every later
+      `simulate` with `--blocked-by <replay>` (it then proposes no table on
+      that source and says why), and name the Publisher fix in the reply:
+      the router must be able to prove the comparison. `diagnose` reports it
+      as `GATE-BLOCKED`, owned by Publisher.
 4. **Propose it.** The candidate is now proposed (`predicted`). Write up: the
    diff; every option with its p50 and p95 before and after, build time a
    refresh and a day against the budget, cadence and stored size, and why

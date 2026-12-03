@@ -727,5 +727,22 @@ class WorkloadRows(unittest.TestCase):
         kept, out = qr.resolve_models(qs, None, texts.get)
         self.assertEqual((len(kept), out["gone"]), (3, []))
 
+
+
+class PathReport(unittest.TestCase):
+    """What a replay keeps from Publisher's path report. Every field is
+    optional: a live answer has servedFrom null and no measuredOn, mode or
+    tableSql."""
+
+    def test_skipped_keeps_outcome_reason_and_detail(self):
+        path = {"servedBy": {"kind": "live"},
+                "considered": [{"kind": "rollup", "outcome": "skipped", "reason": "ROW_LEVEL_GATE",
+                                "detail": "collation"}, {"kind": "rollup"}]}
+        self.assertEqual(qr.skipped(path), [{"kind": "rollup", "outcome": "skipped",
+                                             "reason": "ROW_LEVEL_GATE", "detail": "collation"}])
+        self.assertEqual(qr.served_by(path), {"kind": "live"})
+        self.assertIsNone(qr.table_time(qr.served_by(path)))
+        self.assertEqual(qr.skipped(None), [])
+
 if __name__ == "__main__":
     unittest.main()
