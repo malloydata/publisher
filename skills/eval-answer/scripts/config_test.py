@@ -123,7 +123,7 @@ class Performance(unittest.TestCase):
     def test_the_objective_defaults_and_takes_limits_and_prices(self):
         cfg = config.load(make_set({}))
         self.assertEqual((cfg.get("performance", "objective"),
-                          cfg.get("performance", "table_read_ms")), ("latency", 10.0))
+                          cfg.get("performance", "table_read_ms")), ("latency", 40.0))
         # Build cost is a limit with a default: a daily refresh, and an hour
         # of warehouse time a day to build in. A second is a slow query.
         self.assertEqual((cfg.get("performance", "max_staleness_hours"),

@@ -194,7 +194,9 @@ BUILTIN: dict[tuple[str, str], Any] = {
     # Daily refresh, and an hour of warehouse time a day to build in.
     ("performance", "max_staleness_hours"): 24.0,
     ("performance", "max_build_ms_per_day"): 3_600_000.0,
-    ("performance", "table_read_ms"): 10.0,
+    # A warm read of a stored table: 33 to 78 ms measured on a hosted stored
+    # copy (FeederWatch, 302,560 rows, 2026-12-03; eval-loop's costmodel.py).
+    ("performance", "table_read_ms"): 40.0,
     ("performance", "table_storage"): "warehouse",
     ("optimization", "judge_sample"): 25,
 }

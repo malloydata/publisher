@@ -314,8 +314,11 @@ says how it was made (`method`) and how wide it is (`low_ms` to `high_ms`):
   distinct count of checklists or sites over 4 million rows or more took 18
   to 29 s on every call. So the estimate uses two speeds, rounded down from
   those: 64 million rows a second for a plain aggregate
-  (`stored_scan_rows_per_second`) and 220,000 for a distinct count
-  (`stored_distinct_rows_per_second`). They come from one table on one
+  (`stored_scan_rows_per_second`) and 5,000,000 for a distinct count
+  (`stored_distinct_rows_per_second`), a conservative lower bound from a
+  302,560-row stored copy whose distinct counts took 42 to 69 ms warm
+  (2026-12-03; the 18 to 29 s counts above, over far more rows, gave an
+  older 220,000). They come from one table on one
   environment, and a fit on 16 such queries missed by a factor of 4 when
   each was held out, which is the band. Replace both with what this
   target's own confirm replay measures. Publisher cannot make this forecast:

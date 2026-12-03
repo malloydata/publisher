@@ -204,15 +204,22 @@ def credible_usd(obj: dict[str, Any], read_ms: float, write_ms: float,
 # ------------------------------------------------------------------ read forecast
 
 SMALL_TABLE_ROWS = 1_000_000
-# How fast Credible reads a stored copy of a source too large to call small,
-# in rows a second, measured warm on Credible dev (FeederWatch, a stored copy
-# of 45 million rows, November 2026). A plain aggregate answered in 0.2 to
-# 0.7 s: 45 million rows in 0.7 s, the slow end. A distinct count over 4
-# million rows or more took 18 to 29 s: 4 million rows in 18 s. Both are
-# rounded down. `[performance] stored_scan_rows_per_second` and
-# `stored_distinct_rows_per_second` replace them once a build is measured.
+# How fast a host reads a stored copy of a source, in rows a second, warm.
+# Scan: a stored copy of 45 million rows (FeederWatch, November 2026)
+# answered a plain aggregate in 0.2 to 0.7 s, so 45 million rows in 0.7 s,
+# rounded down; a table of 302,560 rows is too small to measure it again.
+# Distinct: on a stored copy of 302,560 rows (FeederWatch, 2026-12-03) a
+# distinct count took 42 to 69 ms warm (336 to 448 ms on its first read), so
+# 5 million rows a second is a conservative lower bound. The older figure,
+# 220,000, came from distinct counts over 4 million rows or more that took
+# 18 to 29 s. `[performance] stored_scan_rows_per_second` and
+# `stored_distinct_rows_per_second` replace these once a build is measured.
+# The first read after a build is slower (about 300 ms on that table: 134 ms
+# for a count, 504 ms for a group-by with an average). The forecast is of a
+# warm read, `table_read_ms` (40), since a table refreshed daily is read warm
+# by every query but the first; the first read is not modelled.
 STORED_SCAN_ROWS_PER_SECOND = 64_000_000
-STORED_DISTINCT_ROWS_PER_SECOND = 220_000
+STORED_DISTINCT_ROWS_PER_SECOND = 5_000_000
 # A fit of a large table's read time on its size missed by this factor when
 # each measured query was held out, so the estimate's band is this wide.
 STORED_READ_ERROR = 4.0

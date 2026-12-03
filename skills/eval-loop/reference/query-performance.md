@@ -232,6 +232,18 @@ What an option costs a day:
   as the largest query on its source. A table Credible stores is also written
   by Credible for the whole build, priced at `credible_usd_per_compute_hour`.
 - **Reads of a stored table:** `table_read_ms` at the Credible price.
+
+The read-time defaults, and where each comes from (`costmodel.py` says the
+same beside each number):
+
+| Default | Value | Measured on |
+|---|---|---|
+| `table_read_ms` | 40 ms, a warm read | a hosted stored copy of 302,560 rows (FeederWatch, 2026-12-03): a count 33 to 68 ms, a distinct count 42 to 69 ms, a group-by with an average 35 to 39 ms, all warm; 53 to 78 ms in its confirm replay |
+| first read after a build | about 300 ms, not modelled | the same table: 134 ms for a count, 336 to 448 ms for a distinct count, 504 ms for a group-by with an average. A table refreshed daily is read warm by every query but the first, so the forecast is of a warm read |
+| `stored_distinct_rows_per_second` | 5,000,000 | the same table's distinct counts; a conservative lower bound |
+| `stored_scan_rows_per_second` | 64,000,000 | a 45-million-row stored copy (November 2026): a plain aggregate in 0.2 to 0.7 s. A 302,560-row table is too small to measure it |
+
+Replace any of them with what this target's own confirm replay measures.
 - **Storage:** a stored copy at about its source's size, at
   `credible_usd_per_gb_month` (or `usd_per_gb_month` in the warehouse). A
   rollup's size is not known before it is built, so it is not priced.

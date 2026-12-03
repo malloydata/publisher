@@ -112,10 +112,12 @@ class Forecast(unittest.TestCase):
         f = cm.read_forecast({"kind": "materialized", "rows": 45e6}, self.ROW, self.OBJ)
         self.assertEqual(f["ms"], round(self.OBJ["table_read_ms"] + 45e6 / 64e6 * 1000, 1))
         self.assertEqual((f["low"], f["high"]), (f["ms"] / 4, f["ms"] * 4))
-        # A distinct count over the same copy: minutes, not under a second.
+        # A distinct count over the same copy reads far slower: 45 million rows
+        # at 5 million a second, about 9 s rather than under one.
         d = cm.read_forecast({"kind": "materialized", "rows": 45e6}, {**self.ROW, "distinct_count": True},
                              self.OBJ)
-        self.assertGreater(d["ms"], 60_000)
+        self.assertEqual(d["ms"], round(self.OBJ["table_read_ms"] + 45e6 / 5e6 * 1000, 1))
+        self.assertGreater(d["ms"], 10 * f["ms"])
         self.assertFalse(cm.unmeasured_large({"kind": "materialized", "rows": 45e6}, [self.ROW], self.OBJ))
         self.assertTrue(cm.unmeasured_large({"kind": "materialized"}, [self.ROW], self.OBJ))
 
@@ -220,6 +222,32 @@ class Measurements(unittest.TestCase):
                                {"qid": "q", "median_ms": 900, "query": "run: obs -> b"}, obj)
         self.assertTrue(got["method"].startswith("unmeasured"), got["method"])
 
+
+
+
+class StoredReadDefaults(unittest.TestCase):
+    """The defaults measured on a hosted stored copy of 302,560 rows
+    (FeederWatch, 2026-12-03): a warm read of about 40 ms, and distinct
+    counts at no less than 5 million rows a second."""
+
+    def test_a_302k_row_distinct_count_is_forecast_faster_stored_than_live(self):
+        import costmodel as cm
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
+        import config
+        obj = {"table_read_ms": config.BUILTIN[("performance", "table_read_ms")]}
+        self.assertEqual(obj["table_read_ms"], 40.0)
+        self.assertEqual(cm.STORED_DISTINCT_ROWS_PER_SECOND, 5_000_000)
+        table = {"kind": "materialized", "source": "checklists", "rows": 302_560}
+        row = {"qid": "q", "median_ms": 500.0, "distinct_count": True}
+        ms, how = cm.stored_read_ms(table, row, obj)
+        self.assertLess(ms, 500.0)          # about 100 ms: 40 + 302,560 / 5,000,000 s
+        self.assertAlmostEqual(ms, 100.5, places=1)
+        self.assertIn("a distinct count", how)
+        got = cm.read_forecast(table, row, {**obj, "small_table_rows": 100_000})
+        self.assertLess(got["ms"], 500.0)
+        # The old 220,000 rows a second forecast this read slower than live.
+        old = cm.stored_read_ms(table, row, {**obj, "stored_distinct_rows_per_second": 220_000})[0]
+        self.assertGreater(old, 500.0)
 
 if __name__ == "__main__":
     unittest.main()
