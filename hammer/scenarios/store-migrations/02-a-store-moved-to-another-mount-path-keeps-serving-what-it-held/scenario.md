@@ -69,5 +69,5 @@ count: all
 > resolved to a path"), its package and connection with it, though every row
 > and file is in the moved root. The grammar cannot create an environment
 > through the API yet, so that case is a manual repro: create one and publish
-> into it, stop, move the root, start with --root at the new path.
+> into it, stop, move the root, start with --root at the new path. Filed as malloydata/publisher#2222.
 
