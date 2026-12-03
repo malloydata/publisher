@@ -87,7 +87,7 @@ export function withGeneratedBlock(
 /**
  * The tables the `publisher-migrate` skill's migration files carry, so the
  * rewrites it offers are the registry's and cannot drift from it:
- * reference.spec.ts fails until `bun run generate-settings-reference` has
+ * migrate_skill.spec.ts fails until `bun run generate-settings-reference` has
  * rewritten them after a registry change.
  */
 export interface MigrationTable {
@@ -178,9 +178,13 @@ function valueRule(entry: RegisteredSetting): string {
              ? "`on`"
              : undefined;
    if (aliases.negated) {
-      const negatedFlag = namesOf(entry).flags.find(
-         ({ name, old }) => !old && name.startsWith("--no-"),
-      );
+      // Only a setting with a deprecated flag has one to rename.
+      const negatedFlag =
+         (aliases.flags ?? []).length > 0
+            ? namesOf(entry).flags.find(
+                 ({ name, old }) => !old && name.startsWith("--no-"),
+              )
+            : undefined;
       parts.push(
          `The deprecated names say the opposite of the setting: where the old variable was ${
             on ?? "set to a true value"

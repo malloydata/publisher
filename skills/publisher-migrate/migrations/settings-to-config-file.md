@@ -57,7 +57,7 @@ Change one deployment at a time: two deployments that share a `publisher.config.
 
 ## Verify
 
-Start the server from the target release with the changed configuration. Its startup line `Settings given: <key>=<value> from <source>` shows the config file as the source of each setting moved. Read the `from` parts only; do not repeat the line.
+With the user's agreement, run the target release with `--check` and the changed configuration (`--config <file>` when the file is not in the working directory). It binds no port, but it loads every package. Its startup line `Settings given: <key>=<value> from <source>` shows the config file as the source of each setting moved. Read the `from` parts only; do not repeat the line.
 
 ## More
 

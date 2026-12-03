@@ -59,7 +59,7 @@ If a derived name is already set for the same setting, keep one line, ask which 
 | `allow.s3CredentialChain` | `S3_CREDENTIAL_CHAIN_POLICY` | `PUBLISHER_ALLOW_S3_CREDENTIAL_CHAIN` | `--allow-s3-credential-chain` | `allow.s3CredentialChain` | Copy the value as it is. |
 | `authorize.bypassSecret` | `PUBLISHER_BYPASS_AUTHORIZE_SECRET` | `PUBLISHER_AUTHORIZE_BYPASS_SECRET` | none | `authorize.bypassSecret` | Copy the value as it is. |
 | `logging.level` | `LOG_LEVEL` | `PUBLISHER_LOGGING_LEVEL` | `--logging-level` | `logging.level` | A value that does not parse fell back to the default with a warning; under the new name it fails startup, so check the value is valid. |
-| `logging.responseBodiesEnabled` | `DISABLE_RESPONSE_LOGGING` | `PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED` | `--logging-response-bodies-enabled`, `--no-logging-response-bodies-enabled` | `logging.responseBodiesEnabled` | The deprecated names say the opposite of the setting: where the old variable was `true` or `1`, write `false`, and otherwise `true`; the old flag becomes `--no-logging-response-bodies-enabled`. |
+| `logging.responseBodiesEnabled` | `DISABLE_RESPONSE_LOGGING` | `PUBLISHER_LOGGING_RESPONSE_BODIES_ENABLED` | `--logging-response-bodies-enabled`, `--no-logging-response-bodies-enabled` | `logging.responseBodiesEnabled` | The deprecated names say the opposite of the setting: where the old variable was `true` or `1`, write `false`, and otherwise `true`. |
 | `shutdown.drainDurationSeconds` | `SHUTDOWN_DRAIN_DURATION_SECONDS`, `--shutdown_drain_duration_seconds` | `PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS` | `--shutdown-drain-duration-seconds` | `shutdown.drainDurationSeconds` | Copy the value as it is. |
 | `shutdown.gracefulCloseTimeoutSeconds` | `SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS`, `--shutdown_graceful_close_timeout_seconds` | `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS` | `--shutdown-graceful-close-timeout-seconds` | `shutdown.gracefulCloseTimeoutSeconds` | Copy the value as it is. |
 | `retrieval.embedding.apiKey` | `EMBEDDING_API_KEY` | `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` | none | `retrieval.embedding.apiKey` | Copy the value as it is. |
@@ -74,7 +74,7 @@ If a derived name is already set for the same setting, keep one line, ask which 
 
 ## Verify
 
-Start the server from the target release with the changed configuration. The startup log has no deprecation warning naming a setting, and startup does not fail on a conflict between two names.
+With the user's agreement, run the target release with `--check` and the changed configuration (`--config <file>` when the file is not in the working directory). It binds no port, but it loads every package. Its startup output has no deprecation warning naming a setting, and it does not fail on a conflict between two names.
 
 ## More
 

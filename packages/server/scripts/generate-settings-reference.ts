@@ -5,9 +5,12 @@
  * Rewrites the generated settings table in docs/configuration.md,
  * publisher.config.json.example at the repo root, and the settings tables of
  * the publisher-migrate skill's migration files, from the registry
- * (src/settings/registry). src/settings/reference.spec.ts fails until this has
- * been run after a registry change.
+ * (src/settings/registry). src/settings/reference.spec.ts (the doc and the
+ * example) and src/settings/migrate_skill.spec.ts (the skill's tables) fail
+ * until this has been run after a registry change. A skill file it rewrites is
+ * embedded in the MCP skills bundle, so it rebuilds that too.
  */
+import { spawnSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -53,6 +56,7 @@ if (example !== undefined) {
 
 // The migration files, on a run that names no file (a test names its own).
 if (process.argv[2] === undefined) {
+   let skillsChanged = false;
    for (const migration of MIGRATION_TABLES) {
       const file = path.join(repo, migration.file);
       const was = fs.readFileSync(file, "utf8");
@@ -65,7 +69,21 @@ if (process.argv[2] === undefined) {
          migration.end,
          migration.table(),
       );
-      if (was !== now) fs.writeFileSync(file, now);
+      if (was !== now) {
+         fs.writeFileSync(file, now);
+         skillsChanged = true;
+      }
       console.log(was === now ? `${file} is up to date` : `Updated ${file}`);
+   }
+   // skills_bundle.spec.ts fails while the bundle embeds the old text.
+   if (skillsChanged) {
+      const built = spawnSync(
+         process.execPath,
+         ["run", "src/service/skills/build_skills_bundle.ts", "../../skills"],
+         { cwd: path.join(repo, "packages/server"), stdio: "inherit" },
+      );
+      if (built.status !== 0) {
+         throw new Error("Rebuilding the MCP skills bundle failed (see above)");
+      }
    }
 }

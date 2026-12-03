@@ -34,6 +34,7 @@ Its checks, and the breaking changes they migrate:
 - `/publisher-migrate retired-settings`: the settings removed in 0.18.7 and 0.18.8, with what a deployment that set them to a non-default value must do first.
 - `/publisher-migrate package-versioning`: 0.18.8's semantic `version` in every `publisher.json`, and packages installed under a `<package>___<semver>` name.
 - `/publisher-migrate patch-location-to-publish`: 0.18.8's refusal of a package `PATCH` with a new `location`, rewritten as a publish.
+- `/publisher-migrate agents-to-workflows`: 0.18.9's skill sets and workflows: a root `skills/` folder declared as the `default` set, and `agents` moved to workflows and skill sets.
 - `/publisher-migrate settings-to-config-file` (optional): settings held in the environment moved into `publisher.config.json`, secrets left in the environment as `${VAR}` references.
 
 Install it with `npx -y @malloy-publisher/skills@latest install`; Claude Code in a clone of this repository finds it through `.claude/skills/`.

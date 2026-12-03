@@ -542,6 +542,15 @@ Left unmerged, `release-sync.yml` fails on `main` and on every PR, naming
 this version; merging this PR is the only fix. Confirm it went green on `main`
 after the merge (the first command in step 3).
 
+### 7. Name the migrate skill's `Unreleased` section
+
+If `skills/publisher-migrate/releases.md` on `main` has a `## Unreleased`
+section and this release stamped a breaking section in `RELEASE_NOTES.md`, open
+a PR once step 6 has merged that renames the heading to `## <version>`, then
+regenerate the MCP skills bundle (`skills/README.md`) and commit both.
+`migrate_skill.spec.ts` allows one release to wait on this rename and fails at
+the second, so do it before the next release.
+
 ## If it fails
 
 - **Only `main-thread-check` is red** → nothing was cut or published. Read its
