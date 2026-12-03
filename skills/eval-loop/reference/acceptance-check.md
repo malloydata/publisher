@@ -23,7 +23,9 @@ against the flip count; an uncertain key is not noise you can average out.
 Cheap and deterministic, every edit:
 
 1. A compile check (scope `file` for an edit, `package` if importers must
-   survive).
+   survive). Where a check at `append` answers 403
+   `INHERITED_FILTER_UNVERIFIED` (a Publisher bug on a source imported from a
+   file whose base has a `where:`), check at `file` instead, and say so.
 2. Save, then `eval.py publish` (or `eval.py experiment start <name>` to serve
    it beside the main package). It publishes, confirms the package is not
    serving a stale model, and builds anything persisted.

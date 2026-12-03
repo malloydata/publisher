@@ -590,5 +590,18 @@ class VerdictScanner(unittest.TestCase):
                          json_scan.json_objects(self.REPLY)[-1])
 
 
+
+
+class CompileFallbackNote(unittest.TestCase):
+    """compile_model at `append` can answer 403 INHERITED_FILTER_UNVERIFIED
+    for a query /query serves: every agent that holds the tool is told to
+    check at `file` scope instead, and to say so."""
+
+    def test_only_an_agent_with_compile_model_is_told(self):
+        told = ah.with_tool_notes("Diagnose.", ["mcp__publisher__compile_model", "Read"])
+        self.assertIn("INHERITED_FILTER_UNVERIFIED", told)
+        self.assertIn("scope `file`", told)
+        self.assertEqual(ah.with_tool_notes("Answer.", ["mcp__publisher__execute_query"]), "Answer.")
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

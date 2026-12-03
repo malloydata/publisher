@@ -107,7 +107,11 @@ means the edit did not reach what is served. After the reload, read the guide
 back from the server and confirm it is your text.
 
 Compile-check the edit before saving (scope `file` for an edit), then reload
-the package. Confirm it is not serving a stale model.
+the package. Confirm it is not serving a stale model. A check at scope
+`append` can answer 403 `INHERITED_FILTER_UNVERIFIED` for a source imported
+from a file whose base has a `where:`, while `/query` serves the same query.
+That is a Publisher bug: check again at scope `file` (the model's text plus
+the query), and say you did.
 
 This step needs a target you control: a local server, or a host that can
 execute a draft. A run whose answerers queried a published model cannot be

@@ -509,6 +509,25 @@ def last_json_object(text: str) -> dict[str, Any] | None:
     return objs[-1] if objs else None
 
 
+# Said to every agent the harness gives compile_model. A source imported from
+# another file, whose base has a `where:`, can make compile at `append` scope
+# answer 403 INHERITED_FILTER_UNVERIFIED while /query serves the same query (a
+# Publisher bug being fixed). The check is then done at `file` scope.
+COMPILE_403_NOTE = (
+    "If compile_model at scope `append` answers 403 INHERITED_FILTER_UNVERIFIED, "
+    "that is a known Publisher bug, not a fault in your text: compile again at scope "
+    "`file`, sending the model file's whole text with your query appended, and say "
+    "in your reply that you fell back to `file` scope and why.")
+
+
+def with_tool_notes(prompt: str, tools: Iterable[str]) -> str:
+    """The prompt, with the notes its tools need (COMPILE_403_NOTE when the
+    agent can call compile_model)."""
+    if any(str(t).endswith("compile_model") for t in tools):
+        return prompt.rstrip() + "\n\n" + COMPILE_403_NOTE
+    return prompt
+
+
 def spawn_agent(prompt: str, *, skills: Iterable[str],
                 skills_root: pathlib.Path, model: str,
                 mcp_url: str | None = None,
@@ -537,6 +556,8 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
     # found, so point the CLI's project settings at the scratch workspace.
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(work)}
 
+    tools = list(tools)
+    prompt = with_tool_notes(prompt, tools)
     cmd = ["claude", "-p", prompt, "--model", model,
            "--output-format", "stream-json", "--verbose",
            "--max-turns", str(turns),
