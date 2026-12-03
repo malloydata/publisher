@@ -35,6 +35,7 @@ import {
 } from "./materialization/run/storage_admin";
 import {
    isProxyDestination,
+   plansProxiesAsHost,
    refuseUnderSimulation,
    simulationActive,
    simulationStartupRefusal,
@@ -194,6 +195,32 @@ describe("a proxy destination", () => {
       expect(isProxyDestination({ type: "publisher" })).toBe(true);
       expect(isProxyDestination({ type: "ducklake" })).toBe(false);
       expect(isProxyDestination(undefined)).toBe(false);
+   });
+});
+
+describe("which loads plan proxies as the host", () => {
+   describe("with simulation on", () => {
+      useSettings(SIMULATE);
+
+      it("an unversioned package does", () => {
+         expect(plansProxiesAsHost({ publishedVersion: false })).toBe(true);
+      });
+
+      it("a published version does not, so its proxies are refused as proxies", () => {
+         expect(plansProxiesAsHost({ publishedVersion: true })).toBe(false);
+      });
+   });
+
+   describe("with simulation off", () => {
+      it("no package does", () => {
+         const { restore } = installSettings({ env: {} });
+         try {
+            expect(plansProxiesAsHost({ publishedVersion: false })).toBe(false);
+            expect(plansProxiesAsHost({ publishedVersion: true })).toBe(false);
+         } finally {
+            restore();
+         }
+      });
    });
 });
 

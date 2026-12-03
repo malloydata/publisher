@@ -277,3 +277,19 @@ export function resolveConnectionTypes(
    }
    return types;
 }
+
+/**
+ * The host connection type of each resolved `publisher` proxy, by name
+ * ({@link remoteConnectionTypeOf}); a proxy whose host named no type, and
+ * every other connection, is left out.
+ */
+export function resolveRemoteConnectionTypes(
+   connections: ReadonlyMap<string, object>,
+): Record<string, string> {
+   const types: Record<string, string> = {};
+   for (const [name, connection] of connections) {
+      const type = remoteConnectionTypeOf(connection);
+      if (type !== undefined) types[name] = type;
+   }
+   return types;
+}
