@@ -259,8 +259,8 @@ function partsRequired(type: string | undefined): {
             part: "project",
             prefixes: ["<project>", "<dataset>"],
          };
-      case "snowflake":
       // SQL Server's `dbo` is never assumed.
+      case "snowflake":
       case "sqlserver":
          return {
             parts: 3,
