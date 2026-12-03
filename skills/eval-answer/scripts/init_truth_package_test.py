@@ -230,6 +230,37 @@ class JsonFormsByDialect(unittest.TestCase):
             {"environments": [{"name": "e", "connections": [{"name": "sf", "type": "snowflake"}]}]}))
         self.assertEqual(itp.connection_dialects(d / "pkg"), {"sf": "snowflake"})
 
+
+class RawTableBehindASource(WhatTheTruthModelCannotCarry):
+    def setUp(self):
+        super().setUp()
+        (self.pkg / "m.malloy").write_text(
+            "source: orders is bq.table('shop.orders')\n"
+            'source: events is bq.sql("""select event_name, (select value from unnest(params)) as v '
+            'from `proj.analytics.events_2*` where event_name = \'purchase\'""")\n'
+            'source: both is bq.sql("""select * from shop.a join shop.b using (id)""")\n'
+            'source: again is bq.sql("""select id, total from shop.orders where total > 0""")\n')
+
+    def test_the_one_table_a_reshaping_source_reads_is_carried_whole(self):
+        said = self.run_it()
+        truth = (self.tmp / "truth" / "truth.malloy").read_text()
+        self.assertIn('source: t_events_2 is bq.sql("""select * from `proj.analytics.events_2*`""")', truth)
+        self.assertIn("// raw table behind a not-carried source (m.malloy:", truth)
+        self.assertIn("the raw table behind a not-carried source", said)
+        sources = [l for l in truth.splitlines() if l.startswith("source:")]
+        self.assertFalse([l for l in sources if "shop.a" in l or "shop.b" in l])  # two tables: none
+        self.assertEqual([l for l in sources if "shop.orders" in l],              # already a table() source
+                         ["source: t_orders is bq.table('shop.orders')"])
+
+    def test_a_truth_source_already_there_is_not_repeated(self):
+        self.run_it()
+        truth = (self.tmp / "truth" / "truth.malloy").read_text()
+        self.assertFalse([l for l in truth.splitlines()
+                          if l.startswith("source:") and "select * from shop.orders" in l])
+
+    test_a_whole_table_sql_source_is_carried_and_the_rest_are_named = None
+    test_json_parses_are_named_with_the_dimension_to_add = None
+
 if __name__ == "__main__":
     os.chdir(os.path.dirname(__file__))
     unittest.main()

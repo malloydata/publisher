@@ -143,12 +143,31 @@ def connection_dialects(package: pathlib.Path) -> dict[str, str]:
     return out
 
 
+# The tables a SQL statement reads, after FROM or JOIN; a subquery is not one.
+SQL_FROM = re.compile(r"""\b(?:from|join)\s+(?!\()(?P<ref>[`"\w][`"\w.*\-]*)(?![`"\w.*\-])(?!\s*\()""", re.I)
 
-def sql_refs(package: pathlib.Path) -> tuple[list[tuple[str, str, pathlib.Path]], list[tuple[str, str, str]]]:
+
+def one_table(body: str) -> str | None:
+    """The one table a SQL statement reads, quoted as the SQL quotes it, or
+    None when it reads none or several (a join, a second FROM, a subquery
+    over another table). A function after FROM (`unnest(params)`) is not a
+    table."""
+    tables = {m.group("ref") for m in SQL_FROM.finditer(re.sub(r"'[^']*'", "''", body))}
+    if re.search(r"\bjoin\b", body, re.I) or len({t.strip('`"') for t in tables}) != 1:
+        return None
+    return tables.pop()
+
+
+def sql_refs(package: pathlib.Path) -> tuple[list[tuple[str, str, pathlib.Path]], list[tuple[str, str, str]],
+                                             list[tuple[str, str, str]]]:
     """The sql() sources a truth model can carry (connection, the SQL, its
-    file) and those it cannot (connection, the file and a short excerpt, why)."""
+    file), those it cannot (connection, the file and a short excerpt, why),
+    and, for a source not carried that reads exactly one table, that raw
+    table (connection, the table, the file and excerpt of the source behind
+    it), which the truth model can read whole."""
     carry: list[tuple[str, str, pathlib.Path]] = []
     skipped: list[tuple[str, str, str]] = []
+    behind: list[tuple[str, str, str]] = []
     for f in config.malloy_files(package):
         text = re.sub(r"//[^\n]*", "", f.read_text())
         for m in SQL_REF.finditer(text):
@@ -162,7 +181,10 @@ def sql_refs(package: pathlib.Path) -> tuple[list[tuple[str, str, pathlib.Path]]
             skipped.append((m.group("conn"), f"{rel}: {excerpt}",
                             "a sql() source that does more than read one table whole (a filter, a "
                             "join or an expression is semantics a truth model must not copy)"))
-    return carry, skipped
+            table = one_table(body)
+            if table and (m.group("conn"), table) not in [(c, t) for c, t, _ in behind]:
+                behind.append((m.group("conn"), table, f"{rel}: {excerpt}"))
+    return carry, skipped, behind
 
 
 def table_refs(package: pathlib.Path) -> list[tuple[str, str, pathlib.Path]]:
@@ -293,7 +315,12 @@ def main(argv: list[str] | None = None) -> int:
                          f"start over")
 
     found = table_refs(a.package)
-    carried, skipped = sql_refs(a.package)
+    carried, skipped, behind = sql_refs(a.package)
+    # A table a reshaping sql() source reads is still a raw table: read it
+    # whole, unless the truth model already has it.
+    have = ({(c, r) for c, r, _ in found}
+            | {(c, SELECT_STAR.match(b).group("ref").strip('`"')) for c, b, _ in carried})
+    behind = [(c, t, where) for c, t, where in behind if (c, t.strip('`"')) not in have]
     dialects = connection_dialects(a.package)
     parsed = [(f.relative_to(a.package).as_posix(), fn, col, path)
               for f in config.malloy_files(a.package) for fn, col, path in json_columns(f.read_text(), dialects)]
@@ -305,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
             links.add(link)
         if (conn, served) not in refs:
             refs.append((conn, served))
-    if not refs and not carried:
+    if not refs and not carried and not behind:
         raise SystemExit(f"no <connection>.table('...') references found under {a.package}"
                          + (f"; {len(skipped)} sql() source(s) were not carried (they do more than "
                             f"read one table)" if skipped else ""))
@@ -350,6 +377,15 @@ def main(argv: list[str] | None = None) -> int:
         # Read whole, as the model's own sql() source does: a wildcard table
         # cannot be a table() ref.
         lines.append(f'source: {n} is {conn}.sql("""{body}""")')
+    for conn, table, where in behind:
+        n = stem(table.strip('`"').replace("*", ""))
+        if n in names:
+            names[n] += 1
+            n = f"{n}_{names[n]}"
+        else:
+            names[n] = 1
+        lines.append(f"// raw table behind a not-carried source ({where})")
+        lines.append(f'source: {n} is {conn}.sql("""select * from {table}""")')
     if skipped or parsed:
         lines.append("")
     if skipped:
@@ -418,11 +454,14 @@ re-derives them before each run.
         a.publisher_config.parent.mkdir(parents=True, exist_ok=True)
         a.publisher_config.write_text(json.dumps(cfg, indent=2) + "\n")
 
-    print(f"{a.out}/truth.malloy  ({len(refs) + len(carried)} raw table sources)")
+    print(f"{a.out}/truth.malloy  ({len(refs) + len(carried) + len(behind)} raw table sources)")
     for conn, ref in refs:
         print(f"  {conn}.table('{ref}')")
     for conn, body, _ in carried:
         print(f"  {conn}.sql(\"\"\"{body}\"\"\")  (read whole, as the model reads it)")
+    for conn, table, where in behind:
+        print(f"  {conn}.sql(\"\"\"select * from {table}\"\"\")  (the raw table behind a not-carried "
+              f"source: {where})")
     for conn, where, why in skipped:
         print(f"  ! not carried: {conn} {where}\n      why: {why}. Questions over it cannot be "
               f"derived here until you add a raw source for it by hand.")

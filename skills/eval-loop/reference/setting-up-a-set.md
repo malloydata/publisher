@@ -105,6 +105,9 @@ It also says what it could not carry:
 
 - **A `sql()` source** is carried as it is only when it reads one table whole
   (`select * from <table>`). One that does more is listed as not carried.
+  When it reads exactly one table (a wildcard table included), that table is
+  added whole beside it, marked "raw table behind a not-carried source"; one
+  that reads two or more tables gets nothing, so add its tables by hand.
 - **A JSON parse.** The truth server refuses JSON functions in an ad-hoc
   query, so every column the model parses as JSON is listed, with a
   dimension to add per path, and `derive_keys.py` refuses to start until the
