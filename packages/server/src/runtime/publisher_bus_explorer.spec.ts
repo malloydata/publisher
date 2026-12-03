@@ -452,13 +452,9 @@ function reference(steps: readonly Step[]): Expectation {
             break;
          case "page": {
             if (waiting.size > 0) excuse("iv");
-            // A silent handler keeps what it is given, so its store is what the host holds only if it reported it.
+            // A silent page's store does not speak for what the host holds: I1 checks the next document against held.
             reloadAtRest =
-               !!doc &&
-               isBound() &&
-               doc.registered &&
-               !dirty &&
-               (!doc.silent || doc.reported);
+               !!doc && isBound() && doc.registered && !dirty && !doc.silent;
             previousStore = doc ? doc.store : {};
             doc = {
                store: {},
@@ -499,10 +495,13 @@ function reference(steps: readonly Step[]): Expectation {
             break;
          case "register":
             if (step.via === "silent") {
+               const first = !doc!.registered;
                doc!.registered = true;
                doc!.silent = true;
-               // Registered late, its handles promote the link's last report, if it made one, to what the host holds.
-               if (isBound() && doc!.reported) host!.held = { ...doc!.store };
+               // Only the first handler changes the handles, which promote the link's last report, if it made one, to what the host holds.
+               if (first && isBound() && doc!.reported) {
+                  host!.held = { ...doc!.store };
+               }
                // The handler is handed the whole seed, tombstones too.
                if (Object.keys(doc!.seed).length > 0) doc!.got = doc!.seed;
                doc!.seed = {};
@@ -1205,6 +1204,44 @@ const SCENARIOS: Scenario[] = [
          s.bound,
          s.register("silent"),
          s.settle,
+      ],
+   },
+   {
+      id: "silent-handler-keeps-a-send-after-it-reported",
+      name: "a page whose own givens.set handler keeps a host send after the page reported its store: the next document's bind carries the send as well as the report",
+      steps: [
+         s.mount("sync"),
+         s.page(),
+         s.set({ year: 2024 }),
+         s.bound,
+         s.register("silent"),
+         s.settle,
+         s.send({ region: "EMEA" }),
+         s.settle,
+         s.page(),
+         s.load,
+         s.register(),
+         s.bound,
+      ],
+   },
+   {
+      id: "second-silent-handler-promotes-nothing",
+      name: "a second own givens.set handler changes no handles, so it does not promote the page's report over what the host has sent since",
+      steps: [
+         s.mount("sync"),
+         s.page(),
+         s.set({ year: 2024 }),
+         s.bound,
+         s.register("silent"),
+         s.settle,
+         s.send({ region: "EMEA" }),
+         s.settle,
+         s.register("silent"),
+         s.settle,
+         s.page(),
+         s.load,
+         s.register(),
+         s.bound,
       ],
    },
    {
