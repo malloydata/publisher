@@ -1,8 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { createHash } from "crypto";
 import type { TransactionQueries } from "../duckdb/DuckDBConnection";
+import { MIGRATION_CHECKSUMS } from "./checksums";
 
 /**
  * One recorded, forward-only change to `publisher.db` (docs/migrations.md).
@@ -29,7 +29,7 @@ export interface Migration {
    /**
     * The SQL the migration applies. Without `run` they are executed in order;
     * with `run`, `run` executes them where they belong among its other steps.
-    * They are what the ledger's checksum covers.
+    * The ledger's checksum covers the whole file, not only these.
     */
    readonly statements: readonly string[];
    /**
@@ -45,30 +45,26 @@ export interface Migration {
 }
 
 /**
- * SHA-256 over the migration's id, name and statements.
- *
- * Not over `run`'s source: the server ships as a Bun bundle, which renames
- * identifiers to keep modules apart, so the same `run` reads differently in
- * the source tree and in the bundle, and a store migrated by one would look
- * edited to the other. `migrations.spec.ts` pins every shipped migration's
- * checksum instead, which catches an edit to either half in CI.
+ * The checksum the ledger records for `migration`: the SHA-256 of its file,
+ * `run` step included, and of the guards it imports (file_checksums.ts), from
+ * the committed checksums.ts. Read from that list rather than from the
+ * migration object because the server ships as a Bun bundle, which rewrites a
+ * `run` step's source; the list carries the file's own hash into the bundle.
+ * Throws for a migration the list does not hold:
+ * `bun run generate-migration-checksums` writes it.
  */
 export function migrationChecksum(migration: Migration): string {
-   const hash = createHash("sha256");
-   hash.update(`${migration.id}\0${migration.name}\0`);
-   for (const statement of migration.statements) {
-      hash.update(normalizeStatement(statement));
-      hash.update("\0");
+   const label = migrationLabel(migration);
+   const checksum = MIGRATION_CHECKSUMS[label];
+   if (checksum === undefined) {
+      throw new Error(
+         `Migration ${label} has no checksum in checksums.ts: run \`bun run generate-migration-checksums\``,
+      );
    }
-   return hash.digest("hex");
+   return checksum;
 }
 
-/** Whitespace-insensitive, so re-indenting a template literal is not an edit. */
-function normalizeStatement(statement: string): string {
-   return statement.replace(/\s+/g, " ").trim();
-}
-
-/** `0001_baseline`, as logs and refusals name a migration. */
+/** `0001_drop_projects_schema`, as logs and refusals name a migration. */
 export function migrationLabel(m: { id: number; name: string }): string {
    return `${String(m.id).padStart(4, "0")}_${m.name}`;
 }

@@ -54,6 +54,25 @@ export class StoreTooNewError extends Error {
 }
 
 /**
+ * The store recorded a migration under a different name or checksum than this
+ * release's copy of it: a migration that had already been applied was edited
+ * (or renamed) afterwards. Its new form would never run on this store, so the
+ * store cannot be vouched for. Thrown before anything is written.
+ */
+export class StoreMigrationChangedError extends Error {
+   readonly code = "PUBLISHER_STORE_MIGRATION_CHANGED";
+   constructor(readonly changed: string[]) {
+      super(
+         `PUBLISHER_STORE_MIGRATION_CHANGED: publisher.db applied ${changed.join("; ")}. ` +
+            `A migration that had been applied was changed afterwards, so its new form would never run on this store. ` +
+            `Run the release that migrated the store, or restore a backup of publisher.db; a fix belongs in a new migration. ` +
+            `--initialize-storage rebuilds the store from the config and discards what was created through the API. publisher.db was not changed.`,
+      );
+      this.name = "StoreMigrationChangedError";
+   }
+}
+
+/**
  * After every migration, the store still differs from the shape this build's
  * migrations declare. Nothing this build runs can repair it: it was changed
  * by hand, by an unreleased build, or by an older release's `--init` that
@@ -84,13 +103,14 @@ export interface MigrateResult {
  *
  * Refuses, before writing anything, a store that recorded a migration this
  * build does not know whose `compatible_with_prior` is false
- * (`PUBLISHER_STORE_TOO_NEW`). A recorded migration whose checksum differs
- * from this build's is logged, not refused: the shape check after it is what
- * decides whether the store is usable.
+ * (`PUBLISHER_STORE_TOO_NEW`), and one that recorded a migration this build
+ * knows under another name or checksum (`PUBLISHER_STORE_MIGRATION_CHANGED`).
+ * `checksumOf` is for specs that run migrations of their own.
  */
 export async function migrate(
    db: DuckDBConnection,
    migrations: readonly Migration[] = MIGRATIONS,
+   checksumOf: (migration: Migration) => string = migrationChecksum,
 ): Promise<MigrateResult> {
    assertWellFormed(migrations);
    await db.run(LEDGER_DDL);
@@ -118,22 +138,27 @@ export async function migrate(
       );
    }
 
-   const applied = new Set(recorded.map((row) => row.version));
+   const changed: string[] = [];
    for (const row of recorded) {
       const migration = known.get(row.version);
-      if (migration && row.checksum !== migrationChecksum(migration)) {
-         logger.error(
-            "A migration publisher.db recorded differs from this release's copy of it; the schema check that follows decides whether the store can be used",
-            {
-               code: "store_migration_checksum_mismatch",
-               migration: migrationLabel(migration),
-               recorded: row.checksum,
-               expected: migrationChecksum(migration),
-            },
+      if (!migration) continue;
+      const recordedLabel = migrationLabel({ id: row.version, name: row.name });
+      const expected = checksumOf(migration);
+      if (row.name !== migration.name) {
+         changed.push(
+            `${recordedLabel}, which this release names ${migrationLabel(migration)}`,
+         );
+      } else if (row.checksum !== expected) {
+         changed.push(
+            `${recordedLabel} with checksum ${row.checksum.slice(0, 12)}, and this release's copy has ${expected.slice(0, 12)}`,
          );
       }
    }
+   if (changed.length > 0) {
+      throw new StoreMigrationChangedError(changed);
+   }
 
+   const applied = new Set(recorded.map((row) => row.version));
    const result: MigrateResult = {
       applied: [],
       newer: newer.map((row) =>
@@ -163,7 +188,7 @@ export async function migrate(
             [
                migration.id,
                migration.name,
-               migrationChecksum(migration),
+               checksumOf(migration),
                migration.compatibleWithPrior,
                new Date().toISOString(),
             ],

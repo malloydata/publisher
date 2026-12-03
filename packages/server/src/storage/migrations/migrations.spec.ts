@@ -1,8 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { createHash } from "crypto";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -11,15 +10,17 @@ import {
    era,
    shapeKeys,
 } from "../../../tests/fixtures/stores/schema_history";
-import { logger } from "../../logger";
 import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
 import { MIGRATIONS } from "./index";
-import { type Migration, migrationChecksum } from "./migration";
+import { MIGRATION_CHECKSUMS } from "./checksums";
+import { fileChecksums } from "./file_checksums";
+import { type Migration, migrationChecksum, migrationLabel } from "./migration";
 import {
    LEDGER_TABLE,
    migrate,
    readLedger,
+   StoreMigrationChangedError,
    StoreSchemaMismatchError,
    StoreTooNewError,
 } from "./runner";
@@ -286,9 +287,12 @@ describe("the ledger", () => {
             if (fail) throw new Error("injected failure after the DDL");
          },
       };
-      await expect(migrate(db, [...MIGRATIONS, flaky])).rejects.toThrow(
-         "injected failure",
-      );
+      // A spec's own migration has no line in checksums.ts.
+      const checksumOf = (m: Migration) =>
+         m.id === flaky.id ? "flaky" : migrationChecksum(m);
+      await expect(
+         migrate(db, [...MIGRATIONS, flaky], checksumOf),
+      ).rejects.toThrow("injected failure");
       // Reached: the DDL ran inside the transaction before the throw, and is gone.
       expect(
          await db.all(
@@ -302,9 +306,9 @@ describe("the ledger", () => {
       expect(await readLedger(db)).toHaveLength(MIGRATIONS.length);
 
       fail = false;
-      expect((await migrate(db, [...MIGRATIONS, flaky])).applied).toEqual([
-         "0020_flaky",
-      ]);
+      expect(
+         (await migrate(db, [...MIGRATIONS, flaky], checksumOf)).applied,
+      ).toEqual(["0020_flaky"]);
    });
 
    it("refuses ids out of order", async () => {
@@ -374,26 +378,49 @@ describe("the shape check", () => {
       await db.run("DROP TABLE themes");
       await expect(migrate(db)).rejects.toThrow("themes (table missing)");
    });
+});
 
-   it("logs, and does not refuse, a recorded migration whose checksum differs", async () => {
+describe("a migration changed after a store applied it", () => {
+   it("refuses the store with PUBLISHER_STORE_MIGRATION_CHANGED before applying anything, naming it", async () => {
+      const db = await store();
+      await migrate(db);
+      // As a store that applied 0001-0018, then 0002 edited and pinned anew.
+      await db.run(
+         `UPDATE ${LEDGER_TABLE} SET checksum = 'edited-elsewhere' WHERE version = 2`,
+      );
+      await db.run(`DELETE FROM ${LEDGER_TABLE} WHERE version = 19`);
+      const refused = migrate(db);
+      await expect(refused).rejects.toBeInstanceOf(StoreMigrationChangedError);
+      await expect(refused).rejects.toThrow(
+         "0002_environments_packages_connections with checksum edited-elsew",
+      );
+      // 0019 was not applied: the refusal comes before every migration.
+      expect((await readLedger(db)).map((r) => r.version)).not.toContain(19);
+   });
+
+   it("refuses a store that recorded a migration under another name", async () => {
       const db = await store();
       await migrate(db);
       await db.run(
-         `UPDATE ${LEDGER_TABLE} SET checksum = 'edited' WHERE version = 2`,
+         `UPDATE ${LEDGER_TABLE} SET name = 'renamed' WHERE version = 5`,
       );
-      const error = spyOn(logger, "error");
-      try {
-         await migrate(db);
-         expect(
-            error.mock.calls.some(
-               (call) =>
-                  ((call as unknown[])[1] as { code?: string } | undefined)
-                     ?.code === "store_migration_checksum_mismatch",
-            ),
-         ).toBe(true);
-      } finally {
-         error.mockRestore();
-      }
+      await expect(migrate(db)).rejects.toThrow(
+         "0005_renamed, which this release names 0005_themes",
+      );
+   });
+
+   it("refuses on every boot until the store changes: nothing is rewritten", async () => {
+      const db = await store();
+      await migrate(db);
+      await db.run(
+         `UPDATE ${LEDGER_TABLE} SET checksum = 'edited-elsewhere' WHERE version = 2`,
+      );
+      await expect(migrate(db)).rejects.toBeInstanceOf(
+         StoreMigrationChangedError,
+      );
+      await expect(migrate(db)).rejects.toBeInstanceOf(
+         StoreMigrationChangedError,
+      );
    });
 });
 
@@ -430,120 +457,14 @@ describe("--init", () => {
    });
 });
 
-/**
- * Each shipped migration's checksum. A migration that has shipped in a
- * release is never edited (docs/migrations.md): a store that recorded it
- * would disagree with this build's copy. A new migration adds its line here.
- */
-const SHIPPED_CHECKSUMS: Record<number, string> = {
-   1: "0d2d0b2f2647a453e6345b3285a6df4b49e90ec2fd27b64b09c6169664c17b65",
-   2: "a36d571934a206ac2fda28d784c616d647f934bc9bc4fde4b669334c9c2570b1",
-   3: "76a77881d74927803713e18041367da3fb22b7137596434dd217fc1823b0c0f9",
-   4: "472798d6addd901843b6f25160290d5bbd611b9d6632473269448beb28076767",
-   5: "e7e54b29186528acbf1f189a76aab029216db186ad1cd5c40209cece858e7f70",
-   6: "4ed70167492c42eefd2c596e8252751a82c8c153fa063e99b7646056bde66862",
-   7: "83cc1beee133fe5188167098ccc053d2396093f417010243b9142f46c145462d",
-   8: "c08c5900a95734b23353f13ac81eaedd168236d9103e2b79a469e3bb6c17f3ef",
-   9: "62f0054ba30c2e6161d5337655304e1bf63f6f6edf4f5a42bf028718262a5d50",
-   10: "b671ca91e8801216476e4558ab2a83f62b2053047dccb963533563ab24f545cc",
-   11: "204ed03f9cb2b4b7d04d50460d449d77713c66522314aa226f9068cee337ada2",
-   12: "f8d1a24389c4ea2d099dcf93c8a26513959ba13d313fb9a5bdf5dceec07e0b8e",
-   13: "35d4279148cba603560ef4715db98533fc1be1e6d1149e4dc7900b220b467e25",
-   14: "051167de96a05725274844f5cba58a316e4e38a652d547e03cfb8ca1d117d8f3",
-   15: "06df819c1384eaa768b0c58c6a382be642af1bf3655a8d1852a4f76349181b2d",
-   16: "42197b1ee08d12a84a9de73246ca207f0ffb49ff9628774475cde48a1ebe9754",
-   17: "86f4bfeadbb5f1afcbc806a1358f960263ac1daca149672e67886e821f3836d8",
-   18: "3a8a67dd6b1c616ad65fa04522a8343cf6c91729fe3a277e2ba40993c00dca1d",
-   19: "dfc303cd8bf438e55e14c95e0fbecfeaeb8661db4da668ece8381fe7ed9b0e7f",
-};
-
-/**
- * The SHA-256 of each shipped migration file's source, and of `guards.ts`,
- * whose helpers their `run` steps call. The checksum above covers only a
- * migration's statements (what the ledger records, the same in the source
- * tree and in the bundle); this covers the rest, so an edit to a shipped
- * migration's `run`, or to a guard it relies on, fails CI too. A new
- * migration adds its line; the test prints the value it expects.
- */
-const SHIPPED_SOURCES: Record<string, string> = {
-   "0001_drop_projects_schema.ts":
-      "3ebc33f031ba88e9fa7018d801cdc4007d3dbc29e9afe569efdb4fe9380db219",
-   "0002_environments_packages_connections.ts":
-      "5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa",
-   "0003_materializations.ts":
-      "47d2a41fc37d2434c56c3089fbeb93951d2e12e709b1d47394a9fab29966027c",
-   "0004_materializations_manifest.ts":
-      "8cd0f9ee97f34d3d27474916bd761237f05742e271501e917973fd9a2e1fd6be",
-   "0005_themes.ts":
-      "49abb866c005cdbf1a15819dd773a8707d84aaa291dbe8f42de91bbbfc29bdd5",
-   "0006_entity_embeddings.ts":
-      "afd7ad3b3a7668007108eededadaa454b9b2cede52ac1c179ff991894c9097d0",
-   "0007_storage_destinations.ts":
-      "869e8c9bbefc412cac55f3fae0065b9bafac79d69e78ac80de7e5b14d409faf5",
-   "0008_incremental_ledger.ts":
-      "82567a44789f9f9f3d938e77030aa4d855ba784cf10d0adc84e9d6a84596b9ca",
-   "0009_incremental_ledger_by_table.ts":
-      "8881659f0d200ad74d9fcf8a3dcffa06b225e34f978c27521f771783347b5863",
-   "0010_incremental_ledger_by_destination.ts":
-      "4b5f15857827aa504cc2cd4503d1d088c1f2063dc487003b05d44cac4845a24a",
-   "0011_entity_embeddings_facet.ts":
-      "3f9b1384d292bd40b237d2be2cf86606f200197cbf494945cfcf1127a83fb9fb",
-   "0012_keyphrases_and_summaries.ts":
-      "c096dbb70498160159d28fb3beeb1674141089192223f7d7a12c2772c0ed9016",
-   "0013_package_versions.ts":
-      "1389b3d35063c795b3abc8548fc402b98c08ec3e154885a29490f3792bb23f29",
-   "0014_retrieval_catalog.ts":
-      "14f4a60c301ddbbc1a1fd6b002893659a25212d63ca79b5c7ba0d6e7adee64c3",
-   "0015_workload_log.ts":
-      "ccd9d2d98ae923f0c3e5a4dd0fadb43c3ffbe259a667ef39dbfd9f8142ed8f3a",
-   "0016_versions_host_owned.ts":
-      "359c649a48872ae6b32674b4a408376dc7e26c8f1381a93a46db016c0251bfce",
-   "0017_dimension_value_reads.ts":
-      "cff367b4cc83158ead5dbfed2e57ca2b98eaee7e6103c0736d51b33192307c79",
-   "0018_drop_workload_log.ts":
-      "33e19f3af63f3d6a9e473a4661a74076b101cbd499adf5a586db54924ac1ef38",
-   "0019_versions_restore_status.ts":
-      "ccf79ff7c0f9a283a3afb6ee6bc874eaf732ff56fcb8d38457033414b3fc8282",
-   "guards.ts":
-      "bc7648751a2f3a1b0713b01304cac298c1aac0ae56bdf01433584e729083e088",
-};
-
-function migrationSources(): Map<string, string> {
-   const dir = import.meta.dir;
-   return new Map(
-      fs
-         .readdirSync(dir)
-         .filter((f) => /^\d{4}_.*\.ts$/.test(f) || f === "guards.ts")
-         .sort()
-         .map((f) => [
-            f,
-            createHash("sha256")
-               .update(
-                  fs
-                     .readFileSync(path.join(dir, f), "utf8")
-                     .replace(/\r\n/g, "\n"),
-               )
-               .digest("hex"),
-         ]),
-   );
-}
-
-describe("shipped migrations", () => {
-   it("record the checksums they shipped with", () => {
-      for (const migration of MIGRATIONS) {
-         const pinned = SHIPPED_CHECKSUMS[migration.id];
-         expect([migration.id, migrationChecksum(migration)]).toEqual([
-            migration.id,
-            pinned,
-         ]);
-      }
+describe("checksums.ts", () => {
+   it("holds every migration file's checksum (run `bun run generate-migration-checksums` after adding or changing one)", () => {
+      expect(MIGRATION_CHECKSUMS).toEqual(fileChecksums());
    });
 
-   it("are unchanged files, run steps and guards included, and none is removed", () => {
-      const sources = migrationSources();
-      expect([...sources.keys()]).toEqual(Object.keys(SHIPPED_SOURCES).sort());
-      for (const [file, hash] of sources) {
-         expect([file, hash]).toEqual([file, SHIPPED_SOURCES[file]]);
-      }
+   it("names exactly the migrations index.ts lists", () => {
+      expect(Object.keys(MIGRATION_CHECKSUMS)).toEqual(
+         MIGRATIONS.map((m) => migrationLabel(m)),
+      );
    });
 });
