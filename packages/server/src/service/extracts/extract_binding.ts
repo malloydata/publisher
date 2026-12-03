@@ -420,7 +420,7 @@ function dateOf(text: string | undefined): Date | undefined {
 /**
  * `sql` with each identifier `names` maps (by its lower case) replaced by
  * the name it maps to, bare or as a whole double-quoted identifier, as the
- * last part of a qualified table path only, and never inside a string
+ * table of a path qualified by the extract schema only, and never inside a string
  * literal (an `E'…'` escape string included) or a comment. What it misses is not read in
  * its place: a statement is checked after it is renamed, and an address it
  * still names reads no table a binding admits.
@@ -428,16 +428,27 @@ function dateOf(text: string | undefined): Date | undefined {
 export function renameIdentifiers(
    sql: string,
    names: ReadonlyMap<string, string>,
+   /** The extract schema, lower case: a name is renamed only as `<schema>.<name>`. */
+   schema: string,
 ): string {
    if (names.size === 0) return sql;
    let out = "";
-   /** The last character emitted that is not whitespace. */
-   let last = "";
-   const emit = (text: string) => {
+   /**
+    * The last two significant tokens emitted, newest last: an identifier's
+    * value (unquoted, lower case), or a punctuation character.
+    */
+   let previous: string | undefined;
+   let last: string | undefined;
+   const token = (text: string, value: string) => {
       out += text;
-      const trimmed = text.trimEnd();
-      if (trimmed.length > 0) last = trimmed[trimmed.length - 1];
+      previous = last;
+      last = value;
    };
+   // Under the extract schema's qualifier only: `<schema>.<address>`, as a
+   // reader's table path names it, never an alias, a column or a table of
+   // another schema spelled the same.
+   const underSchema = () =>
+      last === "." && previous !== undefined && previous === `id:${schema}`;
    let i = 0;
    const n = sql.length;
    while (i < n) {
@@ -464,7 +475,7 @@ export function renameIdentifiers(
             }
             j++;
          }
-         emit(sql.slice(i, j + 1));
+         token(sql.slice(i, j + 1), "'");
          i = j + 1;
          continue;
       }
@@ -482,10 +493,6 @@ export function renameIdentifiers(
          i = j;
          continue;
       }
-      // A name is renamed only as the last part of a qualified table path
-      // (`<catalog>.<schema>.<address>`), which is how a reader names it:
-      // never an alias or a column that happens to be spelled the same.
-      const qualified = last === ".";
       if (c === '"') {
          let j = i + 1;
          let inner = "";
@@ -501,8 +508,11 @@ export function renameIdentifiers(
             inner += sql[j];
             j++;
          }
-         const to = qualified ? names.get(inner.toLowerCase()) : undefined;
-         emit(to !== undefined ? `"${to}"` : sql.slice(i, j + 1));
+         const to = underSchema() ? names.get(inner.toLowerCase()) : undefined;
+         token(
+            to !== undefined ? `"${to}"` : sql.slice(i, j + 1),
+            `id:${inner.toLowerCase()}`,
+         );
          i = j + 1;
          continue;
       }
@@ -510,11 +520,17 @@ export function renameIdentifiers(
          let j = i + 1;
          while (j < n && /[A-Za-z0-9_$]/.test(sql[j])) j++;
          const word = sql.slice(i, j);
-         emit((qualified ? names.get(word.toLowerCase()) : undefined) ?? word);
+         const to = underSchema() ? names.get(word.toLowerCase()) : undefined;
+         token(to ?? word, `id:${word.toLowerCase()}`);
          i = j;
          continue;
       }
-      emit(c);
+      if (/\s/.test(c)) {
+         out += c;
+         i++;
+         continue;
+      }
+      token(c, c);
       i++;
    }
    return out;
@@ -935,7 +951,11 @@ export class ExtractBoundConnection implements Connection {
          }
          renames.set(target.address, state.served.table);
       }
-      const renamed = renameIdentifiers(sql, renames);
+      const renamed = renameIdentifiers(
+         sql,
+         renames,
+         this.args.destination!.schema.toLowerCase(),
+      );
       const scope = this.scope(new Set(renames.values()))!;
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
@@ -1047,7 +1067,13 @@ export class ExtractBoundConnection implements Connection {
     * address or a bound generation, and any other package's by no name.
     */
    private asWritten(text: string): string {
-      let shown = text;
+      // DuckDB echoes the statement it ran, renamed and cut at a width, as
+      // `LINE <n>: …` and a caret: never the caller's text, so never shown.
+      let shown = text
+         .replace(/^[ \t]*LINE \d+:.*$/gm, "")
+         .replace(/^[ \t]*\^[ \t]*$/gm, "")
+         .replace(/\n{3,}/g, "\n\n")
+         .trimEnd();
       for (const t of this.args.targets.values()) {
          shown = shown.replace(
             new RegExp(
@@ -1057,9 +1083,17 @@ export class ExtractBoundConnection implements Connection {
             t.declared,
          );
       }
-      return shown.replace(
-         /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x[0-9a-f]{16}(?:__g[0-9]+)?\b/g,
-         "a table that is not one of this package's extracts",
+      return (
+         shown
+            .replace(
+               /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x[0-9a-f]{16}(?:__g[0-9]+)?\b/g,
+               "a table that is not one of this package's extracts",
+            )
+            // A name cut short anywhere else still names no physical table.
+            .replace(
+               /[A-Za-z0-9_]*__x(?:[0-9a-f]+|refused)(?:__g[0-9]*)?/g,
+               "an extract's table",
+            )
       );
    }
 
@@ -1092,11 +1126,25 @@ export class ExtractBoundConnection implements Connection {
       await this.checkTables(admission.reads, destination, this.scope()!);
    }
 
+   /**
+    * Publisher's own SQL on the destination (a check, never the caller's):
+    * its errors name extract tables as the model writes them, as a
+    * statement's do.
+    */
+   private internalSQL(
+      destination: Connection,
+      sql: string,
+   ): Promise<MalloyQueryData> {
+      return runInternalSQL(destination, sql).catch((error: unknown) => {
+         throw this.namedAsWritten(error);
+      });
+   }
+
    /** The destination catalog's current snapshot id. */
    private async snapshotOf(destination: Connection): Promise<string> {
       const d = this.args.destination!;
       const rows = (
-         await runInternalSQL(
+         await this.internalSQL(
             destination,
             `SELECT id FROM "${d.name.replace(/"/g, '""')}".current_snapshot()`,
          )
@@ -1183,7 +1231,7 @@ export class ExtractBoundConnection implements Connection {
          `lower(database_name) = ${literal(d.name.toLowerCase())} ` +
          `AND lower(schema_name) = ${literal(d.schema.toLowerCase())} `;
       const rows = (
-         await runInternalSQL(
+         await this.internalSQL(
             destination,
             `SELECT lower(table_name) AS t, 'BASE TABLE' AS table_type FROM duckdb_tables() WHERE ${where}AND lower(table_name) IN (${names}) ` +
                `UNION ALL SELECT lower(view_name) AS t, 'VIEW' AS table_type FROM duckdb_views() WHERE ${where}AND lower(view_name) IN (${names})`,

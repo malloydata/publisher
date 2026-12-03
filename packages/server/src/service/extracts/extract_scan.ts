@@ -38,7 +38,11 @@ import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
-import { listPackageTree, readPackageURL } from "../../utils";
+import {
+   ImportOutsidePackageError,
+   listPackageTree,
+   readPackageURL,
+} from "../../utils";
 import { EXTRACT_KEYS } from "../annotation_reader";
 import {
    FRESHNESS_WINDOW_PROBLEM,
@@ -543,9 +547,11 @@ export async function scanExtracts(
    for (const [rel, text] of input.overlay ?? []) {
       overlay.set(path.resolve(root, rel), text);
    }
-   const onDisk = (await listPackageTree(root).catch(() => [])).filter((f) =>
-      f.endsWith(MODEL_FILE_SUFFIX),
-   );
+   // A package whose files cannot be listed or read declares what it
+   // cannot say: the scan throws, never reads as declaring nothing (a
+   // denial of its targets would then deny none).
+   const tree = await listPackageTree(root);
+   const onDisk = tree.filter((f) => f.endsWith(MODEL_FILE_SUFFIX));
    const all = [
       ...new Set([...onDisk.map((f) => path.resolve(f)), ...overlay.keys()]),
    ];
@@ -553,11 +559,7 @@ export async function scanExtracts(
    const read = async (abs: string): Promise<string | undefined> => {
       if (texts.has(abs)) return texts.get(abs);
       const held = overlay.get(abs);
-      const text =
-         held ??
-         (await readPackageURL(root, pathToFileURL(abs)).catch(
-            () => undefined,
-         ));
+      const text = held ?? (await readIfPresent(root, abs));
       if (text !== undefined) texts.set(abs, text);
       return text;
    };
@@ -571,12 +573,8 @@ export async function scanExtracts(
    // A notebook's cells are compiled with the package but never bound: an
    // extract declared in one would read its target's name live.
    const notebooks: ExtractFinding[] = [];
-   for (const file of (await listPackageTree(root).catch(() => [])).filter(
-      (f) => f.endsWith(NOTEBOOK_FILE_SUFFIX),
-   )) {
-      const text = await readPackageURL(root, pathToFileURL(file)).catch(
-         () => undefined,
-      );
+   for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
+      const text = await readIfPresent(root, file);
       if (text !== undefined && MAY_DECLARE.test(text)) {
          notebooks.push({
             code: "extract-in-notebook",
@@ -624,6 +622,26 @@ export async function scanExtracts(
       [...parsed.values()].filter((s): s is FileStatements => !!s),
    );
    return { ...scan, findings: [...notebooks, ...scan.findings] };
+}
+
+/**
+ * The text of package file `abs`, or undefined when there is none (an import
+ * of a file that does not exist, which its compile reports). Any other
+ * failure to read it throws.
+ */
+async function readIfPresent(
+   root: string,
+   abs: string,
+): Promise<string | undefined> {
+   try {
+      return await readPackageURL(root, pathToFileURL(abs));
+   } catch (error) {
+      // Missing, or a link out of the package: its compile says so.
+      if (error instanceof ImportOutsidePackageError) return undefined;
+      const code = (error as { code?: unknown }).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+      throw error;
+   }
 }
 
 /** The definitions visible by name in `file`: its own, then its imports'. */

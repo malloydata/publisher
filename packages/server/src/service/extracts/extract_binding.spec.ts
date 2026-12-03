@@ -359,6 +359,28 @@ describe("a package's extract-bound connection", () => {
          `SELECT E'\\'' AS q, E'${address}' AS e, name AS "${address}" FROM credible.extracts.${address}`,
       );
       expect(escaped.rows).toEqual([{ q: "'", e: address, [address]: "Acme" }]);
+      // Under another schema's qualifier it is not the extract's name.
+      expect(
+         errorReason(
+            await failureOf(
+               bound.runSQL(`SELECT name FROM credible.main."${address}"`),
+            ),
+         ),
+      ).not.toBe(undefined);
+      // DuckDB's own error echoes the renamed statement: never shown.
+      const unknownColumn = await failureOf(
+         bound.runSQL(
+            `SELECT no_such_column FROM credible.extracts.${address}`,
+         ),
+      );
+      expect(String((unknownColumn as Error).message)).toContain(
+         "no_such_column",
+      );
+      expect(
+         /__x|__g[0-9]|LINE \d+:/.test(
+            String((unknownColumn as Error).message),
+         ),
+      ).toBe(false);
       // Unqualified, it is never renamed, and so never read.
       expect(
          errorReason(
@@ -814,6 +836,39 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          ).toISOString(),
       });
       expect(await reason()).toBeUndefined();
+   });
+
+   it("names no generation or address in an error of Publisher's own check on the destination", async () => {
+      const { manifest, address, bound } = await setUp("checked");
+      manifest.push(entryOf("credible.checked", address, 1));
+      const previous = destinations;
+      const failing = new MalloyConfig({ connections: {} });
+      failing.wrapConnections(() => ({
+         lookupConnection: async () =>
+            ({
+               ...destination,
+               runSQL: async (sql: string, options?: unknown) => {
+                  if (sql.includes("duckdb_tables()")) {
+                     throw new Error(`the check failed: ${sql}`);
+                  }
+                  return destination.runSQL(sql, options as never);
+               },
+               canStream: () => false,
+               fetchSchemaForTables:
+                  destination.fetchSchemaForTables.bind(destination),
+            }) as unknown as Connection,
+      }));
+      destinations = failing;
+      try {
+         const error = await failureOf(
+            bound.runSQL(`SELECT id FROM credible.extracts.${address}`),
+         );
+         const text = `${(error as Error).message}\n${(error as Error).stack ?? ""}`;
+         expect(text).toContain("the check failed");
+         expect(/__x|__g[0-9]/.test(text)).toBe(false);
+      } finally {
+         destinations = previous;
+      }
    });
 
    it("names no generation or address in the destination's own error, as when a generation is dropped between the check and the run", async () => {
