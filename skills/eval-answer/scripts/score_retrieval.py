@@ -734,6 +734,10 @@ def main(argv: list[str] | None = None) -> int:
               f"{s['retrieval_scored']} (every required entity returned); "
               f"mean recall {meanpct(s['mean_recall'])}, "
               f"mean precision {meanpct(s['mean_precision'])}")
+        if s.get("mean_precision") is not None and not s.get("cases_with_acceptable"):
+            print("  ! precision is not meaningful for this set: no case authored `acceptable`, so "
+                  "every entity beyond the required ones counted as noise, and a low figure is not "
+                  "a finding")
     if s["failures_by_where_to_fix"]:
         print("where to fix: " + ", ".join(
             f"{k} {v}" for k, v in sorted(s["failures_by_where_to_fix"].items())))

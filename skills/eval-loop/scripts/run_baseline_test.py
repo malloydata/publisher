@@ -1469,7 +1469,12 @@ class RetrievalPrecisionIsReportedHonestly(unittest.TestCase):
         text = "\n".join(self.lines(rs=self.rs()))
         self.assertIn("entity precision mean 7.3%", text)
         self.assertIn("no case authored `acceptable`", text)
-        self.assertIn("breadth, not as a verdict", text)
+        # 0% read as a finding is the misreading this guards against.
+        self.assertIn("precision is not meaningful for this set", text)
+        self.assertIn("not a finding", text)
+        text = "\n".join(self.lines(rs=self.rs(mean_precision=0.0)))
+        self.assertIn("entity precision mean 0.0%", text)
+        self.assertIn("precision is not meaningful for this set", text)
 
     def test_breadth_does_not_depend_on_authoring(self):
         text = "\n".join(self.lines(rs=self.rs()))

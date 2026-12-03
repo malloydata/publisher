@@ -72,8 +72,8 @@
                "size": 26163
             },
             "scripts/score_retrieval.py": {
-               "digest": "sha256:ddf18d540dd9ccf7bf79edc2d50abf10496bcbfed0c92b7433486e7b5c901665",
-               "size": 37095
+               "digest": "sha256:f724b52d6d892a2c7e6b5ffb7d2372865e44c9ac82102310541846ebd37b833a",
+               "size": 37415
             },
             "scripts/score_targets.py": {
                "digest": "sha256:173cd5d9375e21154c66e92a5c44c63b3689095313b3a62a57f8ed0108d71704",
@@ -471,8 +471,8 @@
                "size": 5985
             },
             "scripts/run_baseline.py": {
-               "digest": "sha256:b408f68673a7119ed157d6b744d2220aaffa8a3067994a66fe60212490a04ef5",
-               "size": 269213
+               "digest": "sha256:230e4c6f9b59cec55f8933efa1ca728fd07a18d0726726e1b9ffb673f0de4acd",
+               "size": 269268
             },
             "scripts/run_index.py": {
                "digest": "sha256:f405042bcd03ef39b9d0ca7ef3ae31bf5dad45c4a3dd8ecb8238c178ba1eba88",

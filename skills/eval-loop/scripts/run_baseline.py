@@ -2018,11 +2018,11 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
             lines += [f"  entity precision mean "
                       f"{100 * rs['mean_precision']:.1f}%"]
             if authored == 0:
-                lines += ["                ! no case authored `acceptable`, so "
-                          "every entity beyond the strictly required ones "
-                          "counted as noise. Read this as breadth, not as a "
-                          "verdict on retrieval; author `acceptable` to make it "
-                          "one."]
+                lines += ["                ! precision is not meaningful for this "
+                          "set: no case authored `acceptable`, so every entity "
+                          "beyond the strictly required ones counted as noise, "
+                          "and a low figure here is not a finding. Read it as "
+                          "breadth; author `acceptable` to make it a measure."]
             elif authored < (rs.get("retrieval_scored") or 0):
                 lines += [f"                ! only {authored} of "
                           f"{rs['retrieval_scored']} cases authored "
