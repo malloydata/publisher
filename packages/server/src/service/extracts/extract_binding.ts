@@ -345,6 +345,8 @@ export interface ExtractManifestEntry {
       watermark?: string;
       /** For a chained extract, each upstream generation it read. */
       upstreams?: { target?: string; generation?: number }[];
+      /** For an incremental generation, the generation it extends. */
+      base?: { generation?: number };
    };
 }
 
@@ -413,13 +415,31 @@ export function generationOf(
          };
       }
    } else {
-      const base = tableGeneration(entry.physicalTableName, target.address);
-      if (base === undefined || base >= generation) {
+      // Its base is the generation it extends; its table is the full
+      // generation's its chain of bases starts at, no later than the base.
+      const base = entry.extract?.base?.generation;
+      if (
+         typeof base !== "number" ||
+         !Number.isSafeInteger(base) ||
+         base < 1 ||
+         base >= generation
+      ) {
          return {
-            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${target.address}__g<base> for a base generation before ${generation}, as an incremental generation's snapshot needs`,
+            problem: `its entry names snapshot ${snapshot} without a base generation before ${generation}: an incremental generation names both`,
          };
       }
-      table = `${target.address}__g${base}`;
+      const k = tableGeneration(entry.physicalTableName, target.address);
+      if (k === undefined || k > base) {
+         return {
+            problem: `its entry names the table ${String(entry.physicalTableName)}, not ${target.address}__g<n> for a generation no later than its base ${base}, as an incremental generation's snapshot needs`,
+         };
+      }
+      table = entry.physicalTableName!;
+   }
+   if (snapshot === undefined && entry.extract?.base !== undefined) {
+      return {
+         problem: "its entry names a base generation without a snapshot",
+      };
    }
    if (
       (entry.storageDestinationName ?? "").toLowerCase() !==
@@ -732,7 +752,7 @@ export class ExtractBoundConnection implements Connection {
                   location: {
                      file: declaration.modelPath,
                      line: declaration.at.line,
-                     query: declaration.queryName,
+                     queryName: declaration.queryName,
                   },
                   message: refusal.message,
                   why: refusal.why ?? "",

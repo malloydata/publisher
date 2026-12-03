@@ -102,7 +102,11 @@ describe("a package's extracts in its build plan", () => {
          extractFinding: {
             code: "extract-type-unmapped",
             severity: "error",
-            location: { file: "a.malloy", line: 0, query: "tagged_extract" },
+            location: {
+               file: "a.malloy",
+               line: 0,
+               queryName: "tagged_extract",
+            },
             fix: [],
          },
       });

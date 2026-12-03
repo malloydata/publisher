@@ -126,10 +126,132 @@ export interface ExtractBuildOrder {
    base?: number;
    /** The table it writes, or commits onto. */
    table: string;
+   /**
+    * For `incremental`, the base generation as its echoed entry names it
+    * (`extract.base.entry`), checked against this version's plan: the
+    * snapshot it extends, which the build checks is the table's head.
+    */
+   baseEntry?: EchoedGeneration;
+   /**
+    * For a chained extract, each upstream generation the host echoed
+    * (`extract.upstreams`), by upstream target (lower case), checked against
+    * this version's plan. An upstream built in the same run is read at the
+    * generation that run wrote instead.
+    */
+   upstreamEntries: Record<string, EchoedGeneration>;
+}
+
+/** A generation as an echoed manifest entry names it, once checked. */
+export interface EchoedGeneration {
+   target: string;
+   address: string;
+   generation: number;
+   /** The table it is read from: its own, or its base's for an incremental one. */
+   table: string;
+   /** An incremental generation's snapshot. */
+   snapshot?: number;
+   /** For an incremental generation, the generation whose table it shares. */
+   base?: number;
+   dataAsOf?: string;
 }
 
 const isGeneration = (n: unknown): n is number =>
    typeof n === "number" && Number.isSafeInteger(n) && n >= 1;
+
+/**
+ * An echoed manifest entry of an extract's generation, read against what
+ * this version plans for it (`expected`): the generation it names, its table
+ * by the name rule (`<address>__g<generation>`, or with `extract.snapshot`
+ * its base's `<address>__g<base.generation>`, the base before it), its
+ * destination, and its address and target. A problem is the text of a 400.
+ */
+export function readEchoedGeneration(
+   entry: ManifestEntry | undefined,
+   expected: { target: string; address: string; destination: string },
+): EchoedGeneration | { problem: string } {
+   const x = entry?.extract;
+   if (!entry || !x) {
+      return { problem: "it is not an extract's manifest entry (no extract)" };
+   }
+   if (
+      typeof x.target !== "string" ||
+      x.target.toLowerCase() !== expected.target.toLowerCase()
+   ) {
+      return {
+         problem: `its extract.target ${String(x.target)} is not ${expected.target}`,
+      };
+   }
+   if (x.address !== expected.address) {
+      return {
+         problem: `its extract.address ${String(x.address)} is not this version's plan's, ${expected.address}`,
+      };
+   }
+   if (!isGeneration(x.generation)) {
+      return {
+         problem: `its extract.generation ${String(x.generation)} is not an integer of 1 or more`,
+      };
+   }
+   const snapshot = x.snapshot;
+   const base = x.base?.generation;
+   if ((snapshot === undefined) !== (x.base === undefined)) {
+      return {
+         problem:
+            "it names a snapshot without a base, or a base without a snapshot: an incremental generation names both",
+      };
+   }
+   if (
+      snapshot !== undefined &&
+      (typeof snapshot !== "number" ||
+         !Number.isSafeInteger(snapshot) ||
+         snapshot < 0)
+   ) {
+      return {
+         problem: `its extract.snapshot ${String(snapshot)} is not a DuckLake snapshot id`,
+      };
+   }
+   if (x.base !== undefined && (!isGeneration(base) || base >= x.generation)) {
+      return {
+         problem: `its extract.base.generation ${String(base)} is not a generation before ${x.generation}`,
+      };
+   }
+   // A full generation is read from its own table. An incremental one is
+   // read from the table of the full generation its chain of bases starts
+   // at: `<address>__g<k>`, k no later than its base (k is its base itself
+   // when the base is full).
+   let table: string;
+   if (base === undefined) {
+      table = generationTable(expected.address, x.generation);
+      if (entry.physicalTableName !== table) {
+         return {
+            problem: `it names the table ${String(entry.physicalTableName)}, where generation ${x.generation} is written to ${table}`,
+         };
+      }
+   } else {
+      const k = tableGeneration(entry.physicalTableName, expected.address);
+      if (k === undefined || k > base) {
+         return {
+            problem: `it names the table ${String(entry.physicalTableName)}, where incremental generation ${x.generation} is read from ${expected.address}__g<n>, the table of a generation no later than its base ${base}`,
+         };
+      }
+      table = entry.physicalTableName;
+   }
+   if (
+      (entry.storageDestinationName ?? "").toLowerCase() !==
+      expected.destination.toLowerCase()
+   ) {
+      return {
+         problem: `it names destination ${String(entry.storageDestinationName)}, not ${expected.destination}, the storage destination over the target's catalog`,
+      };
+   }
+   return {
+      target: expected.target,
+      address: expected.address,
+      generation: x.generation,
+      table,
+      ...(snapshot !== undefined ? { snapshot, base } : {}),
+      ...(entry.dataAsOf !== undefined ? { dataAsOf: entry.dataAsOf } : {}),
+   };
+}
 
 /**
  * A host's instructions, split: those whose `sourceEntityId` is an extract's
@@ -235,7 +357,11 @@ export function checkExtractInstructions(
          );
          continue;
       }
-      const table = generationTable(p.address, base ?? generation);
+      // An incremental generation's table is its base entry's, checked below.
+      const table =
+         mode === "incremental"
+            ? instruction.physicalTableName
+            : generationTable(p.address, generation);
       if (instruction.physicalTableName !== table) {
          problems.push(
             `${at} name the table ${instruction.physicalTableName}, where ${mode === "incremental" ? `an incremental generation commits onto its base's table, ${table}` : `generation ${generation} is written to ${table}`}, bare: it is written in the destination's destinationSchema`,
@@ -264,6 +390,69 @@ export function checkExtractInstructions(
          problems.push(`${at} name realization ${instruction.realization}`);
          continue;
       }
+      // Where it starts from: the base generation's entry, and each upstream
+      // generation's, as the host echoes them, held to this version's plan.
+      let baseEntry: EchoedGeneration | undefined;
+      if (mode === "incremental") {
+         const read = readEchoedGeneration(extract.base?.entry, {
+            target: p.target,
+            address: p.address,
+            destination: p.destination.name,
+         });
+         if ("problem" in read) {
+            problems.push(
+               `${at} carry a base.entry that does not hold: ${read.problem}`,
+            );
+            continue;
+         }
+         if (read.generation !== base) {
+            problems.push(
+               `${at} carry a base.entry of generation ${read.generation}, not base generation ${base}`,
+            );
+            continue;
+         }
+         if (instruction.physicalTableName !== read.table) {
+            problems.push(
+               `${at} name the table ${instruction.physicalTableName}, where an incremental generation commits onto its base's table, ${read.table}, bare: it is written in the destination's destinationSchema`,
+            );
+            continue;
+         }
+         baseEntry = read;
+      }
+      const upstreamEntries: Record<string, EchoedGeneration> = {};
+      let upstreamProblem: string | undefined;
+      for (const entry of extract.upstreams ?? []) {
+         const target = String(entry?.extract?.target ?? "").toLowerCase();
+         const upstream = planned.find(
+            (u) => u.target.toLowerCase() === target,
+         );
+         if (!p.upstreams.includes(target) || !upstream) {
+            upstreamProblem = `carry an upstreams entry for ${String(entry?.extract?.target)}, which ${p.target} does not read`;
+            break;
+         }
+         if (upstreamEntries[target]) {
+            upstreamProblem = `carry two upstreams entries for ${upstream.target}`;
+            break;
+         }
+         if (!upstream.destination) {
+            upstreamProblem = `carry an upstreams entry for ${upstream.target}, which no storage destination builds`;
+            break;
+         }
+         const read = readEchoedGeneration(entry, {
+            target: upstream.target,
+            address: upstream.address,
+            destination: upstream.destination.name,
+         });
+         if ("problem" in read) {
+            upstreamProblem = `carry an upstreams entry for ${upstream.target} that does not hold: ${read.problem}`;
+            break;
+         }
+         upstreamEntries[target] = read;
+      }
+      if (upstreamProblem) {
+         problems.push(`${at} ${upstreamProblem}`);
+         continue;
+      }
       extracts.push({
          instruction,
          planned: p,
@@ -271,6 +460,8 @@ export function checkExtractInstructions(
          mode,
          ...(base !== undefined ? { base } : {}),
          table,
+         ...(baseEntry ? { baseEntry } : {}),
+         upstreamEntries,
       });
    }
    return { extracts, others, problems };
@@ -307,34 +498,25 @@ export function autoGeneration(
 }
 
 /** A generation an earlier build wrote, as its manifest entry recorded it. */
-export interface PriorGeneration {
-   generation: number;
-   /** The table it is read from (its base's, for an incremental one). */
-   table: string;
-   watermark?: string;
-}
-
 /**
  * How an auto-mode build of `planned` builds its next generation: an
- * incremental extract with a prior generation of its address, whose table
- * the destination still holds and whose watermark was recorded, commits a
- * delta onto that table; anything else (the first build, a reseed, an
- * extract that is not incremental, a prior generation with no watermark)
- * writes a full generation.
+ * incremental extract with a prior generation of its address (`prior`, its
+ * newest recorded entry) whose table the destination still holds commits a
+ * delta onto that table, extending that generation; anything else (the
+ * first build, a reseed, an extract that is not incremental) writes a full
+ * generation. Whether the prior is still the table's head is the build's
+ * check, inside its transaction.
  */
 export function autoMode(
    planned: PlannedExtract,
-   prior: PriorGeneration | undefined,
+   prior: EchoedGeneration | undefined,
    options: { reseed: boolean; tableHeld: (table: string) => boolean },
 ): { mode: "full" } | { mode: "incremental"; base: number } {
-   if (!planned.incremental || options.reseed || !prior)
-      return { mode: "full" };
-   if (prior.watermark === undefined) return { mode: "full" };
-   const base = tableGeneration(prior.table, planned.address);
-   if (base === undefined || !options.tableHeld(prior.table)) {
+   if (!planned.incremental || options.reseed || !prior) {
       return { mode: "full" };
    }
-   return { mode: "incremental", base };
+   if (!options.tableHeld(prior.table)) return { mode: "full" };
+   return { mode: "incremental", base: prior.generation };
 }
 
 /**
@@ -385,8 +567,10 @@ export function extractManifestEntry(
       target: planned.target,
       address: planned.address,
       generation: order.generation,
-      ...(order.mode === "incremental" && outcome.snapshot !== undefined
-         ? { snapshot: outcome.snapshot }
+      ...(order.mode === "incremental" &&
+      outcome.snapshot !== undefined &&
+      order.base !== undefined
+         ? { snapshot: outcome.snapshot, base: { generation: order.base } }
          : {}),
       ...(outcome.watermark !== undefined
          ? { watermark: outcome.watermark }
@@ -435,7 +619,7 @@ export function extractFindingOf(
       location: {
          file: planned.modelPath,
          line: planned.line,
-         query: planned.queryName,
+         queryName: planned.queryName,
       },
       message: refusal.message,
       why: refusal.why ?? "",

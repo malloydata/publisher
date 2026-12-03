@@ -910,6 +910,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             address,
             generation: 2,
             snapshot: await snapshotOf(2),
+            base: { generation: 1 },
          },
       });
       expect(await ids()).toEqual([1, 2]);
@@ -932,6 +933,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             address,
             generation: 2,
             snapshot,
+            base: { generation: 1 },
          },
       };
       for (const bad of [
@@ -940,6 +942,13 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
          { ...good, physicalTableName: `${address}__g01` },
          { ...good, extract: { ...good.extract, snapshot: -1 } },
          { ...good, extract: { ...good.extract, snapshot: 1.5 } },
+         { ...good, extract: { ...good.extract, base: undefined } },
+         { ...good, extract: { ...good.extract, base: { generation: 2 } } },
+         {
+            ...good,
+            extract: { ...good.extract, snapshot: undefined, generation: 1 },
+            physicalTableName: `${address}__g1`,
+         },
       ]) {
          manifest.splice(0, manifest.length, bad);
          expect([
@@ -971,6 +980,7 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
             address,
             generation: 2,
             snapshot: 999_999,
+            base: { generation: 1 },
          },
       });
       const error = await failureOf(

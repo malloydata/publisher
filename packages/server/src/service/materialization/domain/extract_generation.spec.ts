@@ -3,9 +3,11 @@
 
 /**
  * An extract's builds as pure rules: which host instructions build one and
- * what makes one a 400, the generation a standalone run picks, its mode, and
- * the manifest entry it reports (docs/extracts.md, "Building a generation",
- * "Incremental extracts", "Manifest entries").
+ * what makes one a 400 (its generation, table, destination, mode, and the
+ * echoed base and upstream entries it starts from), the generation a
+ * standalone run picks, its mode, and the manifest entry it reports
+ * (docs/extracts.md, "Building a generation", "Incremental extracts",
+ * "Manifest entries").
  */
 
 import { describe, expect, it } from "bun:test";
@@ -16,12 +18,14 @@ import {
    checkExtractInstructions,
    extractFindingOf,
    extractManifestEntry,
+   readEchoedGeneration,
    tableGeneration,
    type PlannedExtract,
 } from "./extract_generation";
-import type { BuildInstruction } from "./types";
+import type { BuildInstruction, ManifestEntry } from "./types";
 
 const ADDRESS = "orders__x0123456789abcdef";
+const UP = "up__xfedcba9876543210";
 
 const planned = (over: Partial<PlannedExtract> = {}): PlannedExtract => ({
    sourceEntityId: ADDRESS,
@@ -43,6 +47,14 @@ const planned = (over: Partial<PlannedExtract> = {}): PlannedExtract => ({
    ...over,
 });
 
+const upstream = planned({
+   sourceEntityId: UP,
+   sourceID: "up_extract@a.malloy",
+   target: "credible.up",
+   address: UP,
+   queryName: "up_extract",
+});
+
 const instruction = (over: Partial<BuildInstruction> = {}): BuildInstruction =>
    ({
       sourceEntityId: ADDRESS,
@@ -52,6 +64,55 @@ const instruction = (over: Partial<BuildInstruction> = {}): BuildInstruction =>
       extract: { generation: 1 },
       ...over,
    }) as BuildInstruction;
+
+/** An entry of generation `generation`, as a build reported it. */
+const entryOf = (
+   generation: number,
+   over: {
+      address?: string;
+      target?: string;
+      table?: string;
+      snapshot?: number;
+      base?: number;
+      destination?: string;
+   } = {},
+): ManifestEntry => {
+   const address = over.address ?? ADDRESS;
+   return {
+      sourceEntityId: address,
+      physicalTableName:
+         over.table ??
+         `${address}__g${over.base !== undefined ? 1 : generation}`,
+      storageDestinationName: over.destination ?? "credible",
+      dataAsOf: "2026-12-03T10:00:00.000Z",
+      extract: {
+         target: over.target ?? "credible.orders",
+         address,
+         generation,
+         ...(over.snapshot !== undefined ? { snapshot: over.snapshot } : {}),
+         ...(over.base !== undefined
+            ? { base: { generation: over.base } }
+            : {}),
+      },
+   };
+};
+
+/** An incremental instruction writing `generation` onto generation `base`, whose entry is `entry`. */
+const incrementalOf = (
+   generation: number,
+   base: number,
+   entry: ManifestEntry,
+   over: Partial<BuildInstruction> = {},
+): BuildInstruction =>
+   instruction({
+      physicalTableName: `${ADDRESS}__g1`,
+      extract: {
+         generation,
+         mode: "incremental",
+         base: { generation: base, entry },
+      },
+      ...over,
+   });
 
 describe("a host's instructions for an extract", () => {
    const incremental = planned({ incremental: { watermark: "id" } });
@@ -73,24 +134,34 @@ describe("a host's instructions for an extract", () => {
       ]);
    });
 
-   it("takes an incremental generation onto its base's table", () => {
-      const { extracts, problems } = checkExtractInstructions(
-         [
-            instruction({
-               physicalTableName: `${ADDRESS}__g2`,
-               extract: {
-                  generation: 5,
-                  mode: "incremental",
-                  base: { generation: 2 },
-               },
-            }),
-         ],
-         [incremental],
-      );
-      expect(problems).toEqual([]);
-      expect(
-         extracts.map((e) => [e.generation, e.mode, e.base, e.table]),
-      ).toEqual([[5, "incremental", 2, `${ADDRESS}__g2`]]);
+   it("takes an incremental generation onto its base's table, extending a full base or an incremental one", () => {
+      for (const [base, entry] of [
+         [1, entryOf(1)],
+         [4, entryOf(4, { snapshot: 40, base: 3 })],
+      ] as const) {
+         const { extracts, problems } = checkExtractInstructions(
+            [incrementalOf(5, base, entry)],
+            [incremental],
+         );
+         expect(problems).toEqual([]);
+         expect(
+            extracts.map((e) => [
+               e.generation,
+               e.mode,
+               e.base,
+               e.table,
+               e.baseEntry?.snapshot,
+            ]),
+         ).toEqual([
+            [
+               5,
+               "incremental",
+               base,
+               `${ADDRESS}__g1`,
+               base === 1 ? undefined : 40,
+            ],
+         ]);
+      }
    });
 
    it("refuses, with a 400's text, every instruction the contract does not admit", () => {
@@ -140,13 +211,7 @@ describe("a host's instructions for an extract", () => {
             /refused when the package loaded \(extract-type-unmapped\)/,
          ],
          [
-            instruction({
-               extract: {
-                  generation: 2,
-                  mode: "incremental",
-                  base: { generation: 1 },
-               },
-            }),
+            incrementalOf(2, 1, entryOf(1)),
             planned(),
             /does not declare refresh="incremental"/,
          ],
@@ -156,44 +221,28 @@ describe("a host's instructions for an extract", () => {
             /no base generation/,
          ],
          [
-            instruction({
-               physicalTableName: `${ADDRESS}__g2`,
-               extract: {
-                  generation: 2,
-                  mode: "incremental",
-                  base: { generation: 2 },
-               },
-            }),
+            incrementalOf(2, 2, entryOf(2)),
             incremental,
             /not before generation 2/,
          ],
          [
-            instruction({
-               reseed: true,
-               extract: {
-                  generation: 2,
-                  mode: "incremental",
-                  base: { generation: 1 },
-               },
-            }),
+            incrementalOf(2, 1, entryOf(1), { reseed: true }),
             incremental,
             /a reseed builds a full generation/,
          ],
          [
-            instruction({
+            incrementalOf(2, 1, entryOf(1), {
                physicalTableName: `${ADDRESS}__g2`,
-               extract: {
-                  generation: 2,
-                  mode: "incremental",
-                  base: { generation: 1 },
-               },
             }),
             incremental,
             /commits onto its base's table, orders__x0123456789abcdef__g1/,
          ],
          [
             instruction({
-               extract: { generation: 2, base: { generation: 1 } },
+               extract: {
+                  generation: 2,
+                  base: { generation: 1, entry: entryOf(1) },
+               },
             }),
             planned(),
             /only an incremental one has a base/,
@@ -214,6 +263,97 @@ describe("a host's instructions for an extract", () => {
       }
    });
 
+   it("refuses a forged or stale base entry with a 400, never reading where it says the table starts", () => {
+      const cases: [ManifestEntry, RegExp][] = [
+         // Another generation than the base it names.
+         [entryOf(2), /base.entry of generation 2, not base generation 1/],
+         // Another version's address, or another target.
+         [
+            entryOf(1, { address: "orders__x1111111111111111" }),
+            /extract.address orders__x1111111111111111 is not this version's plan's/,
+         ],
+         [
+            entryOf(1, { target: "credible.other" }),
+            /extract.target credible.other/,
+         ],
+         // The name rule: a full generation's own table, an incremental
+         // one's base table no later than its base.
+         [entryOf(1, { table: `${ADDRESS}__g2` }), /is written to/],
+         [
+            entryOf(1, { snapshot: 7, base: 1 }),
+            /base.generation 1 is not a generation before 1/,
+         ],
+         [
+            entryOf(1, { destination: "elsewhere" }),
+            /names destination elsewhere/,
+         ],
+         // A snapshot without a base, a base without a snapshot.
+         [
+            {
+               ...entryOf(1),
+               extract: { ...entryOf(1).extract!, snapshot: 3 },
+            },
+            /a snapshot without a base, or a base without a snapshot/,
+         ],
+         [
+            {
+               ...entryOf(1),
+               extract: {
+                  ...entryOf(1).extract!,
+                  snapshot: -1,
+                  base: { generation: 0 },
+               },
+            },
+            /not a DuckLake snapshot id/,
+         ],
+         [{ ...entryOf(1), extract: undefined }, /no extract/],
+      ];
+      for (const [entry, message] of cases) {
+         const { extracts, problems } = checkExtractInstructions(
+            [incrementalOf(3, 1, entry)],
+            [incremental],
+         );
+         expect([entry, extracts.length]).toEqual([entry, 0]);
+         expect(problems.join("\n")).toMatch(message);
+      }
+   });
+
+   it("reads a chained extract's echoed upstream entries, and refuses one this extract does not read or that does not hold", () => {
+      const chained = planned({
+         upstreams: ["credible.up"],
+         upstreamAddresses: { "credible.up": UP },
+      });
+      const up = (over: Parameters<typeof entryOf>[1] = {}) =>
+         entryOf(4, { address: UP, target: "credible.up", ...over });
+      const ok = checkExtractInstructions(
+         [instruction({ extract: { generation: 1, upstreams: [up()] } })],
+         [chained, upstream],
+      );
+      expect(ok.problems).toEqual([]);
+      expect(ok.extracts[0].upstreamEntries["credible.up"]).toMatchObject({
+         generation: 4,
+         table: `${UP}__g4`,
+      });
+      const cases: [ManifestEntry[], RegExp][] = [
+         [[entryOf(4)], /credible.orders, which credible.orders does not read/],
+         [
+            [up({ address: "up__x1111111111111111" })],
+            /is not this version's plan's/,
+         ],
+         [[up({ table: `${UP}__g5` })], /is written to/],
+         [[up({ destination: "elsewhere" })], /names destination elsewhere/],
+         [[up(), up()], /two upstreams entries for credible.up/],
+      ];
+      for (const [entries, message] of cases) {
+         const { extracts, problems } = checkExtractInstructions(
+            [instruction({ extract: { generation: 1, upstreams: entries } })],
+            [chained, upstream],
+         );
+         expect(extracts.length).toBe(0);
+         expect(problems.join("\n")).toMatch(message);
+      }
+   });
+
    it("refuses two instructions for one extract in one run", () => {
       const { problems } = checkExtractInstructions(
          [
@@ -228,6 +368,26 @@ describe("a host's instructions for an extract", () => {
       expect(problems).toEqual([
          `buildInstructions for extract credible.orders ('${ADDRESS}') appear more than once: a run builds one generation of an extract`,
       ]);
+   });
+});
+
+describe("an echoed entry", () => {
+   it("names its generation's table, its snapshot and its base", () => {
+      expect(
+         readEchoedGeneration(entryOf(6, { snapshot: 60, base: 5 }), {
+            target: "CREDIBLE.orders",
+            address: ADDRESS,
+            destination: "CREDIBLE",
+         }),
+      ).toEqual({
+         target: "CREDIBLE.orders",
+         address: ADDRESS,
+         generation: 6,
+         table: `${ADDRESS}__g1`,
+         snapshot: 60,
+         base: 5,
+         dataAsOf: "2026-12-03T10:00:00.000Z",
+      });
    });
 });
 
@@ -280,20 +440,24 @@ describe("a standalone run's generation", () => {
       }
    });
 
-   it("commits a delta onto the prior generation's table only when every fact for one holds", () => {
+   it("extends its newest generation by a delta only for an incremental extract whose table is still held", () => {
       const inc = planned({ incremental: { watermark: "id" } });
-      const prior = { generation: 3, table: `${ADDRESS}__g1`, watermark: "9" };
+      const prior = {
+         target: "credible.orders",
+         address: ADDRESS,
+         generation: 3,
+         table: `${ADDRESS}__g1`,
+         snapshot: 30,
+         base: 2,
+      };
       const held = { reseed: false, tableHeld: () => true };
       expect(autoMode(inc, prior, held)).toEqual({
          mode: "incremental",
-         base: 1,
+         base: 3,
       });
       expect(autoMode(planned(), prior, held)).toEqual({ mode: "full" });
       expect(autoMode(inc, undefined, held)).toEqual({ mode: "full" });
       expect(autoMode(inc, prior, { ...held, reseed: true })).toEqual({
-         mode: "full",
-      });
-      expect(autoMode(inc, { ...prior, watermark: undefined }, held)).toEqual({
          mode: "full",
       });
       expect(
@@ -317,18 +481,9 @@ describe("a chained extract's dataAsOf", () => {
 });
 
 describe("a built generation's manifest entry", () => {
-   it("carries extract and dataAsOf, the snapshot only on an incremental generation", () => {
+   it("carries extract and dataAsOf, the snapshot and base only on an incremental generation", () => {
       const [order] = checkExtractInstructions(
-         [
-            instruction({
-               physicalTableName: `${ADDRESS}__g1`,
-               extract: {
-                  generation: 2,
-                  mode: "incremental",
-                  base: { generation: 1 },
-               },
-            }),
-         ],
+         [incrementalOf(2, 1, entryOf(1))],
          [planned({ incremental: { watermark: "id" } })],
       ).extracts;
       const entry = extractManifestEntry({
@@ -352,10 +507,19 @@ describe("a built generation's manifest entry", () => {
             address: ADDRESS,
             generation: 2,
             snapshot: 42,
+            base: { generation: 1 },
             watermark: "9",
             upstreams: [{ target: "credible.up", generation: 4 }],
          },
       });
+      // The entry it reports reads back as the entry a host echoes.
+      expect(
+         readEchoedGeneration(entry, {
+            target: "credible.orders",
+            address: ADDRESS,
+            destination: "credible",
+         }),
+      ).toMatchObject({ generation: 2, snapshot: 42, base: 1 });
       const [full] = checkExtractInstructions(
          [instruction()],
          [planned()],
@@ -392,7 +556,7 @@ describe("a refused extract's finding", () => {
       ).toEqual({
          code: "extract-origin-unsupported",
          severity: "error",
-         location: { file: "a.malloy", line: 3, query: "orders_extract" },
+         location: { file: "a.malloy", line: 3, queryName: "orders_extract" },
          message: "m",
          why: "w",
          fix: [],
