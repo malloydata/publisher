@@ -29,9 +29,9 @@
  * Malloy types the copy `timestamp` as it types the origin; `TIMESTAMP_TZ` is
  * `TIMESTAMP WITH TIME ZONE` (Malloy's `timestamptz` either way), the offset
  * not kept (design §7). Each is held to the microsecond at any declared
- * precision: a value with a digit past the microsecond fails the build, an
- * origin-state finding, rather than being stored rounded
- * (snowflake_extract_read.ts). `VARIANT`, `OBJECT`, `ARRAY`,
+ * precision: a value with a digit past the microsecond fails the build
+ * (`extract-precision-lost`, a build failure, never a load finding) rather
+ * than being stored rounded (snowflake_extract_read.ts). `VARIANT`, `OBJECT`, `ARRAY`,
  * `MAP`, `GEOGRAPHY`, `GEOMETRY`, `BINARY`, `TIME`, `DECFLOAT` and `VECTOR`
  * are refused, each with the cast that maps it where one is known.
  *
@@ -151,7 +151,7 @@ const AXIS_WORDS: Readonly<Record<TextAxis, string>> = {
  *  - none (empty) or `utf8` alone: byte-wise, as Snowflake compares UTF-8
  *    bytes;
  *  - `pi` (punctuation-insensitive): unsupported, since no `compare=` value
- *    acknowledges it (design §7, Q-O);
+ *    declares it (design §7, Q-O): `extract-collation-unsupported`;
  *  - `ci`, `upper`, `lower` (case), `ai` (accent), `rtrim`, `ltrim`, `trim`
  *    (spaces): equality changes, naming each axis;
  *  - a locale with none of those (`en`, `en-cs`, `de-fu`): equality kept,
@@ -195,7 +195,7 @@ export function snowflakeCollationComparison(
    if (punctuation) {
       return {
          kind: "unsupported",
-         reason: `ignores punctuation under the collation '${raw}'`,
+         collation: raw,
       };
    }
    if (axes.size > 0) {

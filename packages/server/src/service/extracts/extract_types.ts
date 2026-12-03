@@ -48,11 +48,11 @@ export type TextComparison =
    /** Not determined: `reason` says why. */
    | { readonly kind: "unknown"; readonly reason: string }
    /**
-    * Equality changes in a way nothing the extract declares acknowledges
-    * (Snowflake's punctuation-insensitive `-pi`, which no `compare=` value
-    * names): refused whatever `bytewise=` lists.
+    * Compares punctuation-insensitively (Snowflake's `-pi`, under
+    * `collation`), which no `compare=` value declares: refused even when the
+    * column is declared exact (`extract-collation-unsupported`).
     */
-   | { readonly kind: "unsupported"; readonly reason: string };
+   | { readonly kind: "unsupported"; readonly collation: string };
 
 /** One rule of an origin's text equality that a byte-wise copy does not keep. */
 export type TextAxis = "case" | "accent" | "trailing spaces" | "leading spaces";
@@ -357,14 +357,14 @@ export function judgeExtractColumns(
             const c = t.text;
             if (c.kind === "unsupported") {
                // No declaration acknowledges it, so there is no edit to
-               // offer: the advice is in the message, and the fix is empty.
+               // offer: the fix is empty.
                refused = true;
                findings.push({
-                  code: "extract-collation-unacknowledged",
+                  code: "extract-collation-unsupported",
                   severity: "error",
                   location: at(leaf.path),
-                  message: `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}: no compare= value acknowledges that, so give the column another collation at the origin, or leave it out of the query`,
-                  why: "a filter, a grouping, a join or an access gate over this column can answer differently once extracted, in a way an extract cannot declare",
+                  message: `${where}${leaf.path} compares punctuation-insensitively on ${ctx.connectionName} (${c.collation}), so 'a-b' = 'ab' may hold there; no compare= value declares that yet`,
+                  why: 'an extract states how each column compares, and compare="exact" acknowledges only case, accent and padding: a punctuation-insensitive filter, grouping, join or access gate would answer differently, unacknowledged',
                   fix: [],
                });
             } else if (

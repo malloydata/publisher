@@ -270,7 +270,7 @@ describe.skipIf(!LIVE)(
          const codes = d.findings.map((f) => [f.code, f.location.column]);
          // ci is acknowledged; pi is not acknowledgeable.
          expect(codes).toEqual([
-            ["extract-collation-unacknowledged", "pi_status"],
+            ["extract-collation-unsupported", "pi_status"],
          ]);
          expect(d.notices.map((n) => n.path)).toEqual(["de_status"]);
          expect(typesOf(d).placed_ntz).toBe("TIMESTAMP");

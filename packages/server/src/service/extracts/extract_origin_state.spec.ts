@@ -15,9 +15,10 @@ const finding = (code: ExtractFindingCode): ExtractFinding => ({
 });
 
 describe("originStateVerdict (settled 29)", () => {
-   it("names exactly the contract's four origin-state codes", () => {
+   it("names exactly the contract's five load-time origin-state codes", () => {
       expect([...ORIGIN_STATE_CODES].sort()).toEqual([
          "extract-collation-unacknowledged",
+         "extract-collation-unsupported",
          "extract-numeric-unconstrained",
          "extract-origin-unreachable",
          "extract-type-unmapped",
@@ -42,5 +43,7 @@ describe("originStateVerdict (settled 29)", () => {
          state: "refused",
          finding: finding("extract-origin-unsupported"),
       });
+      // A build failure is never a load finding (snowflake_extract_read.ts).
+      expect(ORIGIN_STATE_CODES.has("extract-precision-lost")).toBe(false);
    });
 });

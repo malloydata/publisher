@@ -29,7 +29,14 @@ export type ExtractFindingCode =
    /** The origin could not describe the query. */
    | "extract-origin-unreachable"
    /** The origin's dialect has no describe. */
-   | "extract-origin-unsupported";
+   | "extract-origin-unsupported"
+   /** Text compared punctuation-insensitively (Snowflake's `-pi`), which no `compare=` value declares. */
+   | "extract-collation-unsupported"
+   /**
+    * A build met a timestamp with a digit past the microsecond. A build
+    * failure, never a load finding: reported as the build's `SourceFailure`.
+    */
+   | "extract-precision-lost";
 
 /**
  * An extract's target, in the form the plan names it: a named query, a view

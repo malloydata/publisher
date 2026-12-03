@@ -188,7 +188,7 @@ describe("snowflakeCollationComparison", () => {
    it("refuses punctuation-insensitivity, which no compare= value acknowledges (design §7, Q-O)", () => {
       expect(snowflakeCollationComparison("en-pi")).toEqual({
          kind: "unsupported",
-         reason: "ignores punctuation under the collation 'en-pi'",
+         collation: "en-pi",
       });
       expect(snowflakeCollationComparison("en-ci-pi")).toMatchObject({
          kind: "unsupported",
@@ -378,12 +378,12 @@ describe("describeSnowflakeColumns", () => {
       });
       expect(judged.findings).toEqual([
          {
-            code: "extract-collation-unacknowledged",
+            code: "extract-collation-unsupported",
             severity: "error",
             location: { queryName: "q", column: "code" },
             message:
-               "q.code ignores punctuation under the collation 'en-pi' on sf: no compare= value acknowledges that, so give the column another collation at the origin, or leave it out of the query",
-            why: "a filter, a grouping, a join or an access gate over this column can answer differently once extracted, in a way an extract cannot declare",
+               "q.code compares punctuation-insensitively on sf (en-pi), so 'a-b' = 'ab' may hold there; no compare= value declares that yet",
+            why: 'an extract states how each column compares, and compare="exact" acknowledges only case, accent and padding: a punctuation-insensitive filter, grouping, join or access gate would answer differently, unacknowledged',
             fix: [],
          },
       ]);
