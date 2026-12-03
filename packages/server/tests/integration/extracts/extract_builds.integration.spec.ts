@@ -598,6 +598,26 @@ describe.skipIf(!url)("extract builds", () => {
       expect(
          await idsAt(`${down.address}__g1`, down2.entry.extract!.snapshot!),
       ).toEqual([1, 2, 3]);
+      // A full generation read from the upstream's generation 1 reads it at
+      // its own snapshot, never its table's head, which generation 2 moved.
+      const down3 = await build(down, 3, undefined, {
+         upstreams: [upEntry],
+         planned: all,
+      });
+      expect(down3.failure).toBeUndefined();
+      expect(await idsAt(`${down.address}__g3`)).toEqual([1, 2]);
+      // An echoed upstream snapshot that is not its generation's own is
+      // never read.
+      const forged = await build(down, 4, undefined, {
+         upstreams: [
+            {
+               ...up2.entry,
+               extract: { ...up2.entry.extract!, snapshot: 1 },
+            },
+         ],
+         planned: all,
+      });
+      expect(forged.failure?.reason).toMatch(/is not at snapshot 1/);
    });
 
    it("refuses a chained build that would read a table that is not one of the package's extracts", async () => {

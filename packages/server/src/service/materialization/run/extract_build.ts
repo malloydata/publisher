@@ -439,13 +439,9 @@ async function buildChained(
 ): Promise<Written1> {
    const { planned } = order;
    const renames = new Map<string, string>();
-   const pins = new Map<string, number>();
-   for (const u of upstreams) {
-      renames.set(u.address, u.table);
-      if (u.snapshot !== undefined) pins.set(u.table, u.snapshot);
-   }
-   const sql = pinSnapshots(renameIdentifiers(planned.sql, renames), pins);
-   const read = await boundCatalogReads(sql, {
+   for (const u of upstreams) renames.set(u.address, u.table);
+   const renamed = renameIdentifiers(planned.sql, renames);
+   const read = await boundCatalogReads(renamed, {
       catalog: site.destinationName.toLowerCase(),
       schemas: await context.managedSchemas(planned.connection),
       extractSchema: site.schema.toLowerCase(),
@@ -465,6 +461,28 @@ async function buildChained(
       site,
       { purpose: "extract_build", build: true, signal: context.signal },
       async (session) => {
+         // Each upstream generation is read at the snapshot the catalog
+         // tags as its own, never at a version an echoed entry names
+         // otherwise, nor at its table's head, which later generations
+         // built on it have moved.
+         const tagged = await taggedSnapshots(
+            (q) => rowsOf(session, q),
+            site.destinationName,
+            upstreams.map((u) => u.address),
+         );
+         const pins = new Map<string, number>();
+         for (const u of upstreams) {
+            const own = tagged.find(
+               (t) => t.address === u.address && t.generation === u.generation,
+            );
+            if (u.snapshot !== undefined && own?.snapshot !== u.snapshot) {
+               throw new ExtractBuildRefusedError(
+                  `its upstream ${u.target}'s generation ${u.generation} is not at snapshot ${u.snapshot} in the catalog`,
+               );
+            }
+            if (own) pins.set(u.table, own.snapshot);
+         }
+         const sql = pinSnapshots(renamed, pins);
          if (order.mode === "incremental") {
             return commitDelta(order, site, session, sql, async (d) => d);
          }
