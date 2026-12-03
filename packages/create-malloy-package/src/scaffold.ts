@@ -1763,6 +1763,7 @@ export const SERVER_VALUE_FLAGS = new Set([
    // Retired, but the server still takes the argument after each as its value.
    "--persist-storage-mode",
    "--materialization-scheduler-max-fires-per-tick",
+   "--materialize-admission-mode",
    "--retrieval-egress-preset",
    "--workload-log-store",
    "--workload-log-retention-days",
