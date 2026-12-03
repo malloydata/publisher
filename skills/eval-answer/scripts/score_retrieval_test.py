@@ -815,6 +815,10 @@ class TargetKinds(unittest.TestCase):
         # and find.ts is the map it answers a value target with.
         src = os.path.join(here, "..", "..", "..", "packages", "server", "src",
                            "retrieval", "search", "find.ts")
+        if not os.path.exists(src):
+            # A copy of the skills outside a Publisher checkout has no server
+            # source to compare with; Publisher's own run of this test does.
+            self.skipTest("no Publisher server source beside these skills")
         with open(src, encoding="utf-8") as fh:
             text = fh.read()
         block = text.split("const KINDS_BY_FIND_TARGET")[1].split("};")[0]
