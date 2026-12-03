@@ -644,6 +644,16 @@ export class PackageMaterialization {
       this.binding.recordManifestBound(key);
    }
 
+   /** See {@link BindingLifecycle.servedTableIds}. */
+   servedTableIds(): ReadonlySet<string> {
+      return this.binding.servedTableIds();
+   }
+
+   /** See {@link BindingLifecycle.boundManifestKey}. */
+   boundManifestKey(): string | undefined {
+      return this.binding.boundManifestKey();
+   }
+
    /** See {@link BindingLifecycle.manifestRebindUnchanged}. */
    manifestRebindUnchanged(key: string): boolean {
       return this.binding.manifestRebindUnchanged(key);
