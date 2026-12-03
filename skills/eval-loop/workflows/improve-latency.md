@@ -12,7 +12,12 @@ in the workload never decides whether a table is worth building. The real
 effect is measured after a person publishes.
 
 1. **Baseline.** `R begin --task improve-latency --target <target>`, then a
-   replay as in `measure-latency` (`R measure`).
+   replay as in `measure-latency` (`R measure`). Its cost rule applies: say
+   how many queries the replay and `--count-rows` will run against the
+   warehouse, and ask first. On a laptop, `R begin` refuses unless the model
+   server watches the target (`../reference/optimizing-locally.md`).
+   Every number this loop measures locally is live, and every table's time
+   is predicted: never quote a local or simulated time as a table's.
 2. **The goal and limits.** Keep the defaults (daily refresh, one hour of
    builds a day) unless the instruction names others; write those into
    `<set>/eval.toml` under `[performance]` (`max_staleness_hours`,

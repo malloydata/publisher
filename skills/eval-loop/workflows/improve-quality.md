@@ -7,7 +7,10 @@ of up to 3 candidates and what became of each. Candidates are screened on
 `focus` and the kept edits confirmed on every question (`concepts.md`,
 "Selection").
 
-1. **Baseline.** `R begin --task improve-quality --target <target>`, then a
+1. **Baseline.** `R begin --task improve-quality --target <target>`. On a
+   laptop it refuses unless the model server watches the target, since each
+   candidate is an edit the server must reload
+   (`../reference/optimizing-locally.md`); its Fix line says how. Then a
    check of every question of the published model: `R measure`, `R measure`,
    `R check` (no `--select`: a baseline is `all`). If it is
    INVALID, stop: the harness failed, and the number measures nothing. `R end

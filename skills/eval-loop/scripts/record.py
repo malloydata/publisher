@@ -792,7 +792,49 @@ def run_started(wf: str) -> str:
     return datetime.datetime.strptime(m[1], "%y%m%d%H%M").strftime("%Y-%m-%d %H:%M:00")
 
 
+# The tasks that edit the target's files and reload them to measure the edit.
+EDITING_TASKS = ("improve-quality", "improve-latency")
+
+
+def watch_guard(a) -> None:
+    """An improve loop edits the target's files and reloads them. A local
+    model server must watch the target's environment (watch mode mounts its
+    folder in place); a published version is immutable, so a reload answers
+    it unchanged and every candidate would measure the base. Skipped for a
+    hosted run, which edits a host's draft, and when the set names no
+    server."""
+    if a.task not in EDITING_TASKS or a.origin == "hosted":
+        return
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: nothing to check against
+        return
+    if not cfg.path:
+        return
+    base, env = cfg.model_publisher(), cfg.get("model", "environment")
+    try:
+        status = publisher_rest.get_json(base, "api/v0/watch-mode/status")
+    except (OSError, ValueError) as exc:
+        print(f"# cannot read {base}'s watch mode ({exc}): check that it watches {env} before the "
+              f"first edit", file=sys.stderr)
+        return
+    status = status if isinstance(status, dict) else {}
+    if status.get("enabled") and status.get("environmentName") == env:
+        return
+    now_ = (f"it watches {status.get('environmentName')}" if status.get("enabled")
+            else "it is not in watch mode")
+    raise Refused(f"the model server at {base} does not watch {env} ({now_}). An improve loop edits the "
+                  f"target's files and reloads them; a published version never changes, so a reload "
+                  f"answers it unchanged and every candidate would measure the base.",
+                  f"stop it, then start it watching: python3 eval.py serve model --set {a.set_dir} "
+                  f"--watch-env {env} --reinit (--reinit, once, when the package was first loaded "
+                  f"without watching). See reference/optimizing-locally.md")
+
+
 def cmd_begin(a) -> int:
+    if a.task and not a.resume:
+        watch_guard(a)
     if a.origin == "hosted":
         a.out.mkdir(parents=True, exist_ok=True)
         (a.out / BATCHING).touch()

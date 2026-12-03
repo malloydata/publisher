@@ -35,6 +35,21 @@ Cold times the warehouse rather than the cache; one at a time keeps runs
 comparable. Both understate what users feel under load; say so when it
 matters.
 
+**A replay costs warehouse time.** Every workload query runs 3 times
+against the real warehouse. Before replaying against a production
+warehouse, tell the person how many queries will run and ask, unless the
+set's `eval.toml` records their yes (`[performance] replay_approved =
+true`). A smaller written workload (`R measure --workload <file>`) runs
+fewer.
+
+**On a local server, every time is live.** A local server cannot build a
+table, so it times the warehouse, never a stored table. Label each local
+number `live`, and say which connection timed it: a direct one (laptop to
+warehouse), or a proxy to a host (`type: "publisher"`), whose time includes
+the hop through the host. A table's time is measured only by a confirm
+replay on the host after it is published. `../reference/optimizing-locally.md`,
+"Latency, measured locally", has the rule and its sources.
+
 ## Steps
 
 1. `R begin --task measure-latency --target <target>`.

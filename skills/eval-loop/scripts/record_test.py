@@ -1561,7 +1561,13 @@ class ServedGuardTest(Base):
         record.publisher_rest.get_json = self._http
         super().tearDown()
 
+    watch = {"enabled": True, "environmentName": "box"}
+
     def http(self, base, path, timeout=30):
+        if path.endswith("watch-mode/status"):
+            if isinstance(self.watch, Exception):
+                raise self.watch
+            return self.watch
         pkgs = self.served if base == "http://box" else self.published
         parts = path.split("/")
         if path.endswith("/packages"):
@@ -1571,6 +1577,30 @@ class ServedGuardTest(Base):
             return [{"path": m} for m in pkgs[pkg]]
         import urllib.parse
         return {"sourceText": pkgs[pkg][urllib.parse.unquote(parts[-1])]}
+
+    def test_an_improve_loop_needs_a_model_server_that_watches_the_target(self):
+        self.watch = {"enabled": False, "environmentName": ""}
+        msg = self.refused("begin", "--task", "improve-quality", "--target", TARGET)
+        self.assertIn("not in watch mode", msg)
+        self.assertIn("--watch-env box --reinit", msg)
+        self.assertFalse((self.out / "state.json").exists())  # nothing recorded
+        self.watch = {"enabled": True, "environmentName": "other"}
+        self.assertIn("it watches other", self.refused("begin", "--task", "improve-latency", "--target", TARGET))
+
+    def test_a_watched_target_or_a_measurement_alone_begins(self):
+        self.assertEqual(self.R("begin", "--task", "improve-quality", "--target", TARGET)[0], 0)
+        self.watch = {"enabled": False, "environmentName": ""}
+        shutil.rmtree(self.out)
+        self.assertEqual(self.R("begin", "--task", "measure-quality", "--target", TARGET)[0], 0)
+        # A hosted run edits a host's draft, not a watched folder.
+        shutil.rmtree(self.out)
+        self.assertEqual(self.R("begin", "--task", "improve-quality", "--target", TARGET,
+                                "--origin", "hosted")[0], 0)
+
+    def test_an_unreadable_watch_status_is_a_note_not_a_refusal(self):
+        self.watch = OSError("connection refused")
+        self.assertEqual(self.R("begin", "--task", "improve-quality", "--target", TARGET)[0], 0)
+        self.assertIn("cannot read", self.err)
 
     def test_a_clean_server_measures(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)

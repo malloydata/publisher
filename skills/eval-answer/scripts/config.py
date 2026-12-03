@@ -148,6 +148,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # Default no: it can change what the agent finds.
                     "allow_model_changes": bool,
                     "rollup_distinct_counts": bool,
+                    # The person said yes to replaying the workload against
+                    # this warehouse (eval-loop's optimizing-locally.md): the
+                    # conductor asks once and records it here. Read by no script.
+                    "replay_approved": bool,
                     # Where a materialized table may live: "warehouse" (the
                     # source's own, the default), "credible" (a storage
                     # destination, `storage=`), or "either". Improve mode
