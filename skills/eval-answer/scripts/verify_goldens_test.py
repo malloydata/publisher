@@ -591,9 +591,33 @@ class AValueFreeSetNeedsNoTruthServer(unittest.TestCase):
         self.assertNotIn("golden", stored[1])
 
     def test_an_unanswerable_set_promotes_with_no_server(self):
-        self.write({"status": "provisional", "kind": "unanswerable"})
+        self.write({"status": "provisional", "kind": "unanswerable",
+                    "rubric": "Correct if it says the data ends in 2025."})
         r = verify(self.tmp, None, "samples", promote=True, quiet=True)
         self.assertEqual(r["promoted"], ["q0"])
+        stored = json.loads((self.tmp / "cases.jsonl").read_text())
+        self.assertEqual(stored["golden"]["status"], "verified")
+
+    def test_a_value_free_key_with_no_rubric_stays_provisional_and_says_why(self):
+        # With no rubric the judge has nothing to hold an answer to.
+        for kind in ("unanswerable", "criteria"):
+            self.write({"status": "provisional", "kind": kind},
+                       {"status": "provisional", "kind": kind, "rubric": "   "})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                r = verify(self.tmp, None, "samples", promote=True)
+            self.assertEqual(r["promoted"], [])
+            stored = [json.loads(l) for l in (self.tmp / "cases.jsonl").read_text().splitlines()]
+            self.assertEqual({c["golden"]["status"] for c in stored}, {"provisional"})
+            self.assertIn("no golden.rubric: q0, q1", out.getvalue())
+            self.assertIn("Fix: write each one's rubric", out.getvalue())
+
+    def test_a_promoted_value_free_key_says_why(self):
+        self.write({"status": "provisional", "kind": "unanswerable", "rubric": "names the gap"})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            verify(self.tmp, None, "samples", promote=True)
+        self.assertIn("q0: unanswerable, settled by its rubric", out.getvalue())
 
     def test_a_value_free_set_is_not_reported_as_a_skipped_check(self):
         # There is nothing a truth server would have re-derived, so a missing

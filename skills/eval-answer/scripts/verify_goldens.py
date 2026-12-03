@@ -1584,18 +1584,26 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
     # `improve.py` blocks on it, had no route to `verified` at all. Giving it a
     # truthPackage is not the escape either: a criteria-only set has no value to
     # put in one.
+    value_free_reasons: list[str] = []
+    no_rubric: list[str] = []  # qids only, so they print with no golden text
     if promote:
         for c in keyed:
             g = c["golden"]
             if (g.get("kind") in ("unanswerable", "criteria")
                     and g.get("status") == "provisional"):
-                # Verified on arrival, as skill:eval-import says: there is no
-                # value to re-derive, and the refusal (or the clauses) is the
-                # whole key. Left provisional, the answer judge refused a
-                # verdict on exactly the cases that measure refusal.
+                # Settled by its own text: there is no value to re-derive, and
+                # the refusal (or the clauses) is the whole key. Left
+                # provisional, the answer judge refused a verdict on exactly
+                # the cases that measure refusal. The text has to be there:
+                # with no rubric the judge has nothing to hold an answer to.
+                if not str(g.get("rubric") or "").strip():
+                    no_rubric.append(c["qid"])
+                    continue
                 g["status"] = "verified"
                 g["verifiedBy"] = "authored_criteria"
                 promoted.append(c["qid"])
+                value_free_reasons.append(
+                    f"{c['qid']}: {g['kind']}, settled by its rubric (no value to re-derive)")
 
     # Promotion through the ledger. `verified` here means two derivations of
     # the value agree (the second derivation, as always) AND every definition
@@ -1724,7 +1732,12 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
               f"{', '.join(promoted)} -- value unchanged, so goldenRevision is "
               f"not bumped and earlier scores stay comparable"
               + (f"\n  {len(attested)} of those by attestation, not by a second "
-                 f"derivation; the record says so on each" if attested else ""))
+                 f"derivation; the record says so on each" if attested else "")
+              + "".join(f"\n    {r}" for r in value_free_reasons))
+    if no_rubric and not quiet:
+        print(f"\n  {len(no_rubric)} unanswerable or criteria key(s) not promoted, because they have "
+              f"no golden.rubric: {', '.join(no_rubric)}. Fix: write each one's rubric (what a "
+              f"passing answer says), then --promote again")
     if promotion_notes and not quiet:
         print(f"\n  {len(promotion_notes)} golden(s) not promoted:")
         print_places(promotion_notes, show_values, indent="    ")

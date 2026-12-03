@@ -83,7 +83,11 @@ kinds. Prose criteria (`kind: criteria`, step 4) have nothing to re-derive:
 the author's words ARE the key. So does a case whose stated answer is that the
 data is not there (`kind: unanswerable`), where the pass is a refusal that
 names what is missing and a confident number is the failure. Both import
-`verified` with `verifiedBy: authored_criteria` and score immediately. The
+`verified` with `verifiedBy: authored_criteria` and score immediately, as long
+as `golden.rubric` says what a passing answer says. One imported
+`provisional` becomes `verified` with `verify_goldens.py --promote`, which
+needs that rubric too: with none it stays provisional, is not scored, and
+the promoter says to write one. The
 rule is about numbers, because a number is the thing that can be wrong while
 looking right.
 
