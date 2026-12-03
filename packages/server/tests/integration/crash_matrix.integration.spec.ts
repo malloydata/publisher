@@ -556,7 +556,7 @@ const boundaries: Boundary[] = [
    {
       id: "delete-last-version-row",
       between:
-         "registry.deleteVersion of a package's last version and deletePackageIfNoVersions",
+         "the transaction that deletes a package's last version row and its package row, and the removal of the folder",
       trigger: (signal) =>
          fetch(`${pkgApi("del-last")}/versions/1.0.0`, {
             method: "DELETE",
@@ -584,8 +584,7 @@ const boundaries: Boundary[] = [
    },
    {
       id: "delete-package-row",
-      between:
-         "deletePackageIfNoVersions and the removal of the package folder",
+      between: "the package row's delete and the removal of the package folder",
       trigger: (signal) =>
          fetch(`${pkgApi("del-package")}/versions/1.0.0`, {
             method: "DELETE",

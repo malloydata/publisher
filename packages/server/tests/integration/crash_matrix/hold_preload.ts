@@ -134,9 +134,18 @@ if (boundary) {
    );
    // delete
    after(VersionRepository.prototype, "delete", "delete-version-row");
-   // The same point, for a package's last version: its package row is
-   // deleted by a second transaction that has not run yet.
+   // The same point, for a package's last version: its version row and its
+   // package row are deleted by that one transaction.
    after(VersionRepository.prototype, "delete", "delete-last-version-row");
+   // After the package row is gone and before its folder is removed: the
+   // delete that removed it with its last version, or the deferred removal a
+   // publish in flight leaves to deletePackageIfNoVersions.
+   after(
+      VersionRepository.prototype,
+      "delete",
+      "delete-package-row",
+      (_a, r) => (r as { packageRemoved?: boolean })?.packageRemoved === true,
+   );
    after(
       VersionRepository.prototype,
       "deletePackageIfNoVersions",
