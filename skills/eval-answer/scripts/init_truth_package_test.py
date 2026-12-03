@@ -179,6 +179,57 @@ class WhatTheTruthModelCannotCarry(unittest.TestCase):
                                           "select JSON_EXTRACT_SCALAR(t.meta, '$.k')"),
                          [("json_value", "p", "$.a"), ("json_extract_scalar", "t.meta", "$.k")])
 
+
+
+class JsonFormsByDialect(unittest.TestCase):
+    """One parse per form each dialect writes; operators only in SQL."""
+
+    def cols(self, text, dialects=None):
+        return [(fn, col, path) for fn, col, path in itp.json_columns(text, dialects)]
+
+    def test_bigquery(self):
+        self.assertEqual(self.cols("dimension: c is json_value!(payload, '$.a')\n"
+                                   "dimension: s is to_json_string!(attrs)"),
+                         [("json_value", "payload", "$.a"), ("to_json_string", "attrs", None)])
+
+    def test_postgres_functions_and_operators(self):
+        text = ("dimension: k is jsonb_extract_path_text!(data, 'kind')\n"
+                'source: e is pg.sql("""select data->>\'kind\' as k, data #>> \'{a,b}\' as ab, '
+                'json_extract_path_text(meta, \'x\') from events""")\n'
+                "source: x is e -> { group_by: k }")
+        got = self.cols(text)
+        self.assertIn(("jsonb_extract_path_text", "data", "kind"), got)
+        self.assertIn(("->>", "data", "kind"), got)
+        self.assertIn(("#>>", "data", "{a,b}"), got)
+        self.assertIn(("json_extract_path_text", "meta", "x"), got)
+        self.assertFalse([g for g in got if g[1] == "e"])     # Malloy's own -> is not a parse
+
+    def test_snowflake_functions_and_the_path_syntax_when_the_connection_says_so(self):
+        text = ('source: e is sf.sql("""select payload:geo.country::string as c, '
+                'get_path(attrs, \'a.b\'), parse_json(raw) from t where ts > \'2026-01-01 00:00\'""")')
+        got = self.cols(text, {"sf": "snowflake"})
+        self.assertIn((":", "payload", "geo.country"), got)
+        self.assertIn(("get_path", "attrs", "a.b"), got)
+        self.assertIn(("parse_json", "raw", None), got)
+        self.assertFalse([g for g in got if g[0] == ":" and g[1] != "payload"])
+        self.assertNotIn((":", "payload", "geo.country"), self.cols(text))   # dialect not known
+
+    def test_duckdb(self):
+        text = ('dimension: n is json_extract_string!(doc, \'$.name\')\n'
+                'source: e is duckdb.sql("""select doc->>\'$.id\' as id from read_json(\'x.json\')""")')
+        got = self.cols(text)
+        self.assertIn(("json_extract_string", "doc", "$.name"), got)
+        self.assertIn(("->>", "doc", "$.id"), got)
+
+    def test_dialects_are_read_from_the_publisher_config(self):
+        import json as _json
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "pkg").mkdir()
+        (d / "publisher.config.json").write_text(_json.dumps(
+            {"environments": [{"name": "e", "connections": [{"name": "sf", "type": "snowflake"}]}]}))
+        self.assertEqual(itp.connection_dialects(d / "pkg"), {"sf": "snowflake"})
+
 if __name__ == "__main__":
     os.chdir(os.path.dirname(__file__))
     unittest.main()

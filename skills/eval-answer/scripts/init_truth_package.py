@@ -73,22 +73,75 @@ SQL_REF = re.compile(r"""(?P<conn>[A-Za-z_]\w*)\.sql\(\s*(?:\"\"\"(?P<tq>.*?)\"\
 # it is, since it adds no filter, join or expression (no semantics). A
 # wildcard table (`dataset.events_2*`), which table() refuses, reads this way.
 SELECT_STAR = re.compile(r"^\s*select\s+\*\s+from\s+(?P<ref>[`\w.*\-\"]+)\s*;?\s*$", re.I)
-# A function that parses a JSON (or JSON-in-STRING) column, called raw with `!`
-# in Malloy or by name in SQL, and its first argument.
-JSON_CALL = re.compile(r"""\b(?P<fn>json_value|json_extract_scalar|json_extract_string|json_extract|json_query|json_value_array|json_extract_array|parse_json|to_json_string)(?:!\w*)?\s*\(\s*(?P<col>[A-Za-z_][\w.]*)(?:\s*,\s*['"](?P<path>[^'"]*)['"])?""",
-                       re.I)
+# The JSON parses detected, by dialect (reference/setting-up-a-set.md lists
+# them for a reader). A function is found anywhere, called raw with `!` in
+# Malloy (`json_value!(col, '$.a')`) or by name in SQL; an operator only
+# inside a sql() source's SQL, since `->` is Malloy's own pipeline arrow.
+JSON_FUNCTIONS = {
+    "bigquery": ("json_value", "json_query", "json_extract", "json_extract_scalar", "json_extract_array",
+                 "json_extract_string_array", "json_value_array", "json_query_array", "parse_json",
+                 "to_json_string"),
+    "postgres": ("jsonb_extract_path_text", "jsonb_extract_path", "json_extract_path_text",
+                 "json_extract_path", "jsonb_path_query", "jsonb_path_query_first", "jsonb_array_elements",
+                 "jsonb_array_elements_text", "json_array_elements", "json_array_elements_text",
+                 "jsonb_to_record", "jsonb_each", "jsonb_each_text"),
+    "snowflake": ("parse_json", "try_parse_json", "get_path", "json_extract_path_text", "flatten"),
+    "duckdb": ("json_extract", "json_extract_string", "json_extract_path", "json_extract_path_text",
+               "json_value", "json_keys", "json_transform"),
+}
+JSON_OPERATORS = ("#>>", "#>", "->>", "->")  # Postgres and DuckDB, in SQL
+JSON_CALL = re.compile(
+    r"""\b(?P<fn>""" + "|".join(sorted({f for fs in JSON_FUNCTIONS.values() for f in fs}, key=len, reverse=True))
+    + r""")(?:!\w*)?\s*\(\s*(?:input\s*=>\s*)?(?P<col>[A-Za-z_][\w.]*)(?:\s*,\s*['"](?P<path>[^'"]*)['"])?""",
+    re.I)
+JSON_OPERATOR = re.compile(r"""(?P<col>[A-Za-z_][\w.]*)\s*(?P<op>#>>|#>|->>|->)\s*['"](?P<path>[^'"]*)['"]""")
+# Snowflake's path syntax, `payload:geo.country`: a single colon, never `::`.
+SNOWFLAKE_PATH = re.compile(r"""(?<![:\w])(?P<col>[A-Za-z_][\w.]*?):(?![:\s])(?P<path>[A-Za-z_"][\w."\[\]]*)""")
 
 
-def json_columns(text: str) -> list[tuple[str, str, str | None]]:
-    """(function, column, JSON path or None) for every JSON parse in a model's
-    text, comments stripped, in order, each once."""
+def json_columns(text: str, dialects: dict[str, str] | None = None) -> list[tuple[str, str, str | None]]:
+    """(function or operator, column, JSON path or None) for every JSON parse
+    in a model's text, comments stripped, in order, each once. Inside each
+    sql() source's SQL the operators count too, and Snowflake's `col:path`
+    when `dialects` (connection name -> type) says that connection is
+    Snowflake."""
     text = re.sub(r"//[^\n]*", "", text)
     seen: list[tuple[str, str, str | None]] = []
-    for m in JSON_CALL.finditer(text):
-        item = (m.group("fn").lower(), m.group("col"), m.group("path"))
+
+    def add(item: tuple[str, str, str | None]) -> None:
         if item not in seen:
             seen.append(item)
+    for m in JSON_CALL.finditer(text):
+        add((m.group("fn").lower(), m.group("col"), m.group("path")))
+    for m in SQL_REF.finditer(text):
+        body = m.group("tq") if m.group("tq") is not None else (m.group("dq") or m.group("sq") or "")
+        for o in JSON_OPERATOR.finditer(body):
+            add((o.group("op"), o.group("col"), o.group("path")))
+        if (dialects or {}).get(m.group("conn")) == "snowflake":
+            plain = re.sub(r"'[^']*'", "''", body)  # never a colon inside a string literal
+            for o in SNOWFLAKE_PATH.finditer(plain):
+                add((":", o.group("col"), o.group("path")))
     return seen
+
+
+def connection_dialects(package: pathlib.Path) -> dict[str, str]:
+    """Connection name -> type (bigquery, postgres, snowflake, duckdb, ...)
+    from the publisher.config.json beside the package or above it; empty when
+    there is none to read. Only Snowflake's path syntax needs it."""
+    out: dict[str, str] = {}
+    for cfg in (package / "publisher.config.json", package.parent / "publisher.config.json"):
+        try:
+            data = json.loads(cfg.read_text())
+        except (OSError, ValueError):
+            continue
+        conns = list(data.get("connections") or [])
+        for env in data.get("environments") or []:
+            conns += list(env.get("connections") or [])
+        for c in conns:
+            if isinstance(c, dict) and c.get("name") and c.get("type"):
+                out.setdefault(str(c["name"]), str(c["type"]).lower())
+    return out
+
 
 
 def sql_refs(package: pathlib.Path) -> tuple[list[tuple[str, str, pathlib.Path]], list[tuple[str, str, str]]]:
@@ -241,8 +294,9 @@ def main(argv: list[str] | None = None) -> int:
 
     found = table_refs(a.package)
     carried, skipped = sql_refs(a.package)
+    dialects = connection_dialects(a.package)
     parsed = [(f.relative_to(a.package).as_posix(), fn, col, path)
-              for f in config.malloy_files(a.package) for fn, col, path in json_columns(f.read_text())]
+              for f in config.malloy_files(a.package) for fn, col, path in json_columns(f.read_text(), dialects)]
     links: set[str] = set()
     refs: list[tuple[str, str]] = []
     for conn, ref, src in found:

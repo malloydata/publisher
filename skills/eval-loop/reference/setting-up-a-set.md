@@ -101,6 +101,27 @@ instead, as `examples/storefront-tour-truth/` does. Add the package's scope
 filters by hand, as its header says, and nothing else. Then set
 `"truthPackage": "<set>-truth"` in `set.json`.
 
+It also says what it could not carry:
+
+- **A `sql()` source** is carried as it is only when it reads one table whole
+  (`select * from <table>`). One that does more is listed as not carried.
+- **A JSON parse.** The truth server refuses JSON functions in an ad-hoc
+  query, so every column the model parses as JSON is listed, with a
+  dimension to add per path, and `derive_keys.py` refuses to start until the
+  truth model parses it too. Detected: anywhere, the functions BigQuery
+  (`json_value`, `json_query`, `json_extract`, `json_extract_scalar`,
+  `json_extract_array`, `json_value_array`, `json_query_array`,
+  `parse_json`, `to_json_string`), Postgres (`jsonb_extract_path_text`,
+  `jsonb_extract_path`, `json_extract_path_text`, `json_extract_path`,
+  `jsonb_path_query`, `jsonb_array_elements` and the like), Snowflake
+  (`parse_json`, `try_parse_json`, `get_path`, `flatten`) and DuckDB
+  (`json_extract`, `json_extract_string`, `json_value`, `json_keys`,
+  `json_transform`) use, called raw (`name!(...)`) or in SQL; inside a
+  `sql()` source's SQL, the operators `->`, `->>`, `#>` and `#>>`; and
+  Snowflake's `col:path` syntax, when `publisher.config.json` (beside the
+  package or above it) says the connection is Snowflake. A parse written
+  any other way is not seen.
+
 A set of criteria goldens or bare questions needs no truth package; `check`
 notes its absence and moves on.
 
