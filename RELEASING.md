@@ -80,9 +80,8 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 A prerelease version is the version the next release will have, then the commit's merge time and its
 short hash. It sorts below the release it leads to, and prereleases sort in the order their commits
 merged. Merges do not wait for one another's prereleases, and a tag only moves forward: a prerelease
-that finishes after a newer one is published without moving the tag. A dist-tag is only ever set by
-a publish, because npm's trusted publishing cannot move one, so after a release `@canary` keeps
-naming the last canary until the next push publishes a newer one.
+that finishes after a newer one is published without moving the tag. A release publishes no canary,
+so after a release `@canary` keeps naming the last canary until the next push publishes a newer one.
 
 The npm canary is published for every push; the Docker canary is the expensive part, a multi-arch
 build and a signature, so an hourly job publishes the newest `main` commit when it has changed since
@@ -373,7 +372,8 @@ nobody move or delete one:
   fork gets the same check as one from a branch here.
 - Publishing runs only in `release.yml`, and only in the `release` environment, which only `main`
   can deploy to. npm accepts publishes from that workflow through trusted
-  publishing. There is no npm token in this repository.
+  publishing, and lets it set dist-tags, which `set-latest` needs: each package's trusted publisher
+  names `release.yml` with "Allow npm dist-tag" on. There is no npm token in this repository.
 - **Two GitHub Apps do the bot work, each installed on this repository only.** The **release App**
   creates the tags and the GitHub Releases, and writes the release-status comment on each PR; it can
   write contents and pull requests. The **CI evidence App** posts the marks and can write commit
@@ -448,10 +448,17 @@ anything (a version on npm, or the image's version tag), naming what shipped: th
 not abandoned.
 
 **A release is bad.**
-Fix forward: the fix ships in the next release, and a dispatched `release` ships it as soon as its
-gates pass. Moving `latest` back to an older version takes someone with npm rights acting by hand
-(`npm dist-tag add`); the workflow cannot move a dist-tag. Do not delete the GitHub Release or the
-tag: the release stays the record of what shipped.
+Move `latest` back, then fix forward. Run the `Release` workflow with the task `set-latest` and the
+last good release's tag, such as `v0.19.3`. It points everything named latest at that release: npm's
+`latest` for the Publisher packages and for the scaffolder version that pins that server, the
+image's `latest` and `0.19` tags, and GitHub's latest release. Moving back also adds `hold-release`
+to the "Next release" issue, because the next release would ship the same change again; merge the
+fix, then remove the label. A bad skills release is moved back the same way, with
+`@malloy-publisher/skills@<version>`. `set-latest` refuses while a release is tagged but not
+finished, since finishing it would move the names forward again. The bad version stays on npm and
+Docker Hub under its own number, and the image's tag for a bad minor line (`0.20` after a bad
+`0.20.0`) keeps naming it. Do not delete the GitHub Release or the tag: the release stays the record
+of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
 Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds

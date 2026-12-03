@@ -12,9 +12,8 @@
 // npm accepted but the run saw fail. A version npm has with different contents
 // fails the run: that is a real conflict for a person.
 //
-// A dist-tag is only ever set by the publish itself: trusted publishing
-// authenticates `npm publish` and nothing else, so `npm dist-tag add` is not
-// available here. With --forward-only, a version older than what <dist-tag>
+// A publish moves the dist-tag it names; only `set-latest` moves one otherwise
+// (set-latest.mjs). With --forward-only, a version older than what <dist-tag>
 // already names is published under the `build` tag instead, so a run that
 // finishes after a newer one leaves the tag alone. The check runs right before
 // each publish; two runs racing through it can leave the tag one version

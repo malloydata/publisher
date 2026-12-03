@@ -258,7 +258,7 @@ it is the merge base and not the tag.
   | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
   | schedule (`0 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `docker-canary-plan`, `docker-canary` |
-  | `workflow_dispatch` | `release` (the scheduled chain, now), `docker-canary`, or `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it) |
+  | `workflow_dispatch` | `release` (the scheduled chain, now), `docker-canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -358,21 +358,21 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 
 ### Rules that bite (not guessable from the YAML)
 
-- **One trusted publisher per package, matched on the top-level workflow file.** npm allows a single
-  entry per package and matches the workflow a run started from, not a reusable workflow it calls
-  ([npm's docs](https://docs.npmjs.com/trusted-publishers); `malloydata/malloy`'s CONTEXT.md
-  records the 409 on a second registration). Every package's entry names `release.yml`, so renaming
-  or splitting that file stops every publish until each entry is re-pointed.
+- **Trusted publishers match the top-level workflow file.** npm matches the workflow a run started
+  from, not a reusable workflow it calls ([npm's docs](https://docs.npmjs.com/trusted-publishers)).
+  Every package's entry names `release.yml`, so renaming or splitting that file stops every publish
+  until each package has an entry for the new name. A package can hold up to 10 entries, so one can
+  be added before the old one is removed. A new entry expires unless it publishes within 2 days.
 - **OIDC auto-enables provenance, which requires `repository.url`** in each published
   `package.json`. A package without it fails with a `422 ... provenance` error.
 - **Publish steps need scripts enabled.** `prepack` copies `skills/` into the skills package and
   builds the scaffolder's `dist/` from the `src/scaffold.ts` that `pin-scaffolder.mjs` just pinned. A
   publish with scripts off ships a package with its contents missing and exits 0.
-- **npm's trusted publishing cannot move a dist-tag.** It authenticates `npm publish` and nothing
-  else; `npm dist-tag add|rm` needs a token, which this repository deliberately does not have. So a
-  dist-tag is set only by the publish itself (`--tag`), and any other dist-tag change is a person
-  with npm rights acting by hand.
-- **A floating name only moves forward.** Canary runs do not wait for one another, and a release can
+- **A dist-tag moves on a publish, or by `set-latest`.** A publish sets its `--tag`. Trusted
+  publishing also authenticates `npm dist-tag` from npm 11.21.0, for an entry with "Allow npm
+  dist-tag" on, so the `set-latest` task moves `latest` back without a token. Its job installs npm
+  11.21.3, since the runner's own npm may be older.
+- **A floating name only moves forward,** except when `set-latest` moves it, on purpose. Canary runs do not wait for one another, and a release can
   be re-run after a newer one, so `publish-npm.mjs --forward-only` reads where the dist-tag points
   right before publishing, and publishes an older version under the `build` dist-tag instead. Two
   runs racing through that check can leave `canary` one prerelease behind until the next push. The
@@ -429,7 +429,8 @@ names any other digest. Things that are not obvious from the YAML:
 ### Adding a published package
 
 Publish the first version by hand: npm will not accept a trusted-publisher entry until the package
-exists. Then add the `repository` field, register its trusted publisher naming `release.yml`, set
+exists. Then add the `repository` field, register its trusted publisher naming `release.yml` with
+"Allow npm dist-tag" on, and publish through it within 2 days or the entry expires. Set
 its `version` to `0.0.0-dev`, add it to `RELEASED_PACKAGES`, `DIRS` and `LINES` in
 `scripts/release/paths.mjs` (and its path rule there), and to `build-packages.sh`. A new line with
 no tag counts from npm's `latest` until its first release.
