@@ -534,6 +534,19 @@ class Replay(unittest.TestCase):
                 pin = qr.pin_version(a)
         self.assertEqual((pin["id"], pin["baseVersion"]), (None, "1.2.0"))
 
+    def test_a_target_version_is_pinned_unchecked_where_no_version_list_is_served(self):
+        a = argparse.Namespace(publisher=self.url, environment="e", package="p",
+                               target_version="0.2.2")
+        with unittest.mock.patch.object(qr, "package_version", return_value={"id": "0.2.1"}), \
+                unittest.mock.patch.object(qr, "package_versions", return_value=[]):
+            pin = qr.pin_version(a)
+        self.assertEqual((pin["id"], pin["pinned"], pin["listed"]), ("0.2.2", True, False))
+        # A server that does list versions still refuses one it does not hold.
+        with unittest.mock.patch.object(qr, "package_version", return_value={"id": "0.2.1"}), \
+                unittest.mock.patch.object(qr, "package_versions", return_value=[{"id": "0.2.1"}]):
+            with self.assertRaises(SystemExit):
+                qr.pin_version(a)
+
     def test_a_second_replay_with_changed_rows_is_blocked(self):
         self.replay("perf-1")
         old = StubPublisher.rows

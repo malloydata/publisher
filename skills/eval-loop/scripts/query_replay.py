@@ -846,6 +846,14 @@ def pin_version(a: argparse.Namespace) -> dict[str, Any] | None:
         return {"id": pv["id"], "contentHash": pv.get("contentHash"), "latest": True,
                 "served": "publisher", "pinned": True}
     held = {v.get("id"): v for v in package_versions(a.publisher, a.environment, a.package)}
+    if not held:
+        # The server lists no versions (a host whose data plane answers the
+        # listing with 501 still pins `versionId` on every query). Pin it
+        # unchecked: a version it does not hold fails each query by name.
+        print(f"  note: '{a.package}' lists no versions here; pinning versionId={a.target_version} "
+              f"unchecked.", file=sys.stderr)
+        return {"id": a.target_version, "contentHash": None, "latest": None,
+                "served": "publisher", "pinned": True, "listed": False}
     if a.target_version not in held:
         raise SystemExit(
             f"Invalid --target-version on '{a.package}': expected a published version, got "
