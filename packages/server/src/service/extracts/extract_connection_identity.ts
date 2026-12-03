@@ -53,10 +53,10 @@
  * identity would not tell one dataset from another (BigQuery with neither a
  * default project nor a key naming one, as with application default
  * credentials; a Postgres connection with no host or database; a DuckLake
- * catalog that is not a Postgres database). And MotherDuck: its database
- * name is chosen per organization, and the organization is known only to its
- * token, so no field this server can read without a credential tells two
- * organizations' `sales` apart.
+ * catalog that is not a Postgres database). And MotherDuck, which cannot be
+ * an extract origin yet: its database name is chosen per organization, and
+ * the organization is known only to its token, so no field this server can
+ * read without a credential tells two organizations' `sales` apart.
  */
 
 import type { components } from "../../api";
@@ -65,8 +65,21 @@ import { toPublicConnection } from "../connection_public_view";
 
 type ApiConnection = components["schemas"]["Connection"];
 
-/** A connection's identity, or the fields it lacks to have one. */
-export type ConnectionIdentity = { identity: string } | { missing: string[] };
+/**
+ * A connection's identity; or the fields it lacks to have one; or, for a
+ * kind no configuration gives one (MotherDuck), why it cannot be an origin.
+ */
+export type ConnectionIdentity =
+   | { identity: string }
+   | { missing: string[] }
+   | { unsupported: string };
+
+/**
+ * Why a MotherDuck connection is never an extract's origin, for now: the
+ * contract's `why` of `extract-origin-unsupported` for MotherDuck.
+ */
+export const MOTHERDUCK_UNSUPPORTED =
+   "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads";
 
 /** `url` with no userinfo, query or fragment: where it points, never how it signs in. */
 export function withoutCredentials(url: string): string {
@@ -334,7 +347,7 @@ function requires(
 function locatingFields(
    config: ApiConnection,
    localRoot: string | undefined,
-): { fields: unknown } | { missing: string[] } {
+): { fields: unknown } | { missing: string[] } | { unsupported: string } {
    switch (config.type) {
       case "postgres": {
          const fields = postgresIdentity(config.postgresConnection);
@@ -434,7 +447,7 @@ function locatingFields(
       }
       case "motherduck":
          // Its database is named per organization, which only its token knows.
-         return { missing: ["organization"] };
+         return { unsupported: MOTHERDUCK_UNSUPPORTED };
       case "ducklake": {
          const d = config.ducklakeConnection;
          const catalog = d?.catalog?.postgresConnection;
@@ -527,6 +540,7 @@ export function connectionIdentityOf(
    if (!config) return { identity: JSON.stringify(["unconfigured", name]) };
    const located = locatingFields(config, localRoot);
    if ("missing" in located) return { missing: located.missing };
+   if ("unsupported" in located) return { unsupported: located.unsupported };
    return {
       identity: JSON.stringify([config.type ?? "unknown", located.fields]),
    };
@@ -542,5 +556,6 @@ export function extractConnectionIdentity(
    if ("missing" in found) {
       throw new Error(`${name} lacks ${found.missing.join(", ")}`);
    }
+   if ("unsupported" in found) throw new Error(`${name}: ${found.unsupported}`);
    return found.identity;
 }

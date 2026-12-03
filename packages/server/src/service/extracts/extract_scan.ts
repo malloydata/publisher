@@ -54,7 +54,13 @@ const EXTRACT_ROUTE = "extract";
 const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
 
 /** A plain identifier, as a target and a connection name must be. */
-const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** An `into=` part: letters, digits and underscores (an address lower-cases it). */
+const PLAIN = /^[A-Za-z0-9_]+$/;
+
+/** `extract-raw-sql`'s message for author SQL (`what`) on a connection a package extracts into. */
+export function extractRawSqlMessage(what: string, connection: string): string {
+   return `${what} on '${connection}' is refused in a package that declares extracts into '${connection}': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with ${connection}.table() instead.`;
+}
 
 /** A definition a declaration reads, by name. */
 export interface ExtractAncestor {
@@ -804,6 +810,26 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
    // connection the package extracts into is bound, and places a bare name
    // in its catalog's main itself.
    const bound = new Set(declarations.map((d) => d.connection));
+   // Author SQL on a connection the package extracts into would run on the
+   // storage destination's session, which reads every package's tables.
+   // A .sql() in a statement that is not a definition is refused when it
+   // compiles, by the bound connection itself.
+   for (const file of files) {
+      for (const def of file.definitions) {
+         for (const r of referencesOf(file.file, def.node).reads) {
+            if (!bound.has(r.connection) || r.method === "table") continue;
+            findings.push({
+               code: "extract-raw-sql",
+               modelPath: file.file.modelPath,
+               line: (def.node.start?.line ?? 1) - 1,
+               message: extractRawSqlMessage(
+                  `A .${r.method}() source`,
+                  r.connection,
+               ),
+            });
+         }
+      }
+   }
    for (const [d, reads] of readsOf) {
       d.tableReads = reads.filter(
          (r) => r.method === "table" && !bound.has(r.connection),
@@ -851,14 +877,15 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
       const t = `${d.connection.toLowerCase()}.${d.target.toLowerCase()}`;
       byTarget.set(t, [...(byTarget.get(t) ?? []), d]);
    }
-   for (const [target, declared] of byTarget) {
+   // Case-insensitively: an address lower-cases the target's name.
+   for (const declared of byTarget.values()) {
       if (declared.length < 2) continue;
       for (const d of declared) {
          findings.push({
             code: "extract-target-duplicate",
             modelPath: d.modelPath,
             line: d.at.line,
-            message: `${d.queryName} extracts into ${target}, as ${declared
+            message: `${d.queryName} extracts into ${d.connection}.${d.target}, as ${declared
                .filter((o) => o !== d)
                .map((o) => `${o.queryName} (${o.modelPath})`)
                .join(", ")} does: give each extract its own into= target`,
@@ -934,7 +961,7 @@ function readDeclaration(
    ) {
       fail(
          "extract-into-invalid",
-         `into= must name a managed database's connection and a table on it, as into="credible.orders"`,
+         `into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"`,
       );
    }
    const window = tag.text("freshness", "window");
@@ -985,6 +1012,10 @@ function readDeclaration(
       ...(max !== undefined ? { freshnessMax: max } : {}),
    };
 }
+
+/** The load error's first line, above each declaration finding's. */
+export const EXTRACT_DECLARATIONS_HEADER =
+   "The package's #(extract) declarations cannot be bound:";
 
 /** Every finding, one per line, for a load error. */
 export function formatExtractFindings(

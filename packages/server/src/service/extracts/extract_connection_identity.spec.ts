@@ -357,13 +357,17 @@ describe("an extract's connection identity", () => {
             },
          }),
       ).toBeUndefined();
-      expect(
-         missing({
-            name: "origin",
-            type: "motherduck",
-            motherduckConnection: { database: "sales", accessToken: SECRET },
-         }),
-      ).toContain("organization");
+      // MotherDuck is no origin yet: no field says which organization.
+      const motherduck = connectionIdentityOf("origin", {
+         name: "origin",
+         type: "motherduck",
+         motherduckConnection: { database: "sales", accessToken: SECRET },
+      } as ApiConnection);
+      expect(motherduck).toEqual({
+         unsupported:
+            "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads",
+      });
+      expect(JSON.stringify(motherduck)).not.toContain(SECRET);
       expect(
          missing({
             name: "origin",

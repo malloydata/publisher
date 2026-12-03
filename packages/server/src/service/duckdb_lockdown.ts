@@ -74,6 +74,7 @@ import {
    isIntrospectionName,
 } from "./duckdb_introspection";
 import type { BoundCatalogScope } from "./connection_type";
+import { extractRawSqlMessage } from "./extracts/extract_scan";
 import {
    boundCatalogReads,
    managedCatalogMessage,
@@ -1333,6 +1334,8 @@ export async function authorSqlRefusals(
       extractScope?: (
          connectionName: string,
       ) => Promise<BoundCatalogScope | undefined>;
+      /** The package-relative path of a model file URL, when it is the package's. */
+      modelPathOf?: (url: string) => string | undefined;
    } = {},
 ): Promise<string[]> {
    const checks = new Map<string, string>();
@@ -1341,19 +1344,28 @@ export async function authorSqlRefusals(
    /** Raw SQL expressions, by their fragments and how many arguments each places. */
    const expressions: { fragments: string[]; argCount: number }[] = [];
    /** Author SQL by the connection it runs on, for the managed scope. */
-   const byConnection: { connection: string; what: string; sql: string }[] = [];
+   const byConnection: {
+      connection: string;
+      what: string;
+      sql: string;
+      /** The nearest enclosing definition's place: its file URL and zero-based line. */
+      at?: { url: string; line: number };
+   }[] = [];
    const seen = new Set<object>();
    const walk = (
       node: unknown,
       dialect: string | undefined,
       connection: string | undefined,
       depth: number,
+      at?: { url: string; line: number },
    ) => {
       if (depth > 400 || node === null || typeof node !== "object") return;
       if (seen.has(node)) return;
       seen.add(node);
       if (Array.isArray(node)) {
-         for (const child of node) walk(child, dialect, connection, depth + 1);
+         for (const child of node) {
+            walk(child, dialect, connection, depth + 1, at);
+         }
          return;
       }
       const record = node as Record<string, unknown>;
@@ -1361,6 +1373,14 @@ export async function authorSqlRefusals(
          typeof record.dialect === "string" ? record.dialect : dialect;
       const on =
          typeof record.connection === "string" ? record.connection : connection;
+      const location = record.location as
+         | { url?: unknown; range?: { start?: { line?: unknown } } }
+         | undefined;
+      const placed =
+         typeof location?.url === "string" &&
+         typeof location.range?.start?.line === "number"
+            ? { url: location.url, line: location.range.start.line }
+            : at;
       if (here === "duckdb") {
          if (
             record.type === "sql_select" &&
@@ -1372,6 +1392,7 @@ export async function authorSqlRefusals(
                   connection: on,
                   what: "A .sql() source",
                   sql: record.selectStr,
+                  ...(placed ? { at: placed } : {}),
                });
             }
          }
@@ -1403,13 +1424,14 @@ export async function authorSqlRefusals(
                   connection: on,
                   what: "A raw SQL expression",
                   sql: `SELECT ${fragments.join(" NULL ")}`,
+                  ...(placed ? { at: placed } : {}),
                });
             }
          }
       }
       for (const [key, child] of Object.entries(record)) {
          if (record.node === "function_call" && key === "overload") continue;
-         walk(child, here, on, depth + 1);
+         walk(child, here, on, depth + 1, placed);
       }
    };
    walk(modelDef, undefined, undefined, 0);
@@ -1422,12 +1444,14 @@ export async function authorSqlRefusals(
          }
       }
    }
-   for (const { connection, what, sql } of byConnection) {
+   for (const { connection, what, sql, at } of byConnection) {
       const scope = bound.get(connection);
       if (!scope) continue;
       if (what !== "A .table() source") {
+         // A declaration finding's load line (docs/extracts.md, "Findings").
+         const file = (at && options.modelPathOf?.(at.url)) ?? modelPath;
          refusals.push(
-            `${modelPath}: extract-raw-sql: ${what} on '${connection}' is refused in a package that declares extracts into '${connection}': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with ${connection}.table() instead.`,
+            `${file}${at ? `:${at.line + 1}` : ""}: [extract-raw-sql] ${extractRawSqlMessage(what, connection)}`,
          );
          continue;
       }

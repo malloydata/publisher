@@ -148,6 +148,10 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
+   // 400: SQL a query runs on a connection the package extracts into reads
+   // past what that connection's extracts may read; the query itself is
+   // wrong, and is not retried (docs/extracts.md).
+   | "EXTRACT_SQL_REFUSED"
    // 409: a materialization run conflicts with another run or the package's
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
@@ -668,6 +672,20 @@ export class BuildInstructionsInvalidError extends BadRequestError {
  * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`. `code` is
  * the kebab-case code a run's failure record carries (an open string).
  */
+/**
+ * A statement a query runs on a connection the package extracts into,
+ * refused before it ran: it reads past what that connection's extracts may
+ * read (another package's extract, the catalog, a schema the managed
+ * connection does not read, a session-disclosing function, anything but one
+ * SELECT). 400 with `reason` `EXTRACT_SQL_REFUSED`; the message names what
+ * it read. The package still loads; only the query is refused.
+ */
+export class ExtractSqlRefusedError extends BadRequestError {
+   override get kind(): "extract_sql_refused" {
+      return "extract_sql_refused";
+   }
+}
+
 export class TableOwnershipError extends BadRequestError {
    override get kind(): "table_ownership" {
       return "table_ownership";
@@ -1760,7 +1778,8 @@ const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
  * The error body's `extract` with an `EXTRACT_*` reason (the extracts
  * contract's `ExtractUnavailableDetails`): the extract that refused the
  * query, and by reason, its refusing finding's code, or its age and the
- * `freshness.max` in force. Never a physical table.
+ * expired generation, its `dataAsOf` and the declaration's `freshness.max`.
+ * Never a physical table.
  */
 export interface ExtractUnavailableDetails {
    target: string;
@@ -1768,9 +1787,11 @@ export interface ExtractUnavailableDetails {
    modelPath: string;
    /** With `EXTRACT_REFUSED`: the refusing finding's code. */
    findingCode?: string;
-   /** With `EXTRACT_EXPIRED`: when the table was built, when known. */
-   builtAt?: string;
-   /** With `EXTRACT_EXPIRED`: the `freshness.max` in force, in seconds. */
+   /** With `EXTRACT_EXPIRED`: the expired generation. */
+   generation?: number;
+   /** With `EXTRACT_EXPIRED`: its manifest entry's `dataAsOf`, which its age is measured from. */
+   dataAsOf?: string;
+   /** With `EXTRACT_EXPIRED`: the declaration's `freshness.max`, in seconds. */
    freshnessMaxSeconds?: number;
 }
 
@@ -1790,7 +1811,7 @@ export class ExtractUnavailableError extends Error {
       /** The body's details by reason ({@link ExtractUnavailableDetails}). */
       readonly facts: Pick<
          ExtractUnavailableDetails,
-         "findingCode" | "builtAt" | "freshnessMaxSeconds"
+         "findingCode" | "generation" | "dataAsOf" | "freshnessMaxSeconds"
       > = {},
    ) {
       super(
@@ -2242,6 +2263,7 @@ type BadRequestKind =
    | "bad_request"
    | "table_ownership"
    | "build_instructions_invalid"
+   | "extract_sql_refused"
    | "invalid_argument"
    | "invalid_model_path"
    | "invalid_query_request"
@@ -2271,6 +2293,7 @@ interface ErrorByKind {
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
+   extract_sql_refused: ExtractSqlRefusedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
    invalid_model_path: InvalidModelPathError;
@@ -2372,6 +2395,7 @@ const ERROR_CLASSES: {
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
+   extract_sql_refused: ExtractSqlRefusedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
    invalid_model_path: InvalidModelPathError,
@@ -2633,6 +2657,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient. The request's build instructions or body fail the same way until they change; the message names what is wrong.",
+         ],
+      },
+   },
+   extract_sql_refused: {
+      status: 400,
+      reason: "EXTRACT_SQL_REFUSED",
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient. The query runs SQL on a connection the package extracts into that reads past what its extracts may read; the message names what it read. Query the package's sources instead, and read an extract through its target's .table().",
          ],
       },
    },

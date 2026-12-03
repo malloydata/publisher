@@ -10,8 +10,9 @@
  * A real server process over a DuckLake catalog in Postgres (the managed
  * database, configured as a `managed` connection and a storage destination
  * of one name, `credible`) and a Postgres origin. Nothing builds an extract
- * yet, so the spec builds one by hand, as the host's writer, at the physical
- * name the server logs when it binds the target.
+ * yet, so the spec builds a generation by hand, as the host's writer, at
+ * `<address>__g<generation>` for the address the server logs when it binds
+ * the target, and binds it with a manifest entry, as the host does.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
@@ -116,11 +117,11 @@ query: fresh_extract is pg.table('public.orders') -> { select: id }
 #(extract) into="credible.tagged" freshness.window="1h"
 query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
 
-#(extract) into="credible.durable" freshness.window="1h" freshness.max="1h"
-query: durable_extract is pg.table('public.orders') -> { select: id }
+#(extract) into="credible.undated" freshness.window="1h" freshness.max="1h"
+query: undated_extract is pg.table('public.orders') -> { select: id }
 
 source: fresh is credible.table('fresh') extend { measure: n is count() }
-source: durable is credible.table('durable') extend { measure: n is count() }
+source: undated is credible.table('undated') extend { measure: n is count() }
 source: tagged is credible.table('tagged') extend { measure: n is count() }
 source: customers is credible.table('customers') extend { measure: n is count() }
 `;
@@ -230,7 +231,55 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       return server;
    }
 
-   /** The physical table the server bound `package`'s target to (its log line). */
+   /** Each package's manifest entries, as the host binds them. */
+   const manifests: Record<string, Record<string, unknown>> = {};
+
+   /**
+    * Bind generation `generation` of `pkg`'s `target`, as a host does: a
+    * manifest entry naming `<address>__g<generation>`, written to a file the
+    * package's `manifestLocation` names. `dataAsOf: null` leaves it out.
+    */
+   async function bindGeneration(
+      pkg: string,
+      target: string,
+      generation: number,
+      dataAsOf: string | null = new Date().toISOString(),
+   ): Promise<void> {
+      const address = boundTable(pkg, target).split(".")[2];
+      manifests[pkg] ??= {};
+      manifests[pkg][`extract-${target}`] = {
+         sourceEntityId: `extract-${target}`,
+         physicalTableName: `${address}__g${generation}`,
+         storageDestinationName: "credible",
+         ...(dataAsOf !== null ? { dataAsOf } : {}),
+         extract: { target, address, generation },
+      };
+      const file = path.join(dirs[pkg], `manifest-${Date.now()}.json`);
+      fs.writeFileSync(
+         file,
+         JSON.stringify({
+            builtAt: new Date().toISOString(),
+            strict: false,
+            entries: manifests[pkg],
+         }),
+      );
+      const res = await fetch(
+         `${server!.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`,
+         {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ name: pkg, manifestLocation: file }),
+         },
+      );
+      const body = (await res.json()) as { manifestBindingStatus?: string };
+      expect([res.status, body.manifestBindingStatus]).toEqual([200, "bound"]);
+   }
+
+   /** `pkg`'s `target`'s generation table, qualified. */
+   const generationTable = (pkg: string, target: string, generation: number) =>
+      `${boundTable(pkg, target)}__g${generation}`;
+
+   /** The address the server bound `package`'s target to (its log line), qualified. */
    function boundTable(pkg: string, target: string): string {
       for (const line of server!.output().split("\n")) {
          if (!line.includes("Extract target bound")) continue;
@@ -413,7 +462,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          ]);
       });
 
-      it("binds each package to its own generational table, named by content", () => {
+      it("binds each package to its own content address", () => {
          const a = boundTable("sales", "credible.orders");
          const b = boundTable("other", "credible.orders");
          expect(a).toMatch(/^credible\.extracts\.orders__x[0-9a-f]{16}$/);
@@ -421,8 +470,17 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          expect(a).not.toBe(b);
       });
 
-      it("answers from the extract once its table is built, a bigint past 2^53 intact, joined to the database's own table", async () => {
-         await build(boundTable("sales", "credible.orders"));
+      it("answers from the generation its manifest binds, a bigint past 2^53 intact, joined to the database's own table", async () => {
+         await build(generationTable("sales", "credible.orders", 1));
+         // Built, but not bound: still not built here.
+         expectNotBuilt(
+            await run(
+               "sales",
+               "sales.malloy",
+               "run: orders -> { aggregate: order_count }",
+            ),
+         );
+         await bindGeneration("sales", "credible.orders", 1);
          const totals = await run(
             "sales",
             "sales.malloy",
@@ -451,7 +509,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
 
       it("never reads a decoy main.orders once the table is dropped", async () => {
          await asHost([
-            `DROP TABLE ${boundTable("sales", "credible.orders")}`,
+            `DROP TABLE ${generationTable("sales", "credible.orders", 1)}`,
             ...DECOY,
          ]);
          for (const malloy of [
@@ -464,8 +522,9 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       });
 
       it("fails EXTRACT_EXPIRED past freshness.max, and EXTRACT_REFUSED for an extract refused at load while the file's other sources serve", async () => {
-         const fresh = boundTable("edges", "credible.fresh");
+         const fresh = generationTable("edges", "credible.fresh", 1);
          await asHost([`CREATE TABLE ${fresh} AS SELECT 1::BIGINT AS id`]);
+         await bindGeneration("edges", "credible.fresh", 1);
          const now = await run(
             "edges",
             "edges.malloy",
@@ -482,6 +541,13 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             409,
             "EXTRACT_EXPIRED",
          ]);
+         expect(later.body.extract).toMatchObject({
+            target: "credible.fresh",
+            queryName: "fresh_extract",
+            modelPath: "edges.malloy",
+            generation: 1,
+            freshnessMaxSeconds: 1,
+         });
          // `tags` is an array: no exact DuckDB type in this release's map.
          const refused = await run(
             "edges",
@@ -503,20 +569,29 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          expect([other.status, rows(other)]).toEqual([200, [{ n: 2 }]]);
       });
 
-      it("serves within freshness.max after the catalog expires the snapshot that built the table, reading the age its build stamped", async () => {
-         const durable = boundTable("edges", "credible.durable");
+      it("binds nothing from an entry with no dataAsOf: not built, never expired, never aged from the table itself", async () => {
+         const undated = generationTable("edges", "credible.undated", 1);
          await asHost([
-            `CREATE TABLE ${durable} AS SELECT 1::BIGINT AS id`,
-            `COMMENT ON TABLE ${durable} IS '{"publisherExtract":{"builtAt":"${new Date().toISOString()}"}}'`,
-            "CREATE OR REPLACE TABLE credible.main.after_build AS SELECT 1 AS x",
-            "CALL ducklake_expire_snapshots('credible', older_than => now())",
+            `CREATE TABLE ${undated} AS SELECT 1::BIGINT AS id`,
+            `COMMENT ON TABLE ${undated} IS '{"publisherExtract":{"builtAt":"${new Date().toISOString()}"}}'`,
          ]);
+         await bindGeneration("edges", "credible.undated", 1, null);
          const answer = await run(
             "edges",
             "edges.malloy",
-            "run: durable -> { aggregate: n }",
+            "run: undated -> { aggregate: n }",
          );
-         expect([answer.status, rows(answer)]).toEqual([200, [{ n: 1 }]]);
+         expect([answer.status, answer.body.reason]).toEqual([
+            409,
+            "EXTRACT_NOT_BUILT",
+         ]);
+         await bindGeneration("edges", "credible.undated", 1);
+         const dated = await run(
+            "edges",
+            "edges.malloy",
+            "run: undated -> { aggregate: n }",
+         );
+         expect([dated.status, rows(dated)]).toEqual([200, [{ n: 1 }]]);
       });
 
       it("never moves a served copy's join to an extract's reader onto main", async () => {
@@ -614,11 +689,15 @@ run: customers -> { aggregate: customer_count }
       });
 
       it("never lets package B read package A's extract: not by .table(), a computed name, .sql(), sql_* or raw SQL", async () => {
-         const a = boundTable("sales", "credible.orders");
-         const physical = a.split(".")[2];
+         const a = generationTable("sales", "credible.orders", 2);
          await build(a, "A-SECRET");
+         await bindGeneration("sales", "credible.orders", 2);
          try {
-            await readAttempts(physical);
+            // Its generation's name, and its address.
+            await readAttempts(a.split(".")[2]);
+            await readAttempts(
+               boundTable("sales", "credible.orders").split(".")[2],
+            );
          } finally {
             await asHost([`DROP TABLE ${a}`]);
          }

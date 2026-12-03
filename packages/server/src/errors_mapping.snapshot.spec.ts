@@ -46,6 +46,7 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
+   ExtractSqlRefusedError,
    ExtractUnavailableError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
@@ -572,8 +573,15 @@ const CASES: Array<[string, () => unknown]> = [
             "EXTRACT_REFUSED",
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
-            "extract-type-unmapped: orders_extract selects tags (array)",
+            "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
             { findingCode: "extract-type-unmapped" },
+         ),
+   ],
+   [
+      "ExtractSqlRefusedError",
+      () =>
+         new ExtractSqlRefusedError(
+            "A statement on 'credible' reads 'credible.crm.secret', which it may not: in a package that declares extracts into 'credible', SQL on it reads only one SELECT over the package's own extracts and the tables of credible's main schema or one its readableSchemas lists",
          ),
    ],
    [
@@ -583,8 +591,12 @@ const CASES: Array<[string, () => unknown]> = [
             "EXTRACT_EXPIRED",
             "credible.orders",
             { queryName: "orders_extract", modelPath: "sales.malloy" },
-            'built 7200s ago; freshness.max="1h"',
-            { builtAt: "2026-12-02T00:00:00.000Z", freshnessMaxSeconds: 3600 },
+            'its rows are 7200s old; freshness.max="1h"',
+            {
+               generation: 3,
+               dataAsOf: "2026-12-02T00:00:00.000Z",
+               freshnessMaxSeconds: 3600,
+            },
          ),
    ],
    [

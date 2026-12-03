@@ -10,7 +10,6 @@ import type { BoundTables } from "./materialization";
 import {
    ExtractBinder,
    extractBinderOf,
-   extractManifestFactsOf,
    type ExtractEnvironment,
 } from "./extracts/extract_binding";
 import type {
@@ -49,7 +48,7 @@ import {
 import { createHash } from "crypto";
 import * as fs from "fs/promises";
 import * as path from "path";
-import { pathToFileURL } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 
 import "@malloydata/db-duckdb/native";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -2000,13 +1999,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          buildPlanMs = await pkg.mz.applyLoadBuildPlan(outcome.buildPlan);
          // Before any bind, so a database rollup bound later is routed.
          pkg.mz.pushServedCopyContextToModels();
-         // An extract's age and freshness.max, from the entry a host binds
-         // for its table, read per statement (extracts/extract_binding.ts).
-         extractBinderOf(malloyConfig)?.setManifestFacts((qualified) =>
-            extractManifestFactsOf(
-               pkg.mz.boundTables().boundDatabaseEntries(),
-               qualified,
-            ),
+         // The generation each extract's readers read, and its dataAsOf,
+         // from the entries a host binds, read per statement
+         // (extracts/extract_binding.ts).
+         extractBinderOf(malloyConfig)?.setManifestEntries(() =>
+            pkg.mz.boundTables().boundExtractEntries(),
          );
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
@@ -3016,15 +3013,31 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
+      // A refusal names the package file and line of the definition it is in.
+      const modelPathOf = (url: string): string | undefined => {
+         try {
+            const relative = path.relative(
+               path.resolve(this.packagePath),
+               fileURLToPath(url),
+            );
+            return relative.startsWith("..") || path.isAbsolute(relative)
+               ? undefined
+               : relative.replace(/\\/g, "/");
+         } catch {
+            return undefined;
+         }
+      };
       for (const [modelPath, model] of this.models) {
          lines.push(
             ...(await authorSqlRefusals(modelPath, model.getModelDef(), {
                managedSchemas: schemasOf,
                extractScope,
+               modelPathOf,
             })),
          );
       }
-      return lines.join("\n");
+      // A definition each importer compiles is refused once.
+      return [...new Set(lines)].join("\n");
    }
 
    /** The async input of {@link formatCarriesCeilingLeaks}, prepared before a listing is judged. */

@@ -120,9 +120,18 @@ beforeAll(async () => {
    const bound = (await connections.lookupConnection(
       "credible",
    )) as ExtractBoundConnection;
-   const physical = [...bound.boundTables][0];
+   const address = [...bound.addresses][0];
+   // Generation 1, as the host's manifest binds it.
+   binder.setManifestEntries(() => [
+      {
+         physicalTableName: `${address}__g1`,
+         storageDestinationName: "credible",
+         dataAsOf: new Date().toISOString(),
+         extract: { target: "credible.orders", address, generation: 1 },
+      },
+   ]);
    await destination.runSQL(
-      `CREATE TABLE credible.extracts.${physical} AS SELECT * FROM (VALUES (1::BIGINT, 1::BIGINT, 'Acme', 100.0::DOUBLE, ['a']), (2, 1, 'ACME', 50.0, ['b']), (3, 2, 'Globex', 10.0, ['a', 'c'])) t(id, account_id, name, amount, tags)`,
+      `CREATE TABLE credible.extracts.${address}__g1 AS SELECT * FROM (VALUES (1::BIGINT, 1::BIGINT, 'Acme', 100.0::DOUBLE, ['a']), (2, 1, 'ACME', 50.0, ['b']), (3, 2, 'Globex', 10.0, ['a', 'c'])) t(id, account_id, name, amount, tags)`,
    );
    runtime = new Runtime({
       urlReader: { readURL: async () => MODEL },

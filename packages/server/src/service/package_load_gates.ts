@@ -14,6 +14,7 @@ import { logger } from "../logger";
 import type { LoadPackageOutcome } from "../package_load/package_load_pool";
 import { PackageLoadProtocolError } from "../package_load/protocol_decode";
 import type { PreparedCeilingQueries } from "./classification_report";
+import { EXTRACT_DECLARATIONS_HEADER } from "./extracts/extract_scan";
 import type { components } from "../api";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
@@ -133,7 +134,18 @@ export async function applyLoadGates(
 ): Promise<void> {
    // Author SQL on a DuckDB connection reads as one SELECT, or the package
    // does not load (duckdb_lockdown.ts): independent of any listing.
-   const authorSql = await pkg.formatAuthorSqlRefusals();
+   const refusals = await pkg.formatAuthorSqlRefusals();
+   // Author SQL on a connection the package extracts into is a declaration
+   // finding of its extracts (docs/extracts.md, "Findings"), listed under
+   // their heading.
+   const lines = refusals ? refusals.split("\n") : [];
+   const extractLines = lines.filter((l) => / \[extract-raw-sql\] /.test(l));
+   const authorSql = [
+      ...(extractLines.length > 0
+         ? [EXTRACT_DECLARATIONS_HEADER, ...extractLines]
+         : []),
+      ...lines.filter((l) => !extractLines.includes(l)),
+   ].join("\n");
    if (authorSql) {
       const packageName = pkg.getPackageName();
       logger.error(

@@ -282,6 +282,59 @@ query: again is pg.table('public.orders') -> { select: id }`,
          ["extract-target-duplicate", "m.malloy"],
          ["extract-target-duplicate", "n.malloy"],
       ]);
+      // Case-insensitively, each naming its target as it is declared.
+      expect(scan.findings.map((f) => f.message)).toEqual([
+         "orders_extract extracts into credible.orders, as again (n.malloy) does: give each extract its own into= target",
+         "again extracts into credible.ORDERS, as orders_extract (m.malloy) does: give each extract its own into= target",
+      ]);
+   });
+
+   it("takes an into= of letters, digits and underscores, and words its refusal as the contract does", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.2024_orders" freshness.window="1h"
+query: a_extract is pg.table('public.t') -> { select: * }
+
+#(extract) into="credible.orders-x" freshness.window="1h"
+query: b_extract is pg.table('public.t') -> { select: * }
+
+#(extract) into="credible.c" freshness.window="1h" freshness.max="soon"
+query: c_extract is pg.table('public.t') -> { select: * }
+`,
+         }),
+      });
+      expect(scan.declarations.map((d) => d.target)).toEqual(["2024_orders"]);
+      expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-into-invalid",
+            `#(extract) on b_extract: into= must name a managed database's connection and a table on it, each of letters, digits and underscores, as into="credible.orders"`,
+         ],
+         [
+            "extract-invalid",
+            `#(extract) on c_extract: freshness.max has a freshness.max= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.max="24h"`,
+         ],
+      ]);
+   });
+
+   it("refuses a .sql() source on a connection the package extracts into, at its definition's line", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": SHAPE,
+            "n.malloy": `source: a is pg.table('public.t')
+
+source: s is credible.sql("SELECT 1 AS n")
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([
+         {
+            code: "extract-raw-sql",
+            modelPath: "n.malloy",
+            line: 2,
+            message:
+               "A .sql() source on 'credible' is refused in a package that declares extracts into 'credible': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with credible.table() instead.",
+         },
+      ]);
    });
 
    it("reads a what-if's text in place of the file on disk", async () => {

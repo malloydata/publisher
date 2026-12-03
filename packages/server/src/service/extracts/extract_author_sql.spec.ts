@@ -53,6 +53,7 @@ async function refusalsOf(text: string, bound: boolean): Promise<string[]> {
    return authorSqlRefusals("m.malloy", modelDef, {
       extractScope: async (name) =>
          bound && name === "credible" ? SCOPE : undefined,
+      modelPathOf: () => "m.malloy",
    });
 }
 
@@ -63,9 +64,13 @@ source: s is credible.sql("SELECT 1 AS n") extend {
   dimension: leak is sql_number("(SELECT count(*) FROM credible.extracts.orders__xbbbb)")
 }`;
       const refused = await refusalsOf(text, true);
-      expect(refused.some((r) => r.includes("extract-raw-sql"))).toBe(true);
-      expect(refused.join("\n")).toContain("A raw SQL expression");
-      expect(refused.join("\n")).toContain("A .sql() source");
+      // Load lines, as the contract writes a declaration finding.
+      expect(refused).toContain(
+         "m.malloy:2: [extract-raw-sql] A .sql() source on 'credible' is refused in a package that declares extracts into 'credible': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with credible.table() instead.",
+      );
+      expect(refused).toContain(
+         "m.malloy:3: [extract-raw-sql] A raw SQL expression on 'credible' is refused in a package that declares extracts into 'credible': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with credible.table() instead.",
+      );
       // The same model on a connection with no extract is not refused for it.
       expect(
          (await refusalsOf(text, false)).some((r) =>
