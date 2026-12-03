@@ -30,6 +30,8 @@ import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { repo, request } from "./github.mjs";
+import { LINES } from "./paths.mjs";
+import { compareVersions } from "./plan.mjs";
 import { integrityOf } from "./publish-npm.mjs";
 
 const HEADER = "Publisher release record";
@@ -149,6 +151,12 @@ export function verifyRecord(tag, head, cwd = process.cwd()) {
  * published by hand does not count. A tag the old process made has no record,
  * and is finished when its GitHub Release is published. `marksOf(sha)`
  * resolves to the CI evidence App's latest status per context.
+ *
+ * Each line's tags are read newest first, and the marks only down to its
+ * newest finished release: a release starts only once the one before it
+ * finished or was abandoned, so every older tag counts as finished. An
+ * abandoned tag counted so shipped nothing, which is what `abandon` checks
+ * before it gives up on one. The reads stay bounded as releases accumulate.
  */
 export async function finishedTags({ releases, marksOf, cwd = process.cwd() }) {
   const published = new Set(releases.filter((r) => !r.draft).map((r) => r.tag));
@@ -167,23 +175,56 @@ export async function finishedTags({ releases, marksOf, cwd = process.cwd() }) {
     .map((line) => line.split("\t"));
   const finished = new Set();
   const byRelease = new Map();
-  for (const [tag, type] of refs) {
-    const record = type === "tag" ? localRecord(tag, cwd) : null;
-    if (!record) {
-      if (published.has(tag)) finished.add(tag);
-      continue;
+  for (const line of LINES) {
+    const tags = refs
+      .filter(([tag]) => tag.startsWith(line.tagPrefix))
+      .map(([tag, type]) => ({
+        tag,
+        type,
+        version: tag.slice(line.tagPrefix.length),
+      }))
+      .filter(({ version }) => /^\d+\.\d+\.\d+$/.test(version))
+      .sort((a, b) => compareVersions(b.version, a.version));
+    let settled = false;
+    for (const { tag, type } of tags) {
+      const record = type === "tag" ? localRecord(tag, cwd) : null;
+      if (!record) {
+        if (published.has(tag)) finished.add(tag);
+        continue;
+      }
+      if (settled) {
+        finished.add(tag);
+        continue;
+      }
+      const first = record.tags[0];
+      if (!byRelease.has(first)) {
+        const mark = (await marksOf(record.sha)).get("publisher/release");
+        byRelease.set(
+          first,
+          mark?.state === "success" && mark.description === first,
+        );
+      }
+      if (byRelease.get(first)) {
+        finished.add(tag);
+        settled = true;
+      }
     }
-    const first = record.tags[0];
-    if (!byRelease.has(first)) {
-      const mark = (await marksOf(record.sha)).get("publisher/release");
-      byRelease.set(
-        first,
-        mark?.state === "success" && mark.description === first,
-      );
-    }
-    if (byRelease.get(first)) finished.add(tag);
   }
   return finished;
+}
+
+/**
+ * The tags that carry a record and did not finish, newest first: the ones
+ * newer than their line's newest finished release (finishedTags).
+ */
+export function unfinishedTags(finished, cwd = process.cwd()) {
+  return execFileSync(
+    "git",
+    ["tag", "--list", "v*", "@malloy-publisher/*", "--sort=-v:refname"],
+    { cwd, encoding: "utf8" },
+  )
+    .split("\n")
+    .filter((tag) => tag && !finished.has(tag) && localRecord(tag, cwd));
 }
 
 /** Create a release's tags, annotated with its record, through the API. */

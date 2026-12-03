@@ -279,7 +279,11 @@ was staged).
   (the check runs under pipefail and takes only `true` or `false`). Otherwise
   `release-candidate.mjs` reconciles what the last run left, then plans. A tag is finished only when
   its commit carries the `publisher/release` success mark naming it, which only `mark-release`
-  posts (`record.mjs`, `finishedTags`); a GitHub Release published by hand does not count. A draft
+  posts (`record.mjs`, `finishedTags`); a GitHub Release published by hand does not count. Marks are
+  read per line only down to its newest finished release, since every older tag counts as finished,
+  so the reads do not grow with the number of releases. A tag with a record that did not finish and
+  has no release left was abandoned, unless part of it is on npm: then its release was deleted by
+  hand, nothing can resume it, and the plan fails until a person finishes it. A draft
   release whose tag does not exist is a staging that never reached its tag, and is deleted. A
   release, draft or published, whose tag carries a record and is not finished is resumed, trusting the draft only as far as the tag's
   record (`record.mjs`): every tag it lists that exists must carry the record, on one commit on

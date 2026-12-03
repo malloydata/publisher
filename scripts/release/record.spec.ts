@@ -12,6 +12,7 @@ import {
   finishedTags,
   formatRecord,
   parseRecord,
+  unfinishedTags,
   verifyRecord,
 } from "./record.mjs";
 
@@ -179,5 +180,40 @@ describe("verifyRecord", () => {
       cwd: dir,
     });
     expect(unmarked.has("v0.19.5")).toBe(false);
+  });
+
+  it("reads marks only down to a line's newest finished release, and lists the unfinished ones above it", async () => {
+    // Older than the finished v0.19.5 and never marked: abandoned, or
+    // finished long ago. Either way it is not read again.
+    annotate(
+      "v0.19.4",
+      released,
+      formatRecord({ sha: released, tags: ["v0.19.4"], tarballs: [] }),
+    );
+    const read: string[] = [];
+    const done = await finishedTags({
+      releases: [],
+      marksOf: async (sha: string) => {
+        read.push(sha);
+        return new Map(
+          sha === released
+            ? [
+                [
+                  "publisher/release",
+                  { state: "success", description: "v0.19.5" },
+                ],
+              ]
+            : [],
+        );
+      },
+      cwd: dir,
+    });
+    expect(done.has("v0.19.4")).toBe(true);
+    expect(read.filter((sha) => sha === released)).toHaveLength(1);
+    expect(unfinishedTags(done, dir)).toEqual([
+      "v0.20.0",
+      "v0.19.8",
+      "v0.19.7",
+    ]);
   });
 });
