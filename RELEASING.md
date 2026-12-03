@@ -373,7 +373,9 @@ nobody move or delete one:
 - Publishing runs only in `release.yml`, and only in the `release` environment, which only `main`
   can deploy to. npm accepts publishes from that workflow through trusted
   publishing, and lets it set dist-tags, which `set-latest` needs: each package's trusted publisher
-  names `release.yml` with "Allow npm dist-tag" on. There is no npm token in this repository.
+  names `release.yml` and the `release` environment, with "Allow npm dist-tag" on. Naming the
+  environment means a run from any other branch cannot publish, even from its own copy of
+  `release.yml`. There is no npm token in this repository.
 - **Two GitHub Apps do the bot work, each installed on this repository only.** The **release App**
   creates the tags and the GitHub Releases, and writes the release-status comment on each PR; it can
   write contents and pull requests. The **CI evidence App** posts the marks and can write commit

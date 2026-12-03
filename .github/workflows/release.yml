@@ -29,8 +29,8 @@
 # anything new is released.
 #
 # Publishing to npm is trusted publishing (OIDC) from this file, so every
-# package's npm trusted publisher names release.yml, with dist-tags allowed for
-# the set-latest task. The release App's key and
+# package's npm trusted publisher names release.yml and the `release`
+# environment, with dist-tags allowed for the set-latest task. The release App's key and
 # the Docker Hub token are secrets of the `release` environment. The CI evidence
 # App's key, the only identity whose marks count, is the `ci-evidence`
 # environment's, and the jobs that post marks hold nothing else. Both
