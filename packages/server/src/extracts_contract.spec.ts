@@ -1386,7 +1386,7 @@ describe("the extracts contract", () => {
       expect(d).not.toContain("pending #2218's shape");
       // SQL, files and relay: one wording, in both specs and the docs.
       const sqlRule =
-         "On every dialect the route accepts exactly one SELECT statement, checked by the dialect's parser before anything runs. The caller's SQL runs only as a single prepared or extended-protocol statement, never concatenated into a multi-statement batch, and nothing that describes its types or collations wraps the caller's text in DDL it could escape";
+         "On every dialect the route accepts exactly one SELECT statement, and the database itself enforces the single statement and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false` and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by `sp_describe_first_result_set`; BigQuery by one query job, described by `dryRun`; Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse. It runs in a read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the database has verified as single is allowed.";
       const fileRule =
          "a disallowed path answers 400 before any glob runs, so only an allowed path can report that it matches no file. A package-relative file read has no package root on this environment-scoped route, so it is refused";
       const relayRule =
@@ -1428,6 +1428,24 @@ describe("the extracts contract", () => {
          "case `'Acme' = 'ACME'` (`'Acme' != 'ACME'`), accent `'é' = 'e'` (`'é' != 'e'`), trim or padding `'a' = 'a '` (`'a' != 'a '`)",
       );
       expect(collation).not.toContain("so 'Acme' = 'ACME' may hold there");
+      // URL files are refused on the proxy route; an allowlist is owed for later.
+      const urlRule =
+         "A file read by URL is refused on this route too, also as `extract-file-outside-package`: describing it would make the remote fetch a URL its caller chose.";
+      for (const text of [v0Desc, v1Desc, d]) {
+         expect(text).toContain(urlRule);
+         expect(text).not.toContain("a file read by URL is described as usual");
+         expect(text).not.toContain("checked by the dialect's parser");
+      }
+      for (const phrase of [
+         "| Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |",
+         "| Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |",
+         "| DuckDB | Publisher's lockdown parse | Publisher's lockdown parse |",
+         "URL files through the proxy only by a per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private addresses refused after DNS resolution and on every redirect",
+         'a generic error ("could not read <url>") that never echoes the remote\'s response text',
+         "verifying that Malloy's DuckDB dialect reads `HUGEINT` as `bigint`, not a float `number`",
+      ]) {
+         expect(d).toContain(phrase);
+      }
       expect(d).toContain(
          "- `extract-file-outside-package` split from `extract-table-unqualified`;",
       );

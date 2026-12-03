@@ -143,17 +143,37 @@ only, plus the legacy `/projects/{project}/connections/{connection}/extractDescr
 `connectionUri` reaches), v1 `POST /environments/{environment}/connections/{connection}:describe-extract`.
 It takes a query slot (503 when none is free).
 
-- **SQL.** On every dialect the route accepts exactly one SELECT statement, checked by the dialect's parser
-  before anything runs. The caller's SQL runs only as a single prepared or extended-protocol
-  statement, never concatenated into a multi-statement batch, and nothing that describes its types
-  or collations wraps the caller's text in DDL it could escape (no `CREATE TEMP VIEW … AS <sql>`,
-  no `SELECT * FROM (<sql>) LIMIT 0`). A managed connection's catalog
+- **SQL.** Per dialect:
+
+  | Dialect | Single-statement mechanism | Describe mechanism |
+  | --- | --- | --- |
+  | Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |
+  | MySQL | `multipleStatements: false` | prepared-statement metadata |
+  | Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |
+  | SQL Server | `sp_describe_first_result_set` | `sp_describe_first_result_set` |
+  | BigQuery | one query job | `dryRun` |
+  | Trino | prepared statement | `DESCRIBE OUTPUT` |
+  | Databricks | one statement per request | `DESCRIBE QUERY` |
+  | DuckDB | Publisher's lockdown parse | Publisher's lockdown parse |
+
+  On every dialect the route accepts exactly one SELECT statement, and the database itself
+  enforces the single statement and describes the query without executing it: Postgres by
+  extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false`
+  and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's
+  describe-only mode; SQL Server by `sp_describe_first_result_set`; BigQuery by one query job,
+  described by `dryRun`; Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one
+  statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse. It runs in a
+  read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped
+  in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the
+  database has verified as single is allowed. A managed connection's catalog
   scope applies as well.
 - **Files.** A DuckDB file read is first held to the connection's file lockdown (its allowed prefixes, and a
   managed connection's scope): a disallowed path answers 400 before any glob runs, so only an
   allowed path can report that it matches no file. A package-relative file read has no package root
-  on this environment-scoped route, so it is refused, as `extract-file-outside-package` in the 200;
-  a file read by URL is described as usual.
+  on this environment-scoped route, so it is refused, as `extract-file-outside-package` in the 200.
+  A file read by URL is refused on this route too, also as `extract-file-outside-package`:
+  describing it would make the remote fetch a URL its caller chose. A URL file in an extract's own
+  package, read by its own server, is unchanged.
 
 - **Request** (`ExtractDescribeRequest`): `sql` (required, at most 1,000,000 characters: the extract
   query's SQL as compiled for that connection); `columns` (required, at most 10,000: each `name`,
@@ -726,9 +746,15 @@ item is owed by the PR or step named.
   v0 `extractDescribe` with its `/projects` alias, v1 `:describe-extract`) with its request, 200,
   errors and the proxy's relay rules as above, which a Credible host must implement too; #2218,
   and phase 2's describe implementations on every dialect, honouring the SQL rule above (one SELECT
-  checked by the dialect's parser, run as one prepared or extended-protocol statement, never wrapped
-  in DDL: Postgres's `CREATE TEMP VIEW … AS <sql>` replaced); the file lockdown's 400 before any glob,
-  and a package-relative file refused on this route; and
+  enforced and described by the database itself, per the table above, in a read-only session or
+  transaction where the dialect offers one, never in DDL or a multi-statement batch: Postgres's
+  `CREATE TEMP VIEW … AS <sql>` replaced); the file lockdown's 400 before any glob, and a
+  package-relative or URL file refused on this route; later, URL files through the proxy only by a
+  per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private
+  addresses refused after DNS resolution and on every redirect, with a generic error ("could not read
+  <url>") that never echoes the remote's response text; verifying that Malloy's DuckDB dialect reads
+  `HUGEINT` as `bigint`, not a float `number`, before the `NUMBER(p,0)` mapping is relied on for `p`
+  from 19 to 38; and
   `extract-origin-unreachable` for a DuckDB path that matches no file.
 - **the rewrite (release step 8).** Generated extracts (compile, derive, bind, then compile against
   the binding, in every `compile_model` scope and what-if too); `generatedFrom`; the inferred
