@@ -1692,12 +1692,37 @@ class SetRowsTest(Base):
                                                               "status": status}}) + "\n")
         return d
 
+    def test_storing_a_changed_set_again_is_a_new_batch_and_a_new_revision(self):
+        # Seen on a run: a key's status changed by hand (provisional to
+        # verified) kept its revision, and a second set-rows wrote the same
+        # batch name, so push loaded nothing new.
+        d = self.a_set()
+        self.R("set-rows", "--from", str(d))
+        first = self.tables()
+        self.a_set(status="verified")
+        self.assertEqual(self.R("set-rows", "--from", str(d))[0], 0)
+        second = sorted(set(self.tables()) - set(first))
+        self.assertEqual(len(second), 1)                  # only the golden changed
+        self.assertTrue(second[0].startswith("opt_golden__"))
+        newest = [g for g in self.rows("opt_golden__") if g["status"] == "verified"]
+        self.assertEqual(newest[0]["revision"], "2")
+        self.assertIn("stored as the next revision: a", self.err)
+
+    def test_storing_the_same_set_again_writes_nothing(self):
+        d = self.a_set()
+        self.R("set-rows", "--from", str(d))
+        first = self.tables()
+        self.R("set-rows", "--from", str(d))
+        self.assertEqual(self.tables(), first)
+        self.assertIn("nothing changed", self.err)
+
     def test_push_refuses_a_loaded_batch_whose_rows_changed_and_names_it(self):
         (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{self.tmp / "store"}"\n')
         d = self.a_set()
         self.R("set-rows", "--from", str(d), "--batch", "fixed")
         self.assertEqual(self.R("push")[0], 0)
         self.a_set(value=2)
+        (self.out / "opt_golden__fixed.csv").unlink()
         self.R("set-rows", "--from", str(d), "--batch", "fixed")
         msg = self.refused("push")
         self.assertIn("opt_golden__fixed.csv", msg)

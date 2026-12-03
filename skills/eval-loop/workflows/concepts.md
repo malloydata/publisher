@@ -409,7 +409,13 @@ inconclusive one is no reason to avoid an edit.
 ## Set states
 
 Each move from one state to another has one writer. Every change is a new
-row with a higher revision, never an edit.
+row with a higher revision, never an edit. `R set-rows` keeps to that when a
+set is stored again: a case or golden the same as its latest stored row is
+not written, and a changed one (a status edited by hand keeps its
+`goldenRevision`) is stored as the next revision. It knows the rows in
+`<out>` and, with local storage, in the store; with a loader command it
+cannot read the host's storage back, so bump `goldenRevision` (or
+`caseRevision`) by hand there.
 
 A question (`case.state`):
 

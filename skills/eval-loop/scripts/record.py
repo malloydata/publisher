@@ -43,7 +43,9 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     store a set directory as case, golden and set_meta rows
                     (a first set for a target, or a migration). With no
                     --batch the batch is named by a hash of its rows, so a
-                    changed set is a new batch
+                    changed set is a new batch. A row the same as the stored
+                    one is not written again; a changed row whose revision is
+                    not above the stored one is stored as the next revision
   R review [--accept QIDS] [--reject QIDS] [--retire QIDS] [--select QIDS]
            [--reviewer WHO]
                     a person's decisions on the set, as rows: accept or reject
@@ -2586,17 +2588,74 @@ def cmd_set_rows(a) -> int:
     st = State.load(a.out)
     wf = st.get("workflow") or ""
     rows = set_store.rows_from_set(src, target, wf, now())
+    bumped = {}
+    for t in ("case", "golden", "set_meta"):
+        rows[t], bumped[t] = new_revisions(t, rows[t], stored_rows(a, t))
     # The default batch name carries a hash of what it holds, so storing a
     # changed set again is a new batch, never the old name with new content.
-    content = {t: [{k: v for k, v in r.items() if k not in ("at", "workflow_run_id")} for r in rs]
+    content = {t: [{k: v for k, v in r.items() if k not in ROW_IDENTITY_SKIP} for r in rs]
                for t, rs in rows.items()}
     digest = hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()[:8]
+    if not any(rows.values()):
+        print(f"# {target}: nothing changed since the set was last stored; nothing written", file=sys.stderr)
+        return 0
     batch = a.batch or f"{slug(target)}_seed_{digest}"
     for t in ("case", "golden", "set_meta"):
         write(a.out, t, batch, rows[t])
+    for t, qids in bumped.items():
+        if qids:
+            print(f"# {t}: {len(qids)} changed since stored, so stored as the next revision: "
+                  f"{', '.join(qids[:10])}", file=sys.stderr)
     print(f"# {target}: {len(rows['case'])} case(s), {len(rows['golden'])} golden(s), set.json "
           f"(batch {batch})", file=sys.stderr)
     return 0
+
+
+# What makes two stored rows of a case or a golden the same row; the rest
+# (when and by which run it was written, its revision, its key) does not.
+ROW_IDENTITY_SKIP = ("at", "workflow_run_id", "revision", "key", "batch")
+
+
+def stored_rows(a, table: str) -> list[dict]:
+    """The rows of `table` R knows were stored: its own CSVs in --out, and,
+    with local storage, the store's folder. A command loader's storage is
+    not read back here."""
+    import pull_set
+    dirs = [a.out]
+    try:
+        st = storage(a)
+        if st["kind"] == "local":
+            dirs.append(st["dir"])
+    except Refused:
+        pass
+    return pull_set.from_csv([d for d in dirs if d.is_dir()], tables={table: None}).get(table, [])
+
+
+def new_revisions(table: str, rows: list[dict], stored: list[dict]) -> tuple[list[dict], list[str]]:
+    """The rows to store: a row the same as the latest stored one for its
+    qid is left out; a changed row whose revision is not above the stored
+    one gets the next revision, so the two can be ordered (a status changed
+    by hand keeps its goldenRevision). Returns (rows, the qids bumped)."""
+    import set_store
+    def same(x: dict, y: dict) -> bool:
+        norm = lambda r: {k: ("true" if v is True else "false" if v is False else "" if v is None else str(v))
+                          for k, v in r.items() if k not in ROW_IDENTITY_SKIP}
+        nx, ny = norm(x), norm(y)
+        return all(nx.get(k, "") == ny.get(k, "") for k in set(nx) | set(ny))
+    latest = set_store.latest(stored)
+    out, bumped = [], []
+    for r in rows:
+        prev = latest.get((str(r.get("target") or ""), str(r.get("qid") or "")))
+        if prev is None:
+            out.append(r)
+            continue
+        if same(r, prev):
+            continue
+        if set_store.revision(r) <= set_store.revision(prev):
+            r = {**r, "revision": set_store.revision(prev) + 1}
+            bumped.append(str(r.get("qid")))
+        out.append(r)
+    return out, bumped
 
 
 def qid_list(v: str | None) -> list[str]:
