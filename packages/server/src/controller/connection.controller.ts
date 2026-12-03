@@ -16,6 +16,7 @@ import {
 } from "../config";
 import {
    BadRequestError,
+   ExtractDescribeOriginRefusedError,
    ConnectionError,
    ConnectionNotFoundError,
    databaseAccessFailure,
@@ -1104,7 +1105,7 @@ export class ConnectionController {
       // reads files at bind, and the environment's instance is locked with
       // its setup's paths allowed (service/extracts/proxy_route.ts).
       if (malloyConnection.dialectName === "duckdb") {
-         throw new BadRequestError(
+         throw new ExtractDescribeOriginRefusedError(
             await refusedDuckdbOrigin(connectionName, request.sql),
          );
       }
