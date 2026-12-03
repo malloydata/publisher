@@ -68,11 +68,15 @@ import {
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
-import { promises as fsp } from "fs";
+import { createReadStream, promises as fsp } from "fs";
 import * as nodePath from "path";
 import { pathToFileURL } from "url";
 import { logger } from "../../logger";
-import { listPackageTree } from "../../utils";
+import {
+   confinedPackagePath,
+   ImportOutsidePackageError,
+   listPackageTree,
+} from "../../utils";
 import type { components } from "../../api";
 import {
    BadRequestError,
@@ -343,15 +347,45 @@ function globRe(pattern: string): RegExp {
    return new RegExp(`^${re}$`);
 }
 
+/** The largest package file an extract names by content: hashed at load. */
+export const PACKAGE_FILE_HASH_CAP = 4 * 1024 ** 3;
+
+/** One package file's content hash, by its real path, modification time and size. */
+const fileHashes = new Map<string, Promise<string>>();
+
+/** `file`'s sha256, streamed, cached while its real path, mtime and size hold. */
+function hashOf(
+   file: string,
+   stats: { mtimeMs: number; size: number },
+): Promise<string> {
+   const key = `${file}\u0000${stats.mtimeMs}\u0000${stats.size}`;
+   let found = fileHashes.get(key);
+   if (!found) {
+      found = new Promise<string>((resolve, reject) => {
+         const hash = createHash("sha256");
+         createReadStream(file)
+            .on("data", (chunk) => hash.update(chunk))
+            .on("error", reject)
+            .on("end", () => resolve(hash.digest("hex")));
+      });
+      fileHashes.set(key, found);
+      found.catch(() => fileHashes.delete(key));
+   }
+   return found;
+}
+
 /**
  * The identity of the package files `relative` matches: each file's
- * package-relative path, size and sha256, sorted. A file of a version is
- * immutable, so the caller caches it per version.
+ * package-relative path, size and sha256, sorted; or why one cannot be
+ * named. A file must be a regular file whose real path is inside the
+ * package (a link out of it, a FIFO, a device, is refused) and no larger
+ * than {@link PACKAGE_FILE_HASH_CAP}. Hashes are cached by real path,
+ * modification time and size, so an edited file is read again.
  */
 async function packageFilesIdentity(
    root: string,
    relative: string,
-): Promise<string> {
+): Promise<{ identity: string } | { refused: string }> {
    const pattern = globRe(relative);
    const files = (await listPackageTree(root))
       .map((f) => nodePath.relative(root, f).replace(/\\/g, "/"))
@@ -359,14 +393,30 @@ async function packageFilesIdentity(
       .sort();
    const out: [string, number, string][] = [];
    for (const file of files) {
-      const bytes = await fsp.readFile(nodePath.join(root, file));
-      out.push([
-         file,
-         bytes.length,
-         createHash("sha256").update(bytes).digest("hex"),
-      ]);
+      let real: string;
+      try {
+         real = await confinedPackagePath(
+            root,
+            pathToFileURL(nodePath.join(root, file)),
+         );
+      } catch (error) {
+         if (error instanceof ImportOutsidePackageError) {
+            return { refused: `${file} leads out of the package` };
+         }
+         throw error;
+      }
+      const stats = await fsp.stat(real);
+      if (!stats.isFile()) {
+         return { refused: `${file} is not a regular file` };
+      }
+      if (stats.size > PACKAGE_FILE_HASH_CAP) {
+         return {
+            refused: `${file} is larger than ${PACKAGE_FILE_HASH_CAP} bytes, the most an extract names by its content at load`,
+         };
+      }
+      out.push([file, stats.size, await hashOf(real, stats)]);
    }
-   return JSON.stringify(out);
+   return { identity: JSON.stringify(out) };
 }
 
 /** A SQL string literal. */
@@ -1593,21 +1643,18 @@ export class ExtractBinder {
     */
    private manifestEntries: () => readonly ExtractManifestEntry[] = () => [];
 
-   /** Package files' identities, by their pattern: immutable within a version. */
-   private readonly fileIdentities = new Map<string, Promise<string>>();
-
-   private packageFiles(relative: string): Promise<string> {
-      let found = this.fileIdentities.get(relative);
-      if (!found) {
-         found = packageFilesIdentity(
-            nodePath.resolve(this.pkg.packagePath),
-            relative,
-         );
-         this.fileIdentities.set(relative, found);
-         // A failed read is not kept: the next compile reads again.
-         found.catch(() => this.fileIdentities.delete(relative));
-      }
-      return found;
+   /**
+    * The package files `relative` names, by content: read at each compile,
+    * each file's hash cached while its real path, mtime and size hold, so
+    * watch mode sees an edited file.
+    */
+   private packageFiles(
+      relative: string,
+   ): Promise<{ identity: string } | { refused: string }> {
+      return packageFilesIdentity(
+         nodePath.resolve(this.pkg.packagePath),
+         relative,
+      );
    }
 
    /** Each declaration's describe notices, by its file and line. */
@@ -1998,7 +2045,15 @@ export class ExtractBinder {
                   nodePath.resolve(this.pkg.packagePath),
                );
                if (verdict && "file" in verdict) {
-                  files.push(await this.packageFiles(verdict.file));
+                  const named = await this.packageFiles(verdict.file);
+                  if ("identity" in named) {
+                     files.push(named.identity);
+                  } else {
+                     refusals.push({
+                        code: "extract-file-outside-package",
+                        message: `${d.queryName} reads the file ${read.path} on ${c}, outside the package (${named.refused}): an extract reads a file by a path inside the package or by a URL`,
+                     });
+                  }
                } else if (verdict) {
                   refusals.push(verdict);
                }

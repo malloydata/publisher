@@ -17,6 +17,7 @@ import {
    type Connection,
 } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -1352,6 +1353,71 @@ query: q_extract is pg.table('data/*.csv') -> { select: * }
       expect(first).toMatch(/^q__x[0-9a-f]{16}$/);
       expect(await addressFor("id\n1\n")).toBe(first);
       expect(await addressFor("id\n1\n2\n")).not.toBe(first);
+   });
+
+   it("refuses a package file that leads out of the package or is not a regular file", async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outside-"));
+      fs.writeFileSync(path.join(outside, "secret.csv"), "s\n1\n");
+      for (const [name, plant] of [
+         [
+            "link",
+            (dir: string) =>
+               fs.symlinkSync(
+                  path.join(outside, "secret.csv"),
+                  path.join(dir, "data/evil.csv"),
+               ),
+         ],
+         [
+            "fifo",
+            (dir: string) =>
+               execFileSync("mkfifo", [path.join(dir, "data/pipe.csv")]),
+         ],
+      ] as const) {
+         const dir = writePackage(`planted_${name}`, {
+            "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+            "data/a.csv": "id\n1\n",
+         });
+         plant(dir);
+         const binder = binderFor(`planted_${name}`, dir);
+         const bound = (await binder.lookup(
+            "credible",
+         )) as ExtractBoundConnection;
+         const error = await failureOf(
+            bound.runSQL(
+               `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
+            ),
+         );
+         expect([name, errorReason(error)]).toEqual([name, "EXTRACT_REFUSED"]);
+         expect((error as Error).message).toContain(
+            "extract-file-outside-package",
+         );
+      }
+   });
+
+   it("reads an edited package file again: its address moves in the same binding", async () => {
+      const dir = writePackage("edited", {
+         "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/a.csv') -> { select: * }
+`,
+         "data/a.csv": "id\n1\n",
+      });
+      const binder = binderFor("edited", dir);
+      const first = [
+         ...((await binder.lookup("credible")) as ExtractBoundConnection)
+            .addresses,
+      ][0];
+      fs.writeFileSync(path.join(dir, "data/a.csv"), "id\n1\n2\n3\n");
+      const second = [
+         ...(
+            (await binder.lookup(
+               "credible",
+               await binder.scan(),
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      expect(second).not.toBe(first);
    });
 
    it("binds a table named in full, or a file by URL or a path inside the package", async () => {
