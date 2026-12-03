@@ -1186,6 +1186,48 @@ describe("the extracts contract", () => {
       }
    });
 
+   it("the origin streams' additions", () => {
+      const origin =
+         "`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-precision-lost`";
+      for (const schemas of [v0, v1]) {
+         expect(schemas.ExtractFindingCode.enum).toContain(
+            "extract-collation-unsupported",
+         );
+         expect(schemas.ExtractFindingCode.enum).toContain(
+            "extract-precision-lost",
+         );
+         expect(
+            flat(schemas.ExtractStatus.properties?.state?.description),
+         ).toContain(origin);
+      }
+      const d = flat(docs);
+      expect(d.split(origin).length - 1).toBe(2);
+      const row = (begin: string) =>
+         flat(docs.split("\n").find((l) => l.startsWith(begin)));
+      expect(row("| `extract-collation-unsupported`")).toContain(
+         "(Snowflake's `-pi`)",
+      );
+      expect(row("| `extract-collation-unsupported`")).toContain(
+         "none (`fix: []`)",
+      );
+      expect(row("| `extract-precision-lost`")).toContain(
+         "`an extract must hold every value exactly, and its timestamps hold microseconds`",
+      );
+      expect(row("| `extract-precision-lost`")).toContain(
+         "a generation already bound keeps serving, as for any origin-state finding",
+      );
+      for (const phrase of [
+         "Snowflake `TIMESTAMP_LTZ` is stored as a UTC `TIMESTAMP`, so its Malloy type stays `timestamp`.",
+         "**Collations are never kept.** DuckLake stores no collation",
+         "a DuckDB column collated `NOCASE` or `NOACCENT` included",
+         "`POST {connectionUri}/extractDescribe` on the v0 `/environments` routes and the `/projects` alias, added by #2218. Its request, response and errors are **pending #2218's shape**.",
+         "the proxy describe route, `POST {connectionUri}/extractDescribe` (v0 `/environments` and the `/projects` alias, and its v1 form)",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+      expect(d).not.toContain("keep their collation");
+   });
+
    it("docs/extracts.md words every finding code with its class", () => {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),

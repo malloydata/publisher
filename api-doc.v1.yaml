@@ -6462,7 +6462,7 @@ components:
               by a load finding (`finding`), with no generation bound.
               Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
               still serve. Only a finding from the origin's state
-              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained` and `extract-collation-unacknowledged`), on an extract with a generation
+              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-precision-lost`), on an extract with a generation
               bound at its current address in the manifest bound at (re)load,
               does not refuse it: it stays `bound` and keeps serving that
               generation, with `finding` set and a package warning naming it,
@@ -6540,6 +6540,8 @@ components:
         - extract-type-unmapped
         - extract-numeric-unconstrained
         - extract-collation-unacknowledged
+        - extract-collation-unsupported
+        - extract-precision-lost
         - extract-caller-dependent
         - extract-origin-unreachable
         - extract-origin-unsupported
