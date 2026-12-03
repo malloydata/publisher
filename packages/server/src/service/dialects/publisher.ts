@@ -168,6 +168,8 @@ async function fetchFromPublisherDataplane<T>(
    pathSuffix: string,
    /** Most bytes of the answer read; absent, the whole answer. */
    maxBytes?: number,
+   /** The caller's abort, besides the introspection timeout. */
+   signal?: AbortSignal,
 ): Promise<T> {
    const publisher = connection.publisherConnection;
    // Type-narrowing guard only; the user-facing validation is
@@ -187,7 +189,12 @@ async function fetchFromPublisherDataplane<T>(
    try {
       response = await fetch(url, {
          headers,
-         signal: AbortSignal.timeout(PUBLISHER_INTROSPECTION_TIMEOUT_MS),
+         signal: signal
+            ? AbortSignal.any([
+                 signal,
+                 AbortSignal.timeout(PUBLISHER_INTROSPECTION_TIMEOUT_MS),
+              ])
+            : AbortSignal.timeout(PUBLISHER_INTROSPECTION_TIMEOUT_MS),
       });
    } catch (error) {
       // Network-level failure (no HTTP status). Never echo the token-bearing
@@ -375,6 +382,7 @@ async function tableStatsForPublisher(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
+   signal?: AbortSignal,
 ): Promise<ApiTableStats> {
    let answer: unknown;
    try {
@@ -382,6 +390,7 @@ async function tableStatsForPublisher(
          connection,
          `${remoteTablePath(schemaName, tablePath)}/stats`,
          METADATA_MAX_BYTES,
+         signal,
       );
    } catch (error) {
       if (notServed(error)) {
