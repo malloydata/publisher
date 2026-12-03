@@ -1308,7 +1308,7 @@ describe("the extracts contract", () => {
          ]?.post;
       for (const [op, statuses] of [
          [v0Op, ["200", "400", "401", "404", "424", "500", "503"]],
-         [v1Op, ["200", "400", "404", "424", "500", "503"]],
+         [v1Op, ["200", "400", "404", "413", "424", "429", "500", "503"]],
       ] as const) {
          expect(sorted(Object.keys(op?.responses ?? {}))).toEqual(
             sorted([...statuses]),
@@ -1384,6 +1384,50 @@ describe("the extracts contract", () => {
          expect(d).toContain(phrase);
       }
       expect(d).not.toContain("pending #2218's shape");
+      // SQL, files and relay: one wording, in both specs and the docs.
+      const sqlRule =
+         "On every dialect the route accepts exactly one SELECT statement, checked by the dialect's parser before anything runs. The caller's SQL runs only as a single prepared or extended-protocol statement, never concatenated into a multi-statement batch, and nothing that describes its types or collations wraps the caller's text in DDL it could escape";
+      const fileRule =
+         "a disallowed path answers 400 before any glob runs, so only an allowed path can report that it matches no file. A package-relative file read has no package root on this environment-scoped route, so it is refused";
+      const relayRule =
+         "It overwrites every relayed finding's and notice's `location` and target form with the values it sent, relays `message` and `why` as text only, and accepts a `duckdbType` only when it is a type Publisher maps.";
+      const failClosed =
+         "or any malformed field makes the whole describe `extract-origin-unreachable`, failing closed";
+      const v0Desc = flat(
+         (v0Op as { description?: string } | undefined)?.description,
+      );
+      const v1Desc = flat(
+         (v1Op as { description?: string } | undefined)?.description,
+      );
+      for (const text of [v0Desc, v1Desc, d]) {
+         for (const rule of [sqlRule, fileRule, relayRule, failClosed]) {
+            expect(text).toContain(rule);
+         }
+         expect(text).not.toContain("as `sqlSource` checks it");
+         expect(text).not.toContain("as `run-sql` checks it");
+      }
+      for (const schemas of [v0, v1]) {
+         expect(flat(schemas.ExtractDescribeRequest.description)).toContain(
+            sqlRule,
+         );
+      }
+      expect(d).toContain(
+         "phase 2's describe implementations on every dialect, honouring the SQL rule above",
+      );
+      // Snowflake integers, and the collation example by axis.
+      expect(d).toContain(
+         "`NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to `HUGEINT` when it is at most 38, so its Malloy type stays `bigint`.",
+      );
+      const collation = flat(
+         docs
+            .split("\n")
+            .find((l) => l.startsWith("| `extract-collation-unacknowledged`")),
+      );
+      expect(collation).toContain("so <equal> may hold there");
+      expect(collation).toContain(
+         "case `'Acme' = 'ACME'` (`'Acme' != 'ACME'`), accent `'é' = 'e'` (`'é' != 'e'`), trim or padding `'a' = 'a '` (`'a' != 'a '`)",
+      );
+      expect(collation).not.toContain("so 'Acme' = 'ACME' may hold there");
       expect(d).toContain(
          "- `extract-file-outside-package` split from `extract-table-unqualified`;",
       );
