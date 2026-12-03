@@ -10,7 +10,9 @@ import {
    buildFilterClause,
    injectFilterRefinement,
    parseFilterAnnotation,
+   parseFilterNotes,
    parseFilters,
+   servedFilters,
    FilterValidationError,
    type FilterDefinition,
    type FilterParams,
@@ -173,6 +175,16 @@ describe("service/filter", () => {
          expect(filters[1].required).toBe(true);
       });
 
+      it("drops a malformed note alone, keeping the well-formed notes beside it", () => {
+         const filters = parseFilters([
+            "#(filter) dimension=region type=in required",
+            "#(filter) name=bad dimension=status type=between",
+            "#(filter) dimension=status type=equal",
+         ]);
+         expect(filters.map((f) => f.name)).toEqual(["region", "status"]);
+         expect(filters[0].required).toBe(true);
+      });
+
       it("returns empty array when no filter annotations", () => {
          const filters = parseFilters(["#(doc) some docs", "# hidden"]);
          expect(filters).toHaveLength(0);
@@ -238,6 +250,33 @@ describe("service/filter", () => {
    // buildFilterClause
    // -----------------------------------------------------------------------
    describe("buildFilterClause", () => {
+      it("refuses a source whose required note does not parse, whatever values are given", () => {
+         const filters = servedFilters(
+            parseFilterNotes([
+               "#(filter) dimension=region type=in",
+               "#(filter) name=tenant dimension=customer_id type=equl required",
+            ]),
+         );
+         expect(() =>
+            buildFilterClause(filters, { region: ["US"], tenant: "cust_a" }),
+         ).toThrow(FilterValidationError);
+         expect(() => buildFilterClause(filters, {})).toThrow(
+            /Required filter "tenant" cannot be applied/,
+         );
+      });
+
+      it("drops a malformed note that is not required, and still applies the rest", () => {
+         const filters = servedFilters(
+            parseFilterNotes([
+               "#(filter) dimension=region type=in",
+               "#(filter) name=bad dimension=status type=between",
+            ]),
+         );
+         expect(buildFilterClause(filters, { region: ["US"] })).toContain(
+            "region",
+         );
+      });
+
       const equalFilter: FilterDefinition = {
          name: "status",
          dimension: "status",

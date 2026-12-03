@@ -36,6 +36,31 @@ export interface FilterDefinition {
    implicit: boolean;
    /** Must be provided for every query (or error). */
    required: boolean;
+   /**
+    * Set on a `required` note that does not parse: why it does not. Such a
+    * filter cannot be applied, so the source answers no query until the note
+    * is fixed ({@link buildFilterClause} refuses), rather than serving the rows
+    * the filter was declared to require a value for.
+    */
+   invalid?: string;
+}
+
+/** A `#(filter)` note that does not parse, dropped on its own. */
+export interface InvalidFilterNote {
+   /** The note as written. */
+   annotation: string;
+   /** Why it does not parse. */
+   message: string;
+   /** Whether the note carries the `required` flag. */
+   required: boolean;
+   /** Its `name=`, else its `dimension=`, when the note gives one. */
+   name?: string;
+}
+
+/** A source's `#(filter)` notes, the well-formed ones and the rest. */
+export interface ParsedFilterNotes {
+   filters: FilterDefinition[];
+   invalid: InvalidFilterNote[];
 }
 
 /** Filter values provided at query time, keyed by filter name. */
@@ -144,18 +169,86 @@ export function sourceFilterNotes(
    return collected.reverse().flat();
 }
 
-/** Extract all `#(filter)` definitions from a source's `blockNotes`. */
-export function parseFilters(annotations: string[]): FilterDefinition[] {
-   // Keyed by name so an extending source's annotations, which come after
-   // the inherited base's, override them.
+/**
+ * Parse a source's `#(filter)` notes one at a time, so a malformed note is
+ * dropped alone and the well-formed notes beside it still apply. Keyed by
+ * name, so an extending source's notes, which come after the inherited
+ * base's, override them; a malformed override leaves the base's filter in
+ * place.
+ */
+export function parseFilterNotes(annotations: string[]): ParsedFilterNotes {
    const byName = new Map<string, FilterDefinition>();
+   const invalid: InvalidFilterNote[] = [];
    for (const annotation of annotations) {
-      const parsed = parseFilterAnnotation(annotation);
+      let parsed: FilterDefinition | null;
+      try {
+         parsed = parseFilterAnnotation(annotation);
+      } catch (error) {
+         invalid.push(invalidNote(annotation, error));
+         continue;
+      }
       if (parsed) {
          byName.set(parsed.name, parsed);
       }
    }
-   return [...byName.values()];
+   return { filters: [...byName.values()], invalid };
+}
+
+/** The well-formed `#(filter)` definitions among a source's notes. */
+export function parseFilters(annotations: string[]): FilterDefinition[] {
+   return parseFilterNotes(annotations).filters;
+}
+
+/**
+ * The filters a query must apply: the well-formed definitions, plus one
+ * `invalid` entry per malformed `required` note, which makes
+ * {@link buildFilterClause} refuse the source's queries. A malformed note
+ * that is not required is dropped (its warning says so).
+ */
+export function servedFilters(notes: ParsedFilterNotes): FilterDefinition[] {
+   return [
+      ...notes.filters,
+      ...notes.invalid
+         .filter((note) => note.required)
+         .map((note) => ({
+            name: note.name ?? FILTER_ANNOTATION_PREFIX,
+            dimension: "",
+            type: "equal" as const,
+            implicit: false,
+            required: true,
+            invalid: note.message,
+         })),
+   ];
+}
+
+function invalidNote(annotation: string, error: unknown): InvalidFilterNote {
+   const tokens = tokenize(
+      annotation.trim().slice(FILTER_ANNOTATION_PREFIX.length).trim(),
+   );
+   const valueOf = (key: string): string | undefined => {
+      const token = tokens.find((t) => t.toLowerCase().startsWith(`${key}=`));
+      return token === undefined ? undefined : token.slice(key.length + 1);
+   };
+   return {
+      annotation: annotation.trim(),
+      message: error instanceof Error ? error.message : String(error),
+      required: tokens.some((t) => t.toLowerCase() === "required"),
+      name: valueOf("name") ?? valueOf("dimension"),
+   };
+}
+
+/**
+ * The `#(filter)` notes a source carries under its own `notes` key, where
+ * Malloy files a note written on the definition rather than on the
+ * statement. {@link sourceFilterNotes} reads `blockNotes` only, so these
+ * never apply.
+ */
+export function unreadFilterNotes(
+   annotations: { notes?: { text: string }[] } | undefined,
+): string[] {
+   return (annotations?.notes ?? [])
+      .map((note) => note.text.trim())
+      .filter((text) => text.startsWith(FILTER_ANNOTATION_PREFIX));
 }
 
 // ---------------------------------------------------------------------------
@@ -233,6 +326,7 @@ export function filterHasValue(
    filter: FilterDefinition,
    params: FilterParams,
 ): boolean {
+   if (filter.invalid !== undefined) return false;
    const value = params[filter.name];
    return (
       value !== undefined &&
@@ -250,6 +344,15 @@ export function buildFilterClause(
    params: FilterParams,
 ): string {
    const predicates: string[] = [];
+
+   // A required filter whose note does not parse cannot be applied: refuse
+   // rather than answer without it.
+   const unusable = filters.find((filter) => filter.invalid !== undefined);
+   if (unusable) {
+      throw new FilterValidationError(
+         `Required filter "${unusable.name}" cannot be applied: its #(filter) annotation is malformed (${unusable.invalid}). Fix the annotation to query this source.`,
+      );
+   }
 
    for (const filter of filters) {
       if (!filterHasValue(filter, params)) {

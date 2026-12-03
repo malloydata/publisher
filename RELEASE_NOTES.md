@@ -21,6 +21,16 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a malformed `#(filter)` annotation no longer drops the well-formed filters beside it
+
+**[fix] One malformed `#(filter)` annotation on a source no longer turns off every filter on it (pre-existing, 0.18.10 and earlier).** The notes were parsed together and the first bad one threw, so the source got no filters at all: required filters stopped being required, supplied filter values were ignored, and queries answered unfiltered, with no error and nothing in `Package.warnings`. Now each note is parsed on its own:
+
+- **A malformed note is dropped alone** and the source's well-formed filters still apply. The package carries a `filter-annotation-invalid` warning naming the note (`warn`).
+- **A malformed note that is `required`** makes the source answer no query until it is fixed: each query is refused with the same 400 a missing required value gets (`required_filter`), saying which filter cannot be applied, and the warning is an `error`. Answering without a filter the author declared required is what this fix stops.
+- **A `#(filter)` written between `source:` and the source's name** is filed by Malloy where filters are not read, so it still does not apply; the package now carries a `filter-annotation-not-read` warning for it. Move the note above the `source:` statement.
+
+**Who is affected:** a package whose source has a malformed `#(filter)` beside well-formed ones. Its queries now apply the well-formed filters, so a query that omits a required filter's value answers 400 where it answered unfiltered. A source whose required filter itself is malformed answers 400 to every query until the annotation is fixed. Check `Package.warnings` for `filter-annotation-invalid` and `filter-annotation-not-read` after upgrading.
+
 ## [Unreleased] — a fatal DuckDB error no longer breaks a connection until restart
 
 **[fix] A DuckDB `INTERNAL` or `FATAL` error now costs the statements in flight, not the connection (pre-existing, 0.18.10 and earlier).** The error invalidated the shared DuckDB instance, and every later query on that connection failed on that server until it restarted; its other connections were unaffected. Now the statement that crashed the instance answers a `400` (`reason: CONNECTION_CRASHED_BY_QUERY`, below). Every other statement in flight on that instance is interrupted, so a long query does not hold the replacement, and answers a retryable `503` (`reason: CONNECTION_REPLACING`, `Retry-After: 5`), since the same query succeeds on the fresh instance. The next lookup gets a fresh instance. What recovers:

@@ -962,6 +962,7 @@ describe("service/package", () => {
             getDeclaredQueryMetadata: () => [],
             getDeclaredSourceQueryMetadata: () => [],
             declaredFilterSourceNames: () => [],
+            declaredFilterNoteFindings: () => [],
             declaredDeprecatedPersistAnnotations: () => [],
             persistedViewBuilds: () => [],
             servedCopyProblems: () => [],
