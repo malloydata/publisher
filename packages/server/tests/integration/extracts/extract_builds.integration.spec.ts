@@ -620,6 +620,83 @@ describe.skipIf(!url)("extract builds", () => {
       expect(forged.failure?.reason).toMatch(/is not at snapshot 1/);
    });
 
+   it("fails a build whose rows hold a value the copy cannot hold, as its SourceFailure with the finding, writing nothing", async () => {
+      // An origin's exact read, as an origin stream adds one: a check
+      // column the build reads and drops, here flagging id 3.
+      const finding = (value: string) => ({
+         code: "extract-precision-lost" as const,
+         severity: "error" as const,
+         location: { file: "a.malloy", queryName: "precise_extract" },
+         message: `precise_extract.updated_at holds ${value} on pg, a TIMESTAMP_NTZ(9) with a digit past the microsecond; the extract stores timestamps to the microsecond`,
+         why: "an extract must hold every value exactly, and its timestamps hold microseconds",
+         fix: [],
+      });
+      const originReads: ExtractBuildContext["originReads"] = new Map([
+         [
+            "postgres",
+            (p: PlannedExtract) => ({
+               sql: `SELECT q.*, CASE WHEN q."id" = 3 THEN 'id 3' END AS "__check" FROM (${p.sql}) q`,
+               checks: ["__check"],
+               findings: (row: Record<string, unknown>) =>
+                  row.__check ? [finding(String(row.__check))] : [],
+            }),
+         ],
+      ]);
+      await origin.runSQL(
+         "CREATE TABLE public.precise (id bigint primary key, updated_at timestamp, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.precise VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 2.20)",
+      );
+      const p = planned("precise", {
+         incremental: { watermark: "updated_at" },
+      });
+      const withReads = async (generation: number, base?: ManifestEntry) => {
+         const saved = context;
+         context = { ...context, originReads };
+         try {
+            return await build(p, generation, base);
+         } finally {
+            context = saved;
+         }
+      };
+      // Clean rows: built, the check column left out of the copy.
+      const g1 = await withReads(1);
+      expect(g1.failure).toBeUndefined();
+      expect(g1.entry.schema?.map((c) => c.name)).toEqual([
+         "id",
+         "updated_at",
+         "amount",
+      ]);
+      const columns = await lake([
+         `SELECT list(column_name ORDER BY column_index) AS c FROM duckdb_columns() WHERE table_name = '${p.address}__g1'`,
+      ]);
+      expect(columns[0].c).toEqual(["id", "updated_at", "amount"]);
+      // A delta that meets the value fails, and commits nothing.
+      await origin.runSQL(
+         "INSERT INTO public.precise VALUES (3, '2026-01-03', 3.30)",
+      );
+      const before = await snapshotCount();
+      const g2 = await withReads(2, g1.entry);
+      expect(g2.entry).toBeUndefined();
+      expect(g2.failure).toMatchObject({
+         code: "extract-precision-lost",
+         reason: finding("id 3").message,
+         retryable: false,
+         extractFinding: finding("id 3"),
+      });
+      expect(await snapshotCount()).toBe(before);
+      expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
+      // A full build that meets it writes no table.
+      const g3 = await withReads(3);
+      expect(g3.failure?.code).toBe("extract-precision-lost");
+      expect(
+         await lake([
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g3'`,
+         ]),
+      ).toEqual([{ n: "0" }]);
+   });
+
    it("refuses a chained build that would read a table that is not one of the package's extracts", async () => {
       const down = planned("leak", {
          originConnection: "credible",

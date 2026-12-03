@@ -97,6 +97,47 @@ const ORIGIN_BUILDS: ReadonlySet<string> = new Set(PASSTHROUGH_SOURCE_TYPES);
 /** A build that failed for a reason a retry will not change. */
 export class ExtractBuildRefusedError extends Error {}
 
+type ExtractFinding = components["schemas"]["ExtractFinding"];
+
+/**
+ * A build that failed on what its rows hold (`extract-precision-lost`: a
+ * value the copy cannot hold exactly), carrying the finding: reported as its
+ * `SourceFailure` with the finding's code as `code`, its message as
+ * `reason`, the finding as `extractFinding`, and not retryable.
+ */
+export class ExtractBuildFindingError extends ExtractBuildRefusedError {
+   constructor(readonly finding: ExtractFinding) {
+      super(finding.message);
+   }
+}
+
+/**
+ * How one origin's rows are read exactly, beyond the passthrough's own
+ * conversion (design §7, "The build read path"): the SQL the origin runs,
+ * which may add check columns the build reads and drops, and the findings
+ * a row of those checks' first values fails the build with. Each origin
+ * stream adds its own (the Snowflake stream's sub-microsecond check,
+ * `extract-precision-lost`); an origin with none reads the extract's SQL as
+ * it is.
+ */
+export interface ExtractOriginRead {
+   /** The SQL the origin runs, the extract's columns and any check column. */
+   readonly sql: string;
+   /** The check columns `sql` adds: each read, then left out of the copy. */
+   readonly checks: readonly string[];
+   /** The findings the checks' first values (`min` of each) fail the build with. */
+   findings(row: Record<string, unknown>): ExtractFinding[];
+}
+
+/** Each origin type's exact read of an extract's SQL, where it has one. */
+export type ExtractOriginReads = ReadonlyMap<
+   string,
+   (planned: PlannedExtract) => ExtractOriginRead
+>;
+
+/** The origin reads production builds use: none yet; each origin stream adds its own. */
+const ORIGIN_READS: ExtractOriginReads = new Map();
+
 /** What an extract run needs of its environment. */
 export interface ExtractBuildContext {
    environment: Pick<
@@ -118,6 +159,8 @@ export interface ExtractBuildContext {
    now?: () => Date;
    /** Test seam for the passthrough (`buildSourceIntoStorage`). */
    deps?: BuildSessionDeps;
+   /** Test seam for the origins' exact reads; production reads {@link ORIGIN_READS}. */
+   originReads?: ExtractOriginReads;
 }
 
 /** One generation as this run wrote it, for the chained builds after it. */
@@ -164,10 +207,17 @@ export async function buildExtracts(
          });
       } catch (error) {
          failed.add(target);
+         const finding =
+            error instanceof ExtractBuildFindingError
+               ? error.finding
+               : undefined;
          failures[planned.sourceEntityId] = {
             sourceEntityId: planned.sourceEntityId,
             sourceName: planned.queryName,
-            reason: `extract ${planned.target} generation ${order.generation}: ${errMessage(error)}`,
+            reason: finding
+               ? finding.message
+               : `extract ${planned.target} generation ${order.generation}: ${errMessage(error)}`,
+            ...(finding ? { code: finding.code, extractFinding: finding } : {}),
             materializedTableId: order.instruction.materializedTableId,
             physicalTableName: order.table,
             connectionName: planned.originConnection,
@@ -356,27 +406,40 @@ async function buildFromOrigin(
          `its origin ${planned.originConnection} is a ${origin.type ?? "unknown"} connection, which no extract build reads yet (Postgres, BigQuery and Snowflake do)`,
       );
    }
+   // The origin's exact read, when it has one: its SQL, and the checks the
+   // build reads and leaves out of the copy.
+   const read = (context.originReads ?? ORIGIN_READS).get(origin.type ?? "")?.(
+      planned,
+   ) ?? { sql: planned.sql, checks: [], findings: () => [] };
    const common = {
       destinationName: site.destinationName,
       destinationConnection: site.destinationConnection,
       sourceConnection: origin,
-      buildSQL: planned.sql,
+      buildSQL: read.sql,
       physicalTableName: order.table,
       environmentPath: site.environmentPath,
       ...(context.signal ? { signal: context.signal } : {}),
       ...(context.deps ? { deps: context.deps } : {}),
    };
+   const checks = new Set(read.checks);
    if (order.mode === "full") {
       const built = await buildSourceIntoStorage({
          ...common,
          declaredColumns: planned.columns,
          extract: {
-            beforeCommit: (session, alias) =>
-               session
-                  .runSQL(
-                     tagCommitSql(alias, planned.address, order.generation),
-                  )
-                  .then(() => undefined),
+            beforeCommit: async (session, alias) => {
+               // In the transaction: a finding rolls the table back.
+               const target = quoted(alias, site.schema, order.table);
+               await refuseOnFindings(session, target, read);
+               for (const check of read.checks) {
+                  await session.runSQL(
+                     `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(check, STORAGE_DIALECT)}`,
+                  );
+               }
+               await session.runSQL(
+                  tagCommitSql(alias, planned.address, order.generation),
+               );
+            },
          },
       });
       const snapshot = await withDestinationSession(
@@ -393,7 +456,9 @@ async function buildFromOrigin(
       return {
          snapshot,
          schema: built.schema.flatMap((c) =>
-            c.name && c.type ? [{ name: c.name, type: c.type }] : [],
+            c.name && c.type && !checks.has(c.name)
+               ? [{ name: c.name, type: c.type }]
+               : [],
          ),
          rowCount: built.rowCount,
       };
@@ -407,7 +472,7 @@ async function buildFromOrigin(
                order,
                site,
                session,
-               planned.sql,
+               read,
                (deltaSQL) =>
                   (context.deps?.read ?? issuePassthroughRead)(
                      session,
@@ -484,7 +549,13 @@ async function buildChained(
          }
          const sql = pinSnapshots(renamed, pins);
          if (order.mode === "incremental") {
-            return commitDelta(order, site, session, sql, async (d) => d);
+            return commitDelta(
+               order,
+               site,
+               session,
+               { sql, checks: [], findings: () => [] },
+               async (d) => d,
+            );
          }
          const target = quoted(site.destinationName, site.schema, order.table);
          const schema = await createTableAndDescribe(session, target, sql, {
@@ -515,6 +586,30 @@ async function buildChained(
    );
 }
 
+/**
+ * Fail the build with the first finding `read`'s checks raise over the rows
+ * of `relation` (the table being written, or a delta's stage), in the
+ * transaction that writes them, so nothing of it commits.
+ */
+async function refuseOnFindings(
+   session: DuckDBConnection,
+   relation: string,
+   read: ExtractOriginRead,
+): Promise<void> {
+   if (read.checks.length === 0) return;
+   const [row] = await rowsOf(
+      session,
+      `SELECT ${read.checks
+         .map((c) => {
+            const q = quoteIdentifier(c, STORAGE_DIALECT);
+            return `min(${q}) AS ${q}`;
+         })
+         .join(", ")} FROM ${relation}`,
+   );
+   const [finding] = read.findings(row ?? {});
+   if (finding) throw new ExtractBuildFindingError(finding);
+}
+
 /** The rows a table holds now, or null when they cannot be counted. */
 async function countOf(
    session: DuckDBConnection,
@@ -540,7 +635,7 @@ async function commitDelta(
    order: ExtractBuildOrder,
    site: Site,
    session: IsolatedSessionConnection,
-   sourceSQL: string,
+   read: ExtractOriginRead,
    readDelta: (deltaSQL: string) => Promise<string>,
 ): Promise<Written1> {
    const { planned } = order;
@@ -611,12 +706,12 @@ async function commitDelta(
       const deltaSQL = start
          ? deltaSelect({
               dialect,
-              sourceSQL,
+              sourceSQL: read.sql,
               watermarkName: incremental.watermark,
               start,
               end: undefined,
            })
-         : sourceSQL;
+         : read.sql;
       const select = await readDelta(deltaSQL);
       const staged = quoteIdentifier(
          `__extract_delta_${planned.address}_${order.generation}`,
@@ -624,6 +719,9 @@ async function commitDelta(
       );
       await session.runSQL(`CREATE TEMP TABLE ${staged} AS (${select})`);
       try {
+         // A delta that meets a value the copy cannot hold fails here,
+         // before it writes anything.
+         await refuseOnFindings(session, staged, read);
          if (incremental.mergeKey !== undefined) {
             const key = quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT);
             await session.runSQL(
@@ -636,8 +734,12 @@ async function commitDelta(
                `DELETE FROM ${target} WHERE ${watermark} >= ${renderSqlBound(start, STORAGE_DIALECT)}`,
             );
          }
+         const without =
+            read.checks.length > 0
+               ? ` EXCLUDE (${read.checks.map((c) => quoteIdentifier(c, STORAGE_DIALECT)).join(", ")})`
+               : "";
          await session.runSQL(
-            `INSERT INTO ${target} BY NAME SELECT * FROM ${staged}`,
+            `INSERT INTO ${target} BY NAME SELECT *${without} FROM ${staged}`,
          );
       } finally {
          await session.runSQL(`DROP TABLE IF EXISTS ${staged}`).catch(() => {});
