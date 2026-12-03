@@ -26,6 +26,7 @@ import {
   commitOf,
   commitsBetween,
   lastRelease,
+  releaseTags,
 } from "./git.mjs";
 import { authorsOf, repo } from "./github.mjs";
 import { DIRS, LINES } from "./paths.mjs";
@@ -113,9 +114,15 @@ export function nextRelease({
         `${l.line.id} would be a major release; while Publisher is pre-1.0 a breaking change is a minor`,
       );
     }
-    l.version = l.level
-      ? bumpVersion((l.abandoned ?? l.last).version, l.level)
-      : null;
+    // From the last finished release, at the level of everything since it,
+    // then past any version a tag already claims: after an abandoned v0.20.0,
+    // a fix is v0.20.1, not a second minor.
+    let version = l.level ? bumpVersion(l.last.version, l.level) : null;
+    const taken = new Set(releaseTags(l.line, { cwd }).map((t) => t.version));
+    while (version && taken.has(version)) {
+      version = bumpVersion(version, "patch");
+    }
+    l.version = version;
   }
   return { sha, committedAt, anchor, lines };
 }

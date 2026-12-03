@@ -163,4 +163,23 @@ describe("a release tagged but not finished", () => {
     expect(p.abandoned).toEqual([]);
     expect(p.prs).toEqual([15]);
   });
+
+  it("after an abandoned breaking release, a fix is a patch of that version, not a second minor", () => {
+    git("tag", "v0.19.2");
+    land("feat!: break (#16)", { "packages/server/src/a.ts": "7" });
+    git("tag", "v0.20.0");
+    land("fix(server): after the break (#17)", {
+      "packages/server/src/a.ts": "8",
+    });
+    const p = releasePlan(
+      nextRelease({
+        cwd: dir,
+        fallbackVersion: npm,
+        finished: (tag: string) => tag !== "v0.20.0",
+      }),
+      { repoUrl: "u" },
+    );
+    expect(p.primary?.tag).toBe("v0.20.1");
+    expect(p.abandoned).toEqual(["v0.20.0"]);
+  });
 });
