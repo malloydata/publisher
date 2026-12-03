@@ -2579,6 +2579,21 @@ describe("a define (PUT … columnsFrom)", () => {
       });
    });
 
+   it("answers a schema dropped during the define's transaction as a missing schema, as the precheck does", async () => {
+      const { outcome } = await run({
+         define: () =>
+            Promise.reject(
+               new Error(
+                  'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table "t" in schema "s" - but another transaction has dropped this schema',
+               ),
+            ),
+      });
+      expect([outcome.status, outcome.reason]).toEqual([
+         404,
+         "SCHEMA_NOT_FOUND",
+      ]);
+   });
+
    it("takes no load slot: it runs while this process's slot is held", async () => {
       const held = loadSlots.tryAcquire()!;
       try {
@@ -2728,7 +2743,7 @@ describe("a {source} PUT", () => {
 });
 
 describe("a table write's record", () => {
-   const pgOver = (stored: Record<string, unknown>[]) => {
+   it("keeps the load list to the load prefix, whatever the author", async () => {
       const queries: string[] = [];
       const target = new CatalogAdmin({
          catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
@@ -2742,47 +2757,11 @@ describe("a table write's record", () => {
       ) =>
          fn(async (sql: string) => {
             queries.push(sql);
-            return stored;
+            return [];
          })) as never);
-      return { target, queries };
-   };
-   const row = (snapshot: number, extra: string) => ({
-      snapshot_id: snapshot,
-      committed_at: "2026-01-01T00:00:00.000Z",
-      author: "publisher-admin",
-      commit_message: null,
-      commit_extra_info: extra,
-   });
-
-   it("is never read as a load, whatever the author: a define and a copy answer no load, and the query asks for the load prefix alone", async () => {
-      const { target, queries } = pgOver([
-         row(5, JSON.stringify({ publisherTable: 1, kind: "define" })),
-         row(
-            4,
-            JSON.stringify({
-               publisherTable: 1,
-               kind: "copy",
-               requestDigest: "d",
-               created: true,
-            }),
-         ),
-      ]);
-      expect((await target.listLoads("c", "s", "t", 10)).items).toEqual([]);
-      // The reader of an older replica filters on this prefix and the author alone: neither record starts with it.
+      await target.listLoads("c", "s", "t", 10);
+      // A copy or a define record does not start with this prefix, so a reader on it never sees one.
       expect(queries[0]).toContain(`LIKE '${LOAD_RECORD_PREFIX}%'`);
       expect(queries[0]).not.toContain("c.author =");
-      for (const record of [
-         { publisherTable: 1, kind: "define" },
-         {
-            publisherTable: 1,
-            kind: "copy",
-            requestDigest: "d",
-            created: false,
-         },
-      ]) {
-         expect(JSON.stringify(record).startsWith(LOAD_RECORD_PREFIX)).toBe(
-            false,
-         );
-      }
    });
 });

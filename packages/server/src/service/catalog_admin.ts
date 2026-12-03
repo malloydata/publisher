@@ -81,6 +81,8 @@ import {
    PostApplyError,
    checkFilesPresent,
    defineStorageTable,
+   lostCreateRace,
+   schemaDroppedMeanwhile,
    flushCommittedLoad,
    loadStorageTable,
    mergeStorageTable,
@@ -549,16 +551,7 @@ export class CatalogAdmin {
          try {
             await s.runSQL(`CREATE SCHEMA ${q(name)}.${q(schema)}`);
          } catch (error) {
-            // Another create of this schema won: in one session it is "already
-            // exists", across sessions DuckLake's "Transaction conflict ... created".
-            const message = errMessage(error);
-            if (
-               /already exists/i.test(message) ||
-               (/Transaction conflict/i.test(message) &&
-                  /created/i.test(message))
-            ) {
-               return false;
-            }
+            if (lostCreateRace(error)) return false;
             throw error;
          }
          return true;
@@ -689,7 +682,7 @@ export class CatalogAdmin {
    /**
     * Creates or replaces a table from one object under the catalog's data path
     * (`source`), or defines one empty from the columns Parquet objects would
-    * give it (`columnsFrom`, see {@link defineTable}). `ifAbsent` refuses a
+    * give it (`columnsFrom`, see {@link putDefinition}). `ifAbsent` refuses a
     * table that exists (the `If-None-Match: *` precondition). Returns the table
     * and whether it is new.
     */
@@ -708,7 +701,7 @@ export class CatalogAdmin {
       identifier(table, "table");
       const write = tableWrite(body);
       if ("columnsFrom" in write) {
-         return this.defineTable(
+         return this.putDefinition(
             name,
             schema,
             table,
@@ -732,7 +725,7 @@ export class CatalogAdmin {
             (t) => t.name.toLowerCase() === table.toLowerCase(),
          );
          if (exists && ifAbsent) {
-            throw tableExists(name, schema, table);
+            throw tableExistsRefusal(name, schema, table);
          }
          const mode = ifAbsent ? "create" : "replace";
          try {
@@ -767,7 +760,7 @@ export class CatalogAdmin {
             // Another create-only PUT won the race between the existence check
             // and the load: the same answer as if it had come first.
             if (ifAbsent && error instanceof ConflictError) {
-               throw tableExists(name, schema, table);
+               throw tableExistsRefusal(name, schema, table);
             }
             const mapped = this.redacted(error);
             // Once the table is committed, "nothing was written" would mislead.
@@ -788,15 +781,11 @@ export class CatalogAdmin {
    }
 
    /**
-    * Creates a table empty, with the columns a first load of the objects would
-    * give it, and answers it with no row: so a package that names it compiles
-    * before its first load succeeds. Never replaces (`If-None-Match: *` is
-    * required) and takes only the table's lock, not the load slot: it writes
-    * nothing but the table's definition, so it is no load to queue behind one.
-    * It also takes no fence, which would end an in-doubt load's commit for the
-    * sake of an optional call. A resend finds the table and answers 412.
+    * Takes only the table's lock: no load slot, as it writes no data to queue
+    * behind one, and no fence, which would end an in-doubt load's commit for an
+    * optional call.
     */
-   private async defineTable(
+   private async putDefinition(
       name: string,
       schema: string,
       table: string,
@@ -821,7 +810,7 @@ export class CatalogAdmin {
          await requireRecordedSchema(pg, name, schema);
          // On the lock's connection and by folded name, as a load finds its table.
          if (await liveTableExists(pg, name, schema, table)) {
-            throw tableExists(name, schema, table);
+            throw tableExistsRefusal(name, schema, table);
          }
          const owner = await this.schemaOwner(pg, name);
          try {
@@ -844,7 +833,10 @@ export class CatalogAdmin {
          } catch (error) {
             // Another define or load created it between the check and the commit.
             if (error instanceof ConflictError) {
-               throw tableExists(name, schema, table);
+               throw tableExistsRefusal(name, schema, table);
+            }
+            if (schemaDroppedMeanwhile(error)) {
+               throw noSuchSchema(name, schema);
             }
             throw this.loadFailure(error);
          }
@@ -1846,7 +1838,7 @@ function tableSource(value: unknown): TableSource {
    };
 }
 
-const tableExists = (catalog: string, schema: string, table: string) =>
+const tableExistsRefusal = (catalog: string, schema: string, table: string) =>
    new CatalogAdminError(
       412,
       "TABLE_EXISTS",
@@ -2048,14 +2040,15 @@ async function requireRecordedSchema(
    const found = await pg(
       `SELECT 1 FROM ${pgIdent(catalog)}.ducklake_schema WHERE schema_name = ${pgLiteral(schema)} AND end_snapshot IS NULL`,
    );
-   if (found.length === 0) {
-      throw new CatalogAdminError(
-         404,
-         "SCHEMA_NOT_FOUND",
-         `No schema '${schema}' in catalog '${catalog}'.`,
-      );
-   }
+   if (found.length === 0) throw noSuchSchema(catalog, schema);
 }
+
+const noSuchSchema = (catalog: string, schema: string) =>
+   new CatalogAdminError(
+      404,
+      "SCHEMA_NOT_FOUND",
+      `No schema '${schema}' in catalog '${catalog}'.`,
+   );
 
 /** The SHA-256 of an `Idempotency-Key`, which is all a load's record keeps of it: the key itself never reaches SQL text. */
 function idempotencyKeyDigest(key: string | undefined): string | undefined {

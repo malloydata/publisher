@@ -376,7 +376,8 @@ paths:
         written. `columnsFrom.key` (as a load's) names columns the objects
         must hold, and is refused the same way
         (`422 LOAD_COLUMN_MISMATCH` with `missing_key`, `null_key`,
-        `case_collision`, `no_columns` or `reserved_name`); an object outside
+        `case_collision`, `no_columns`, `reserved_name` or, for a column the
+        objects type incompatibly, `type_change`); an object outside
         the data path is `400 OBJECT_OUTSIDE_DATA_PATH` and one that cannot be
         read is `422 OBJECT_UNREADABLE`. A define needs `If-None-Match: *`
         (a define never replaces a table) and refuses an `Idempotency-Key`
@@ -440,7 +441,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: The source object is missing, is not the format it claims, or holds a value its column cannot (`OBJECT_UNREADABLE`), or the write outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`); or a define's objects or key break the table contract (`LOAD_COLUMN_MISMATCH`); nothing was written, and a retry fails the same way
+          description: The source object is missing, is not the format it claims, or holds a value its column cannot (`OBJECT_UNREADABLE`), or the write outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`); or a define's objects or key break the table contract (`LOAD_COLUMN_MISMATCH`, with `type_change` for a column the objects type incompatibly); nothing was written, and a retry fails the same way
           content:
             application/json:
               schema:
@@ -1164,24 +1165,31 @@ components:
           description: The Parquet objects whose footers give the table its columns, as a first load of them would
           properties:
             objects:
-              type: array
-              minItems: 1
-              maxItems: 1000
-              uniqueItems: true
-              items:
-                type: string
-              description: Parquet objects under the catalog's data path
+              $ref: "#/components/schemas/LoadObjects"
             key:
-              type: array
-              minItems: 1
-              maxItems: 16
-              uniqueItems: true
-              items:
-                type: string
-                pattern: "^[a-z_][a-z0-9_]*$"
+              $ref: "#/components/schemas/LoadKey"
               description: Columns the objects must hold, as a load's `key`; the table is created with them first
           additionalProperties: false
       additionalProperties: false
+
+    LoadKey:
+      type: array
+      minItems: 1
+      maxItems: 16
+      uniqueItems: true
+      items:
+        type: string
+        pattern: "^[a-z_][a-z0-9_]*$"
+      description: The columns that identify a row; they are never NULL
+
+    LoadObjects:
+      type: array
+      minItems: 1
+      maxItems: 1000
+      uniqueItems: true
+      items:
+        type: string
+      description: Parquet objects under the catalog's data path
 
     ObjectSource:
       type: object
@@ -1234,21 +1242,9 @@ components:
             `merge` upserts by `key`. `replace` makes the table equal to this
             call's rows, by `key` when given, otherwise as a whole table.
         key:
-          type: array
-          minItems: 1
-          maxItems: 16
-          uniqueItems: true
-          items:
-            type: string
-            pattern: "^[a-z_][a-z0-9_]*$"
-          description: The columns that identify a row; they are never NULL
+          $ref: "#/components/schemas/LoadKey"
         objects:
-          type: array
-          minItems: 1
-          maxItems: 1000
-          uniqueItems: true
-          items:
-            type: string
+          $ref: "#/components/schemas/LoadObjects"
           description: |
             Parquet objects under the catalog's data path. Their order decides
             which of two rows of one key is later: the later object's.

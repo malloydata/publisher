@@ -19,13 +19,14 @@ import {
    checkTableFiles,
    CommittedLoadError,
    comparePasses,
-   defineTable,
+   createEmptyTable,
    filesPresent,
    LOAD_COMMIT_AUTHOR,
    LOAD_RECORD_PREFIX,
    LoadRefusalError,
    loadLayout,
    loadStorageTable,
+   lostCreateRace,
    mergeIntoTable,
    mergeStatements,
    notNullViolation,
@@ -35,11 +36,12 @@ import {
    typeBytes,
    parquetRowBytes,
    readerSql,
+   schemaDroppedMeanwhile,
    sourceColumns,
    TABLE_RECORD_PREFIX,
    typeVariants,
    writeTableAs,
-   type TableRecord,
+   type CopyRecord,
 } from "./storage_table_load";
 import {
    CommitOutcomeUnknownError,
@@ -49,7 +51,7 @@ import {
 
 type ApiConnection = components["schemas"]["Connection"];
 
-const copyRecord: TableRecord = {
+const copyRecord: CopyRecord = {
    publisherTable: 1,
    kind: "copy",
    requestDigest: "d",
@@ -1683,7 +1685,7 @@ describe("a define, and the first load after it", () => {
          session,
          "SELECT 3::BIGINT AS qty, 'c' AS label, 30 AS id, [1, 2] AS tags",
       );
-      await defineTable(session, defineParams("defined", [a, b, c]));
+      await createEmptyTable(session, defineParams("defined", [a, b, c]));
       await merge(session, mergeParams("loaded", [a, b, c]));
       expect(await describeTable(session, "defined")).toEqual(
          await describeTable(session, "loaded"),
@@ -1713,7 +1715,7 @@ describe("a define, and the first load after it", () => {
          return run(sql);
       }) as never);
       try {
-         await defineTable(session, defineParams("t", [file]));
+         await createEmptyTable(session, defineParams("t", [file]));
       } finally {
          spy.mockRestore();
       }
@@ -1735,7 +1737,7 @@ describe("a define, and the first load after it", () => {
       expect(refused.reason).toBe("OBJECT_UNREADABLE");
    });
 
-   it("refuses what a first load refuses of the objects' columns: a key they lack, a NULL key, columns that differ only by case", async () => {
+   it("refuses what a first load refuses of the objects' columns: a key they lack, a NULL key, columns that differ only by case, a column typed incompatibly", async () => {
       const session = await attached();
       const plain = await object(session, "SELECT 1 AS id, 'x' AS v");
       // A column its writer typed NULL (pyarrow's nulls()): id, v and an all-NULL junk.
@@ -1744,10 +1746,12 @@ describe("a define, and the first load after it", () => {
          "../../../../tests/integration/admin_catalogs/fixtures/all_null_column.parquet",
       );
       const upper = await object(session, 'SELECT 1 AS "ID", 2 AS v');
+      // v is VARCHAR in one object and BIGINT in the next: no lossless widening between them.
+      const retyped = await object(session, "SELECT 2 AS id, 3::BIGINT AS v");
       const before = await snapshotCount(session);
       const refused = async (objects: string[], key: string[]) => {
          const r = await refusal(
-            defineTable(session, defineParams("t", objects, key)),
+            createEmptyTable(session, defineParams("t", objects, key)),
          );
          return [r.reason, r.detail?.violation];
       };
@@ -1763,6 +1767,10 @@ describe("a define, and the first load after it", () => {
          "LOAD_COLUMN_MISMATCH",
          "case_collision",
       ]);
+      expect(await refused([plain, retyped], ["id"])).toEqual([
+         "LOAD_COLUMN_MISMATCH",
+         "type_change",
+      ]);
       expect(await snapshotCount(session)).toBe(before);
    });
 
@@ -1771,17 +1779,17 @@ describe("a define, and the first load after it", () => {
       const file = await object(session, "SELECT 1 AS id");
       await session.runSQL("CREATE TABLE lake.s.t (id INTEGER)");
       await expect(
-         defineTable(session, defineParams("t", [file])),
+         createEmptyTable(session, defineParams("t", [file])),
       ).rejects.toBeInstanceOf(ConflictError);
       await expect(
-         defineTable(session, defineParams("T", [file])),
+         createEmptyTable(session, defineParams("T", [file])),
       ).rejects.toBeInstanceOf(ConflictError);
    });
 
    it("commits a record that no load reader reads: its own prefix, on the table's snapshot", async () => {
       const session = await attached();
       const file = await object(session, "SELECT 1 AS id");
-      await defineTable(session, defineParams("t", [file]));
+      await createEmptyTable(session, defineParams("t", [file]));
       await writeTableAs(
          session,
          {
@@ -1832,7 +1840,7 @@ describe("a define, and the first load after it", () => {
       it("takes the objects' own layout: a changed type and a dropped column, as a first load would", async () => {
          const session = await attached();
          const { a, b } = await files(session);
-         await defineTable(session, defineParams("t", [a]));
+         await createEmptyTable(session, defineParams("t", [a]));
          const outcome = await merge(
             session,
             mergeParams("t", [b], { defined: true }),
@@ -1881,7 +1889,7 @@ describe("a define, and the first load after it", () => {
             session,
             "SELECT NULL::INTEGER AS id, 5 AS price, 7 AS extra, 'x' AS label",
          );
-         await defineTable(session, defineParams("t", [a]));
+         await createEmptyTable(session, defineParams("t", [a]));
          const failed = await refusal(
             merge(session, mergeParams("t", [nullKey], { defined: true })),
          );
@@ -1897,7 +1905,7 @@ describe("a define, and the first load after it", () => {
             session,
             "SELECT 1 AS id, 'x' AS v WHERE false",
          );
-         await defineTable(session, defineParams("t", [file]));
+         await createEmptyTable(session, defineParams("t", [file]));
          const before = await snapshotCount(session);
          for (let i = 0; i < 2; i++) {
             const outcome = await merge(
@@ -1917,7 +1925,7 @@ describe("a define, and the first load after it", () => {
             session,
             "SELECT 1 AS id, 2 AS w WHERE false",
          );
-         await defineTable(session, defineParams("t", [file]));
+         await createEmptyTable(session, defineParams("t", [file]));
          const outcome = await merge(
             session,
             mergeParams("t", [other], { defined: true }),
@@ -1932,7 +1940,7 @@ describe("a define, and the first load after it", () => {
       it("is an ordinary table once that load has replaced it, so a retry of the load finds nothing to do", async () => {
          const session = await attached();
          const { a, b } = await files(session);
-         await defineTable(session, defineParams("t", [a]));
+         await createEmptyTable(session, defineParams("t", [a]));
          await merge(session, mergeParams("t", [b], { defined: true }));
          const again = await merge(
             session,
@@ -1944,5 +1952,76 @@ describe("a define, and the first load after it", () => {
          });
          expect(again.committedAfter).toBeUndefined();
       });
+   });
+});
+
+describe("a create another transaction won, or a schema another dropped", () => {
+   const created =
+      'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table "t" in schema "s" - but this table has been created by another transaction already';
+   const dropped =
+      'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table "t" in schema "s" - but another transaction has dropped this schema';
+
+   it("tells a lost create from a dropped schema by DuckLake's words, from an error or a bare message", () => {
+      expect(lostCreateRace(new Error(created))).toBe(true);
+      expect(
+         lostCreateRace(new Error("Table with name t already exists!")),
+      ).toBe(true);
+      expect(lostCreateRace(created)).toBe(true);
+      expect(lostCreateRace(new Error(dropped))).toBe(false);
+      expect(lostCreateRace(new Error("Transaction conflict - altered"))).toBe(
+         false,
+      );
+      expect(schemaDroppedMeanwhile(new Error(dropped))).toBe(true);
+      expect(schemaDroppedMeanwhile(new Error(created))).toBe(false);
+      expect(
+         schemaDroppedMeanwhile(new Error('Schema "s" not found in catalog')),
+      ).toBe(false);
+   });
+
+   /** A session whose COMMIT answers `commitFailure`, as DuckLake does for a conflict it finds at commit. */
+   const committing = (commitFailure: string) => {
+      const sent: string[] = [];
+      const session = {
+         runSQL: async (sql: string) => {
+            sent.push(sql);
+            if (sql === "COMMIT") throw new Error(commitFailure);
+            return { rows: [] };
+         },
+      } as unknown as IsolatedSessionConnection;
+      return { session, sent };
+   };
+   const copy = (
+      session: IsolatedSessionConnection,
+      mode: "create" | "replace",
+   ) =>
+      writeTableAs(
+         session,
+         {
+            destinationName: "lake",
+            schemaName: "s",
+            tableName: "t",
+            mode,
+            record: copyRecord,
+         },
+         "(SELECT 1 AS id)",
+      );
+
+   it("answers a copy that lost the create race at COMMIT as a conflict, and rolls back", async () => {
+      const { session, sent } = committing(created);
+      await expect(copy(session, "create")).rejects.toBeInstanceOf(
+         ConflictError,
+      );
+      expect(sent.at(-1)).toBe("ROLLBACK");
+   });
+
+   it("leaves a replace's commit conflict, and a create's dropped schema, as they were", async () => {
+      const replaced = committing(created);
+      await expect(copy(replaced.session, "replace")).rejects.toThrow(
+         "Transaction conflict",
+      );
+      const dropping = committing(dropped);
+      const error = await copy(dropping.session, "create").catch((e) => e);
+      expect(error).not.toBeInstanceOf(ConflictError);
+      expect(error.message).toContain("dropped this schema");
    });
 });

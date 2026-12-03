@@ -42,6 +42,7 @@ import {
 } from "./materialization_build_session";
 import { nullSafeKeyMatch } from "./incremental_apply";
 import { quoteIdentifier } from "../../quoting";
+import { errMessage } from "../../../utils";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { losslessWidening } from "../domain/lossless_widening";
 
@@ -170,7 +171,7 @@ export async function loadStorageTable(params: {
    format: LoadFormat;
    options?: LoadOptions;
    mode: "create" | "replace";
-   record: TableRecord;
+   record: CopyRecord;
 }): Promise<{ rowCount: number; columns: { name: string; type: string }[] }> {
    const reader = readerSql(params.uri, params.format, params.options);
    return withLoadSession(
@@ -342,7 +343,7 @@ export async function writeTableAs(
       tableName: string;
       mode: "create" | "replace";
       /** Committed with the table, on its snapshot. */
-      record: TableRecord;
+      record: CopyRecord;
    },
    from: string,
    refused?: (error: unknown) => Error | null,
@@ -356,29 +357,34 @@ export async function writeTableAs(
       .join(".");
    const create =
       params.mode === "replace" ? "CREATE OR REPLACE TABLE" : "CREATE TABLE";
-   await inTransaction(
-      session,
-      target,
-      async () => {
-         try {
-            await session.runSQL(
-               `${create} ${target} AS SELECT * FROM ${from}`,
-            );
-         } catch (error) {
-            if (params.mode === "create" && alreadyExists(error)) {
-               throw tableExists(destinationName, schemaName, tableName);
+   try {
+      await inTransaction(
+         session,
+         target,
+         async () => {
+            try {
+               await session.runSQL(
+                  `${create} ${target} AS SELECT * FROM ${from}`,
+               );
+            } catch (error) {
+               throw refused?.(error) ?? error;
             }
-            throw refused?.(error) ?? error;
-         }
-         await setCommitRecord(
-            session,
-            destinationName,
-            `put ${schemaName}.${tableName}`,
-            params.record,
-         );
-      },
-      "Failed to roll back a table write",
-   );
+            await setCommitRecord(
+               session,
+               destinationName,
+               `put ${schemaName}.${tableName}`,
+               params.record,
+            );
+         },
+         "Failed to roll back a table write",
+      );
+   } catch (error) {
+      // At the CREATE or, across sessions, at the COMMIT.
+      if (params.mode === "create" && lostCreateRace(error)) {
+         throw tableAlreadyExists(destinationName, schemaName, tableName);
+      }
+      throw error;
+   }
    // The SET above is only DuckLake's default: a catalog that records its own
    // data_inlining_row_limit (dataInliningRowLimit on POST/PATCH) keeps it, so a
    // table under that limit would sit as rows in the catalog database,
@@ -398,16 +404,29 @@ export async function writeTableAs(
    }
 }
 
-const alreadyExists = (error: unknown) =>
-   error instanceof Error && /already exists/i.test(error.message);
+/** A create another transaction won: "already exists" in one session, DuckLake's "Transaction conflict ... created" at commit across sessions. */
+export const lostCreateRace = (error: unknown) => {
+   const message = errMessage(error);
+   return (
+      /already exists/i.test(message) ||
+      (/Transaction conflict/i.test(message) && /created/i.test(message))
+   );
+};
 
-/** DuckLake's commit-time refusal of a create another transaction won, where one session says "already exists". */
-const createdMeanwhile = (error: unknown) =>
-   error instanceof Error &&
-   /Transaction conflict/i.test(error.message) &&
-   /created/i.test(error.message);
+/** DuckLake's commit-time refusal of a write into a schema another transaction dropped after this one began. */
+export const schemaDroppedMeanwhile = (error: unknown) => {
+   const message = errMessage(error);
+   return (
+      /Transaction conflict/i.test(message) &&
+      /dropped this schema/i.test(message)
+   );
+};
 
-const tableExists = (destination: string, schema: string, table: string) =>
+const tableAlreadyExists = (
+   destination: string,
+   schema: string,
+   table: string,
+) =>
    new ConflictError(
       `Table '${schema}.${table}' already exists in '${destination}'.`,
    );
@@ -477,16 +496,17 @@ export const TABLE_RECORD_PREFIX = '{"publisherTable":1,';
 /** The start of a `define` record: what marks a table a define made. */
 export const DEFINE_RECORD_PREFIX = `${TABLE_RECORD_PREFIX}"kind":"define"`;
 
+/** The record of a `{source}` copy, on the snapshot that writes the table. */
+export interface CopyRecord {
+   publisherTable: 1;
+   kind: "copy";
+   requestDigest: string;
+   /** Whether the table was new, not replaced. */
+   created: boolean;
+}
+
 /** The record of a table write that is not a load, on the snapshot that creates the table. */
-export type TableRecord =
-   | { publisherTable: 1; kind: "define" }
-   | {
-        publisherTable: 1;
-        kind: "copy";
-        requestDigest: string;
-        /** Whether the table was new, not replaced. */
-        created: boolean;
-     };
+export type TableRecord = { publisherTable: 1; kind: "define" } | CopyRecord;
 
 /**
  * A load's record: the `extra_info` of the snapshot it commits, so it is
@@ -1676,12 +1696,12 @@ export async function defineStorageTable(params: {
 }): Promise<void> {
    return withLoadSession(
       { ...params, purpose: "load", uris: params.objects },
-      (session) => defineTable(session, params),
+      (session) => createEmptyTable(session, params),
    );
 }
 
 /** {@link defineStorageTable} on a session that has the destination attached; a test seam. */
-export async function defineTable(
+export async function createEmptyTable(
    session: IsolatedSessionConnection,
    params: {
       destinationName: string;
@@ -1725,8 +1745,8 @@ export async function defineTable(
          "Failed to roll back a table define",
       );
    } catch (error) {
-      if (alreadyExists(error) || createdMeanwhile(error)) {
-         throw tableExists(destinationName, schemaName, tableName);
+      if (lostCreateRace(error)) {
+         throw tableAlreadyExists(destinationName, schemaName, tableName);
       }
       throw error;
    }
@@ -1983,9 +2003,7 @@ async function planAndApply(
             params,
             layout,
             target,
-            exists,
-            defined,
-            changesRows,
+            { exists, replacesDefined: defined, changesRows },
             result,
          ),
       };
@@ -2003,6 +2021,13 @@ const sameColumns = (a: readonly Column[], b: readonly Column[]) =>
    a.length === b.length &&
    a.every((c, i) => c.name === b[i].name && c.type === b[i].type);
 
+/** What the plan decided about the table: whether it holds this layout, whether a define's empty table is replaced, and whether rows change. */
+interface ApplyShape {
+   exists: boolean;
+   replacesDefined: boolean;
+   changesRows: boolean;
+}
+
 /**
  * Writes the stage to the table inside the load's transaction: the new and
  * widened columns, then, when rows change, the stale rows deleted and the new and
@@ -2014,9 +2039,7 @@ async function applyLoad(
    params: KeyedLoadParams,
    layout: LoadLayout,
    target: string,
-   exists: boolean,
-   replacesDefined: boolean,
-   changesRows: boolean,
+   { exists, replacesDefined, changesRows }: ApplyShape,
    result: LoadResult,
 ): Promise<number> {
    const keyed = params.key.length > 0;
