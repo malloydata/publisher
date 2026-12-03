@@ -142,10 +142,13 @@ export interface ExtractNotice {
 export function compareExactFix(
    target: ExtractTarget | undefined,
    column: string,
+   note?: string,
 ): ExtractFix {
    return {
       requiresConfirmation: true,
-      note: "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
+      note:
+         note ??
+         "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
       edits: [
          {
             kind: "set_column_compare",

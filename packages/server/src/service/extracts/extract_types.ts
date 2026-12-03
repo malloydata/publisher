@@ -66,6 +66,12 @@ export type OriginType =
          * as text): offered before `#(column) compare="exact"`.
          */
         readonly textCast?: OriginCast;
+        /**
+         * For text that compares differently and that no cast can make
+         * compare as the origin does, what acknowledging it as exact loses:
+         * the note of its `compare="exact"` fix.
+         */
+        readonly exactNote?: string;
      }
    | {
         /** A type no DuckDB type holds exactly. */
@@ -333,9 +339,13 @@ export function judgeExtractColumns(
                   severity: "error",
                   location: at(leaf.path),
                   message:
-                     c.kind === "equality"
-                        ? `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on ${column.name} to accept that`
-                        : `could not determine how ${where}${leaf.path} compares on ${ctx.connectionName} (${c.reason}); declare #(column) compare="exact" on ${column.name} if it may compare exactly`,
+                     t.textCast && !top
+                        ? `${where}${leaf.path} ${c.kind === "equality" ? c.reason : "compares differently"} on ${ctx.connectionName}, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. No edit can cast a member inside a list or record: cast its values to text in the origin's SQL, or leave ${column.name} out of the query`
+                        : t.textCast
+                          ? `${where}${leaf.path} ${c.kind === "equality" ? c.reason : "compares differently"} on ${ctx.connectionName}, so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. Cast ${column.name} to text and declare #(column) compare="exact" on it, the one fix offered, to accept that`
+                          : c.kind === "equality"
+                            ? `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on ${column.name} to accept that`
+                            : `could not determine how ${where}${leaf.path} compares on ${ctx.connectionName} (${c.reason}); declare #(column) compare="exact" on ${column.name} if it may compare exactly`,
                   why:
                      c.kind === "equality"
                         ? "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open"
@@ -355,7 +365,7 @@ export function judgeExtractColumns(
                              ),
                           ]
                         : []
-                     : [compareExactFix(ctx.target, column.name)],
+                     : [compareExactFix(ctx.target, column.name, t.exactNote)],
                });
             } else if (c.kind === "order" && !listed) {
                notices.push({

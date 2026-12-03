@@ -298,6 +298,37 @@ describe("judgeExtractColumns", () => {
       ]);
    });
 
+   it("points char(n) inside a list at the origin's SQL, not at compare=exact", () => {
+      const d = judgeExtractColumns(
+         [
+            {
+               name: "codes",
+               type: {
+                  kind: "list",
+                  origin: "character(3)[]",
+                  element: {
+                     kind: "scalar",
+                     origin: "character(3)",
+                     duckdb: "VARCHAR",
+                     text: {
+                        kind: "equality",
+                        reason:
+                           "is character(3), which ignores trailing spaces when it compares",
+                     },
+                     textCast: { cast: '::"text"', changesValues: true },
+                  },
+               },
+            },
+         ],
+         CTX,
+      );
+      expect(d.findings[0].message).toContain(
+         "cast its values to text in the origin's SQL, or leave codes out of the query",
+      );
+      expect(d.findings[0].message).not.toContain("Declare");
+      expect(d.findings[0].fix).toEqual([]);
+   });
+
    it("names a view's target as sourceName and viewName, and writes it s -> v", () => {
       const d = judgeExtractColumns(
          [
