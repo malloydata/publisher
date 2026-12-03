@@ -9,6 +9,7 @@ import path from "node:path";
 import { integrityOf } from "./publish-npm.mjs";
 import {
   checkTarballs,
+  finishedTags,
   formatRecord,
   parseRecord,
   verifyRecord,
@@ -130,5 +131,53 @@ describe("verifyRecord", () => {
     expect(verifyRecord("v0.19.8", "main", dir).problems).toEqual([
       `v0.19.8 does not name ${git("rev-parse", "HEAD")}`,
     ]);
+  });
+
+  it("lists a tag the record names that a failed run did not create, as one still to create", () => {
+    const sha = git("rev-parse", "HEAD");
+    annotate(
+      "v0.20.0",
+      sha,
+      formatRecord({
+        sha,
+        tags: ["v0.20.0", "@malloy-publisher/skills@0.3.0"],
+        tarballs: [],
+      }),
+    );
+    const { problems, missing } = verifyRecord("v0.20.0", "main", dir);
+    expect(problems).toEqual([]);
+    expect(missing).toEqual(["@malloy-publisher/skills@0.3.0"]);
+  });
+
+  it("finishes a release by its mark, not by its GitHub Release", async () => {
+    git("tag", "v0.18.10", released);
+    const marks = (description: string) => async (sha: string) =>
+      new Map(
+        sha === released
+          ? [["publisher/release", { state: "success", description }]]
+          : [],
+      );
+    const releases = [
+      { tag: "v0.18.10", draft: false },
+      { tag: "v0.20.0", draft: false },
+    ];
+    const done = await finishedTags({
+      releases,
+      marksOf: marks("v0.19.5"),
+      cwd: dir,
+    });
+    // The old process's tag by its release; the record's tags by the mark.
+    expect(done.has("v0.18.10")).toBe(true);
+    expect(done.has("v0.19.5")).toBe(true);
+    expect(done.has("@malloy-publisher/skills@0.2.0")).toBe(true);
+    // Published by hand, with no mark: not finished.
+    expect(done.has("v0.20.0")).toBe(false);
+
+    const unmarked = await finishedTags({
+      releases,
+      marksOf: marks("v0.19.4"),
+      cwd: dir,
+    });
+    expect(unmarked.has("v0.19.5")).toBe(false);
   });
 });

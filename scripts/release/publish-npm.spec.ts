@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { resolveWorkspaceRanges } from "./pack-npm.mjs";
-import { publishTag } from "./publish-npm.mjs";
+import { distTag, publishTag } from "./publish-npm.mjs";
 
 describe("resolveWorkspaceRanges", () => {
   const versions = new Map([["@malloy-publisher/sdk", "0.18.9"]]);
@@ -42,5 +42,32 @@ describe("publishTag", () => {
     expect(publishTag("canary", "0.19.1-canary.1.a", "0.19.1-canary.1.a")).toBe(
       "build",
     );
+  });
+});
+
+describe("distTag", () => {
+  const failing = (stderr: string) => () => {
+    throw Object.assign(new Error("npm failed"), { stderr });
+  };
+
+  it("reads the version a tag names, or null for a tag or package that does not exist", () => {
+    const run = () => '{"latest":"0.19.4","canary":"0.19.5-canary.1.ga"}';
+    expect(distTag("@malloy-publisher/server", "canary", run)).toBe(
+      "0.19.5-canary.1.ga",
+    );
+    expect(distTag("@malloy-publisher/server", "next", run)).toBeNull();
+    expect(
+      distTag(
+        "@malloy-publisher/new",
+        "canary",
+        failing("npm error code E404"),
+      ),
+    ).toBeNull();
+  });
+
+  it("fails on any other error, which must not read as no tag", () => {
+    expect(() =>
+      distTag("@malloy-publisher/server", "canary", failing("ETIMEDOUT")),
+    ).toThrow(/could not read/);
   });
 });

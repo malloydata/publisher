@@ -11,18 +11,24 @@
 //   node scripts/release/draft.mjs publish --id <id> --tag <tag> --latest true|false
 //        checks the draft's files against <tag>'s record, removes the files
 //        only the release needed, and publishes it
-//   node scripts/release/draft.mjs abandon --tag <tag>
-//        deletes the release App's drafts for <tag>
+//   node scripts/release/draft.mjs abandon --tag <tag> --creator <evidence App>
+//        gives up on the unfinished release <tag> names: deletes the release
+//        App's releases for it, refused once the release finished or once any
+//        of it shipped (a version on npm, or the image's version tag)
 //
 // GH_TOKEN is the release App's token: only a token that can write contents
-// sees drafts.
+// sees drafts. `abandon` reads commit statuses too, so it takes the release
+// App's token as RELEASE_TOKEN and the workflow's own as GH_TOKEN.
 
+import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadAsset, repo, request, uploadAsset } from "./github.mjs";
 import { integrityOf } from "./publish-npm.mjs";
-import { localRecord } from "./record.mjs";
+import { LINES } from "./paths.mjs";
+import { finishedTags, localRecord } from "./record.mjs";
+import { latestByContext, readStatuses } from "./statuses.mjs";
 import { NOTES_FILE } from "./release-body.mjs";
 
 /** The files a draft holds for the run that publishes it, and not for users. */
@@ -68,6 +74,55 @@ export async function downloadAssets(id, wanted, options = {}) {
     }
   }
   return files;
+}
+
+/**
+ * What of a release's record already shipped, as sentences: each version on
+ * npm, and the Publisher image's version tag. `onNpm(name, version)` and
+ * `imageExists(tag)` ask the registries.
+ */
+export function shippedOf(record, { onNpm, imageExists }) {
+  const shipped = [];
+  for (const tag of record.tags) {
+    const line = LINES.find((l) => tag.startsWith(l.tagPrefix));
+    const version = tag.slice(line.tagPrefix.length);
+    for (const name of line.packages) {
+      if (onNpm(name, version)) shipped.push(`${name}@${version} is on npm`);
+    }
+    if (line.id === "publisher" && imageExists(version)) {
+      shipped.push(`the image's ${version} tag exists`);
+    }
+  }
+  return shipped;
+}
+
+function onNpm(name, version) {
+  try {
+    execFileSync("npm", ["view", `${name}@${version}`, "version"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return true;
+  } catch (error) {
+    if (String(error.stderr).includes("E404")) return false;
+    throw new Error(
+      `could not ask npm about ${name}@${version}: ${error.stderr}`,
+    );
+  }
+}
+
+function imageExists(version) {
+  try {
+    execFileSync(
+      "scripts/release/image-exists.sh",
+      [`${process.env.DOCKER_IMAGE}:${version}`],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    );
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
 }
 
 function option(name) {
@@ -145,17 +200,37 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(`published ${release.tag_name}`);
   } else if (command === "abandon") {
     const tag = option("tag");
-    const drafts = (await listReleases()).filter(
-      (r) => r.draft && r.tag === tag && r.author === RELEASE_BOT,
-    );
-    if (!drafts.length) {
-      console.error(
-        `${tag} has no draft release to abandon (it is published, or was never staged)`,
-      );
+    const token = { token: process.env.RELEASE_TOKEN };
+    const refuse = (why) => {
+      console.error(`${tag} is not abandoned: ${why}`);
       process.exit(1);
+    };
+    const record = localRecord(tag);
+    if (!record) refuse("it carries no release record");
+    const releases = await listReleases(token);
+    const finished = await finishedTags({
+      releases,
+      marksOf: async (sha) =>
+        latestByContext(await readStatuses(sha), option("creator")),
+    });
+    if (finished.has(tag)) refuse("its release finished");
+    const shipped = shippedOf(record, { onNpm, imageExists });
+    if (shipped.length) {
+      refuse(
+        `part of it shipped (${shipped.join("; ")}). Finish it instead: the next release run, or Re-run failed jobs, does.`,
+      );
     }
-    for (const draft of drafts) {
-      await request("DELETE", `/repos/${repo()}/releases/${draft.id}`);
+    const ours = releases.filter(
+      (r) => r.tag === tag && r.author === RELEASE_BOT,
+    );
+    if (!ours.length) refuse("the release App made no release for it");
+    for (const release of ours) {
+      await request(
+        "DELETE",
+        `/repos/${repo()}/releases/${release.id}`,
+        undefined,
+        token,
+      );
     }
     console.log(
       `${tag} abandoned; the next release moves past it and lists its changes`,
