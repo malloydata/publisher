@@ -66,7 +66,7 @@ A lookup on a file whose dead instance is still closing waits up to 45 seconds f
 
 ## [Unreleased] — a column named `minutes`, `hours` or another plural timeframe word no longer leaves its source unbuilt
 
-**[fix] A `#(materialize)` source or a `#(rollup)` over a column named by a plural timeframe word is built and served.** Malloy reads `seconds`, `minutes`, `hours`, `days`, `weeks`, `months`, `quarters` and `years` as keywords, so an author writes such a column quoted (`` `minutes`.sum() ``). The Malloy that Publisher generates for the build and the read wrote it bare, did not compile, and the source answered live with no table: for example `#(materialize)` on a source with ``measure: total_minutes is `minutes`.sum()``. The singular words were already quoted. **What to do:** nothing; the next build creates the table.
+**[fix] A `#(materialize)` source or a `#(rollup)` over a column named by a plural timeframe word is built and served.** Malloy reads `seconds`, `minutes`, `hours`, `days`, `weeks`, `months`, `quarters` and `years` as keywords, so an author writes such a column quoted (`` `minutes`.sum() ``). The Malloy that Publisher generates for the build and the read wrote it bare, did not compile, and the source answered live with no table: for example `#(materialize)` on a source with `` measure: total_minutes is `minutes`.sum() ``. The singular words were already quoted. **What to do:** nothing; the next build creates the table.
 
 ## [Unreleased] — a declared average over rolled-up measures is served from the rollup
 
@@ -331,12 +331,7 @@ Before:
       "description": "Answers revenue questions using the storefront conventions",
       "instructions": "agents/analyst/instructions.md",
       "skills": ["agents/analyst/skills"],
-      "schedules": [
-        {
-          "cron": "0 13 * * MON",
-          "task": "agents/analyst/tasks/weekly-report.md"
-        }
-      ],
+      "schedules": [{ "cron": "0 13 * * MON", "task": "agents/analyst/tasks/weekly-report.md" }],
       "budget": { "turns": 30 }
     }
   }
@@ -719,7 +714,6 @@ Several metrics, span attributes and log lines of materialization change meaning
 ## [0.18.8] — a package load sends far fewer collation reads to Postgres
 
 **[fix] Reading how Postgres sources compare strings no longer opens a database session per statement.** Since 0.18.1, every package load reads the collation of each string field of each Postgres source. Each model of a package read every source it could see, imported ones included, and each statement opened its own session. One package with 7 models over 29 shared sources opened about 300 sessions per load instead of about 30. When a batch of columns failed for any reason, including a refused connection, it was sent again one column at a time. Every failure was discarded without a log line. Now:
-
 - a package's models read together, over one session per connection, one statement at a time, and a statement two models send reaches the database once. Each statement runs in a read-only transaction that is rolled back, so a source's SQL cannot change the session for a later one. The session goes back to the pool after a second idle, and at once between two statements whenever a query is waiting for a session, so user queries never wait longer than one statement;
 - a batch is read again column by column only on an error one column can cause (a type that takes no collation, such as a `bytea`, or a value the column cannot read). Any other failure (the source's SQL refused, a lock timeout, a refused or lost connection) leaves those fields unknown, and comparisons over them answer live, as before;
 - failed reads are logged, one warning per connection per load, with the distinct statements sent and failure counts by error code;
@@ -863,11 +857,11 @@ The enum values removed below have not been produced since 0.15 or earlier, so a
 
 **[breaking] Metrics renamed, and one label value changed.** Update dashboard and alert queries:
 
-| Before                                                                                                     | Now                                                                                                                                                                                                             |
-| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `publisher_query_route_total{leg="materialized"}`, `publisher_query_route_duration_ms{leg="materialized"}` | `leg="served"` (the legs are `view`, `query`, `rollup`, `served` and `live`)                                                                                                                                    |
-| `publisher_materialization_upstream_recompute_total{reason, build, outcome}`                               | `publisher_materialization_upstream_read_unchecked_total{build}`: a build read a stored upstream's table whose columns could not be checked. The dropped `reason` and `outcome` labels each had one value.      |
-| `publisher_storage_serve_shape_type_fallback_total{kind}`                                                  | `publisher_storage_build_columns_left_out_total{kind}`: a storage build left a column out of its source's declaration because no Malloy type declares it faithfully. It counts at build time, as it always did. |
+| Before | Now |
+| --- | --- |
+| `publisher_query_route_total{leg="materialized"}`, `publisher_query_route_duration_ms{leg="materialized"}` | `leg="served"` (the legs are `view`, `query`, `rollup`, `served` and `live`) |
+| `publisher_materialization_upstream_recompute_total{reason, build, outcome}` | `publisher_materialization_upstream_read_unchecked_total{build}`: a build read a stored upstream's table whose columns could not be checked. The dropped `reason` and `outcome` labels each had one value. |
+| `publisher_storage_serve_shape_type_fallback_total{kind}` | `publisher_storage_build_columns_left_out_total{kind}`: a storage build left a column out of its source's declaration because no Malloy type declares it faithfully. It counts at build time, as it always did. |
 
 `publisher_storage_chained_build_total{outcome}` no longer lists `inline_fallback` and `strict_shape_fallback`, which nothing produced; its outcomes are `parent_reuse`, `strict_refused` and `infra_failure`.
 
@@ -1007,7 +1001,6 @@ This release is breaking. It removes four materialization settings, turns materi
 **[fix] A `storage=` `#@ persist` downstream whose query runs on an inline `extend` of a stored base is built over that base's table.** Its build runs in the destination, which compares strings byte for byte, so Publisher checks that each string the downstream groups, orders or filters compares there as it does live. That check followed a string only to a named stored upstream, so a downstream over an inline extend was refused, `upstream_table_unusable`, even when every string it compared was safe. It now follows each field and `where:` the inline extend declares through its expression to the base's columns: in `(orders_base extend { dimension: r is lower(region_name) }) -> { group_by: r … }`, `r` reads `orders_base.region_name`, so its `region` column. Each string is then judged exactly as through the same extend declared as a named source: a column under a binary collation (`C`) may be grouped and ordered, one under a deterministic one (a Postgres `en_US` default) only grouped, and one under a nondeterministic one (a case-insensitive ICU collation) neither, so such a downstream is refused, as before, and answers live.
 
 **A read that cannot be traced is still refused, `upstream_table_unusable`, and the message now names the remedy for its case:**
-
 - raw SQL (a `sql_` function, a `name!(…)` call) in a field, `where:` or join the inline extend declares, or in the source such a join joins. Raw SQL is never built over a stored upstream's table, named base or not, so such a downstream answers live;
 - a string the downstream reads through a join the extend declares to a source not stored in this downstream's destination (stored nowhere, in another destination, or in its warehouse). Join a source stored in the same destination;
 - a query over an unnamed query, or over a base more than one source declares. Declare that base as a named source (`source: up_with_users is up extend { … }`) and build over it by name.
@@ -1074,7 +1067,6 @@ Both codes carry `staleUpstreams`, the upstreams' `sourceEntityId`s, and are `re
 ## [0.18.7] — a stored source's served copy reads `export` as Malloy does, so a re-exported namesake no longer serves wrong rows
 
 **[fix] A stored extension whose base is declared in another file no longer reads a namesake through `export`.** Malloy's top-level `export { name }` lists exactly the names a file gives its importers, and it can re-export a name the file imported. The served copy assumed that a file gives its importers only the names it declares. Two shapes were served wrong rows, with no warning:
-
 - **A base's join on a re-exported source.** Take `base.malloy`, which imports `lib_a.malloy` (which re-exports `users` from `users_a.malloy`) and declares `activity_base` joining `users`. Then take `activity.malloy`, which imports `base.malloy` and `lib_b.malloy` (which re-exports another `users`) and stores `activity is activity_base extend { … }`. The served copy compiled `activity_base`'s join in `activity.malloy`, where `users` is the other source, so a query through the join read the other table. This shape came with this release's change that serves a stored extension's cross-file base joins, so no release served it wrong.
 - **A base read by name from a file that does not export it.** Take a stored `activity is trips extend { except: … }`, where `trips` comes through a re-export, in a file that also imports one that declares its own `trips` but leaves it out of its `export` list. The served copy took the second `trips` as the base, and served its measures. Releases since 0.18.4 served this shape wrong.
 
@@ -1101,7 +1093,6 @@ The served copy now binds each file's names as Malloy does. An `export` list giv
 **[fix] A stored source is served from its table through an entry file that reaches it only through a file it imports.** Take `#(materialize) activity_events` in `activity.malloy`, `org_activity is activity_events extend { … }` in `eng.malloy`, and an `index.malloy` that imports only `eng.malloy`. That is the usual shape of a published surface. Malloy imports are not transitive, and an extension of a table-backed source records no link to its base, so `index.malloy`'s compile held nothing that pointed back to `activity_events`. As a result every query on `org_activity` through `index.malloy` was answered live, with no warning; the package warned `materialization-unreachable` about `activity_events`, although a published source reads it; and where the entry file reached one stored source and not another, its copy could fail to compile with `cross_connection_unbuilt`.
 
 The served copy now finds such a base from the declaring file's text, re-roots it in its own file, and proves the result through the sources the entry file names over it. Two limits:
-
 - **A stored base that filters its own rows** (a `where:` it declares or inherits) is still answered live through such an entry file.
 - **A source the entry file declares itself that joins such an extension** can now be warned `served-copy-not-served` (`cross_connection_join`) when the stored table is in a storage destination its own connection cannot reach. That source answers live, as it always did.
 
