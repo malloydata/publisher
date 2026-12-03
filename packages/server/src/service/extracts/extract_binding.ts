@@ -242,6 +242,33 @@ function destinationFor(
       : undefined;
 }
 
+/** One extract generation a query read, as the path report names it (`QueryPathExtract`). */
+export type ExtractRead = components["schemas"]["QueryPathExtract"];
+
+/** The extract generations the statements of the current query read. */
+const extractReads = new AsyncLocalStorage<ExtractRead[]>();
+
+/**
+ * Run `fn` (a query's run), recording each extract generation its
+ * statements read: each once, by target and generation.
+ */
+export async function recordingExtractReads<T>(
+   fn: () => Promise<T>,
+): Promise<{ value: T; reads: ExtractRead[] }> {
+   const reads: ExtractRead[] = [];
+   const value = await extractReads.run(reads, fn);
+   const seen = new Set<string>();
+   return {
+      value,
+      reads: reads.filter((r) => {
+         const key = `${r.target}\u0000${r.generation}`;
+         if (seen.has(key)) return false;
+         seen.add(key);
+         return true;
+      }),
+   };
+}
+
 /** The extract tables whose predictions the current compile is inside. */
 const predictingNow = new AsyncLocalStorage<ReadonlySet<string>>();
 
@@ -1204,6 +1231,24 @@ export class ExtractBoundConnection implements Connection {
       }
       const snapshot = await this.snapshotOf(destination);
       await this.checkTables(read.reads, destination, scope);
+      // What the path report names as having answered (servedBy.extracts).
+      const reads = extractReads.getStore();
+      if (reads) {
+         for (const target of named) {
+            const state = states.get(target.address)!;
+            if (state.state !== "bound") continue;
+            reads.push({
+               target: target.declared,
+               physicalTableName: state.served.table,
+               generation: state.served.generation,
+               dataAsOf: state.served.dataAsOf,
+               ...(state.served.incremental &&
+               state.served.snapshot !== undefined
+                  ? { snapshot: state.served.snapshot }
+                  : {}),
+            });
+         }
+      }
       return { sql: renamed, admission: { snapshot, reads: read.reads } };
    }
 

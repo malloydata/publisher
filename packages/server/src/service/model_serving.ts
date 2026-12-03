@@ -153,6 +153,10 @@ import { quotedIdentifier } from "./malloy_text";
 import { simulationActive } from "./simulation";
 import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
+import {
+   recordingExtractReads,
+   type ExtractRead,
+} from "./extracts/extract_binding";
 
 type ApiSource = components["schemas"]["Source"];
 type ApiGiven = components["schemas"]["Given"];
@@ -400,6 +404,8 @@ interface Ran {
    readonly measuredOn?: "table" | "live";
    /** A routed answer's: the SQL that reads its table (`path.servedBy.tableSql`). */
    readonly tableSql?: string;
+   /** The extract generations the run's statements read (`path.servedBy.extracts`). */
+   readonly extractReads?: readonly ExtractRead[];
 }
 
 /** What a routed answer's run reads, as the run stage resolved it. */
@@ -477,14 +483,19 @@ export class ModelServing {
          governed,
          servedCopy,
       });
-      const ran = await this.execute(ctx, {
-         pinned,
-         viewManifest,
-         admitted,
-         prepared,
-         answer,
-         governed,
-      });
+      // The extract generations its statements read, for the path report.
+      const { value: executed, reads: extractReads } =
+         await recordingExtractReads(() =>
+            this.execute(ctx, {
+               pinned,
+               viewManifest,
+               admitted,
+               prepared,
+               answer,
+               governed,
+            }),
+         );
+      const ran: Ran = { ...executed, extractReads };
       try {
          return await this.report(ctx, {
             pinned,
@@ -1578,6 +1589,15 @@ export class ModelServing {
          },
       );
       if (path) path.servedBy = this.servedByWithMode(path.servedBy, ctx, ran);
+      // A query that read extracts was answered by them: their tables are
+      // the only answer its readers get (docs/extracts.md, "The path report").
+      if (path && ran.extractReads && ran.extractReads.length > 0) {
+         path.servedBy = {
+            kind: "extract",
+            extracts: [...ran.extractReads],
+            ...(ctx.mode ? { mode: ctx.mode } : {}),
+         };
+      }
       const servedFrom = servedFromOf(answer);
       audit.servedFrom = servedFrom ?? null;
       if (servedFrom && ctx.mode === "simulated") audit.mode = "simulated";

@@ -475,15 +475,27 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       });
       expect(typeof g2.extract.snapshot).toBe("number");
       await bind("hosted", [g2]);
+      const answered = await query(
+         "hosted",
+         "hosted.malloy",
+         "run: orders -> { aggregate: n, total }",
+      );
+      expect(answered.rows).toEqual([{ n: 3, total: 9.1 }]);
+      // The path report names the generation that answered, at its snapshot.
       expect(
-         (
-            await query(
-               "hosted",
-               "hosted.malloy",
-               "run: orders -> { aggregate: n, total }",
-            )
-         ).rows,
-      ).toEqual([{ n: 3, total: 9.1 }]);
+         (answered.body.path as { servedBy?: unknown } | undefined)?.servedBy,
+      ).toMatchObject({
+         kind: "extract",
+         extracts: [
+            {
+               target: "credible.orders",
+               physicalTableName: `${address}__g1`,
+               generation: 2,
+               snapshot: g2.extract.snapshot,
+               dataAsOf: g2.dataAsOf,
+            },
+         ],
+      });
       await until(
          async () => (await statusOf("hosted"))?.[0]?.generation === 2,
          30_000,
