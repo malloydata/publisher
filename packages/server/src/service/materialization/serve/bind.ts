@@ -347,7 +347,7 @@ export function connectionMismatch(
  */
 export interface ConnectionGuard {
    withheld?: ReadonlySet<string>;
-   digestShared?: ReadonlySet<string>;
+   digestShared?: { has(connectionName: string): boolean };
 }
 
 /**

@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import {
-   digestSharedConnectionsOf,
-   inheritDigestSharedConnections,
+   ALL_PEERS,
+   type DigestPeers,
+   digestSharedConnections,
+   inheritDigestConnections,
 } from "./connection_digest_peers";
 import {
    bigqueryBuildCompareBinary,
@@ -1867,7 +1869,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      ? outcome.buildPlan.packagePlan.addresses
                      : undefined,
                ),
-               digestSharedConnectionsOf(malloyConfig),
+               await digestSharedConnections(malloyConfig),
             ),
          };
       }
@@ -3775,7 +3777,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * dialect cannot read or quote is left out (logged at ERROR, that entry
     * alone), so its source answers live: no name is inlined as given.
     */
-   private quoteBoundTableNames(
+   private async quoteBoundTableNames(
       entries: FreshnessManifest,
    ): Promise<FreshnessManifest> {
       return Package.quoteTableNames(
@@ -3784,7 +3786,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          entries,
          Package.planConnectionsOf(this.buildPlan),
          this.mz.plan.withheldKeys,
-         digestSharedConnectionsOf(this.malloyConfig),
+         await digestSharedConnections(this.malloyConfig),
       );
    }
 
@@ -3804,7 +3806,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       /** Keys sources on two connections share (`withheldKeysOf`). */
       withheld: ReadonlySet<string> = new Set(),
       /** Connections that may share a digest (connection_digest_peers.ts). */
-      digestShared: ReadonlySet<string> = new Set(),
+      digestShared: DigestPeers = ALL_PEERS,
    ): Promise<FreshnessManifest> {
       const out: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(entries)) {
@@ -5487,7 +5489,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       );
 
       // Its environment's connections: those that may share a digest.
-      inheritDigestSharedConnections(malloyConfig, getEnvironmentMalloyConfig);
+      inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections((base) => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {

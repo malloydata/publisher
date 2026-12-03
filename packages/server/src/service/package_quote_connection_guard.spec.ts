@@ -13,6 +13,7 @@
 import { describe, expect, it } from "bun:test";
 import type { Connection } from "@malloydata/malloy";
 import type { FreshnessManifest } from "./materialization/domain/types";
+import { type DigestPeers, NO_PEERS } from "./connection_digest_peers";
 import { Package } from "./package";
 
 type Quote = (
@@ -21,7 +22,7 @@ type Quote = (
    entries: FreshnessManifest,
    planConnections?: ReadonlyMap<string, ReadonlySet<string>>,
    withheld?: ReadonlySet<string>,
-   digestShared?: ReadonlySet<string>,
+   digestShared?: DigestPeers,
 ) => Promise<FreshnessManifest>;
 
 const quote = (Package as unknown as { quoteTableNames: Quote })
@@ -51,8 +52,20 @@ describe("the manifest a package compiles over", () => {
          entries,
          planned,
          new Set(["held"]),
+         NO_PEERS,
       );
       expect(Object.keys(kept).sort()).toEqual(["own", "unnamed", "unplanned"]);
+   });
+
+   it("fails closed with no reading of which connections share a digest", async () => {
+      const kept = await quote(
+         "p",
+         lookup,
+         entries,
+         planned,
+         new Set(["held"]),
+      );
+      expect(Object.keys(kept)).toEqual(["own"]);
    });
 
    it("trusts no unnamed or unplanned entry on a connection whose digest another may share", async () => {

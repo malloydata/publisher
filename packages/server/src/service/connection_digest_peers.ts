@@ -7,118 +7,120 @@
  * with one digest address identical SQL alike, and an address alone does not
  * say which of them a table was built on.
  *
- * A digest is the host's `fingerprint` when it sets one; otherwise the
- * driver's, which hashes only some of a connection's settings (BigQuery: its
- * project and setup SQL, never its credentials). Two connections are peers
- * when their fingerprints are equal, or, with none, when they agree on every
- * setting {@link DIGEST_SETTINGS} names for their type: a subset of what each
- * driver hashes, so every pair the drivers could hash alike is a pair here.
- * Fail closed: a manifest entry that names no connection is never bound to a
- * connection with a peer (serve/bind.ts `connectionMismatch`).
- *
- * The set is computed from the environment's connection configs when its
- * Malloy config is built, and a package's config inherits it.
+ * Read from each connection's own `getDigest()`, resolved as every build and
+ * serve resolves it (the host's `fingerprint` applied), never from its
+ * configuration: drivers hash what they choose (BigQuery the project a key
+ * names when no default project is set, MotherDuck the database name and not
+ * the token, Trino a normalized server, Postgres a built connection string).
+ * Fail closed: a connection that cannot be resolved to a digest makes every
+ * connection a peer of every other, and so does a config this module was
+ * never told the connections of, or one whose digests are not read yet. A
+ * manifest entry that names no connection is never bound to a connection
+ * with a peer (serve/bind.ts `connectionMismatch`).
  */
 
 import type { MalloyConfig } from "@malloydata/malloy";
-import type { components } from "../api";
 
-type ApiConnection = components["schemas"]["Connection"];
+/** The connections that may share a digest with another. */
+export interface DigestPeers {
+   has(connectionName: string): boolean;
+}
+
+/** Every connection a peer of every other: what is not known. */
+export const ALL_PEERS: DigestPeers = { has: () => true };
+
+/** No connection shares a digest. */
+export const NO_PEERS: DigestPeers = { has: () => false };
 
 /**
- * The settings each driver's digest hashes, at most: two connections of a type
- * that agree on these may share a digest. A type not listed (DuckDB and its
- * kin, whose digests name their own database) has peers only by fingerprint.
+ * The connections of `names` that share a digest, read with `digestOf`; every
+ * connection when any digest cannot be read.
  */
-const DIGEST_SETTINGS: Record<string, (c: ApiConnection) => unknown[]> = {
-   postgres: (c) => [
-      c.postgresConnection?.host,
-      c.postgresConnection?.port,
-      c.postgresConnection?.databaseName,
-      c.postgresConnection?.connectionString,
-   ],
-   // The project alone: its credentials never enter the digest.
-   bigquery: (c) => [c.bigqueryConnection?.defaultProjectId],
-   mysql: (c) => [
-      c.mysqlConnection?.host,
-      c.mysqlConnection?.port,
-      c.mysqlConnection?.database,
-   ],
-   snowflake: (c) => [
-      c.snowflakeConnection?.account,
-      c.snowflakeConnection?.database,
-      c.snowflakeConnection?.schema,
-   ],
-   trino: (c) => [
-      c.trinoConnection?.server,
-      c.trinoConnection?.port,
-      c.trinoConnection?.catalog,
-      c.trinoConnection?.schema,
-   ],
-   presto: (c) => [
-      c.trinoConnection?.server,
-      c.trinoConnection?.port,
-      c.trinoConnection?.catalog,
-      c.trinoConnection?.schema,
-   ],
-   databricks: (c) => [
-      c.databricksConnection?.host,
-      c.databricksConnection?.path,
-      c.databricksConnection?.defaultCatalog,
-      c.databricksConnection?.defaultSchema,
-   ],
-   sqlserver: (c) => [
-      c.sqlserverConnection?.server,
-      c.sqlserverConnection?.port,
-      c.sqlserverConnection?.database,
-      c.sqlserverConnection?.instanceName,
-   ],
-};
-
-/** What two peers agree on, or undefined for a connection with none. */
-function digestIdentityOf(c: ApiConnection): string | undefined {
-   if (c.fingerprint) return `fingerprint\u0000${c.fingerprint}`;
-   const settings = c.type ? DIGEST_SETTINGS[c.type] : undefined;
-   if (!settings) return undefined;
-   return JSON.stringify([c.type, ...settings(c).map((v) => v ?? null)]);
-}
-
-/** The names of `connections` that may share a digest with another of them. */
-export function digestSharedConnectionNames(
-   connections: readonly ApiConnection[],
-): ReadonlySet<string> {
-   const byIdentity = new Map<string, string[]>();
-   for (const c of connections) {
-      const identity = digestIdentityOf(c);
-      if (identity === undefined || !c.name) continue;
-      const names = byIdentity.get(identity) ?? [];
-      names.push(c.name);
-      byIdentity.set(identity, names);
+export async function digestPeersOf(
+   names: readonly string[],
+   digestOf: (name: string) => Promise<string>,
+): Promise<DigestPeers> {
+   const byDigest = new Map<string, string[]>();
+   for (const name of names) {
+      let digest: string;
+      try {
+         digest = await digestOf(name);
+      } catch {
+         return ALL_PEERS;
+      }
+      if (typeof digest !== "string" || digest === "") return ALL_PEERS;
+      const peers = byDigest.get(digest) ?? [];
+      peers.push(name);
+      byDigest.set(digest, peers);
    }
-   return new Set([...byIdentity.values()].filter((n) => n.length > 1).flat());
+   const shared = new Set(
+      [...byDigest.values()].filter((n) => n.length > 1).flat(),
+   );
+   return shared.size === 0 ? NO_PEERS : { has: (n) => shared.has(n) };
 }
 
-const sharedByConfig = new WeakMap<MalloyConfig, () => ReadonlySet<string>>();
+interface Registered {
+   read(): Promise<DigestPeers>;
+   /** The answer once read; undefined until then. */
+   known?: DigestPeers;
+}
 
-/** Record `config`'s digest-sharing connections (an environment's). */
-export function recordDigestSharedConnections(
+const byConfig = new WeakMap<MalloyConfig, Registered>();
+
+/**
+ * Record that `config`'s connections are `names` (an environment's): their
+ * digests are read once, on first need, through `config`'s own lookup.
+ */
+export function recordDigestConnections(
    config: MalloyConfig,
-   shared: ReadonlySet<string>,
+   names: readonly string[],
 ): void {
-   sharedByConfig.set(config, () => shared);
+   let pending: Promise<DigestPeers> | undefined;
+   const registered: Registered = {
+      read: () =>
+         (pending ??= digestPeersOf(names, async (name) => {
+            const connection = await config.connections.lookupConnection(name);
+            return await connection.getDigest();
+         }).then((peers) => {
+            registered.known = peers;
+            return peers;
+         })),
+   };
+   byConfig.set(config, registered);
 }
 
-/** `child` (a package's config) reads `parent`'s set. */
-export function inheritDigestSharedConnections(
+/** `child` (a package's config) answers as `parent` (its environment's). */
+export function inheritDigestConnections(
    child: MalloyConfig,
    parent: () => MalloyConfig,
 ): void {
-   sharedByConfig.set(child, () => digestSharedConnectionsOf(parent()));
+   byConfig.set(child, {
+      read: () => digestSharedConnections(parent()),
+      get known() {
+         return byConfig.get(parent())?.known;
+      },
+   });
 }
 
-/** The connections of `config` that may share a digest with another. */
+/**
+ * `config`'s digest-sharing connections, read now if not yet: every
+ * connection for a config never recorded.
+ */
+export async function digestSharedConnections(
+   config: MalloyConfig | undefined,
+): Promise<DigestPeers> {
+   const registered = config && byConfig.get(config);
+   return registered ? registered.read() : ALL_PEERS;
+}
+
+/**
+ * `config`'s digest-sharing connections as read so far: every connection
+ * until they are read, or for a config never recorded. A bind awaits
+ * {@link digestSharedConnections} first, so it reads the answer.
+ */
 export function digestSharedConnectionsOf(
    config: MalloyConfig | undefined,
-): ReadonlySet<string> {
-   return (config && sharedByConfig.get(config)?.()) || new Set();
+): DigestPeers {
+   const registered = config && byConfig.get(config);
+   return registered?.known ?? ALL_PEERS;
 }

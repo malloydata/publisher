@@ -1,7 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { digestSharedConnectionNames } from "./connection_digest_peers";
+import {
+   type DigestPeers,
+   digestSharedConnections,
+} from "./connection_digest_peers";
 import { managedScopeOf } from "./dialects/ducklake_catalog";
 import { isUnderStorageLocation } from "../driver_errors";
 import type { GivenValue } from "@malloydata/malloy";
@@ -971,8 +974,8 @@ export class Environment {
     * The connections that may share a digest with another of this
     * environment's (connection_digest_peers.ts), as a build reads them.
     */
-   public digestSharedConnections(): ReadonlySet<string> {
-      return digestSharedConnectionNames(this.apiConnections);
+   public digestSharedConnections(): Promise<DigestPeers> {
+      return digestSharedConnections(this.malloyConfig.malloyConfig);
    }
 
    /**
