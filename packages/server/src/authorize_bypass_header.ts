@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { recordAuthorizeBypassPreviousSecret } from "./authorize_metrics";
 import { settings } from "./settings";
 import { createHash, timingSafeEqual } from "node:crypto";
 
@@ -25,6 +26,13 @@ export const BYPASS_AUTHORIZE_HEADER = "x-publisher-bypass-authorize";
 export const BYPASS_AUTHORIZE_SECRET_ENV = "PUBLISHER_AUTHORIZE_BYPASS_SECRET";
 
 /**
+ * Env var holding a second secret the header is also accepted with while
+ * {@link BYPASS_AUTHORIZE_SECRET_ENV} rotates. Ignored while that is unset.
+ */
+export const BYPASS_AUTHORIZE_PREVIOUS_SECRET_ENV =
+   "PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS";
+
+/**
  * Minimal structural type the reader needs from an HTTP request. Narrower than
  * `express.Request` so tests can pass a bare object.
  */
@@ -47,7 +55,9 @@ const secretsMatch = (presented: string, configured: string): boolean => {
 
 /**
  * Read the authorize bypass off the request headers, returning `true` only when
- * the request presents the configured shared secret and `undefined` otherwise.
+ * the request presents the configured shared secret, or during a rotation the
+ * previous one ({@link BYPASS_AUTHORIZE_PREVIOUS_SECRET_ENV}), and `undefined`
+ * otherwise.
  *
  * FAIL-CLOSED: with {@link BYPASS_AUTHORIZE_SECRET_ENV} unset or blank there is
  * no value a caller could present, so every bypass request is refused. Header
@@ -74,6 +84,15 @@ export const readBypassAuthorize = (req: HeaderCarrier): true | undefined => {
       return undefined;
    }
    // Untrimmed: a secret is an exact value, and trimming would let a padded
-   // variant authenticate.
-   return secretsMatch(raw, configured) ? true : undefined;
+   // variant authenticate. Both comparisons always run, so the time taken does
+   // not say which secret a request matched.
+   const current = secretsMatch(raw, configured);
+   const previous = settings.get("authorize.bypassSecretPrevious");
+   const matchesPrevious = previous ? secretsMatch(raw, previous) : false;
+   if (current) return true;
+   if (matchesPrevious) {
+      recordAuthorizeBypassPreviousSecret();
+      return true;
+   }
+   return undefined;
 };
