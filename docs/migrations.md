@@ -28,14 +28,103 @@ refusal means.
    the store: `PUBLISHER_STORE_SCHEMA_MISMATCH`, naming each one. What the store holds beyond the declaration
    (a newer release's table or column, a relic no release reads) is left alone.
 
+```mermaid
+flowchart TD
+    A["Open publisher.db"] --> B["Create schema_migrations if absent"]
+    B --> C{"Ledger has a migration this release does not know,<br/>marked compatible_with_prior = false?"}
+    C -- yes --> R1["Refuse: PUBLISHER_STORE_TOO_NEW"]
+    C -- no --> D{"A recorded migration's name or file hash<br/>differs from this release's copy?"}
+    D -- yes --> R2["Refuse: PUBLISHER_STORE_MIGRATION_CHANGED"]
+    D -- no --> E["Apply each unrecorded migration in id order,<br/>one transaction each, ledger row in the same transaction"]
+    E --> F{"Store schema equals the schema the migrations<br/>build in an empty in-memory database?"}
+    F -- "no: a declared table or column missing or different" --> R3["Refuse: PUBLISHER_STORE_SCHEMA_MISMATCH"]
+    F -- "yes: extras from a newer release are fine" --> G["Ready"]
+```
+
 A refusal stops startup with `PUBLISHER_INIT_FAILED` and the code in its message; readiness never turns
-`200`, and `publisher.db` is not changed by the refusal.
+`200`, and `publisher.db` is not changed by the refusal. The server stays up, not ready, with `publisher.db`
+closed, until it is restarted.
 
 | Code | Means | What to do |
 |---|---|---|
 | `PUBLISHER_STORE_TOO_NEW` | A newer release migrated the store in a way this one cannot read. It names the migrations. | Run that release or a newer one. |
 | `PUBLISHER_STORE_MIGRATION_CHANGED` | A migration the store applied was edited or renamed afterwards, so its current form never ran here. It names each, with the recorded and current checksums in full. | Run the release that migrated the store, or restore a backup. The fix for the edit is a new migration and the edited one put back. If the change was deliberate and the store matches, [repair the checksum](#repairing-a-checksum). `--initialize-storage` rebuilds the store from the config and discards what was created through the API. |
 | `PUBLISHER_STORE_SCHEMA_MISMATCH` | The store differs from the schema the migrations declare, and no migration explains it: changed by hand, by an unreleased build, or by an older release's `--init` that kept the ledger. | Restore a backup of `publisher.db`, or start with `--initialize-storage`, which rebuilds the store from the config and discards what was created through the API. |
+
+## Startup with and without `--initialize-storage`
+
+```mermaid
+flowchart TD
+    S["Startup"] --> I{"--initialize-storage?"}
+    I -- yes --> D["Drop every table the store holds<br/>except the retrieval caches,<br/>schema_migrations included"]
+    I -- no --> X{"publisher.db exists?"}
+    X -- no --> C["DuckDB creates an empty file"]
+    X -- yes --> L{"Has schema_migrations?"}
+    D --> ALL["Boot steps above with an empty ledger:<br/>apply 0001-0019 and record them"]
+    C --> ALL
+    L -- "no: written by 0.18.10 or earlier" --> ALL
+    L -- yes --> SOME["Boot steps above: too-new and changed checks,<br/>then only the unrecorded migrations"]
+    ALL --> SHAPE["Shape check, then ready or refused"]
+    SOME --> SHAPE
+```
+
+| Case | What the boot does |
+|---|---|
+| No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, 0001–0019 are applied and recorded, and the shape check runs |
+| No `--initialize-storage`, `publisher.db` from 0.18.10 or earlier (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
+| No `--initialize-storage`, `publisher.db` with a ledger | Refuses a store migrated by an incompatible newer release (`PUBLISHER_STORE_TOO_NEW`) or one whose applied migrations changed (`PUBLISHER_STORE_MIGRATION_CHANGED`); otherwise applies only the unrecorded migrations, then the shape check |
+| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too; then applies 0001–0019 and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |
+| `--initialize-storage`, no `publisher.db` | As a fresh root |
+
+In every case `--initialize-storage` also deletes `publisher_data/` and reloads environments, connections,
+destinations, packages and the theme from the config, keeping the retrieval rows of the packages the config
+lists; a boot on empty storage loads the config.
+
+## Rolling back a release
+
+Nothing in the store is rolled back. Release N-1 checks the checksums of the migrations it knows, skips the ones
+release N added if they all say the release before them can read the store, and refuses otherwise:
+
+```mermaid
+sequenceDiagram
+    participant N as Release N, knows 0001-0020
+    participant DB as publisher.db
+    participant P as Release N-1, knows 0001-0019
+    N->>DB: apply 0020, ledger now ends at 0020
+    Note over N,P: roll back to N-1
+    P->>DB: read ledger, verify checksums of 0001-0019 only
+    alt 0020 is compatibleWithPrior true, adds a nullable column
+        P->>DB: skip 0020, apply nothing, shape check ignores the extra column
+        Note over P: ready, serves the store
+    else 0020 is compatibleWithPrior false
+        Note over P: refused PUBLISHER_STORE_TOO_NEW, store unchanged
+    else 0020 is marked compatible but drops a column N-1 declares
+        Note over P: refused PUBLISHER_STORE_SCHEMA_MISMATCH naming the column, store unchanged
+    end
+    N->>DB: roll forward: checksums match, applies nothing, ready
+```
+
+- After a refused rollback, roll forward to N, or restore a backup of `publisher.db` taken before the upgrade.
+- The boot cannot see a migration marked compatible that changes what existing data means (a new format in an
+  existing column). The `downgrade` check catches that before merge, by having the latest release serve a store
+  this build wrote (see [Tests](#tests)).
+
+## When a boot is interrupted
+
+Each migration commits together with its ledger row, so a process killed inside one leaves the store at the
+last committed migration, and the next boot carries on from there:
+
+```mermaid
+sequenceDiagram
+    participant S as Server
+    participant DB as publisher.db
+    S->>DB: 0001 to 0015 applied and recorded, one transaction each
+    S->>DB: BEGIN 0016, ALTER TABLE versions ADD host_owned
+    Note over S: SIGKILL
+    Note over DB: 0016 rolled back, ledger ends at 0015, no host_owned column
+    S->>DB: next boot applies 0016 to 0019 and records them
+    Note over S: ready, every row unchanged
+```
 
 ## The ledger
 
@@ -59,6 +148,16 @@ and every store that applied the old 0020 is refused at its next boot, and every
 `PUBLISHER_STORE_MIGRATION_CHANGED` naming 0020; nothing in the store is changed. A store that has not applied
 0020 yet, a fresh one included, runs the edited copy. So the edit splits the fleet in two, which is why a migration
 that has shipped is never edited: revert the edit, and put the fix in migration 0024, which every store runs once.
+
+```mermaid
+flowchart LR
+    E["0020 edited"] --> Q{"checksums.ts regenerated?"}
+    Q -- no --> CI["CI fails: checksums.ts does not match the files"]
+    Q -- "yes, and merged" --> S1["Stores that applied the old 0020:<br/>refused PUBLISHER_STORE_MIGRATION_CHANGED<br/>on every boot, store unchanged"]
+    Q -- "yes, and merged" --> S2["Fresh stores, and stores before 0020:<br/>run the edited copy"]
+    S1 --> FIX["Fix: revert the edit, ship 0021"]
+    S2 --> FIX
+```
 
 Editing a migration that has not shipped (still on a branch, or on `main` with no release since) refuses only the
 stores a build from that branch migrated: a developer's local `publisher.db`. Delete it, or start once with
@@ -109,6 +208,20 @@ and a column reconcile. Those changes are migrations 0001 to 0019, one per schem
 A store from before the ledger may hold any prefix of them, so each is idempotent: `CREATE TABLE IF NOT EXISTS`,
 `ADD COLUMN IF NOT EXISTS` with no default, and drops guarded by the shape on disk. The first boot of such a store
 applies all 19 (most are no-ops) and records them.
+
+```mermaid
+sequenceDiagram
+    participant Old as Release 0.18.10
+    participant DB as publisher.db
+    participant New as This release
+    Old->>DB: tables, no schema_migrations
+    New->>DB: create schema_migrations
+    New->>DB: apply 0001 to 0019, most are no-ops on this store
+    New->>DB: record 0001 to 0019 with their checksums
+    New->>DB: shape check passes
+    Note over New: ready, every row kept
+    New->>DB: next boot reads the ledger, applies nothing
+```
 
 | Migration | Release | Change |
 |---|---|---|
@@ -207,6 +320,7 @@ The embedded store's engine sets three limits worth knowing before writing the S
 
 Drops every table the store holds except the retrieval caches, the ledger and any relic included, then runs
 every migration again. The table list is read from the store, so a table no release declares any more goes too.
+How it combines with a store that exists or not: [Startup with and without `--initialize-storage`](#startup-with-and-without---initialize-storage).
 
 ## Backends
 
