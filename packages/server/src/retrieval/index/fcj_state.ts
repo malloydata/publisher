@@ -20,12 +20,6 @@ import type { VectorProgress } from "./vectors";
 export interface CredentialLack {
    embedding: boolean;
    llm: boolean;
-   /**
-    * Set when the embedding file held a key and the provider refused it: the
-    * file's version then. That key is not tried again; a new version of the
-    * file is what starts the next build.
-    */
-   refusedEmbeddingVersion?: string;
 }
 
 /**
@@ -56,7 +50,10 @@ export type FcjState =
         index: FcjIndex;
         /** When this index's vectors were last written; unset when it has none. */
         lastSyncedAt?: number;
-        /** Set when value reads failed: when to build again for them. */
+        /**
+         * Set when value reads failed, or a rebuild failed: when to build
+         * again. The index serves until then.
+         */
         rebuildAt?: number;
         /**
          * Builds in a row that left values unread. Each doubles the wait
@@ -70,5 +67,7 @@ export type FcjState =
          * got. This index, with no vectors, serves lexically meanwhile.
          */
         rebuildProgress?: VectorProgress;
+        /** The last rebuild's failure, while the next waits for `rebuildAt`. */
+        rebuildError?: string;
      }
    | { status: "error"; message: string; failedAt: number };

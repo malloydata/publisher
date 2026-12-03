@@ -633,8 +633,8 @@ const hostOf = (url: string): string => {
  * What the startup log should say about the embedding settings that would
  * otherwise act silently:
  *
- * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset, so
- *   semantic search is off.
+ * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset and
+ *   no credential file is set, so semantic search is off.
  * - a variable or flag overrides a different value in the file, and a changed
  *   model or dimensions re-embeds every package.
  *
@@ -647,8 +647,11 @@ export function embeddingStartupNotices(
    const notices: StartupNotice[] = [];
    const key = settings.get("retrieval.embedding.apiKey");
    const provider = file.provider;
+   // A credential file turns semantic search on whatever it holds now, so
+   // its key is not missing here.
    if (
       !key &&
+      !file.credentialFile &&
       (provider === "openai" ||
          provider === "openai-compatible" ||
          provider === "google")

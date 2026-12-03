@@ -223,7 +223,7 @@ export const retrieval = [
       type: string(),
       description:
          "JSON file holding the embedding key, base URL and extra headers, read again whenever it changes.",
-      notes: 'Path to a JSON file that holds the embedding provider\'s credential, for a key that arrives after startup or rotates (a mounted secret, say). Publisher checks the file\'s modification time and size at each embedding call and reads it again when either changed. Its `apiKey` wins over `retrieval.embedding.apiKey`, its `baseUrl` over `retrieval.embedding.baseUrl`, and its `headers` are sent on every embedding request. `"apiKey": null` with a `reason` means no key for now. Not read for a `vertex` provider. Unset: the key comes from `retrieval.embedding.apiKey` as before. See "Credentials from a file" below.',
+      notes: 'Path to a JSON file that holds the embedding provider\'s credential, for a key that arrives after startup or rotates (a mounted secret, say). Publisher checks the file\'s modification time, size and inode at each embedding call and reads it again when one changed, so a file replaced by an atomic rename is always seen. Its `apiKey` wins over `retrieval.embedding.apiKey`, its `baseUrl` over `retrieval.embedding.baseUrl`, and its `headers` are sent on every embedding request. `"apiKey": null` with a `reason` means no key for now. Not read for a `vertex` provider. Unset: the key comes from `retrieval.embedding.apiKey` as before. See "Credentials from a file" below.',
       defaultText: "_unset_",
    }),
    setting({
@@ -231,7 +231,7 @@ export const retrieval = [
       type: string(),
       description:
          "JSON file holding the retrieval LLM's key, base URL and extra headers, read again whenever it changes.",
-      notes: 'Path to a JSON file that holds the retrieval LLM\'s credential, in the same format as `retrieval.embedding.credentialFile` (both may name one file). Checked at each chat call and read again when it changed. Its `apiKey` wins over `retrieval.llm.apiKey`, its `baseUrl` over `retrieval.llm.baseUrl`, and its `headers` are sent on every chat request. Needs `retrieval.llm.provider`. Not read for a `vertex` provider. Unset: the key comes from `retrieval.llm.apiKey` as before. See "Credentials from a file" below.',
+      notes: 'Path to a JSON file that holds the retrieval LLM\'s credential, in the same format as `retrieval.embedding.credentialFile` (both may name one file). Its modification time, size and inode are checked at each chat call, and it is read again when one changed. Its `apiKey` wins over `retrieval.llm.apiKey`, its `baseUrl` over `retrieval.llm.baseUrl`, and its `headers` are sent on every chat request. Needs `retrieval.llm.provider`. Not read for a `vertex` provider. Unset: the key comes from `retrieval.llm.apiKey` as before. See "Credentials from a file" below.',
       defaultText: "_unset_",
    }),
    setting({

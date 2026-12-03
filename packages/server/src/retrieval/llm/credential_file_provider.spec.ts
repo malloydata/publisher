@@ -135,7 +135,7 @@ describe("an embedding model over a credential file", () => {
          baseUrl: `${base}/v1`,
          apiKey: "key-one",
          headers: {
-            "x-example-tags": "a:b,c:d",
+            "x-example-header": "example-value",
             authorization: "Bearer from-a-header",
             "content-type": "text/plain",
          },
@@ -148,7 +148,7 @@ describe("an embedding model over a credential file", () => {
       expect(seen[0].url).toBe("/v1/embeddings");
       expect(seen[0].headers.authorization).toBe("Bearer key-one");
       expect(seen[0].headers["content-type"]).toBe("application/json");
-      expect(seen[0].headers["x-example-tags"]).toBe("a:b,c:d");
+      expect(seen[0].headers["x-example-header"]).toBe("example-value");
    });
 
    it("uses a rotated key on the next call, with the same model object", async () => {
@@ -164,7 +164,7 @@ describe("an embedding model over a credential file", () => {
    });
 
    it("sends nothing and throws NoCredentialError while the file holds no key", async () => {
-      writeCredential({ apiKey: null, reason: "turn-ended" });
+      writeCredential({ apiKey: null, reason: "rotating" });
       const model = createEmbeddingModel(embeddingSettings());
       const error = await model
          .embedBatch(["a"], 5_000, NO_RETRY)
@@ -172,7 +172,7 @@ describe("an embedding model over a credential file", () => {
       expect(error).toBeInstanceOf(NoCredentialError);
       expect((error as NoCredentialError).status).toEqual({
          state: "withheld",
-         reason: "turn-ended",
+         reason: "rotating",
       });
       fs.rmSync(file);
       const missing = await model
@@ -203,6 +203,20 @@ describe("an embedding model over a credential file", () => {
       expect(text).not.toContain("key-in-error");
       expect(text).not.toContain("user-in-error");
    });
+
+   it("scrubs a header value only when it is long enough to be a secret", async () => {
+      writeCredential({
+         baseUrl: `${base}/v1`,
+         apiKey: "key-in-error",
+         headers: { "x-example-env": "prod" },
+      });
+      failWith = { status: 400, body: "bad request in prod" };
+      const model = createEmbeddingModel(embeddingSettings());
+      const error = (await model
+         .embedBatch(["a"], 5_000, NO_RETRY)
+         .catch((e: unknown) => e)) as Error;
+      expect(error.message).toContain("bad request in prod");
+   });
 });
 
 describe("a chat model over a credential file", () => {
@@ -210,14 +224,14 @@ describe("a chat model over a credential file", () => {
       writeCredential({
          baseUrl: `${base}/v1`,
          apiKey: "chat-key",
-         headers: { "x-example-tags": "chat" },
+         headers: { "x-example-header": "chat" },
       });
       const chat = createChatModel(llmSettings(), { retry: NO_RETRY });
       const reply = await chat.complete({ prompt: "hi" });
       expect(reply.text).toBe("hello");
       expect(seen[0].url).toBe("/v1/chat/completions");
       expect(seen[0].headers.authorization).toBe("Bearer chat-key");
-      expect(seen[0].headers["x-example-tags"]).toBe("chat");
+      expect(seen[0].headers["x-example-header"]).toBe("chat");
    });
 
    it("keeps the key and every header value out of an error", async () => {
@@ -240,7 +254,7 @@ describe("a chat model over a credential file", () => {
    });
 
    it("throws NoCredentialError before sending when the file holds no key", async () => {
-      writeCredential({ apiKey: null, reason: "gateway-not-routed" });
+      writeCredential({ apiKey: null, reason: "maintenance" });
       const chat = createChatModel(llmSettings(), { retry: NO_RETRY });
       const error = await chat.complete({ prompt: "hi" }).catch((e) => e);
       expect(error).toBeInstanceOf(NoCredentialError);

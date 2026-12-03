@@ -44,7 +44,7 @@ describe("parseCredentialFile", () => {
             JSON.stringify({
                baseUrl: "http://gateway.example:4000/v1/",
                apiKey: KEY,
-               headers: { "x-example-tags": "a:b,c:d" },
+               headers: { "x-example-header": "example-value" },
                unknown: 1,
             }),
          ),
@@ -53,7 +53,7 @@ describe("parseCredentialFile", () => {
          content: {
             apiKey: KEY,
             baseUrl: "http://gateway.example:4000/v1",
-            headers: { "x-example-tags": "a:b,c:d" },
+            headers: { "x-example-header": "example-value" },
          },
       });
    });
@@ -111,10 +111,10 @@ describe("credentialStatus", () => {
    });
 
    it('"apiKey": null with a reason is withheld; without one it is no credential', () => {
-      writeAtomically('{ "apiKey": null, "reason": "turn-ended" }');
+      writeAtomically('{ "apiKey": null, "reason": "rotating" }');
       expect(credentialStatus(file, "embedding")).toEqual({
          state: "withheld",
-         reason: "turn-ended",
+         reason: "rotating",
       });
       writeAtomically('{ "apiKey": null }');
       expect(credentialStatus(file, "embedding")).toEqual({
@@ -129,7 +129,6 @@ describe("credentialStatus", () => {
          credentialStatus(file, "embedding", { fallbackKey: "env-key" }),
       ).toEqual({
          state: "live",
-         version: expect.any(String),
          apiKey: "env-key",
          baseUrl: undefined,
          headers: { "x-a": "1" },
@@ -140,7 +139,6 @@ describe("credentialStatus", () => {
       });
       expect(credentialStatus(file, "embedding", { keyless: true })).toEqual({
          state: "live",
-         version: expect.any(String),
          apiKey: undefined,
          baseUrl: undefined,
          headers: { "x-a": "1" },
@@ -229,11 +227,9 @@ describe("NoCredentialError", () => {
       expect(
          new NoCredentialError("embedding", {
             state: "withheld",
-            reason: "turn-ended",
+            reason: "rotating",
          }).message,
-      ).toBe(
-         "The embedding credential file holds no key for now (turn-ended).",
-      );
+      ).toBe("The embedding credential file holds no key for now (rotating).");
       expect(
          new NoCredentialError("llm", { state: "none", problem: "not-json" })
             .message,

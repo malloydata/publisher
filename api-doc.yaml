@@ -8084,20 +8084,26 @@ components:
             - cooldown
             - too-many-entities
           description: >-
-            `lexical` = no embedding provider is configured, so `get_context`
+            `lexical` = no embedding provider is configured, or the embedding
+            credential file says there is no key for now, so `get_context`
             ranks by words only. That is a mode of the server, not a failure.
             `indexing` = vectors for this package are being built or are
             queued behind another package's; while this lasts and a provider is
             configured, `get_context` answers a search with an "indexing"
-            message and no results, not a lexical ranking. `ready` = the index
+            message and no results, not a lexical ranking. The exception is an
+            index built before the credential file held a key, which answers
+            lexically (`retrieval_reason: vectors-rebuilding`) while its
+            vectors are built. `ready` = the index
             is warm, so the next `get_context` question about this package is
             ranked semantically. (It is a statement about the index, not a
             promise about the next response: a question whose own query
             embedding fails returns an error naming the provider failure.) It
             is decided by the same completed sync the search path gates on, not
             by whether cached rows happen to cover the current entity names.
-            `error` = the index cannot serve now; `reason` and `lastError`
-            say why. A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
+            `error` = the index cannot serve now, or, for an index built
+            before the credential file held a key, building its vectors failed
+            and waits until `lastError.retryAt`; `reason` and `lastError` say
+            why. A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
             `ready` package back to `indexing`.
             `cooldown` and `too-many-entities` are deprecated. Earlier versions
             reported them as the `status` itself; they are now the `reason` of

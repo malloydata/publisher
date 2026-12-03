@@ -25,13 +25,16 @@ export interface HeldResult {
     * provider, or an index built without vectors).
     */
    retrieval: "semantic" | "lexical";
-   /** Why a `lexical` result had no embedding: the credential file's reason. */
+   /**
+    * Why a `lexical` result had no embedding, as a server code:
+    * `credential-withheld`, `vectors-rebuilding` or `provider-error`.
+    */
    retrieval_reason?: string;
    /**
-    * Set when the judge was skipped because the provider refused the key in
-    * the LLM credential file: the answer reports `judge_model: "off"`.
+    * The judge that ranked this result, as `provider/model`, or `off` when
+    * none ran. Decided when the search ran, so every page of it says the same.
     */
-   judgeKeyRefused?: true;
+   judge_model: string;
    clusters: unknown[];
    coverage?: unknown[];
    unresolved_targets: unknown[];

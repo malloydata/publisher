@@ -9,9 +9,9 @@
  *
  *    { "baseUrl": "https://gateway.example.com/v1",
  *      "apiKey": "sk-...",
- *      "headers": { "x-example-tag": "a" } }
+ *      "headers": { "x-example-header": "example-value" } }
  *
- * or, when there is no key for now, `{ "apiKey": null, "reason": "turn-ended" }`.
+ * or, when there is no key for now, `{ "apiKey": null, "reason": "rotating" }`.
  * Unknown fields are ignored. The writer replaces the file atomically (write a
  * temporary file, then rename it over this one).
  *
@@ -25,7 +25,6 @@
 import fs from "fs";
 
 import { logger } from "../../logger";
-import { HttpRequestError } from "../../service/http_retry";
 
 /** What the file holds, once it parsed and has the right shape. */
 export interface CredentialFileContent {
@@ -34,7 +33,10 @@ export interface CredentialFileContent {
     * none, so the configured key (if any) is used.
     */
    apiKey: string | null | undefined;
-   /** Why there is no key, when `apiKey` is null. Passed on as given. */
+   /**
+    * Why there is no key, when `apiKey` is null: the operator's words. A
+    * search reports it in a warning, never as a `retrieval_reason`.
+    */
    reason?: string;
    /** Wins over the configured base URL. No trailing slash. */
    baseUrl?: string;
@@ -61,12 +63,6 @@ export type CredentialFileRead =
 export type CredentialStatus =
    | {
         state: "live";
-        /**
-         * The file's stat (modification time, size, inode) this came from. It
-         * changes whenever the file is replaced, so a key the provider refused
-         * is not tried again until the file changes.
-         */
-        version: string;
         apiKey: string | undefined;
         baseUrl: string | undefined;
         headers: Record<string, string>;
@@ -83,6 +79,46 @@ interface Cached {
 }
 
 const cache = new Map<string, Cached>();
+
+/** Called after a file's content changes, once per change. */
+type ChangeListener = (file: string) => void;
+const listeners = new Set<ChangeListener>();
+
+/**
+ * Call `listener` whenever a read finds that a credential file says something
+ * new: it gained or lost a key, or became unusable. A read happens at each
+ * provider call and each status check, so this is where a key that arrives
+ * is first noticed. Adding one twice adds it once.
+ */
+export function onCredentialFileChange(listener: ChangeListener): void {
+   listeners.add(listener);
+}
+
+export function offCredentialFileChange(listener: ChangeListener): void {
+   listeners.delete(listener);
+}
+
+/** Listeners already running, so a listener that reads a file again does not re-enter. */
+let notifying = false;
+
+function notifyChange(file: string): void {
+   if (notifying) return;
+   notifying = true;
+   try {
+      for (const listener of listeners) {
+         try {
+            listener(file);
+         } catch (error) {
+            logger.warn("[retrieval] A credential file listener failed", {
+               credentialFile: file,
+               error: error instanceof Error ? error.message : String(error),
+            });
+         }
+      }
+   } finally {
+      notifying = false;
+   }
+}
 
 function signatureOf(stat: fs.Stats): string {
    return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
@@ -137,14 +173,17 @@ export function parseCredentialFile(text: string): CredentialFileRead {
       if (typeof obj.headers !== "object" || Array.isArray(obj.headers)) {
          return invalid('"headers" is not an object');
       }
+      // Headers are named by position, never quoted: a name that fails the
+      // check may be a pasted "Authorization: Bearer sk-..." line.
+      let position = 0;
       for (const [name, value] of Object.entries(obj.headers)) {
-         // The name is the operator's, not a secret; the value may be one.
+         position++;
          if (!HEADER_NAME.test(name)) {
-            return invalid(`header "${name}" is not a valid header name`);
+            return invalid(`header ${position} has an invalid name`);
          }
          if (typeof value !== "string" || !HEADER_VALUE.test(value)) {
             return invalid(
-               `the value of header "${name}" is not a string on one line`,
+               `the value of header ${position} is not a string on one line`,
             );
          }
          headers[name] = value;
@@ -201,8 +240,12 @@ export function readCredentialFile(
       }
    }
    const summary = summaryOf(read);
-   if (summary !== cached?.logged) logChange(file, label, read);
    cache.set(file, { signature, read, logged: summary });
+   if (summary !== cached?.logged) {
+      logChange(file, label, read);
+      // After the cache is set, so a listener that reads the file gets this.
+      notifyChange(file);
+   }
    return read;
 }
 
@@ -262,14 +305,14 @@ export function credentialStatus(
    }
    const key = apiKey ?? options.fallbackKey;
    if (!key && !options.keyless) return { state: "none", problem: "no-key" };
-   const version = cache.get(file)?.signature ?? "missing";
-   return { state: "live", version, apiKey: key, baseUrl, headers };
+   return { state: "live", apiKey: key, baseUrl, headers };
 }
 
 /**
- * Thrown by a provider call that found no key in its credential file. Not an
- * HTTP failure, so it is never retried and never starts a cooldown. Its
- * message names the setting, never the file's content.
+ * Thrown by a provider call that found no key in its credential file, before
+ * anything is sent. Not an HTTP failure, so it is never retried, and a caller
+ * that keeps a provider cool-down must not start one for it. Its message
+ * names the setting, never the file's content.
  */
 export class NoCredentialError extends Error {
    constructor(
@@ -286,26 +329,20 @@ export class NoCredentialError extends Error {
 }
 
 /**
- * Whether `error`, or an error it wraps, says the provider has no key a call
- * can use: the credential file holds none ({@link NoCredentialError}), or the
- * provider refused the key it holds (HTTP 401 or 403). A gateway that deletes
- * a key before the file is cleared answers 401 in between.
+ * The {@link NoCredentialError} that `error` is or wraps, if any. A provider
+ * that refused a key (401, 403) is not one: that is a provider error, since
+ * the key may be wrong, or the model or region not permitted.
  */
-export function isKeyRefusal(error: unknown): boolean {
+export function noCredentialIn(error: unknown): NoCredentialError | undefined {
    for (let e = error, depth = 0; e && depth < 8; depth++) {
-      if (e instanceof NoCredentialError) return true;
-      if (
-         e instanceof HttpRequestError &&
-         (e.status === 401 || e.status === 403)
-      ) {
-         return true;
-      }
+      if (e instanceof NoCredentialError) return e;
       e = (e as { cause?: unknown }).cause;
    }
-   return false;
+   return undefined;
 }
 
 /** Test seam: forget every file read, so the next read parses again. */
 export function _clearCredentialFileCacheForTests(): void {
    cache.clear();
+   listeners.clear();
 }

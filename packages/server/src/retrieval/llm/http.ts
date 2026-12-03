@@ -20,8 +20,9 @@ interface PostJsonArgs {
    /**
     * Headers from a credential file, sent after the client's own. One that
     * names a header the client sets, or `Authorization`, is dropped, so it
-    * can never replace the client's key. Every value is scrubbed from error
-    * text as a secret.
+    * can never replace the client's key. Every value at least
+    * {@link MIN_SCRUBBED_HEADER_CHARS} long is scrubbed from error text as a
+    * secret.
     */
    extraHeaders?: Record<string, string>;
    /** Secrets to scrub from any error text. Never logged or echoed. */
@@ -38,6 +39,13 @@ interface PostJsonArgs {
     */
    showVendorMessage?: boolean;
 }
+
+/**
+ * The shortest header value scrubbed from error text. A shorter one (`1`,
+ * `prod`) is not a secret, and scrubbing it would rewrite every occurrence of
+ * that text in a vendor's message.
+ */
+export const MIN_SCRUBBED_HEADER_CHARS = 8;
 
 /**
  * The client's own headers, then each extra one whose name the client does
@@ -76,7 +84,12 @@ export async function postJson(input: PostJsonArgs): Promise<unknown> {
    const extra = input.extraHeaders ?? {};
    const args = {
       ...input,
-      secrets: [...input.secrets, ...Object.values(extra)],
+      secrets: [
+         ...input.secrets,
+         ...Object.values(extra).filter(
+            (value) => value.length >= MIN_SCRUBBED_HEADER_CHARS,
+         ),
+      ],
    };
    const where = safeUrl(args.url);
    let response: Response;
