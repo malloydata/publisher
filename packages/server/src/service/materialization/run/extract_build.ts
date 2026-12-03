@@ -199,8 +199,11 @@ export async function buildExtracts(
             address: planned.address,
             generation: order.generation,
             table: order.table,
-            ...(order.mode === "incremental" && outcome.snapshot !== undefined
-               ? { snapshot: outcome.snapshot, base: order.base }
+            ...(outcome.snapshot !== undefined
+               ? { snapshot: outcome.snapshot }
+               : {}),
+            ...(order.mode === "incremental" && order.base !== undefined
+               ? { base: order.base }
                : {}),
             dataAsOf: outcome.dataAsOf,
          });

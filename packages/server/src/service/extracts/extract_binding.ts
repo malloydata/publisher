@@ -692,6 +692,18 @@ export function renameIdentifiers(
          i = j + 1;
          continue;
       }
+      // A dollar-quoted string (`$$…$$`, `$tag$…$tag$`), as DuckDB and
+      // Postgres read one: nothing in it is a name.
+      if (c === "$" && (i === 0 || !/[A-Za-z0-9_$]/.test(sql[i - 1]))) {
+         const open = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+         if (open) {
+            const end = sql.indexOf(open[0], i + open[0].length);
+            const j = end < 0 ? n : end + open[0].length;
+            token(sql.slice(i, j), "'");
+            i = j;
+            continue;
+         }
+      }
       if (c === "-" && sql[i + 1] === "-") {
          const end = sql.indexOf("\n", i);
          const j = end < 0 ? n : end;

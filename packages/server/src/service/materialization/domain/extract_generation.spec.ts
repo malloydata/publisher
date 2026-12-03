@@ -287,13 +287,13 @@ describe("a host's instructions for an extract", () => {
             entryOf(1, { destination: "elsewhere" }),
             /names destination elsewhere/,
          ],
-         // A snapshot without a base, a base without a snapshot.
+         // A base without a snapshot.
          [
             {
                ...entryOf(1),
-               extract: { ...entryOf(1).extract!, snapshot: 3 },
+               extract: { ...entryOf(1).extract!, base: { generation: 1 } },
             },
-            /a snapshot without a base, or a base without a snapshot/,
+            /a base without a snapshot/,
          ],
          [
             {
@@ -481,7 +481,7 @@ describe("a chained extract's dataAsOf", () => {
 });
 
 describe("a built generation's manifest entry", () => {
-   it("carries extract and dataAsOf, the snapshot and base only on an incremental generation", () => {
+   it("carries extract and dataAsOf, its snapshot on every generation, a base only on an incremental one", () => {
       const [order] = checkExtractInstructions(
          [incrementalOf(2, 1, entryOf(1))],
          [planned({ incremental: { watermark: "id" } })],
@@ -537,6 +537,7 @@ describe("a built generation's manifest entry", () => {
          target: "credible.orders",
          address: ADDRESS,
          generation: 1,
+         snapshot: 41,
       });
    });
 });

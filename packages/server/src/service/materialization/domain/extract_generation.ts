@@ -193,10 +193,10 @@ export function readEchoedGeneration(
    }
    const snapshot = x.snapshot;
    const base = x.base?.generation;
-   if ((snapshot === undefined) !== (x.base === undefined)) {
+   if (x.base !== undefined && snapshot === undefined) {
       return {
          problem:
-            "it names a snapshot without a base, or a base without a snapshot: an incremental generation names both",
+            "it names a base without a snapshot: an incremental generation names both",
       };
    }
    if (
@@ -248,7 +248,8 @@ export function readEchoedGeneration(
       address: expected.address,
       generation: x.generation,
       table,
-      ...(snapshot !== undefined ? { snapshot, base } : {}),
+      ...(snapshot !== undefined ? { snapshot } : {}),
+      ...(base !== undefined ? { base } : {}),
       ...(entry.dataAsOf !== undefined ? { dataAsOf: entry.dataAsOf } : {}),
    };
 }
@@ -547,10 +548,12 @@ export function extractManifestEntry(
       target: planned.target,
       address: planned.address,
       generation: order.generation,
-      ...(order.mode === "incremental" &&
-      outcome.snapshot !== undefined &&
-      order.base !== undefined
-         ? { snapshot: outcome.snapshot, base: { generation: order.base } }
+      // Every generation names the snapshot it is read at: a full one the
+      // snapshot that created its table, an incremental one the snapshot
+      // holding its delta, beside the generation it extends.
+      ...(outcome.snapshot !== undefined ? { snapshot: outcome.snapshot } : {}),
+      ...(order.mode === "incremental" && order.base !== undefined
+         ? { base: { generation: order.base } }
          : {}),
       ...(outcome.watermark !== undefined
          ? { watermark: outcome.watermark }
