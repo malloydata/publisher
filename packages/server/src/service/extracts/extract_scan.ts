@@ -141,8 +141,14 @@ export interface ExtractDeclaration {
    compileQueryName: string;
    /** Where its query is declared: a file URL and a zero-based line. */
    at: { url: string; line: number };
-   /** The annotated definition's text range in its file (code-point offsets, inclusive). */
-   definitionAt: { start: number; stop: number };
+   /**
+    * How its file is compiled to answer the target from its stored copy:
+    * the text from `start` to `end` (UTF-16 offsets into the file) replaced
+    * by `text`, which reads `<connection>.table('<target>')`. A named query
+    * and a query-shaped source are re-rooted in the text; a view is re-rooted
+    * per query (a view cannot be made to read another table).
+    */
+   reroot?: { start: number; end: number; text: string };
 }
 
 /** Why a declaration cannot be bound: each one fails the package's load. */
@@ -1004,7 +1010,6 @@ function targetOf(
       return {
          kind: "view",
          display: `${def.parent}.${def.name}`,
-         // malloy-text: the author's own source and view names
          expression: `${identifier(def.parent!)} -> ${identifier(def.name)}`,
          reads: [],
          outputs: def.node,
@@ -1020,6 +1025,61 @@ function targetOf(
       reads: [def.queryNode],
       outputs: def.queryNode,
       sourceName: def.name,
+   };
+}
+
+/**
+ * The named query a view target's calls are re-rooted on: defined at the end
+ * of the view's file, over its target's table, and never written to disk
+ * (extract_reroot_query.ts).
+ */
+export function viewRerootQueryName(source: string, view: string): string {
+   return `__publisher_extract__${source}__${view}`;
+}
+
+/**
+ * {@link ExtractDeclaration.reroot} for `def`: its expression (a named
+ * query's) or its query (a query-shaped source's, before any `extend`),
+ * replaced by its target's table; for a view, a named query over its
+ * target's table added at the file's end, which its calls are re-rooted on.
+ * The replacement keeps the replaced text's line breaks, so every line after
+ * it keeps its number.
+ */
+function rerootOf(
+   file: ParsedFile,
+   def: Definition,
+   target: TargetOf,
+   declared: { connection: string; target: string },
+): Pick<ExtractDeclaration, "reroot"> {
+   // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid)
+   const table = `${declared.connection}.table('${declared.target}')`;
+   if (target.kind === "view") {
+      const end = file.text.length;
+      return {
+         reroot: {
+            start: end,
+            end,
+            // malloy-text: a select of every column of the target's table, under a generated name
+            text: `\nquery: ${viewRerootQueryName(target.sourceName!, target.viewName!)} is ${table} -> { select: * }\n`,
+         },
+      };
+   }
+   const node =
+      target.kind === "query"
+         ? call<ParseNode>(def.node, "sqExpr")
+         : def.queryNode;
+   if (!node?.start || !node.stop) return {};
+   const start = file.at(node.start.start);
+   const end = file.at(node.stop.stop + 1);
+   const breaks = "\n".repeat(
+      (file.text.slice(start, end).match(/\n/g) ?? []).length,
+   );
+   return {
+      reroot: {
+         start,
+         end,
+         text: `${target.kind === "query" ? `${table} -> { select: * }` : table}${breaks}`,
+      },
    };
 }
 
@@ -1147,8 +1207,7 @@ function declarationsOf(
          const queryText =
             target.kind === "query"
                ? target.expression
-               : // malloy-text: the author's own expression, re-emitted token for token
-                 `${EXTRACT_QUERY_NAME} is ${target.expression}`;
+               : `${EXTRACT_QUERY_NAME} is ${target.expression}`;
          const callerDependent = givens.size
             ? `the given $${[...givens].sort()[0]}`
             : gated.length
@@ -1190,10 +1249,7 @@ function declarationsOf(
                  }
                : {}),
             at: { url: file.file.url, line },
-            definitionAt: {
-               start: def.node.start?.start ?? 0,
-               stop: def.node.stop?.stop ?? 0,
-            },
+            ...rerootOf(file.file, def, target, declared),
          };
          declarations.push(declaration);
          readsOf.set(declaration, reads);

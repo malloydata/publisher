@@ -3517,6 +3517,40 @@
       ]
     }
   },
+  "ExtractRefinementRefusedError": {
+    "class": "ExtractRefinementRefusedError",
+    "http": {
+      "status": 400,
+      "json": {
+        "code": 400,
+        "message": "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+        "reason": "EXTRACT_REFINEMENT_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+      "suggestions": [
+        "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
+      ],
+      "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+      "suggestions": [
+        "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way."
+      ],
+      "reason": "EXTRACT_REFINEMENT_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractSqlRefusedError": {
     "class": "ExtractSqlRefusedError",
     "http": {

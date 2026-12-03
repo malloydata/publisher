@@ -68,7 +68,10 @@ import {
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
+import * as path from "path";
+import { pathToFileURL } from "url";
 import { logger } from "../../logger";
+import { readPackageURL } from "../../utils";
 import type { components } from "../../api";
 import {
    BadRequestError,
@@ -1468,6 +1471,26 @@ export class ExtractBinder {
       return out;
    }
 
+   /**
+    * The served scan's view targets: what a query's call of a view is
+    * re-rooted on (extract_reroot_query.ts). Empty before a scan is served.
+    */
+   viewTargets(): {
+      sourceName: string;
+      viewName: string;
+      declared: string;
+      modelPath: string;
+   }[] {
+      return (this.adopted?.declarations ?? [])
+         .filter((d) => d.targetKind === "view")
+         .map((d) => ({
+            sourceName: d.sourceName!,
+            viewName: d.viewName!,
+            declared: `${d.connection}.${d.target}`,
+            modelPath: d.modelPath,
+         }));
+   }
+
    /** Read the bound manifest's extract entries through `read`. */
    setManifestEntries(read: () => readonly ExtractManifestEntry[]): void {
       this.manifestEntries = read;
@@ -1809,6 +1832,43 @@ export class ExtractBinder {
    ): Promise<T> {
       const scan = await this.scan(overlay);
       return whatIf.run({ binder: this, scan }, fn);
+   }
+
+   /**
+    * The files `scan` re-roots, as a compile reads them: each declaring
+    * file's text (from `overlay` when held there, else the disk) with every
+    * named query and query-shaped source target it declares answered from
+    * its target's table (`ExtractDeclaration.reroot`). Never written to disk.
+    */
+   async rerootedFiles(
+      scan: ExtractScan,
+      overlay: ReadonlyMap<string, string> = new Map(),
+   ): Promise<{ modelPath: string; source: string }[]> {
+      const byFile = new Map<
+         string,
+         NonNullable<ExtractDeclaration["reroot"]>[]
+      >();
+      for (const d of scan.declarations) {
+         if (!d.reroot) continue;
+         byFile.set(d.modelPath, [
+            ...(byFile.get(d.modelPath) ?? []),
+            d.reroot,
+         ]);
+      }
+      const out: { modelPath: string; source: string }[] = [];
+      for (const [modelPath, edits] of byFile) {
+         let text =
+            overlay.get(modelPath) ??
+            (await readPackageURL(
+               this.pkg.packagePath,
+               pathToFileURL(path.join(this.pkg.packagePath, modelPath)),
+            ));
+         for (const e of [...edits].sort((a, b) => b.start - a.start)) {
+            text = text.slice(0, e.start) + e.text + text.slice(e.end);
+         }
+         out.push({ modelPath, source: text });
+      }
+      return out;
    }
 
    /** A compile's connections under `scan`: its bound ones, else the package's own. */

@@ -170,6 +170,9 @@ export type ErrorReason =
    // past what that connection's extracts may read; the query itself is
    // wrong, and is not retried (docs/extracts.md).
    | "EXTRACT_SQL_REFUSED"
+   // 400: a refinement of an extract's target that its stored copy cannot
+   // answer; the message names what it needs in the target's model names.
+   | "EXTRACT_REFINEMENT_REFUSED"
    // 409: a materialization run conflicts with another run or the package's
    // binding (a run already active, a table another run is writing, an
    // auto-run of a package a host manifest serves).
@@ -713,6 +716,19 @@ export class BuildInstructionsInvalidError extends BadRequestError {
 export class ExtractSqlRefusedError extends BadRequestError {
    override get kind(): "extract_sql_refused" {
       return "extract_sql_refused";
+   }
+}
+
+/**
+ * A query refining or reshaping a call of an extract's target that its
+ * stored copy cannot answer (docs/extracts.md, "Refinements"). 400 with
+ * `reason` `EXTRACT_REFINEMENT_REFUSED`; the message names what the
+ * refinement needs in the target's model names, never the re-root or a
+ * physical table. The query is never answered live.
+ */
+export class ExtractRefinementRefusedError extends BadRequestError {
+   override get kind(): "extract_refinement_refused" {
+      return "extract_refinement_refused";
    }
 }
 
@@ -2539,6 +2555,7 @@ type BadRequestKind =
    | "table_ownership"
    | "build_instructions_invalid"
    | "extract_sql_refused"
+   | "extract_refinement_refused"
    | "duckdb_query_crashed"
    | "invalid_argument"
    | "invalid_model_path"
@@ -2575,6 +2592,7 @@ interface ErrorByKind {
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
    extract_sql_refused: ExtractSqlRefusedError;
+   extract_refinement_refused: ExtractRefinementRefusedError;
    duckdb_query_crashed: DuckDBQueryCrashedError;
    invalid_argument: InvalidArgumentError;
    compile_refused: CompileRefusedError;
@@ -2683,6 +2701,7 @@ const ERROR_CLASSES: {
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
    extract_sql_refused: ExtractSqlRefusedError,
+   extract_refinement_refused: ExtractRefinementRefusedError,
    duckdb_query_crashed: DuckDBQueryCrashedError,
    invalid_argument: InvalidArgumentError,
    compile_refused: CompileRefusedError,
@@ -2962,6 +2981,18 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient. The query runs SQL on a connection the package extracts into that reads past what its extracts may read; the message names what it read. Query the package's sources instead, and read an extract through its target's .table().",
+         ],
+      },
+   },
+   extract_refinement_refused: {
+      status: 400,
+      reason: "EXTRACT_REFINEMENT_REFUSED",
+      // Raised as a query runs, never while its model is set up.
+      mcpSetup: "resource",
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "This is not transient. The query calls an extract's target, answered only from its stored copy, in a way the copy cannot answer; the message names what it needs. Call the target as written, refine only what it outputs, or query its source another way.",
          ],
       },
    },

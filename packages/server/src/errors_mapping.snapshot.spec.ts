@@ -51,6 +51,7 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
+   ExtractRefinementRefusedError,
    ExtractSqlRefusedError,
    ExtractUnavailableError,
    MaterializationEligibilityError,
@@ -597,6 +598,13 @@ const CASES: Array<[string, () => unknown]> = [
             { queryName: "orders_extract", modelPath: "sales.malloy" },
             "extract-type-unmapped: orders_extract.tags is array on pg; no DuckDB type holds it exactly",
             { findingCode: "extract-type-unmapped" },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError",
+      () =>
+         new ExtractRefinementRefusedError(
+            "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
          ),
    ],
    [

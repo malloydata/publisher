@@ -529,7 +529,9 @@ export class PackageLoadPool {
       if (this.shuttingDown) {
          throw new Error("PackageLoadPool is shutting down");
       }
-      const { connections, adopt } = await compileConnections(request);
+      const compiled = await compileConnections(request);
+      const { connections, adopt } = compiled;
+      request = compiled.request;
       const outcome = await new Promise<LoadPackageOutcome>(
          (resolve, reject) => {
             this.queue.push({
@@ -1806,9 +1808,13 @@ function buildFetchOptions(options: {
 async function compileConnections(request: LoadPackageJob): Promise<{
    connections: LookupConnection<InfoConnection>;
    adopt?: () => Promise<void>;
+   /** The request, with each extract target it declares re-rooted on its table. */
+   request: LoadPackageJob;
 }> {
    const binder = extractBinderOf(request.malloyConfig);
-   if (!binder) return { connections: request.malloyConfig.connections };
+   if (!binder) {
+      return { connections: request.malloyConfig.connections, request };
+   }
    const overlay = new Map<string, string>();
    for (const file of request.overlay ?? []) {
       overlay.set(file.modelPath, file.source);
@@ -1817,7 +1823,35 @@ async function compileConnections(request: LoadPackageJob): Promise<{
       overlay.set(request.replacement.modelPath, request.replacement.source);
    }
    const scan = await binder.scan(overlay);
+   // Running an extract's target answers from its stored copy, never live:
+   // the compile reads each declaring file with its targets re-rooted on
+   // their tables (extracts/extract_binding.ts, rerootedFiles).
+   const rerooted = await binder.rerootedFiles(scan, overlay);
+   const byPath = new Map(rerooted.map((f) => [f.modelPath, f.source]));
+   const replacement = request.replacement;
+   // A replacement stays the replacement (its file's text re-rooted), so a
+   // dry run still reports whether it named an existing file.
+   const replaced = replacement && byPath.get(replacement.modelPath);
+   if (replacement) byPath.delete(replacement.modelPath);
    return {
+      request:
+         rerooted.length === 0
+            ? request
+            : {
+                 ...request,
+                 ...(replacement && replaced !== undefined
+                    ? { replacement: { ...replacement, source: replaced } }
+                    : {}),
+                 overlay: [
+                    ...(request.overlay ?? []).filter(
+                       (f) => !byPath.has(f.modelPath),
+                    ),
+                    ...[...byPath].map(([modelPath, source]) => ({
+                       modelPath,
+                       source,
+                    })),
+                 ],
+              },
       connections: binder.connectionsFor(scan),
       ...(request.adoptExtracts && overlay.size === 0
          ? { adopt: () => binder.adopt(scan) }
