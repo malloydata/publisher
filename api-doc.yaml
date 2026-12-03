@@ -4653,6 +4653,12 @@ components:
             of a view target, or the view called on an extension of its
             source, either of which would run it live. The body carries
             `extract` (`ExtractUnavailableDetails`). Not retried.
+          * EXTRACT_TIMEZONE_REFUSED: a query that sets `timezone:` (its own,
+            or a source's) and reads a stored zone-dependent truncation of an
+            extract that cannot be carried to read time (an aggregated
+            `group_by: d is ts.day`, say): the copy holds it in the build's
+            zone. The message, and the body's `extract.field`, name the
+            field. Not retried.
           * EXTRACT_SQL_REFUSED: SQL on a connection the package extracts
             into that the package may not run: a model query's statement
             reading past its extracts' scope, or any statement on a
@@ -11717,7 +11723,10 @@ components:
             its `where:` reads an output that is not a plain projection of a
             same-named source field, or it nests a view target or calls it on
             an extension of its source. A call of the target itself is
-            answered from the copy.
+            answered from the copy. EXTRACT_TIMEZONE_REFUSED, on a 400 from a
+            query (in development), means the query sets `timezone:` and reads
+            a stored zone-dependent truncation of an extract that cannot be
+            carried to read time; the message names the field.
             EXTRACT_SQL_REFUSED, on a 400 (in development), means SQL on a
             connection the package extracts into that the package may not run:
             a model query's statement reading past its extracts' scope, or any
@@ -11878,7 +11887,8 @@ components:
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
             INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
             EXTRACT_NOT_BUILT, EXTRACT_REFUSED, EXTRACT_EXPIRED,
-            EXTRACT_REFINEMENT_REFUSED, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED,
+            EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED,
+            EXTRACT_TARGET_REFUSED,
             MATERIALIZATION_REFUSED, TABLE_OWNED_ELSEWHERE,
             TABLE_OWNERSHIP_UNVERIFIED, TABLE_IN_USE, BUILD_INSTRUCTIONS_INVALID,
             MATERIALIZATION_CONFLICT, MANIFEST_VERSION_MISSING, MANIFEST_VERSION_INVALID,
@@ -15305,10 +15315,13 @@ components:
               was not accepted (`problem`). Readers fail 409
               `EXTRACT_NOT_BUILT`.
             * `refused`: the extract was refused when this version loaded,
-              by a load finding (`finding`), most often an origin that
-              changed underneath a published package. Readers fail 409
-              `EXTRACT_REFUSED`; the file's other sources still serve, and a
-              bound generation is not read.
+              by a load finding (`finding`), with no generation bound.
+              Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
+              still serve. A finding from the origin's state (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained` and `extract-collation-unacknowledged`)
+              on an extract that already has a bound generation does not
+              refuse it: it stays `bound` and keeps serving that generation,
+              with `finding` set and a package warning naming it, and the
+              next build fails without changing what serves.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
@@ -15338,7 +15351,10 @@ components:
           description: >-
             The DuckLake snapshot the bound generation is read at, for an
             incremental generation (readers read `<table> AT (VERSION =>
-            <snapshot>)`). Absent for a full generation.
+            <snapshot>)`; with an alias the clause follows it, as `<table> AS
+            a AT (VERSION => <snapshot>)`, or the read is wrapped in a
+            subquery, since `<table> AT (…) AS a` does not parse). Absent for
+            a full generation.
         manifestGeneration:
           type: integer
           format: int64
@@ -15357,7 +15373,10 @@ components:
             starts failing `EXTRACT_EXPIRED`. Present when both are.
         finding:
           $ref: "#/components/schemas/ExtractFinding"
-          description: Why the extract was refused. Present exactly when `state` is `refused`.
+          description: >-
+            Why the extract was refused: present when `state` is `refused`,
+            and on a `bound` extract kept serving past a finding from the
+            origin's state.
         problem:
           type: string
           description: >-
@@ -15512,7 +15531,7 @@ components:
       description: >-
         In development; not yet emitted by any release. What a 409 with
         `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
-        or a 400 with `EXTRACT_REFINEMENT_REFUSED`, says about the extract that refused the query (v0: the error body's
+        or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target, never a physical table. A router
         retries `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` once on another
@@ -15563,6 +15582,11 @@ components:
           type: string
           format: date-time
           description: With `EXTRACT_EXPIRED`, the expired generation's `dataAsOf`. Absent otherwise.
+        field:
+          type: string
+          description: >-
+            With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field
+            the query read, in the target's model names. Absent otherwise.
         freshnessMaxSeconds:
           type: integer
           format: int64

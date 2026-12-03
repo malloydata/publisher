@@ -397,6 +397,7 @@ describe("the extracts contract", () => {
             "EXTRACT_REFUSED",
             "EXTRACT_EXPIRED",
             "EXTRACT_REFINEMENT_REFUSED",
+            "EXTRACT_TIMEZONE_REFUSED",
             "EXTRACT_SQL_REFUSED",
          ];
          if (name === "v0") {
@@ -425,6 +426,7 @@ describe("the extracts contract", () => {
                "findingCode",
                "generation",
                "dataAsOf",
+               "field",
                "freshnessMaxSeconds",
             ]),
          );
@@ -735,8 +737,12 @@ describe("the extracts contract", () => {
       const row = (code: string) =>
          docs.split("\n").find((l) => l.startsWith(`| \`${code}\``)) ?? "";
       const rawSql = row("extract-raw-sql");
-      expect(rawSql).toContain(
-         "<q> reads <conn>.sql(…), whose tables an extract's table name cannot account for: read each table with <conn>.table() instead",
+      // .sql() on an origin is read, by its SQL text; only SQL on the bound connection is refused.
+      expect(flat(rawSql)).toContain(
+         "A `.sql()` on an origin, in an extract's reads, is not refused: it is identified by its SQL text and its connection's identity",
+      );
+      expect(rawSql).not.toContain(
+         "whose tables an extract's table name cannot account for",
       );
       expect(rawSql).toContain("`A raw SQL expression`");
       expect(rawSql).toContain("Load lines, which fail the load");
@@ -941,7 +947,7 @@ describe("the extracts contract", () => {
          "DuckLake is an origin only for a chained extract",
          "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches; a file read by URL, by the URL and its ETag",
          "the remote connection's identity, as the remote reports it, never the proxy's `connectionUri`",
-         "for a `.sql()` origin of a generated extract, its SQL text and the connection's identity",
+         "for a `.sql()` origin, hand-written or generated, its SQL text and the connection's identity",
          "A joined source's gate counts, at any depth. This is stricter than a stored table's build",
          "not its `#(extract)` annotation's",
          "a `dataAsOf` that is not an ISO 8601 timestamp with a date, a time and a zone, or one more than five minutes ahead of the server's clock",
@@ -985,6 +991,51 @@ describe("the extracts contract", () => {
          "it expires an explicit list of snapshots, never everything older than a cut-off",
          "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
          "**phase 3 (extract builds).** Incremental extracts from the start",
+      ]) {
+         expect(d).toContain(phrase);
+      }
+   });
+
+   it("Kyle's answers: origin state, qualifiers, the time-zone 400, the snapshot read", () => {
+      for (const schemas of [v0, v1]) {
+         const status = schemas.ExtractStatus;
+         const state = flat(status.properties?.state?.description);
+         expect(state).toContain(
+            "`refused`: the extract was refused when this version loaded, by a load finding (`finding`), with no generation bound.",
+         );
+         expect(state).toContain(
+            "on an extract that already has a bound generation does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it, and the next build fails without changing what serves",
+         );
+         expect(flat(status.properties?.finding?.description)).toContain(
+            "and on a `bound` extract kept serving past a finding from the origin's state",
+         );
+         expect(flat(status.properties?.snapshot?.description)).toContain(
+            "`<table> AT (…) AS a` does not parse",
+         );
+         expect(
+            flat(
+               schemas.ExtractUnavailableDetails.properties?.field?.description,
+            ),
+         ).toContain("With `EXTRACT_TIMEZONE_REFUSED`");
+      }
+      const v0Responses = parse(
+         readFileSync(resolve(REPO_ROOT, "api-doc.yaml"), "utf8"),
+      ).components.responses as Record<string, { description: string }>;
+      expect(v0Responses.BadRequest.description).toContain(
+         "EXTRACT_TIMEZONE_REFUSED",
+      );
+      expect(v1.ErrorReason.enum).toContain("EXTRACT_TIMEZONE_REFUSED");
+      const d = flat(docs);
+      for (const phrase of [
+         "One exception, for a hand-written extract and a generated one alike: a finding from the origin's state",
+         "With no generation bound it refuses the extract.",
+         "A hand-written extract names every part itself; only the rewrite fills a missing part from the connection, with a warning",
+         "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
+         "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
+         "its statement-scope check accepting an incremental generation's read",
+         "the built table's column types (the manifest entry's `columns`) carry its scale, which phase 3 writes",
+         "a nested result extracted as a LIST of STRUCT where its nest maps to one, and refused otherwise; and `inline=` replaced by co-extracting the joined source and keeping the join. Neither changes the wire",
+         "There is no pre-build.",
       ]) {
          expect(d).toContain(phrase);
       }
