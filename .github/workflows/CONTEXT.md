@@ -275,7 +275,8 @@ it is the merge base and not the tag.
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
 
-- **`plan`** stops if the "Next release" issue carries `hold-release`. Otherwise
+- **`plan`** stops if the "Next release" issue carries `hold-release`, and fails if it cannot tell
+  (the check runs under pipefail and takes only `true` or `false`). Otherwise
   `release-candidate.mjs` reconciles what the last run left, then plans. A tag is finished only when
   its commit carries the `publisher/release` success mark naming it, which only `mark-release`
   posts (`record.mjs`, `finishedTags`); a GitHub Release published by hand does not count. A draft
@@ -296,7 +297,8 @@ was staged).
   tags: it builds, pushes, signs and verifies the image, and returns the signed digest.
 - **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
   assets, and outputs its id.
-- **`tag`** reads the commit's gate marks again, every time. A fresh release creates its tags,
+- **`tag`** reads the commit's gate marks again before a fresh release tags; a resumed release is
+  tagged already, so a later gate re-run cannot hold it. A fresh release creates its tags,
   annotated with the record (`record.mjs tag`): the commit, each staged tarball's integrity and the
   signed image's digest, the first tag first. A tag that already exists with the same record is
   fine; any other fails the job. A resumed release's tags must already carry the record, on the
@@ -307,12 +309,15 @@ was staged).
   moves no Docker tag. It verifies the staged digest again and points the version tag, and the floating
   ones `forward.mjs` allows, at it (`tag-image.sh`).
 - **`github-release`** checks the draft's files against the record (a tarball must match its
-  recorded integrity; anything the release did not stage is removed, with `plan.json` and
-  `notes.md`) and publishes the draft, by its id, adds the released line to each PR's comment, and
-  rewrites the "Next release" issue.
+  recorded integrity; anything the release did not stage is removed) and publishes the draft, by its
+  id, at the record's tag and commit, whatever the draft says. It then adds the released line to each
+  PR's comment and rewrites the "Next release" issue, both best-effort, so neither keeps the release
+  from being marked finished.
 - **`mark-release`** marks the commit `publisher/npm` and `publisher/docker` for the steps that
   finished, and `publisher/release` success, or failure with the run's link when the release is
   tagged but not finished.
+- **`clean-release`** removes `plan.json` and `notes.md` from the release once it is marked
+  finished. Until then they stay: a run that resumes the release reads them from it.
 
 The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
 a dispatched release waits for a scheduled one instead of racing it. The release's cadence is

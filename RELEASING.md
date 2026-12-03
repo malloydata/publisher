@@ -426,7 +426,8 @@ The "Next release" issue lists its packages, versions and notes as of `main`'s h
 
 **How do I hold a release?**
 Add the `hold-release` label to the "Next release" issue. No run releases anything while it is
-there; remove it to resume.
+there; remove it to resume. A run that cannot read the label fails rather than releasing. Closing the
+issue drops the hold, since the release reads only the open issue.
 
 **The release gates failed.**
 The commit's statuses show which gate failed and link its run. Nothing waits on it: canaries keep
