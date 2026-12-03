@@ -1613,11 +1613,16 @@ export class Environment {
    }
 
    /**
-    * The packages this environment holds, as the API describes them.
+    * The packages this environment holds, as the API describes them. A
+    * metadata read: it never loads a package.
     *
     * A resident copy is described without its lock, so a reloading package is
     * listed with `status.loading` (its previous copy still serves) rather than
-    * vanishing. A registered package that is not resident is loaded here.
+    * vanishing. A registered package that is not resident (configured and
+    * waiting for its first load, or a versioned package whose `latest` is not
+    * in memory) is listed by name, `resource` and `status` only, with
+    * `status.serving` false; {@link loadRegisteredPackages} loads them, as the
+    * boot does.
     *
     * A first-time load has nothing to describe and is listed (name and
     * `status` only) only under `includeLoading`, for orchestrators; otherwise
@@ -1634,115 +1639,155 @@ export class Environment {
             ...this.lifecycle.registeredNames(),
             ...(options.includeLoading ? this.loadsInFlight.names() : []),
          ]);
-         const packageMetadata: Array<ApiPackage | undefined> =
-            await Promise.all(
-               Array.from(names).map(async (packageName) => {
-                  const phase = this.lifecycle.phaseOf(packageName);
-                  if (phase === "unloading") {
-                     return undefined;
-                  }
-                  try {
-                     const resident = this.packages.get(packageName);
-                     // A versioned package is listed as its latest; every other
-                     // package from its single slot below.
-                     if (
-                        resident === undefined &&
-                        (await this.versionService?.isVersioned(packageName))
-                     ) {
-                        // `/status` lists each version instead (see
-                        // listVersionEntries), so it skips loading the latest.
-                        if (options.operational) return undefined;
-                        return await this.listedVersionedPackage(packageName);
-                     }
-                     // A slim `/status` entry reads only the binding, so it skips
-                     // the package's metadata and the warnings computed with it.
-                     const slim =
-                        options.operational === true &&
-                        !isPackageInlineFieldsEnabled();
-                     let metadata: ApiPackage | undefined;
-                     let loaded: Package | undefined;
-                     if (resident !== undefined) {
-                        loaded = resident;
-                        if (slim) return this.statusEntry(packageName, loaded);
-                        metadata = resident.getPackageMetadata();
-                     } else if (this.loadsInFlight.has(packageName)) {
-                        if (!options.includeLoading) {
-                           return undefined;
-                        }
-                        metadata = { name: packageName };
-                     } else if (phase === "loading") {
-                        // An interrupted load: reloading it from this read path
-                        // would repeat the work on every listing.
-                        return undefined;
-                     } else if (
-                        this.transientRetries.pending(
-                           transientKey("load", packageName),
-                        )
-                     ) {
-                        // A first load a transient error stopped, waiting on
-                        // its background retry: listed as not serving, never
-                        // loaded from this read path.
-                        if (slim)
-                           return this.statusEntry(packageName, undefined);
-                        if (!options.includeLoading) return undefined;
-                        metadata = { name: packageName };
-                     } else if (phase === "absent" || phase === "failed") {
-                        // Listed only as a load in flight, which has since failed
-                        // (one that succeeded is resident or versioned): its
-                        // caller has the error, and a read never loads it.
-                        return undefined;
-                     } else {
-                        loaded = await this.getPackage(
-                           parsePackageName(packageName),
-                           false,
-                        );
-                        if (slim) return this.statusEntry(packageName, loaded);
-                        metadata = loaded.getPackageMetadata();
-                     }
-                     metadata.name = packageName;
-                     if (
-                        options.operational ||
-                        isPackageInlineFieldsEnabled()
-                     ) {
-                        metadata.status =
-                           this.describePackageStatus(packageName);
-                     }
-                     return metadata;
-                  } catch (error) {
-                     logger.error(
-                        `Failed to load package: ${packageName} due to : ${error}`,
-                     );
-                     // A transient error the load is retrying is not a
-                     // failure yet (noteFirstLoadFailure records one once
-                     // the attempts run out).
-                     if (
-                        this.transientRetries.pending(
-                           transientKey("load", packageName),
-                        )
-                     ) {
-                        return undefined;
-                     }
-                     // Redacted because getStatus returns it in a response body,
-                     // and a Postgres/DuckLake ATTACH failure carries the
-                     // connection string (keyword `password=` or URI userinfo).
-                     this.transition(packageName, {
-                        type: "recordLoadError",
-                        message: redactPgSecrets(
-                           error instanceof Error
-                              ? error.message
-                              : String(error),
-                        ),
-                     });
-                     return undefined;
-                  }
-               }),
-            );
+         const packageMetadata = await Promise.all(
+            Array.from(names).map((packageName) =>
+               this.listedPackage(packageName, options, false),
+            ),
+         );
          return packageMetadata.filter(
             (metadata): metadata is ApiPackage => metadata !== undefined,
          );
       } catch (error) {
          logger.error("Error listing packages", { error });
          throw error;
+      }
+   }
+
+   /**
+    * Load every registered package that is not resident, as the boot does
+    * for the packages the database holds. A failed load is recorded against
+    * its package (see `recordLoadError`), never thrown.
+    */
+   public async loadRegisteredPackages(): Promise<void> {
+      await Promise.all(
+         this.lifecycle
+            .registeredNames()
+            .map((packageName) => this.listedPackage(packageName, {}, true)),
+      );
+   }
+
+   /**
+    * One registered package's entry as {@link listPackages} describes it,
+    * loading that package alone when it is not resident. Undefined when the
+    * name is not registered (or is not listable, as `listPackages` decides).
+    * A load that fails is recorded against this package only.
+    */
+   public async loadListedPackage(
+      packageName: string,
+   ): Promise<ApiPackage | undefined> {
+      if (!this.lifecycle.isRegistered(packageName)) return undefined;
+      return this.listedPackage(packageName, {}, true);
+   }
+
+   /**
+    * One package's listing entry. With `load`, a registered package that is
+    * not resident is loaded first (a failure is recorded against it and the
+    * entry is dropped); without, it is described from what is in memory.
+    */
+   private async listedPackage(
+      packageName: string,
+      options: PackageListingOptions,
+      load: boolean,
+   ): Promise<ApiPackage | undefined> {
+      const phase = this.lifecycle.phaseOf(packageName);
+      if (phase === "unloading") {
+         return undefined;
+      }
+      try {
+         const resident = this.packages.get(packageName);
+         // A versioned package is listed as its latest; every other
+         // package from its single slot below.
+         if (
+            resident === undefined &&
+            (await this.versionService?.isVersioned(packageName))
+         ) {
+            // `/status` lists each version instead (see
+            // listVersionEntries), so it skips loading the latest.
+            if (options.operational) return undefined;
+            if (!load)
+               return await this.listedUnloadedVersionedPackage(packageName);
+            return await this.listedVersionedPackage(packageName);
+         }
+         // A slim `/status` entry reads only the binding, so it skips
+         // the package's metadata and the warnings computed with it.
+         const slim =
+            options.operational === true && !isPackageInlineFieldsEnabled();
+         let metadata: ApiPackage | undefined;
+         let loaded: Package | undefined;
+         let notResident = false;
+         if (resident !== undefined) {
+            loaded = resident;
+            if (slim) return this.statusEntry(packageName, loaded);
+            metadata = resident.getPackageMetadata();
+         } else if (this.loadsInFlight.has(packageName)) {
+            if (!options.includeLoading) {
+               return undefined;
+            }
+            metadata = { name: packageName };
+         } else if (phase === "loading") {
+            // An interrupted load: reloading it from this read path
+            // would repeat the work on every listing.
+            return undefined;
+         } else if (
+            this.transientRetries.pending(transientKey("load", packageName))
+         ) {
+            // A first load a transient error stopped, waiting on
+            // its background retry: listed as not serving, never
+            // loaded from this read path.
+            if (slim) return this.statusEntry(packageName, undefined);
+            if (!options.includeLoading) return undefined;
+            metadata = { name: packageName };
+         } else if (phase === "absent" || phase === "failed") {
+            // Listed only as a load in flight, which has since failed
+            // (one that succeeded is resident or versioned): its
+            // caller has the error, and a read never loads it.
+            return undefined;
+         } else if (!load) {
+            // Configured, not yet loaded: described by name, never loaded
+            // from a read.
+            if (slim) return this.statusEntry(packageName, undefined);
+            metadata = {
+               name: packageName,
+               resource: packageResource(this.environmentName, packageName),
+            };
+            notResident = true;
+         } else {
+            loaded = await this.getPackage(
+               parsePackageName(packageName),
+               false,
+            );
+            if (slim) return this.statusEntry(packageName, loaded);
+            metadata = loaded.getPackageMetadata();
+         }
+         metadata.name = packageName;
+         if (
+            options.operational ||
+            notResident ||
+            isPackageInlineFieldsEnabled()
+         ) {
+            metadata.status = this.describePackageStatus(packageName);
+         }
+         return metadata;
+      } catch (error) {
+         logger.error(
+            `Failed to load package: ${packageName} due to : ${error}`,
+         );
+         // A transient error the load is retrying is not a
+         // failure yet (noteFirstLoadFailure records one once
+         // the attempts run out).
+         if (this.transientRetries.pending(transientKey("load", packageName))) {
+            return undefined;
+         }
+         // Redacted because getStatus returns it in a response body,
+         // and a Postgres/DuckLake ATTACH failure carries the
+         // connection string (keyword `password=` or URI userinfo).
+         this.transition(packageName, {
+            type: "recordLoadError",
+            message: redactPgSecrets(
+               error instanceof Error ? error.message : String(error),
+            ),
+         });
+         return undefined;
       }
    }
 
@@ -2931,6 +2976,31 @@ export class Environment {
          },
       );
       return { ...(await this.describePackage(loaded)), name: packageName };
+   }
+
+   /**
+    * A versioned package's listing entry without loading anything: its
+    * `latest` version's metadata when that version is in memory, otherwise
+    * name, `resource`, the version ids and `status` (not serving).
+    */
+   private async listedUnloadedVersionedPackage(
+      packageName: string,
+   ): Promise<ApiPackage> {
+      const loaded = this.versionService!.peekLatestLoaded(packageName);
+      if (loaded !== undefined) {
+         return {
+            ...(await this.describePackage(loaded)),
+            name: packageName,
+         };
+      }
+      const latest = await this.versionService!.latestOf(packageName);
+      return {
+         name: packageName,
+         resource: packageResource(this.environmentName, packageName),
+         versionId: latest,
+         latestVersion: latest,
+         status: this.describePackageStatus(packageName),
+      };
    }
 
    /**

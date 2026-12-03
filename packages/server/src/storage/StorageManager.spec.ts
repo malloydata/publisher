@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -14,6 +15,7 @@ import {
 import { installSettings } from "../test_helpers/settings_env";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
+import { createRunLeasePolicy } from "./duckdb/run_lease";
 import { StorageManager } from "./StorageManager";
 
 /**
@@ -174,10 +176,11 @@ describe("StorageManager.initialize under simulated materialization", () => {
    async function boot(env: Record<string, string>): Promise<StorageManager> {
       restore?.();
       restore = installSettings({ env }).restore;
-      const manager = new StorageManager({
-         type: "duckdb",
-         duckdb: { path: path.join(dir, "publisher.db") },
-      });
+      // Each boot is its own, as a restart is.
+      const manager = new StorageManager(
+         { type: "duckdb", duckdb: { path: path.join(dir, "publisher.db") } },
+         { policy: createRunLeasePolicy({ bootId: randomUUID() }) },
+      );
       await manager.initialize();
       return manager;
    }

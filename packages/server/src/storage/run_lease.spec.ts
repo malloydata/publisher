@@ -1,0 +1,298 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { DuckDBConnection } from "./duckdb/DuckDBConnection";
+import { MaterializationRepository } from "./duckdb/MaterializationRepository";
+import {
+   createRunLeasePolicy,
+   LEASE_VALIDITY_MS,
+   RunLeasePolicy,
+} from "./duckdb/run_lease";
+import { LEASE_SWEEP_INTERVAL_MS, StorageManager } from "./StorageManager";
+
+/** A policy on a clock the spec moves, so nothing sleeps. */
+function policyAt(
+   clock: { ms: number },
+   overrides: Partial<RunLeasePolicy> = {},
+): RunLeasePolicy {
+   return createRunLeasePolicy({
+      hostname: "host-a",
+      pid: 100,
+      bootId: "boot-1",
+      now: () => clock.ms,
+      isPidAlive: () => true,
+      ...overrides,
+   });
+}
+
+/** Let the sweep tick's promise chain finish. */
+async function flush(): Promise<void> {
+   for (let i = 0; i < 50; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+let dir: string;
+let dbPath: string;
+const managers: StorageManager[] = [];
+
+beforeEach(() => {
+   dir = fs.mkdtempSync(path.join(os.tmpdir(), "run-lease-"));
+   dbPath = path.join(dir, "publisher.db");
+});
+
+afterEach(async () => {
+   for (const m of managers.splice(0)) await m.close();
+   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** A manager whose sweep timer is the returned `tick`. */
+async function open(
+   policy: RunLeasePolicy,
+): Promise<{ manager: StorageManager; tick: () => Promise<void> }> {
+   let fn: (() => void) | undefined;
+   const manager = new StorageManager(
+      { type: "duckdb", duckdb: { path: dbPath } },
+      {
+         policy,
+         every: (ms, f) => {
+            expect(ms).toBe(LEASE_SWEEP_INTERVAL_MS);
+            fn = f;
+            return () => {
+               fn = undefined;
+            };
+         },
+      },
+   );
+   managers.push(manager);
+   await manager.initialize();
+   return {
+      manager,
+      tick: async () => {
+         fn?.();
+         await flush();
+      },
+   };
+}
+
+async function newEnvironment(manager: StorageManager): Promise<string> {
+   const env = await manager.getRepository().createEnvironment({
+      name: "env",
+      path: "/tmp/env",
+      description: undefined,
+      metadata: undefined,
+   } as never);
+   return env.id;
+}
+
+describe("a run's lease", () => {
+   it("shows a run the sweep failed as failed in the next run-history read, not the history cached before the sweep", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const { manager, tick } = await open(policyAt(clock));
+      const repo = manager.getRepository();
+      const envId = await newEnvironment(manager);
+      const hung = await repo.createMaterialization(envId, "pkg");
+      const before = await repo.listRunHistory!(envId, "pkg");
+      expect(before.find((run) => run.id === hung.id)?.status).toBe("PENDING");
+
+      clock.ms += LEASE_VALIDITY_MS + 1_000;
+      await tick();
+
+      const after = await repo.listRunHistory!(envId, "pkg");
+      expect(after.find((run) => run.id === hung.id)?.status).toBe("FAILED");
+   });
+
+   it("fails a run whose heartbeat stopped once its lease expired, and the slot takes a new run without a restart", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const { manager, tick } = await open(policyAt(clock));
+      const repo = manager.getRepository();
+      const envId = await newEnvironment(manager);
+      const hung = await repo.createMaterialization(envId, "pkg");
+      expect(hung.leaseOwner).toBe("host-a:100:boot-1");
+      expect(hung.leaseExpiresAt?.getTime()).toBe(clock.ms + LEASE_VALIDITY_MS);
+      await expect(repo.createMaterialization(envId, "pkg")).rejects.toThrow();
+
+      clock.ms += LEASE_VALIDITY_MS + 1_000;
+      await tick();
+
+      const failed = await repo.getMaterializationById(hung.id);
+      expect(failed?.status).toBe("FAILED");
+      expect(failed?.error).toContain("lease");
+      const next = await repo.createMaterialization(envId, "pkg");
+      expect(next.status).toBe("PENDING");
+   });
+
+   it("never fails a run whose lease is fresh, and a renewal keeps it fresh", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const { manager, tick } = await open(policyAt(clock));
+      const repo = manager.getRepository();
+      const envId = await newEnvironment(manager);
+      const live = await repo.createMaterialization(envId, "pkg");
+
+      clock.ms += LEASE_VALIDITY_MS - 1_000;
+      await tick();
+      expect((await repo.getMaterializationById(live.id))?.status).toBe(
+         "PENDING",
+      );
+
+      // Renewed at 119 s, so it is still valid at 200 s.
+      expect(await repo.renewMaterializationLease(live.id)).toBe(true);
+      clock.ms += 80_000;
+      await tick();
+      expect((await repo.getMaterializationById(live.id))?.status).toBe(
+         "PENDING",
+      );
+   });
+
+   it("does not renew a lease for a run that is no longer active", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const { manager } = await open(policyAt(clock));
+      const repo = manager.getRepository();
+      const envId = await newEnvironment(manager);
+      const run = await repo.createMaterialization(envId, "pkg");
+      await repo.updateMaterialization(run.id, { status: "CANCELLED" });
+      expect(await repo.renewMaterializationLease(run.id)).toBe(false);
+   });
+
+   describe("the sweep at store open", () => {
+      async function leave(
+         owner: Partial<RunLeasePolicy>,
+      ): Promise<{ runId: string; envId: string }> {
+         const clock = { ms: Date.now() };
+         const first = await open(policyAt(clock, owner));
+         const envId = await newEnvironment(first.manager);
+         const run = await first.manager
+            .getRepository()
+            .createMaterialization(envId, "pkg");
+         await first.manager.close();
+         return { runId: run.id, envId };
+      }
+
+      async function statusAfterReopen(
+         runId: string,
+         second: Partial<RunLeasePolicy>,
+      ): Promise<string | undefined> {
+         const { manager } = await open(
+            policyAt({ ms: Date.now() }, { bootId: "boot-2", ...second }),
+         );
+         return (await manager.getRepository().getMaterializationById(runId))
+            ?.status;
+      }
+
+      it("spares a fresh lease held by a live process of this host, or by another host", async () => {
+         const live = await leave({ pid: 200, bootId: "other" });
+         expect(await statusAfterReopen(live.runId, {})).toBe("PENDING");
+         await managers.pop()!.close();
+         // Another host's.
+         fs.rmSync(dbPath);
+         const away = await leave({ hostname: "host-b", pid: 100 });
+         expect(await statusAfterReopen(away.runId, {})).toBe("PENDING");
+      });
+
+      it("fails a fresh lease whose owner is this host's dead pid", async () => {
+         const dead = await leave({ pid: 200, bootId: "other" });
+         expect(
+            await statusAfterReopen(dead.runId, { isPidAlive: () => false }),
+         ).toBe("FAILED");
+      });
+
+      it("fails a fresh lease from an earlier boot of this pid", async () => {
+         const earlier = await leave({ pid: 100, bootId: "boot-1" });
+         expect(await statusAfterReopen(earlier.runId, { pid: 100 })).toBe(
+            "FAILED",
+         );
+      });
+
+      it("fails a lease that expired, whoever held it", async () => {
+         const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+         const first = await open(
+            policyAt(clock, { hostname: "host-b", pid: 100 }),
+         );
+         const envId = await newEnvironment(first.manager);
+         const run = await first.manager
+            .getRepository()
+            .createMaterialization(envId, "pkg");
+         await first.manager.close();
+         clock.ms += LEASE_VALIDITY_MS + 1;
+         const { manager } = await open(
+            policyAt(clock, { bootId: "boot-2", pid: 300 }),
+         );
+         expect(
+            (await manager.getRepository().getMaterializationById(run.id))
+               ?.status,
+         ).toBe("FAILED");
+      });
+   });
+
+   it("opens a store written without lease columns, adds them, and still settles its interrupted runs", async () => {
+      const first = await open(policyAt({ ms: Date.now() }));
+      const envId = await newEnvironment(first.manager);
+      await first.manager.close();
+
+      // The store as a release without leases wrote it.
+      const old = new DuckDBConnection(dbPath);
+      await old.initialize();
+      // DuckDB refuses to alter a table that has an index: take them off,
+      // drop the columns, put them back.
+      await old.run("DROP INDEX idx_materializations_active_key");
+      await old.run("DROP INDEX idx_materializations_environment_package");
+      await old.run("ALTER TABLE materializations DROP COLUMN lease_owner");
+      await old.run(
+         "ALTER TABLE materializations DROP COLUMN lease_expires_at",
+      );
+      await old.run(
+         "CREATE UNIQUE INDEX idx_materializations_active_key ON materializations(active_key)",
+      );
+      await old.run(
+         `INSERT INTO materializations (id, environment_id, package_name, status, active_key, created_at, updated_at)
+          VALUES ('old-run', ?, 'pkg', 'PENDING', ?, now(), now())`,
+         [envId, `${envId}|pkg`],
+      );
+      await old.close();
+
+      const { manager } = await open(policyAt({ ms: Date.now() }));
+      const run = await manager
+         .getRepository()
+         .getMaterializationById("old-run");
+      expect(run?.status).toBe("FAILED");
+      expect(run?.leaseOwner).toBeNull();
+      expect(run?.leaseExpiresAt).toBeNull();
+      // And the slot is free for a leased run.
+      const next = await manager
+         .getRepository()
+         .createMaterialization(envId, "pkg");
+      expect(next.leaseOwner).toBe("host-a:100:boot-1");
+   });
+
+   it("lets the periodic sweep free the slots when the open-time sweep failed", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const first = await open(policyAt(clock));
+      const envId = await newEnvironment(first.manager);
+      const run = await first.manager
+         .getRepository()
+         .createMaterialization(envId, "pkg");
+      await first.manager.close();
+
+      const sweep = spyOn(
+         MaterializationRepository.prototype,
+         "failInterrupted",
+      );
+      sweep.mockImplementationOnce(() => Promise.reject(new Error("boom")));
+      const second = await open(policyAt(clock, { bootId: "boot-2" }));
+      const repo = second.manager.getRepository();
+      expect((await repo.getMaterializationById(run.id))?.status).toBe(
+         "PENDING",
+      );
+      await expect(repo.createMaterialization(envId, "pkg")).rejects.toThrow();
+
+      await second.tick();
+      sweep.mockRestore();
+
+      expect((await repo.getMaterializationById(run.id))?.status).toBe(
+         "FAILED",
+      );
+      await repo.createMaterialization(envId, "pkg");
+   });
+});

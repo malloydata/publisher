@@ -745,7 +745,7 @@ export class VersionService<P = unknown> {
             // concurrent first publish committed stays as it is (the insert
             // is a no-op), and a package deleted before the lock was taken is
             // a first version of an empty name again.
-            // The request's description is applied once it is committed.
+            // The request's description is written by the same commit.
             committed = await this.registry.commitPublish(
                {
                   versionId,
@@ -761,7 +761,18 @@ export class VersionService<P = unknown> {
                   hostOwned: host.hostMarked?.(loaded) ?? false,
                },
                promoteOnPublish(versionId, options.promotion),
-               { createPackage: holdingPackageLock },
+               {
+                  createPackage: holdingPackageLock,
+                  // The package's own description is one a request set. A
+                  // package that was unversioned may carry one synced from
+                  // its old tree's publisher.json: its first version clears
+                  // it, so the package reads as its latest version's until a
+                  // request sets one. Written by the commit itself, so a
+                  // crash cannot keep the old one beside the new version.
+                  ...(first || options.description !== undefined
+                     ? { packageDescription: options.description ?? null }
+                     : {}),
+               },
             );
          } catch (err) {
             if (loaded !== undefined) {
@@ -791,15 +802,6 @@ export class VersionService<P = unknown> {
          // that was unversioned may carry one synced from its old tree's
          // publisher.json: its first version clears it, so the package reads
          // as its latest version's until a request sets one.
-         if (first || options.description !== undefined) {
-            // On the row the commit wrote, never creating one: a whole-package
-            // delete that landed after the commit leaves no row to bring back.
-            await this.registry.setPackageDescription(
-               this.environmentId,
-               packageName,
-               options.description ?? null,
-            );
-         }
          host.onVersionLoaded?.(packageName, loaded, committed.promoted);
          return { loaded, version: committed.version, created: true };
       });

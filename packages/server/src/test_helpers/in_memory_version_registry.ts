@@ -163,7 +163,10 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
       commitPublish: async (
          version: NewVersion,
          promote: PromoteRule,
-         options: { createPackage?: boolean } = {},
+         options: {
+            createPackage?: boolean;
+            packageDescription?: string | null;
+         } = {},
       ) => {
          const { environmentId, packageName, versionId } = version;
          const key = versionKey(environmentId, packageName, versionId);
@@ -185,6 +188,13 @@ export function inMemoryVersionRegistry(): Record<string, unknown> {
                latestVersion: null,
                createdAt: now,
                updatedAt: now,
+            });
+         }
+         const described = packages.get(pkgKey);
+         if (described && options.packageDescription !== undefined) {
+            Object.assign(described, {
+               description: options.packageDescription,
+               updatedAt: new Date(),
             });
          }
          const current = readLatest(environmentId, packageName);

@@ -194,8 +194,7 @@ describe("VersionService.publish", () => {
          archiveStatus: "unarchive",
       });
       expect(await latest()).toBe("1.0.0");
-      // The row is written with the version; the description is set on it
-      // once committed.
+      // The row is written with the version, description included.
       expect((await repo.getPackageByName(ENV_ID, PKG))!.description).toBe(
          "Sales package",
       );
@@ -232,8 +231,8 @@ describe("VersionService.publish", () => {
 
    it("a description never brings back a package a racing delete removed", async () => {
       // A further version publishes without the package lock a package delete
-      // takes, so a delete can land right after its commit. The description
-      // written after the commit must not create the deleted row again.
+      // takes, so a delete can land right after its commit. Nothing written
+      // after the commit may create the deleted row again.
       const svc = service();
       await publish(svc, source("v1", { version: "1.0.0" }));
       const commit = repo.commitPublish.bind(repo);
@@ -254,6 +253,29 @@ describe("VersionService.publish", () => {
       }
       expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
       expect(await repo.listVersions(ENV_ID, PKG)).toEqual([]);
+   });
+
+   it("a failure after the version commits cannot keep the old package description beside the new version", async () => {
+      // A crash between the commit and a separate description write left the
+      // new version committed with the old description (F11). The write that
+      // fails here stands for that crash: either both land or neither does.
+      const svc = service();
+      await publish(svc, source("v1", { version: "1.0.0" }), {
+         description: "old description",
+      });
+      repo.setPackageDescription = async () => {
+         throw new Error("crashed after the commit");
+      };
+      await publish(svc, source("v2", { version: "2.0.0" }), {
+         description: "new description",
+      }).catch(() => undefined);
+      const committed = (await repo.getVersion(ENV_ID, PKG, "2.0.0")) !== null;
+      const description = (await repo.getPackageByName(ENV_ID, PKG))!
+         .description;
+      expect(description).toBe(
+         committed ? "new description" : "old description",
+      );
+      expect(committed).toBe(true);
    });
 
    it("refuses a version that does not compile, and the versions already published keep serving", async () => {

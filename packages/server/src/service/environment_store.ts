@@ -1105,7 +1105,8 @@ export class EnvironmentStore
                   path: environmentInstance.metadata.location,
                });
 
-               return environmentInstance.listPackages();
+               await environmentInstance.loadRegisteredPackages();
+               return;
             } else {
                logger.error(
                   `Environment "${dbEnvironment.name}" not found in config and files missing`,
@@ -1177,7 +1178,7 @@ export class EnvironmentStore
 
          this.environments.set(dbEnvironment.name, environmentInstance);
 
-         return environmentInstance.listPackages();
+         await environmentInstance.loadRegisteredPackages();
       } catch (error) {
          this.recordEnvironmentInitializationFailure(dbEnvironment.name, error);
       }
@@ -1629,6 +1630,10 @@ export class EnvironmentStore
       environmentId: string,
       repository: ReturnType<typeof this.storageManager.getRepository>,
    ): Promise<void> {
+      // Loads what is registered but not resident, then lists it: the sync
+      // below writes each package's metadata, so a name-only entry would
+      // overwrite its row.
+      await environment.loadRegisteredPackages();
       const packages = await environment.listPackages();
 
       for (const pkg of packages) {
@@ -1973,9 +1978,10 @@ export class EnvironmentStore
          );
       }
 
-      const packages = await environment.listPackages();
-      const pkg = packages.find((p) => p.name === packageName);
-
+      // This package's entry alone, read before its lock is taken (a load
+      // takes it): no other package is described, loaded or recorded as
+      // failed by a write to this one.
+      const pkg = await environment.loadListedPackage(packageName);
       if (!pkg) {
          logger.warn(`Package "${packageName}" not found in environment`);
          return;

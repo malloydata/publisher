@@ -1,0 +1,222 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A run in this process keeps its lease alive and a stop settles it: a run
+ * stuck in an await that ignores its abort is recorded CANCELLED by the stop
+ * after a grace (freeing its slot), and a run whose lease was taken from it
+ * aborts itself at its next renewal. Over the real run store, with the
+ * clock and timers the spec drives.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { ResourceRepository } from "../../../storage/DatabaseInterface";
+import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
+import { MaterializationRepository } from "../../../storage/duckdb/MaterializationRepository";
+import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
+import {
+   createRunLeasePolicy,
+   LEASE_RENEW_INTERVAL_MS,
+} from "../../../storage/duckdb/run_lease";
+import { initializeSchema } from "../../../storage/duckdb/schema";
+import { RunLifecycle, RunTimers, STOP_SETTLE_GRACE_MS } from "./run_lifecycle";
+
+const ENV_ID = "env-lease";
+
+let db: DuckDBConnection;
+let repository: ResourceRepository;
+const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+
+/** Timers the spec fires by hand. */
+class ManualTimers implements RunTimers {
+   readonly intervals = new Map<number, { ms: number; fn: () => void }>();
+   readonly timeouts = new Map<number, { ms: number; fn: () => void }>();
+   private seq = 0;
+   every(ms: number, fn: () => void) {
+      const id = ++this.seq;
+      this.intervals.set(id, { ms, fn });
+      return () => void this.intervals.delete(id);
+   }
+   after(ms: number, fn: () => void) {
+      const id = ++this.seq;
+      this.timeouts.set(id, { ms, fn });
+      return () => void this.timeouts.delete(id);
+   }
+   now() {
+      return clock.ms;
+   }
+   fireIntervals() {
+      for (const { fn } of [...this.intervals.values()]) fn();
+   }
+   fireTimeouts() {
+      const due = [...this.timeouts.entries()];
+      for (const [id, { fn }] of due) {
+         this.timeouts.delete(id);
+         fn();
+      }
+   }
+}
+
+beforeEach(async () => {
+   clock.ms = Date.parse("2030-01-01T00:00:00Z");
+   db = new DuckDBConnection(":memory:");
+   await db.initialize();
+   await initializeSchema(db);
+   await db.run(
+      `INSERT INTO environments (id, name, path, created_at, updated_at)
+       VALUES (?, 'lease-env', '/tmp/lease-env', now(), now())`,
+      [ENV_ID],
+   );
+   repository = createDuckDBRepository(
+      db,
+      createRunLeasePolicy({ now: () => clock.ms }),
+   );
+});
+
+afterEach(async () => {
+   await db.close();
+});
+
+async function until(condition: () => Promise<boolean>): Promise<void> {
+   for (let i = 0; i < 200; i++) {
+      if (await condition()) return;
+      await new Promise((r) => setTimeout(r, 0));
+   }
+   throw new Error("condition never held");
+}
+
+describe("stopping a run stuck in an await that ignores its abort", () => {
+   it("records CANCELLED after the grace and frees the slot", async () => {
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      // Never settles, whatever the signal says.
+      lifecycle.runInBackground(id(run), () => new Promise<void>(() => {}));
+
+      expect(await lifecycle.cancel(run.id)).toBeUndefined();
+      expect(
+         lifecycle.runningAbortControllers.get(run.id)?.signal.aborted,
+      ).toBe(true);
+      // Within the grace the run is left to unwind.
+      expect((await repository.getMaterializationById(run.id))?.status).toBe(
+         "PENDING",
+      );
+      expect([...timers.timeouts.values()].map((t) => t.ms)).toEqual([
+         STOP_SETTLE_GRACE_MS,
+      ]);
+
+      timers.fireTimeouts();
+      await until(
+         async () =>
+            (await repository.getMaterializationById(run.id))?.status ===
+            "CANCELLED",
+      );
+      const stopped = await repository.getMaterializationById(run.id);
+      expect(stopped?.error).toBe("Cancelled");
+      expect(stopped?.completedAt).not.toBeNull();
+      // The slot is free for a new run.
+      expect(
+         (await repository.createMaterialization(ENV_ID, "pkg")).status,
+      ).toBe("PENDING");
+   });
+
+   it("leaves a run that unwound itself within the grace as it recorded it", async () => {
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      await new Promise<void>((resolve) => {
+         lifecycle.runInBackground(
+            run.id,
+            (signal) =>
+               new Promise<void>((_, reject) =>
+                  signal.addEventListener("abort", () =>
+                     reject(new Error("aborted")),
+                  ),
+               ),
+            resolve,
+         );
+         void lifecycle.cancel(run.id);
+      });
+      expect((await repository.getMaterializationById(run.id))?.status).toBe(
+         "CANCELLED",
+      );
+      // Its watchdog went with it.
+      expect(timers.timeouts.size).toBe(0);
+   });
+});
+
+describe("the expiry sweep after a stalled event loop", () => {
+   it("leaves a run this process still runs, and fails an untracked run of the same owner", async () => {
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const tracked = await repository.createMaterialization(ENV_ID, "tracked");
+      lifecycle.runInBackground(tracked.id, () => new Promise<void>(() => {}));
+      // Same owner string, but no lifecycle here runs it.
+      const orphan = await repository.createMaterialization(ENV_ID, "orphan");
+      expect(orphan.leaseOwner).toBe(tracked.leaseOwner);
+
+      // The loop stalled past the lease validity: the heartbeat has not fired.
+      clock.ms += 10 * 60_000;
+      const policy = createRunLeasePolicy({ now: () => clock.ms });
+      const failed = await new MaterializationRepository(
+         db,
+         policy,
+      ).failExpired("expired");
+
+      expect(failed.map((m) => m.id)).toEqual([orphan.id]);
+      expect(
+         (await repository.getMaterializationById(tracked.id))?.status,
+      ).toBe("PENDING");
+   });
+});
+
+describe("a run's heartbeat", () => {
+   it("renews the lease every interval while the run lives, and ends with it", async () => {
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      let finish!: () => void;
+      const settled = new Promise<void>((resolve) =>
+         lifecycle.runInBackground(
+            run.id,
+            () => new Promise<void>((done) => (finish = done)),
+            resolve,
+         ),
+      );
+      const [{ ms }] = [...timers.intervals.values()];
+      expect(ms).toBe(LEASE_RENEW_INTERVAL_MS);
+
+      clock.ms += 100_000;
+      timers.fireIntervals();
+      await until(
+         async () =>
+            (
+               await repository.getMaterializationById(run.id)
+            )?.leaseExpiresAt?.getTime() ===
+            clock.ms + 120_000,
+      );
+
+      finish();
+      await settled;
+      expect(timers.intervals.size).toBe(0);
+   });
+
+   it("aborts the run when its lease was taken from it", async () => {
+      const timers = new ManualTimers();
+      const lifecycle = new RunLifecycle(() => repository, timers);
+      const run = await repository.createMaterialization(ENV_ID, "pkg");
+      lifecycle.runInBackground(run.id, () => new Promise<void>(() => {}));
+      // A sweep failed it after its lease lapsed.
+      await repository.updateMaterialization(run.id, { status: "FAILED" });
+
+      timers.fireIntervals();
+      await until(
+         async () =>
+            lifecycle.runningAbortControllers.get(run.id)!.signal.aborted,
+      );
+   });
+});
+
+function id(run: { id: string }): string {
+   return run.id;
+}
