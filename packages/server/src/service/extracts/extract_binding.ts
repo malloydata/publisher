@@ -2260,11 +2260,9 @@ export class ExtractBinder {
          },
          connections: this.connectionsFor(scan),
       });
-      const model = await runtime
-         .loadModel(
-            `${d.compileText}\nsource: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.queryName)}\n`,
-         )
-         .getModel();
+      // malloy-text: the extract's own model, as its declaration's scan wrote it
+      const text = `${d.compileText}\nsource: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.queryName)}\n`;
+      const model = await runtime.loadModel(text).getModel();
       return new PersistSource(
          model.getExploreByName(EXTRACT_BUILD_SOURCE),
          model,
