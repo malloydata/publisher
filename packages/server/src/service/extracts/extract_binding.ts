@@ -101,6 +101,7 @@ import {
    type CompiledExtractQuery,
    type ExtractColumn,
    type ExtractColumnPredictor,
+   type ExtractNotice,
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
@@ -574,6 +575,8 @@ export class ExtractBoundConnection implements Connection {
          compile: (d: ExtractDeclaration) => Promise<CompiledExtractQuery>;
          /** The bound manifest entries that name an extract's generation. */
          manifestEntries: () => readonly ExtractManifestEntry[];
+         /** Report what the describe noticed of a declaration's columns. */
+         notices: (d: ExtractDeclaration, notices: ExtractNotice[]) => void;
       },
    ) {
       recordExtractBoundConnection(this, args.managed, () => this.scope());
@@ -882,6 +885,16 @@ export class ExtractBoundConnection implements Connection {
       const prediction = await this.args.predictor.predict(
          compiled,
          target.declaration,
+      );
+      // A notice on a column declared compare="exact" is acknowledged.
+      const exact = new Set(
+         target.declaration.exactCompare.map((c) => c.toLowerCase()),
+      );
+      this.args.notices(
+         target.declaration,
+         (prediction.notices ?? []).filter(
+            (n) => !exact.has(n.column.toLowerCase()),
+         ),
       );
       return "refused" in prediction
          ? { columns: prediction.standIn, refused: prediction.refused }
@@ -1407,6 +1420,54 @@ export class ExtractBinder {
     */
    private manifestEntries: () => readonly ExtractManifestEntry[] = () => [];
 
+   /** Each declaration's describe notices, by its file and line. */
+   private readonly noticed = new Map<
+      string,
+      { declaration: ExtractDeclaration; notices: ExtractNotice[] }
+   >();
+
+   private notice(d: ExtractDeclaration, notices: ExtractNotice[]): void {
+      const key = `${d.modelPath}\u0000${d.at.line}`;
+      if (notices.length === 0) this.noticed.delete(key);
+      else this.noticed.set(key, { declaration: d, notices });
+   }
+
+   /**
+    * The describe's notices on the served declarations' columns, each a
+    * `warn` package load warning line (docs/extracts.md, "Findings"):
+    * `<file>:<line>: [<code>] <message>: <why>`, 1-based.
+    */
+   noticeWarnings(): {
+      code: string;
+      modelPath: string;
+      subject: string;
+      message: string;
+   }[] {
+      const served = new Set(
+         (this.adopted?.declarations ?? []).map(
+            (d) => `${d.modelPath}\u0000${d.at.line}`,
+         ),
+      );
+      const out: {
+         code: string;
+         modelPath: string;
+         subject: string;
+         message: string;
+      }[] = [];
+      for (const [key, { declaration: d, notices }] of this.noticed) {
+         if (!served.has(key)) continue;
+         for (const n of notices) {
+            out.push({
+               code: n.code,
+               modelPath: d.modelPath,
+               subject: d.queryName,
+               message: `${d.modelPath}:${d.at.line + 1}: [${n.code}] ${n.message}: ${n.why}`,
+            });
+         }
+      }
+      return out;
+   }
+
    /** Read the bound manifest's extract entries through `read`. */
    setManifestEntries(read: () => readonly ExtractManifestEntry[]): void {
       this.manifestEntries = read;
@@ -1619,6 +1680,14 @@ export class ExtractBinder {
                break;
             }
          }
+         // Built for no caller: a query that reads a given or a gated
+         // source is refused before its identity is asked.
+         if (refusals.length === 0 && d.callerDependent) {
+            refusals.push({
+               code: "extract-caller-dependent",
+               message: d.callerDependent,
+            });
+         }
          for (const c of refusals.length > 0 ? [] : d.readsConnections) {
             // Its data identity, never a credential: a rotated password or
             // key keeps the extract's table (extract_connection_identity.ts).
@@ -1710,6 +1779,7 @@ export class ExtractBinder {
          predictor: this.predictor,
          compile: (d) => this.compile(d, s),
          manifestEntries: () => this.manifestEntries(),
+         notices: (d, notices) => this.notice(d, notices),
       });
       byKey.set(key, bound);
       // Addresses are computable from the model, so naming them leaks
@@ -1766,7 +1836,7 @@ export class ExtractBinder {
       });
       const prepared = await runtime
          .loadModel(d.compileText)
-         .loadQueryByName(d.queryName)
+         .loadQueryByName(d.compileQueryName)
          .getPreparedResult();
       return {
          sql: prepared.sql,

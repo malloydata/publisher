@@ -2688,6 +2688,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.readerWarnings,
          ...this.reportWarnings,
          ...this.manifestFindings,
+         // What the extract describe noticed of the served declarations'
+         // columns (docs/extracts.md, extract-collation-order).
+         ...(extractBinderOf(this.malloyConfig)
+            ?.noticeWarnings()
+            .map(
+               (n): ApiPackageWarning => ({
+                  code: n.code,
+                  model: n.modelPath,
+                  subject: n.subject,
+                  message: n.message,
+                  severity: "warn",
+               }),
+            ) ?? []),
          ...(this.workflows.skillsDirNotRead ? [SKILLS_DIR_NOT_READ] : []),
          ...this.workflows.warnings,
          ...this.mz.warnings(this.annotationNearMissWarnings()),

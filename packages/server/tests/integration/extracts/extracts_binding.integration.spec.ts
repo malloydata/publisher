@@ -45,8 +45,12 @@ const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e";
 
 /** Package A: the design's shape, a join to the database's own table, a view a data app runs. */
-const SALES = `#(extract) into="credible.orders" bytewise=["name"] freshness.window="1h"
-query: orders_extract is pg.table('public.orders') -> { select: id, account_id, name, amount }
+const SALES = `#(extract) into="credible.orders" freshness.window="1h"
+query: orders_extract is pg.table('public.orders') -> {
+  select: id, account_id
+    #(column) compare="exact"
+    name, amount
+}
 
 source: orders is credible.table('orders') extend {
   measure: revenue is amount.sum()

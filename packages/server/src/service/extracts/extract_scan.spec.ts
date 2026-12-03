@@ -25,8 +25,12 @@ afterEach(() => {
    }
 });
 
-const SHAPE = `#(extract) into="credible.orders" bytewise=["name"] freshness.window="1h"
-query: orders_extract is pg.table('public.orders') -> { select: id, account_id, name, amount }
+const SHAPE = `#(extract) into="credible.orders" freshness.window="1h"
+query: orders_extract is pg.table('public.orders') -> {
+  select: id, account_id
+    #(column) compare="exact"
+    name, amount
+}
 
 source: orders is credible.table('orders') extend { measure: revenue is amount.sum() }
 `;
@@ -44,13 +48,16 @@ describe("the extract pre-pass", () => {
          queryName: "orders_extract",
          connection: "credible",
          target: "orders",
-         bytewise: ["name"],
+         targetKind: "query",
+         exactCompare: ["name"],
          freshnessWindow: "1h",
          readsConnections: ["pg"],
          ancestors: [],
+         compileQueryName: "orders_extract",
       });
+      // Its notes, the #(column) ones included, are not its text.
       expect(d.queryText).toBe(
-         "orders_extract is pg . table ( 'public.orders' ) -> { select: id , account_id , name , amount }",
+         "orders_extract is pg . table ( 'public.orders' ) -> { select: id , account_id name , amount }",
       );
    });
 
@@ -69,8 +76,8 @@ describe("the extract pre-pass", () => {
          packagePath: pkg({
             "m.malloy": `#(extract) into="credible.orders"
 // a comment between
-#(extract) bytewise=["name"]
-#(extract) freshness.window="1h" freshness.max="1d"
+#(extract) freshness.window="1h"
+#(extract) freshness.max="1d"
 query: orders_extract is pg.table('public.orders') -> { select: * }
 `,
          }),
@@ -78,7 +85,6 @@ query: orders_extract is pg.table('public.orders') -> { select: * }
       expect(scan.findings).toEqual([]);
       expect(scan.declarations[0]).toMatchObject({
          target: "orders",
-         bytewise: ["name"],
          freshnessWindow: "1h",
          freshnessMax: "1d",
       });
@@ -200,7 +206,7 @@ query: orders_extract is base_orders -> { select: * }
       );
    });
 
-   it("refuses a refinement or an alias of an extract query, and a query that reads one", async () => {
+   it("lets a definition read, alias or refine an extract query: each reads its stored copy", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `${SHAPE}
@@ -208,26 +214,12 @@ query: q_refined is orders_extract + { limit: 10 }
 query: q_alias is orders_extract
 query: q_read is orders_extract -> { aggregate: n is count() }
 `,
-         }),
-      });
-      expect(
-         scan.findings.map((f) => [f.code, f.message.split(" ")[0]]),
-      ).toEqual([
-         ["extract-refined", "q_refined"],
-         ["extract-refined", "q_alias"],
-         ["extract-query-referenced", "q_read"],
-      ]);
-   });
-
-   it("refuses a refinement across an import", async () => {
-      const scan = await scanExtracts({
-         packagePath: pkg({
-            "m.malloy": SHAPE,
             "n.malloy": `import "m.malloy"\nquery: again is orders_extract + { limit: 1 }`,
          }),
       });
-      expect(scan.findings.map((f) => [f.code, f.modelPath])).toEqual([
-         ["extract-refined", "n.malloy"],
+      expect(scan.findings).toEqual([]);
+      expect(scan.declarations.map((d) => d.queryName)).toEqual([
+         "orders_extract",
       ]);
    });
 
@@ -257,16 +249,19 @@ query: g_extract is pg.table('t') -> { select: * }
 `,
          }),
       });
-      expect(scan.declarations).toEqual([]);
+      // A window is optional: e_extract, with none, binds.
+      expect(scan.declarations.map((d) => d.queryName)).toEqual(["e_extract"]);
       expect(scan.findings.map((f) => f.code)).toEqual([
          "extract-not-query",
          "extract-unknown-key",
          "extract-unknown-key",
          "extract-into-invalid",
-         "extract-freshness-window-missing",
          "extract-invalid",
          "extract-invalid",
       ]);
+      expect(scan.findings.at(-1)?.message).toBe(
+         "#(extract) on g_extract: freshness.max= is shorter than its freshness window (1d): an extract would fail before it is ever stale",
+      );
    });
 
    it("refuses two extracts into one target, wherever they are declared", async () => {
@@ -362,7 +357,7 @@ source: s is credible.sql("SELECT 1 AS n")
       expect(scan.declarations.map((d) => d.target)).toEqual(["orders2", "c"]);
    });
 
-   it("refuses a .sql() source in an extract's reads, and records the tables they read for the binding to check", async () => {
+   it("reads a .sql() origin by its text, and records the tables an extract reads for the binding to check", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `source: base is pg.table('orders') extend { dimension: big is amount > 1 }
@@ -375,22 +370,226 @@ query: d_extract is credible.table('customers') -> { select: * }
 `,
          }),
       });
-      expect(scan.findings).toEqual([
-         {
-            code: "extract-raw-sql",
-            modelPath: "m.malloy",
-            line: 4,
-            message:
-               "b_extract reads pg.sql(…), whose tables an extract's table name cannot account for: read each table with pg.table() instead",
-         },
-      ]);
+      expect(scan.findings).toEqual([]);
       // A connection the package extracts into is bound, and not recorded.
       const a = scan.declarations.find((d) => d.queryName === "a_extract");
       expect(a?.tableReads?.map((r) => [r.connection, r.path])).toEqual([
          ["pg", "orders"],
       ]);
+      const b = scan.declarations.find((d) => d.queryName === "b_extract");
+      expect(b?.queryText).toContain(`"SELECT * FROM orders"`);
+      expect(b?.readsConnections).toEqual(["pg"]);
       const d = scan.declarations.find((x) => x.queryName === "d_extract");
       expect(d?.tableReads).toEqual([]);
+   });
+
+   it("extracts a view and a query-shaped source, and refuses a table-shaped source", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: orders is pg.table('public.orders') extend {
+  #(extract) into="credible.by_name"
+  view: by_name is {
+    group_by:
+      #(column) compare="exact"
+      name
+    aggregate: n is count()
+  }
+  view: other is { group_by: id }
+}
+
+#(extract) into="credible.recent"
+source: recent is orders -> { select: id, name; where: id > 10 } extend {
+  measure: c is count()
+}
+
+#(extract) into="credible.flat"
+source: flat is pg.table('public.orders')
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([
+         {
+            code: "extract-not-query",
+            modelPath: "m.malloy",
+            line: 17,
+            message:
+               "#(extract) on source flat: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: flat is … -> { select: … }), never a table-shaped source",
+         },
+      ]);
+      const view = scan.declarations.find((d) => d.targetKind === "view")!;
+      expect(view).toMatchObject({
+         queryName: "orders.by_name",
+         sourceName: "orders",
+         viewName: "by_name",
+         target: "by_name",
+         exactCompare: ["name"],
+         compileQueryName: "__publisher_extract_query",
+         readsConnections: ["pg"],
+      });
+      expect(view.compileText.split("\n").at(-1)).toBe(
+         "query: __publisher_extract_query is orders -> by_name",
+      );
+      expect(view.ancestors.map((a) => a.name)).toEqual(["orders"]);
+      const source = scan.declarations.find((d) => d.targetKind === "source")!;
+      expect(source).toMatchObject({
+         queryName: "recent",
+         sourceName: "recent",
+         target: "recent",
+      });
+      // Its query, never the extension a reader adds over the copy.
+      expect(source.queryText).toBe(
+         "__publisher_extract_query is orders -> { select: id , name ; where: id > 10 }",
+      );
+   });
+
+   it("refuses a view that refines or nests a view target, which would run it live", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: orders is pg.table('public.orders') extend {
+  #(extract) into="credible.by_name"
+  view: by_name is { group_by: name }
+  view: top is by_name + { limit: 3 }
+  view: nested is { group_by: id; nest: by_name }
+}
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-refined",
+            3,
+            "top refines or nests by_name, an extract's target, so it would run by_name live: query it as run: orders -> by_name, or read the extract through its target's .table()",
+         ],
+         [
+            "extract-refined",
+            4,
+            "nested refines or nests by_name, an extract's target, so it would run by_name live: query it as run: orders -> by_name, or read the extract through its target's .table()",
+         ],
+      ]);
+   });
+
+   it("reads #(column) compare= on the extract query's outputs: exact, and nothing else", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(column) compare="nocase"
+source: elsewhere is pg.table('public.t')
+#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> {
+  select:
+    #(column) compare="exact"
+    name
+    #(column) compare="nocase"
+    city
+    #(column) compare="whatever"
+    zip
+}
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-compare-invalid",
+            7,
+            `#(column) on a_extract.city: compare="nocase" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
+         ],
+         [
+            "extract-compare-invalid",
+            9,
+            `#(column) on a_extract.zip: compare="whatever" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
+         ],
+      ]);
+   });
+
+   it("resolves an extract's window from the tag, the model file, then the package, and checks freshness.max against it", async () => {
+      const files = (model: string) => ({
+         "publisher.json": JSON.stringify({
+            name: "p",
+            version: "1.0.0",
+            materialization: { freshness: { window: "6h" } },
+         }),
+         "m.malloy": `${model}
+#(extract) into="credible.a" freshness.window="1h"
+query: a_extract is pg.table('public.t') -> { select: * }
+#(extract) into="credible.b"
+query: b_extract is pg.table('public.t') -> { select: * }
+#(extract) into="credible.c" freshness.max="3h"
+query: c_extract is pg.table('public.t') -> { select: * }
+`,
+      });
+      const fromPackage = await scanExtracts({ packagePath: pkg(files("")) });
+      expect(
+         fromPackage.declarations.map((d) => [d.queryName, d.freshnessWindow]),
+      ).toEqual([
+         ["a_extract", "1h"],
+         ["b_extract", "6h"],
+      ]);
+      expect(fromPackage.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-invalid",
+            "#(extract) on c_extract: freshness.max= is shorter than its freshness window (6h): an extract would fail before it is ever stale",
+         ],
+      ]);
+      const fromFile = await scanExtracts({
+         packagePath: pkg(files(`## freshness.window="2h"`)),
+      });
+      expect(fromFile.findings).toEqual([]);
+      expect(
+         fromFile.declarations.map((d) => [d.queryName, d.freshnessWindow]),
+      ).toEqual([
+         ["a_extract", "1h"],
+         ["b_extract", "2h"],
+         ["c_extract", "2h"],
+      ]);
+      // With no layer setting one, an extract has no window: never late.
+      const none = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> { select: * }
+`,
+         }),
+      });
+      expect(none.findings).toEqual([]);
+      expect(none.declarations[0].freshnessWindow).toBeUndefined();
+   });
+
+   it("marks an extract whose query reads a given, or passes through a gated source at any depth, as caller-dependent", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `given: ORG :: string
+source: accounts is pg.table('public.accounts')
+#(access_filter) "org = $ORG"
+source: gated is pg.table('public.secret')
+source: orders is pg.table('public.orders') extend {
+  join_one: g is gated on id = g.id
+}
+#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> { select: *; where: org = $ORG }
+#(extract) into="credible.b"
+query: b_extract is orders -> { select: id }
+#(extract) into="credible.c"
+query: c_extract is accounts -> { select: id }
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      const why = Object.fromEntries(
+         scan.declarations.map((d) => [d.queryName, d.callerDependent]),
+      );
+      expect(why).toEqual({
+         a_extract:
+            "a_extract reads the given $ORG, so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query",
+         b_extract:
+            "b_extract reads gated, which is protected by an #(access_filter) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query",
+         c_extract: undefined,
+      });
+   });
+
+   it("throws when the package's files cannot be listed, rather than declare nothing", async () => {
+      await expect(
+         scanExtracts({
+            packagePath: path.join(os.tmpdir(), "no-such-package-x"),
+         }),
+      ).rejects.toThrow();
    });
 
    it("refuses an extract declared in a notebook, where it would never be bound", async () => {

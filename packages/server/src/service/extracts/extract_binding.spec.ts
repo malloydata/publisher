@@ -743,14 +743,113 @@ query: bare_extract is pg.table('src_orders') -> { select: id }
       );
    });
 
+   it("refuses an extract whose query reads a given: its readers compile, and fail EXTRACT_REFUSED", async () => {
+      const binder = binderFor(
+         "caller",
+         writePackage("caller", {
+            "c.malloy": `given: ORG :: string
+#(extract) into="credible.caller"
+query: caller_extract is pg.table('main.src_orders') -> { select: id; where: name = $ORG }
+`,
+         }),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      await bound.fetchSchemaForTables({ k: "caller" }, {});
+      const error = await failureOf(
+         bound.runSQL(
+            `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
+         ),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).json.extract
+            ?.findingCode,
+      ).toBe("extract-caller-dependent");
+      expect((error as Error).message).toContain(
+         "caller_extract reads the given $ORG, so its rows depend on the caller",
+      );
+   });
+
+   it("binds a view target and a query-shaped source target: readers of each target compile to its address", async () => {
+      const binder = binderFor(
+         "shapes",
+         writePackage("shapes", {
+            "s.malloy": `source: src is pg.table('main.src_orders') extend {
+  #(extract) into="credible.by_name"
+  view: by_name is { group_by: name; aggregate: n is count() }
+}
+#(extract) into="credible.recent"
+source: recent is src -> { select: id, name } extend { measure: c is count() }
+`,
+         }),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { schemas, errors } = await bound.fetchSchemaForTables(
+         { v: "by_name", s: "recent" },
+         {},
+      );
+      expect(errors).toEqual({});
+      expect(schemas.v.fields.map((f) => f.name)).toEqual(["name", "n"]);
+      expect(schemas.s.fields.map((f) => f.name)).toEqual(["id", "name"]);
+      expect(schemas.v.tablePath).toMatch(
+         /^credible\.extracts\.by_name__x[0-9a-f]{16}$/,
+      );
+   });
+
+   it('reports the describe\'s notices as warn load lines, except on a column declared compare="exact"', async () => {
+      const dir = writePackage("noticed", {
+         "n.malloy": `#(extract) into="credible.noticed"
+query: noticed_extract is pg.table('main.src_orders') -> {
+  select:
+    #(column) compare="exact"
+    id
+    name
+}
+`,
+      });
+      const binder = new ExtractBinder(
+         { packageName: "noticed", packagePath: dir },
+         env,
+         async (n) => (n === "credible" ? managed : origin),
+         {
+            async predict(query) {
+               return {
+                  columns: query.fields.map((f) => ({
+                     name: f.name,
+                     duckdbType: f.type === "number" ? "BIGINT" : "VARCHAR",
+                  })),
+                  notices: ["id", "name"].map((column) => ({
+                     code: "extract-collation-order",
+                     column,
+                     message: `noticed_extract.${column} orders by en-US on pg; its stored copy compares exactly, in codepoint order`,
+                     why: "equality is unchanged; order_by, min, max and range filters over it can differ",
+                  })),
+               };
+            },
+         },
+      );
+      await binder.adopt(await binder.scan());
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      await bound.fetchSchemaForTables({ k: "noticed" }, {});
+      expect(binder.noticeWarnings()).toEqual([
+         {
+            code: "extract-collation-order",
+            modelPath: "n.malloy",
+            subject: "noticed_extract",
+            message:
+               "n.malloy:2: [extract-collation-order] noticed_extract.name orders by en-US on pg; its stored copy compares exactly, in codepoint order: equality is unchanged; order_by, min, max and range filters over it can differ",
+         },
+      ]);
+   });
+
    it("fails a declaration it cannot bind, with every finding", async () => {
       const dir = writePackage("bad", {
-         "b.malloy": `#(extract) into="credible.a"\nquery: a is pg.table('t') -> { select: * }`,
+         "b.malloy": `#(extract) into="credible" freshness.window="1h"\nquery: a is pg.table('t') -> { select: * }`,
       });
       const error = await failureOf(binderFor("bad", dir).scan());
       expect(error).toBeInstanceOf(ExtractDeclarationError);
       expect(String((error as Error).message)).toContain(
-         "extract-freshness-window-missing",
+         "extract-into-invalid",
       );
    });
 });
