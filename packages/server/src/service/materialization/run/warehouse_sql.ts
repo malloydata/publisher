@@ -23,6 +23,7 @@
  */
 
 import { DUCKDB } from "../../dialects/duckdb";
+import type { RelationKind } from "../../dialects/types";
 import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect } from "../subselect";
@@ -1894,18 +1895,7 @@ export function readsThroughDuckDBGate(dialect: string): boolean {
 }
 
 /** What a relation is, as a metadata read judges it. */
-export type RelationKind =
-   | "table"
-   | "partitioned table"
-   | "materialized view"
-   | "view"
-   | "foreign table"
-   | "index"
-   | "partitioned index"
-   | "sequence"
-   | "TOAST table"
-   | "composite type"
-   | "relation";
+export type { RelationKind };
 
 /** Postgres's `pg_class.relkind`, named. */
 const POSTGRES_RELKINDS: Readonly<Record<string, RelationKind>> = {

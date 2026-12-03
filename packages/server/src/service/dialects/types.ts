@@ -259,12 +259,37 @@ export interface Introspector {
 export type ApiTableStats = components["schemas"]["TableStats"];
 
 /**
+ * What a table route's relation is, as a table read with
+ * `include=collations` reports it in `relationKind`. On BigQuery `table`
+ * covers a base table, a snapshot and a clone, whose columns carry their own
+ * collations; `relation` is a kind the catalog names but this list does not.
+ */
+export const RELATION_KINDS = [
+   "table",
+   "partitioned table",
+   "materialized view",
+   "view",
+   "foreign table",
+   "index",
+   "partitioned index",
+   "sequence",
+   "TOAST table",
+   "composite type",
+   "relation",
+] as const;
+
+/** One of {@link RELATION_KINDS}. */
+export type RelationKind = (typeof RELATION_KINDS)[number];
+
+/**
  * The collation fields a table read with `include=collations` carries, as a
  * proxy relays them from its remote (`method: "host"`).
  */
 export interface ForwardedCollations {
    method: "host";
    asOf: string;
+   /** What the remote read the relation as; absent when it did not read it. */
+   relationKind?: RelationKind;
    columns?: {
       name: string;
       nativeType: string;

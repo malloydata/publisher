@@ -17,6 +17,8 @@
  * The client is read duck-typed here and in `catalog_io.ts` only.
  */
 
+import type { RelationKind } from "./dialects/types";
+
 /** One field of a `tables.get` schema, as the REST resource spells it. */
 export interface BigQueryTableField {
    name?: string;
@@ -86,4 +88,30 @@ export async function bigqueryTableGet(
       .table(parts[parts.length - 1])
       .getMetadata();
    return metadata;
+}
+
+/**
+ * The relation a `tables.get` `type` names: `table` for a base table, a
+ * snapshot or a clone, the types whose columns carry their own collation;
+ * undefined for a type it does not name.
+ */
+export function bigqueryRelationKind(
+   type: string | undefined,
+): RelationKind | undefined {
+   switch (type) {
+      case "TABLE":
+      case "SNAPSHOT":
+      case "CLONE":
+         return "table";
+      case "VIEW":
+         return "view";
+      case "MATERIALIZED_VIEW":
+         return "materialized view";
+      case "EXTERNAL":
+         return "foreign table";
+      case undefined:
+         return undefined;
+      default:
+         return "relation";
+   }
 }

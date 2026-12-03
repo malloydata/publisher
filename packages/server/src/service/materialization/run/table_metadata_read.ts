@@ -42,7 +42,10 @@ import type { components } from "../../../api";
 import { errorCodeOf } from "../../../error_code";
 import { BadRequestError, TableNotFoundError } from "../../../errors";
 import { logger } from "../../../logger";
-import { bigqueryTableGet } from "../../bigquery_table_get";
+import {
+   bigqueryRelationKind,
+   bigqueryTableGet,
+} from "../../bigquery_table_get";
 import { connectionConfigOf, connectionTypeOf } from "../../connection_type";
 import {
    refusedOnLockedInstance,
@@ -93,6 +96,8 @@ interface ColumnNativeMetadata {
 export interface ColumnCollations {
    method: "catalog";
    asOf: string;
+   /** What the relation is, where the catalog was asked; absent otherwise. */
+   relationKind?: RelationKind;
    columns?: ColumnNativeMetadata[];
    defaultCollation?: string | null;
    collationUnsupported?: string;
@@ -254,6 +259,47 @@ async function relationKindOf(
 export async function readColumnCollations(
    request: TableMetadataRequest,
 ): Promise<ColumnCollations> {
+   if (!readsTableMetadata(request.connection.dialectName)) {
+      return collationsOf(request, undefined);
+   }
+   const { parts } = resolvedTable(request);
+   const kind =
+      (await relationKindOf(request, parts)) ??
+      (readsPerDataset(request.connection.dialectName)
+         ? await bigqueryKindOf(request, parts)
+         : undefined);
+   const read = await collationsOf(request, kind);
+   return kind !== undefined ? { ...read, relationKind: kind } : read;
+}
+
+/**
+ * What a BigQuery relation is, from its `tables.get` `type`; undefined when
+ * that call fails, so the answer says nothing of it. A caller that must know
+ * the relation's columns carry their own collation then has no proof.
+ */
+async function bigqueryKindOf(
+   request: TableMetadataRequest,
+   parts: readonly string[],
+): Promise<RelationKind | undefined> {
+   try {
+      return bigqueryRelationKind(
+         (await bigqueryTableGet(request.connection, parts)).type,
+      );
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * {@link readColumnCollations} once the relation's kind is known. On
+ * BigQuery only a table's columns carry their own collation: a view's (or a
+ * materialized view's, an external table's) are not documented to carry the
+ * collation of what it reads, so they are not reported.
+ */
+async function collationsOf(
+   request: TableMetadataRequest,
+   kind: RelationKind | undefined,
+): Promise<ColumnCollations> {
    const { connection } = request;
    const dialect = connection.dialectName;
    const asOf = asOfOf(request);
@@ -266,8 +312,11 @@ export async function readColumnCollations(
       return without(dialectNotRead(request, "Collations"));
    }
    const { parts, path } = resolvedTable(request);
-   const kind = await relationKindOf(request, parts);
-   if (kind !== undefined && !COLUMN_KINDS.has(kind)) {
+   if (
+      kind !== undefined &&
+      (!COLUMN_KINDS.has(kind) ||
+         (readsPerDataset(dialect) && kind !== "table"))
+   ) {
       return without(`Collations are not read for ${withArticle(kind)}`);
    }
    const { columns: read, collations } = await readOneTable(connection, path);

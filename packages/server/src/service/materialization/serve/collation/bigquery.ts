@@ -130,9 +130,10 @@ export interface DatasetTable {
 /**
  * A table's columns as the host a `publisher` proxy forwards to reports them
  * with `include=collations`: each column's collation identity, null for a
- * column that is not a string.
+ * column that is not a string, and what the host read the relation as.
  */
 export interface HostTableCollations {
+   readonly relationKind?: string;
    readonly columns?: readonly {
       readonly name: string;
       readonly nativeType?: string;
@@ -145,7 +146,11 @@ export interface HostTableCollations {
  * A table's collated columns, by path, as a catalog read records them
  * ({@link DatasetTable})
  * (the collation's BigQuery name), from a host's answer; undefined when the
- * answer cannot prove every string column's collation. The host gives a
+ * answer cannot prove every string column's collation. Only a table's
+ * columns carry their own collation, so an answer that does not say the
+ * relation is a table proves nothing: a view's columns may read as binary
+ * over a collated column, and a host on an older release, which does not
+ * say, may be answering for a view. The host gives a
  * column that is not a string a null collation, a `STRUCT` or an `ARRAY`
  * included, though either may hold a collated string, so a null on one of
  * those is judged only when its members follow it, each judged by its own
@@ -155,6 +160,7 @@ export function hostCollated(
    answer: HostTableCollations | undefined,
 ): ReadonlyMap<string, string> | undefined {
    if (!answer || answer.collationUnsupported !== undefined) return undefined;
+   if (answer.relationKind !== "table") return undefined;
    const columns = answer.columns;
    if (!columns || columns.length === 0) return undefined;
    const collated = new Map<string, string>();

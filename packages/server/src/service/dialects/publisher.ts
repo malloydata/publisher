@@ -20,6 +20,7 @@ import type {
    CoreConnectionEntry,
    NamedConnection,
 } from "./types";
+import { RELATION_KINDS } from "./types";
 
 export const PUBLISHER: ConnectionDialect = Object.freeze({
    type: "publisher",
@@ -293,8 +294,9 @@ function relayedColumn(value: unknown): Record<string, unknown> | undefined {
 
 /**
  * The collation fields of a remote's answer (`columns`, `defaultCollation`,
- * `collationUnsupported`), each type-checked and bounded: `columns` an array
- * of the documented column shape, strings cut. A field of another shape is
+ * `collationUnsupported`, `relationKind`), each type-checked and bounded:
+ * `columns` an array of the documented column shape, strings cut,
+ * `relationKind` one of {@link RELATION_KINDS}. A field of another shape is
  * dropped, so nothing the remote sends can carry a row through.
  */
 function relayedCollationFields(
@@ -304,6 +306,9 @@ function relayedCollationFields(
    const unsupportedCollation = boundedString(a.collationUnsupported);
    if (unsupportedCollation !== undefined) {
       out.collationUnsupported = unsupportedCollation;
+   }
+   if (RELATION_KINDS.some((k) => k === a.relationKind)) {
+      out.relationKind = a.relationKind;
    }
    if (a.defaultCollation === null) out.defaultCollation = null;
    else if (boundedString(a.defaultCollation) !== undefined) {

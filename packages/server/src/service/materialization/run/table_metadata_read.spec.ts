@@ -76,6 +76,7 @@ describe("DuckDB", () => {
       expect(answer).toEqual({
          method: "catalog",
          asOf: "2026-11-28T12:00:00.000Z",
+         relationKind: "table",
          columns: [
             { name: "id", nativeType: "INTEGER", collation: null },
             { name: "email", nativeType: "VARCHAR", collation: "binary" },
@@ -311,6 +312,7 @@ describe("BigQuery", () => {
       expect(metadata).toEqual({
          method: "catalog",
          asOf: "2026-11-28T12:00:00.000Z",
+         relationKind: "table",
          columns: [
             { name: "id", nativeType: "INT64", collation: null },
             {
@@ -338,6 +340,48 @@ describe("BigQuery", () => {
          bytes: 1024,
          lastModified: "2025-11-28T12:00:00.000Z",
       });
+   });
+
+   it("says what the relation is, and reports no collations for a view", async () => {
+      const kindOf = (type: string) => ({
+         dataset: () => ({
+            table: () => ({ getMetadata: async () => [{ type }] }),
+         }),
+      });
+      const read = (type: string) => {
+         const { connection, sent } = stubConnection(
+            "standardsql",
+            [
+               [/data_type FROM/, columns],
+               [/collation_name FROM/, collations],
+            ],
+            { bigQuery: kindOf(type) },
+         );
+         return readColumnCollations({
+            connection,
+            tablePath: "proj.sales.orders",
+            now: NOW,
+         }).then((answer) => ({ answer, sent }));
+      };
+      for (const type of ["TABLE", "SNAPSHOT", "CLONE"]) {
+         const { answer } = await read(type);
+         expect(answer.relationKind).toBe("table");
+         expect(answer.collationUnsupported).toBeUndefined();
+      }
+      for (const [type, kind] of [
+         ["VIEW", "view"],
+         ["MATERIALIZED_VIEW", "materialized view"],
+         ["EXTERNAL", "foreign table"],
+      ] as const) {
+         const { answer, sent } = await read(type);
+         expect(answer).toEqual({
+            method: "catalog",
+            asOf: "2026-11-28T12:00:00.000Z",
+            relationKind: kind,
+            collationUnsupported: `Collations are not read for a ${kind}`,
+         });
+         expect(sent).toEqual([]);
+      }
    });
 
    it("reads stats from the dataset's __TABLES__, exact, with no band", async () => {

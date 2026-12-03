@@ -2414,8 +2414,10 @@ that table's catalog is read through the proxy instead. A BigQuery source's stri
 read from the host too, from its `include=collations` answer, both for the source and for the table
 the simulation predicts. No catalog SQL goes through the proxy, which a host may refuse. A table the
 host does not answer for, or answers without a collation for each string column, is unread, and its
-string reads answer live (`host_table_unread`). The host's answer does not say whether a name is a
-table or a view, so a proxied view is judged by the columns the host reports for it. When the destination `storage=` names is not
+string reads answer live (`host_table_unread`). So is a table whose answer does not say
+`relationKind: "table"`: a BigQuery view's columns can read as binary over a collated column, and a
+host on a release before 0.18.11 does not say what it read. Until the host runs 0.18.11 or later,
+every BigQuery table behind a proxy answers live. When the destination `storage=` names is not
 declared on this server, the table is still simulated, its queries are answered live, and a
 `destination` fact says so. A `publisher` destination entry's type is not
 recorded yet: no destination connection is built for it, so the coming simulation reads the lake's

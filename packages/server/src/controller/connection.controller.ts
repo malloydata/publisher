@@ -535,7 +535,8 @@ function columnNamed<C extends { name: string }>(
  * `table` with a collation read merged in: each column the read names gains
  * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
  * record's members, which the read does not name, gain neither. The table
- * gains `method`, `asOf`, and `defaultCollation` or `collationUnsupported`.
+ * gains `method`, `asOf`, `relationKind` where it was read, and
+ * `defaultCollation` or `collationUnsupported`.
  */
 function mergedCollations(
    table: ApiTable,
@@ -558,6 +559,9 @@ function mergedCollations(
       }),
       method: read.method,
       asOf: read.asOf,
+      ...(read.relationKind !== undefined
+         ? { relationKind: read.relationKind }
+         : {}),
       ...(read.collationUnsupported !== undefined
          ? { collationUnsupported: read.collationUnsupported }
          : { defaultCollation: read.defaultCollation ?? null }),
