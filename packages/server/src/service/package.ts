@@ -313,6 +313,7 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
+import { plansProxiesAsHost } from "./simulation";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -2078,6 +2079,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
+   }
+
+   /** See `BuildPlanPackage.plansProxiesAsHost`. */
+   public plansProxiesAsHost(): boolean {
+      return plansProxiesAsHost({
+         publishedVersion: this.getVersionId() !== undefined,
+      });
    }
 
    /** `getPackageMetadata().scope`, without building the rest of the metadata. */

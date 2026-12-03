@@ -113,6 +113,7 @@ import {
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    destinationOfAlias,
+   type DestinationAbsence,
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
@@ -2725,7 +2726,7 @@ export class Environment {
          this.simulationCaches.set(packageName, cache);
       }
       try {
-         const missing = new Map<string, Promise<boolean>>();
+         const missing = new Map<string, ReturnType<DestinationAbsence>>();
          const simulatedAt = Date.now();
          const build = await simulateBuild({
             pkg,
@@ -2733,16 +2734,29 @@ export class Environment {
             packageName,
             packagePath: pkg.getPackagePath(),
             cache,
-            // A lookup attaches read-only and never creates a catalog.
-            destinationCatalogMissing: (name) => {
+            // A lookup attaches read-only and never creates a catalog. A
+            // `publisher` entry is never found by name, so nothing here
+            // builds into it.
+            destinationAbsence: (name) => {
                let known = missing.get(name);
                if (!known) {
-                  known = this.getStorageDestinationMalloyConfig()
-                     .connections.lookupConnection(name)
-                     .then(
-                        () => false,
-                        (err) => isCatalogNotCreatedYet(err),
-                     );
+                  known = this.hasStorageDestination(name)
+                     ? this.getStorageDestinationMalloyConfig()
+                          .connections.lookupConnection(name)
+                          .then(
+                             () => undefined,
+                             (err) =>
+                                isCatalogNotCreatedYet(err)
+                                   ? ("catalog_missing" as const)
+                                   : undefined,
+                          )
+                     : Promise.resolve(
+                          this.destinations.some(
+                             (d) => d.name === name && isProxyDestination(d),
+                          )
+                             ? ("proxy" as const)
+                             : ("not_declared" as const),
+                       );
                   missing.set(name, known);
                }
                return known;

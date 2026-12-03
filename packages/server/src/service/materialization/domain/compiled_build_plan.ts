@@ -63,8 +63,22 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * sandbox reads `duckdb`. Data, like the digests, so the plan derives the
     * same in the package-load worker. The `storage=` gate reads it
     * (materialization_eligibility.ts). Absent: none recorded.
+    *
+    * A `publisher` proxy the plan plans as the host
+    * (`planProxiesAsHost`, simulated materialization of an unversioned
+    * package) records the type of the host connection it stands for, so
+    * every type-dependent check applies the host's rules to it; it is
+    * listed in {@link proxiedConnections}. Otherwise a proxy records
+    * `publisher`.
     */
    connectionTypes?: Record<string, string>;
+   /**
+    * The `publisher` proxies whose {@link connectionTypes} entry is their
+    * host connection's type, by name, sorted: for a message that says the
+    * host would decide the same. Data, as `connectionTypes` is. Absent:
+    * proxies plan as proxies.
+    */
+   proxiedConnections?: string[];
    /**
     * The connections configured `managed` (a catalog an orchestrator
     * provisions, whose tables are built inside the catalog by SQL Malloy
