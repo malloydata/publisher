@@ -269,6 +269,73 @@ query: g_extract is pg.table('t') -> { select: * }
       ]);
    });
 
+   it("reads an incremental extract's keys, and refuses each that is wrong", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key="id" lookback="2d"
+query: a_extract is pg.table('public.t') -> { select: id, updated_at }
+
+#(extract) into="credible.b" freshness.window="1h" refresh="incremental" watermark="updated_at"
+query: b_extract is pg.table('public.t') -> { select: id, updated_at }
+
+#(extract) into="credible.c" freshness.window="1h" refresh="full"
+query: c_extract is pg.table('public.t') -> { select: id }
+
+#(extract) into="credible.d" freshness.window="1h" refresh="incremental"
+query: d_extract is pg.table('public.t') -> { select: id }
+
+#(extract) into="credible.e" freshness.window="1h" watermark="updated_at"
+query: e_extract is pg.table('public.t') -> { select: id }
+
+#(extract) into="credible.f" freshness.window="1h" refresh="sometimes" watermark="x"
+query: f_extract is pg.table('public.t') -> { select: id }
+
+#(extract) into="credible.g" freshness.window="1h" refresh="incremental" watermark="a.b"
+query: g_extract is pg.table('public.t') -> { select: id }
+
+#(extract) into="credible.h" freshness.window="1h" refresh="incremental" watermark="x" lookback="soon"
+query: h_extract is pg.table('public.t') -> { select: id }
+`,
+         }),
+      });
+      expect(
+         scan.declarations.map((d) => [d.queryName, d.incremental]),
+      ).toEqual([
+         [
+            "a_extract",
+            {
+               watermark: "updated_at",
+               mergeKey: "id",
+               lookbackSeconds: 172800,
+            },
+         ],
+         ["b_extract", { watermark: "updated_at" }],
+         ["c_extract", undefined],
+      ]);
+      expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-invalid",
+            '#(extract) on d_extract: refresh="incremental" needs watermark=, the output column each delta is bounded on, as watermark="updated_at"',
+         ],
+         [
+            "extract-invalid",
+            '#(extract) on e_extract: watermark= is read only with refresh="incremental"',
+         ],
+         [
+            "extract-invalid",
+            '#(extract) on f_extract: refresh= is incremental or full, as refresh="incremental" watermark="updated_at"',
+         ],
+         [
+            "extract-invalid",
+            '#(extract) on g_extract: watermark= names one output column, as watermark="updated_at"',
+         ],
+         [
+            "extract-invalid",
+            '#(extract) on h_extract: lookback has a lookback= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as lookback="24h"',
+         ],
+      ]);
+   });
+
    it("refuses two extracts into one target, wherever they are declared", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

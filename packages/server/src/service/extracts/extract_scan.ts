@@ -88,6 +88,16 @@ export interface ExtractDeclaration {
    freshnessWindow?: string;
    freshnessMax?: string;
    /**
+    * `refresh="incremental"` with its `watermark=`, and optionally
+    * `merge_key=` and `lookback=` (in seconds): each refresh commits a delta
+    * as a generation of its own (docs/extracts.md, "Incremental extracts").
+    */
+   incremental?: {
+      watermark: string;
+      mergeKey?: string;
+      lookbackSeconds?: number;
+   };
+   /**
     * The query's definition (its name, `is`, and expression; no note), as
     * Malloy's lexer reads it: its tokens, comments and layout dropped, so an
     * edit to either is not an edit to the query.
@@ -916,6 +926,73 @@ function declarationsOf(files: FileStatements[]): ExtractScan {
    };
 }
 
+/**
+ * An incremental extract's keys (`refresh="incremental"`, `watermark=`, and
+ * `merge_key=` and `lookback=`), or undefined for an extract built in full.
+ * Each that is wrong is reported through `fail`: a `refresh=` other than
+ * `incremental` or `full`, an incremental one with no `watermark=`, a
+ * `watermark=`, `merge_key=` or `lookback=` on an extract that is not
+ * incremental, a name that is not one plain column, and a `lookback=` that
+ * is not a positive duration. That the columns are the query's outputs is
+ * checked where the query's columns are known, at its build.
+ */
+function readIncremental(
+   tag: Tag,
+   fail: (message: string) => void,
+): NonNullable<ExtractDeclaration["incremental"]> | undefined {
+   const refresh = tag.has("refresh") ? tag.text("refresh") : undefined;
+   if (tag.has("refresh") && refresh !== "incremental" && refresh !== "full") {
+      fail(
+         'refresh= is incremental or full, as refresh="incremental" watermark="updated_at"',
+      );
+      return undefined;
+   }
+   const keys = ["watermark", "merge_key", "lookback"].filter((k) =>
+      tag.has(k),
+   );
+   if (refresh !== "incremental") {
+      if (keys.length > 0) {
+         fail(
+            `${keys.map((k) => `${k}=`).join(", ")} ${keys.length > 1 ? "are" : "is"} read only with refresh="incremental"`,
+         );
+      }
+      return undefined;
+   }
+   const column = (key: string): string | undefined => {
+      if (!tag.has(key)) return undefined;
+      const name = tag.text(key);
+      if (name === undefined || !PLAIN.test(name)) {
+         fail(`${key}= names one output column, as ${key}="updated_at"`);
+         return undefined;
+      }
+      return name;
+   };
+   const watermark = column("watermark");
+   if (!tag.has("watermark")) {
+      fail(
+         'refresh="incremental" needs watermark=, the output column each delta is bounded on, as watermark="updated_at"',
+      );
+   }
+   const mergeKey = column("merge_key");
+   let lookbackSeconds: number | undefined;
+   if (tag.has("lookback")) {
+      const text = tag.text("lookback");
+      lookbackSeconds =
+         text === undefined ? undefined : freshnessWindowSeconds(text);
+      if (lookbackSeconds === undefined) {
+         fail(
+            `lookback ${FRESHNESS_WINDOW_PROBLEM.replaceAll("freshness.window", "lookback")}`,
+         );
+      }
+   }
+   if (watermark === undefined) return undefined;
+   return {
+      watermark,
+      ...(mergeKey !== undefined ? { mergeKey } : {}),
+      ...(lookbackSeconds !== undefined ? { lookbackSeconds } : {}),
+   };
+}
+
 /** The declaration's keys, or undefined with a finding for each that is wrong. */
 function readDeclaration(
    tag: Tag,
@@ -929,6 +1006,7 @@ function readDeclaration(
         | "bytewise"
         | "freshnessWindow"
         | "freshnessMax"
+        | "incremental"
      >
    | undefined {
    let ok = true;
@@ -1006,11 +1084,13 @@ function readDeclaration(
          bytewise = listed;
       }
    }
+   const incremental = readIncremental(tag, (m) => fail("extract-invalid", m));
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
       target: parts[1],
       bytewise,
+      ...(incremental ? { incremental } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
    };

@@ -323,14 +323,20 @@ export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * `#(extract)`'s keys: the target it builds into (`into=`), the columns the
- * author acknowledges compare as bytes once extracted (`bytewise=`), and its
- * `freshness` group (`window`, `max`). A closed set: any other key is a
- * finding that fails the load (service/extracts/extract_scan.ts).
+ * author acknowledges compare as bytes once extracted (`bytewise=`), its
+ * `freshness` group (`window`, `max`), and an incremental extract's
+ * `refresh="incremental"`, `watermark=`, `merge_key=` and `lookback=`. A
+ * closed set: any other key is a finding that fails the load
+ * (service/extracts/extract_scan.ts).
  */
 export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
    "into",
    "bytewise",
    "freshness",
+   "refresh",
+   "watermark",
+   "merge_key",
+   "lookback",
 ]);
 
 /**
