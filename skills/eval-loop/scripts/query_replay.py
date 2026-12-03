@@ -194,8 +194,19 @@ def notebook_model(path: str, text: str | None) -> str | None:
     return posixpath.normpath(posixpath.join(posixpath.dirname(path), found[0]))
 
 
+def fallback_model(served: set[str]) -> str | None:
+    """The model a query whose own model is gone may be sent to: the
+    package's `index.malloy` (where a data app sends every query), else its
+    one served model; None when it serves several and no index.malloy."""
+    if "index.malloy" in served:
+        return "index.malloy"
+    return next(iter(served)) if len(served) == 1 else None
+
+
 def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
-                   read: Callable[[str], str | None]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+                   read: Callable[[str], str | None],
+                   exports: Callable[[str], set[str] | None] = lambda m: None
+                   ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """The queries that can be replayed, and those left out, by why.
 
     A `modelPath` ending `.malloynb` is replaced by the model the notebook
@@ -203,9 +214,12 @@ def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
     that model's sources. A notebook that imports no model, or several, is
     left out. A query whose model the server no longer serves (`served`, the
     package's model paths) is left out too: the model was renamed or deleted
-    since the log was written. `served` None (the list could not be read)
-    keeps every model."""
-    kept, out = [], {"notebook": [], "gone": []}
+    since the log was written, unless the package's index.malloy (or its one
+    served model) exports the query's source (`exports`: a model's source
+    names), when it is sent there and counted under `remapped`. `served`
+    None (the list could not be read) keeps every model."""
+    kept, out = [], {"notebook": [], "gone": [], "remapped": []}
+    target = fallback_model(served) if served else None
     for q in queries:
         model = q.get("modelPath")
         if model and model.endswith(".malloynb"):
@@ -216,6 +230,11 @@ def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
             q = {**q, "modelPath": resolved, "notebook": model}
             model = resolved
         if served is not None and model and model not in served:
+            names = exports(target) if target else None
+            if target and q.get("source") and names and q["source"] in names:
+                out["remapped"].append(q["qid"])
+                kept.append({**q, "modelPath": target, "loggedModelPath": model})
+                continue
             out["gone"].append(q["qid"])
             continue
         kept.append(q)
@@ -370,7 +389,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     calls += [call(i, bust) for i in range(2, a.repeats + 1)]
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
-    for k in ("surfaces", "notebook"):
+    for k in ("surfaces", "notebook", "loggedModelPath"):
         if q.get(k):
             row[k] = q[k]
     row["count"] = q.get("count") or 1
@@ -848,6 +867,20 @@ def served_models(a: argparse.Namespace) -> set[str] | None:
         return None
 
 
+def model_exports(a: argparse.Namespace, path: str) -> set[str] | None:
+    """The source names a served model exports, or None when they cannot be
+    read."""
+    try:
+        import urllib.parse
+        d = publisher_rest.get_json(a.publisher, f"api/v0/environments/{urllib.parse.quote(a.environment)}"
+                                                 f"/packages/{urllib.parse.quote(a.package)}/models/"
+                                                 f"{urllib.parse.quote(path, safe='')}")
+    except Exception:  # noqa: BLE001
+        return None
+    srcs = (d or {}).get("sources") if isinstance(d, dict) else None
+    return {s.get("name") for s in srcs if isinstance(s, dict) and s.get("name")} if isinstance(srcs, list) else None
+
+
 def notebook_text(a: argparse.Namespace, cfg: config.Config, path: str) -> str | None:
     """A notebook's text: from the model's directory on disk when the set
     names one, else as the server serves it."""
@@ -869,7 +902,12 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         default_model = a.model_path or cfg.set_meta.get("targetModelPath")
         queries = workload(a.queries, default_model)
         origin = a.queries
-        queries, dropped = resolve_models(queries, served_models(a), lambda p: notebook_text(a, cfg, p))
+        queries, dropped = resolve_models(queries, served_models(a), lambda p: notebook_text(a, cfg, p),
+                                          lambda p: model_exports(a, p))
+        if dropped["remapped"]:
+            print(f"! remapped {len(dropped['remapped'])} queries whose logged model {a.package} no longer "
+                  f"serves to {fallback_model(served_models(a) or set())}, which exports their source: "
+                  f"{', '.join(dropped['remapped'][:8])}", flush=True)
         if dropped["notebook"]:
             print(f"! left out {len(dropped['notebook'])} queries logged against a notebook that imports no "
                   f"one model, so the model they read is not known: {', '.join(dropped['notebook'][:8])}",

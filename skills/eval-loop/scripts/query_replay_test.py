@@ -723,6 +723,21 @@ class WorkloadRows(unittest.TestCase):
         nb = next(q for q in kept if q["query"] == "run: a -> b")
         self.assertEqual((nb["modelPath"], nb["notebook"]), ("m.malloy", "nb/story.malloynb"))
         self.assertEqual((len(out["notebook"]), len(out["gone"])), (1, 1))
+        # A model the package no longer serves: sent to index.malloy when it
+        # exports the query's source (a data app sends every query there).
+        qs2 = self.wl({"query": "run: orders -> by_day", "modelPath": "old.malloy"},
+                      {"query": "run: refunds -> x", "modelPath": "old.malloy"})
+        kept, out = qr.resolve_models(qs2, {"index.malloy", "m.malloy"}, texts.get,
+                                      {"index.malloy": {"orders"}}.get)
+        self.assertEqual([(q["source"], q["modelPath"], q["loggedModelPath"]) for q in kept],
+                         [("orders", "index.malloy", "old.malloy")])
+        self.assertEqual((len(out["remapped"]), len(out["gone"])), (1, 1))
+        # No index.malloy and one served model: that model is the fallback.
+        kept, out = qr.resolve_models(qs2[:1], {"m.malloy"}, texts.get, {"m.malloy": {"orders"}}.get)
+        self.assertEqual([q["modelPath"] for q in kept], ["m.malloy"])
+        # Several models and no index.malloy: nothing to send it to.
+        kept, out = qr.resolve_models(qs2[:1], {"a.malloy", "b.malloy"}, texts.get, lambda m: {"orders"})
+        self.assertEqual((kept, len(out["gone"])), ([], 1))
         # The served list unknown: nothing is dropped for its model.
         kept, out = qr.resolve_models(qs, None, texts.get)
         self.assertEqual((len(kept), out["gone"]), (3, []))

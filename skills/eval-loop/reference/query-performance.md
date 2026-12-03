@@ -100,7 +100,11 @@ lines is one query whose counts add.
   imports no model, or several, cannot be resolved: its queries are left out,
   and the replay prints how many.
 - A query whose `modelPath` the package no longer serves (renamed or deleted
-  since it was logged) is left out, and the replay prints how many. A query with no `qid` is named by a hash of its
+  since it was logged) is sent to the package's `index.malloy`, or to its one
+  served model, when that model exports the query's source: a data app sends
+  every query there. The replay prints how many it remapped, and the row
+  keeps the logged path as `loggedModelPath`. Any other such query is left
+  out, and the replay prints how many. A query with no `qid` is named by a hash of its
 text, givens and model, so it has the same name in tomorrow's file and two
 days' replays compare query by query. A host's logs are the usual source:
 `scripts/workload_from_logs.py` writes the file from a Publisher log at debug
