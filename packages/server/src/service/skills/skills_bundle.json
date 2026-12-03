@@ -52,8 +52,8 @@
                "size": 6456
             },
             "scripts/init_truth_package.py": {
-               "digest": "sha256:e34ac80ecbba788996b9591dae9a81b2993ffd0d6890398b60e2542c23b57ab2",
-               "size": 14973
+               "digest": "sha256:6e0555ac03f7ae80a65e08c27f850dd4213493caec47e0742b4fa1749db33698",
+               "size": 21004
             },
             "scripts/json_scan.py": {
                "digest": "sha256:e979175703d027d1f0bebc720c19f49956cadf9a53f83530a35256112398379b",

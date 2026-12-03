@@ -124,6 +124,61 @@ class OutMustBeOutsideThePackage(unittest.TestCase):
         self.assertFalse((pkg / "evals").exists())
 
 
+
+
+class WhatTheTruthModelCannotCarry(unittest.TestCase):
+    """A sql() source and a JSON column were dropped with no word: a set's
+    author found out only when 11 of 14 derivations failed."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.pkg = self.tmp / "pkg"
+        self.pkg.mkdir()
+        (self.pkg / "publisher.json").write_text('{"name": "p"}')
+        (self.pkg / "m.malloy").write_text(
+            "source: orders is bq.table('shop.orders')\n"
+            'source: events is bq.sql("""select * from analytics.events_2*""")\n'
+            'source: recent is pg.sql("""select * from logs where at > now() - interval 1 day""")\n'
+            "source: s is orders extend {\n"
+            "  dimension: country is json_value!(payload, '$.geo.country')\n"
+            "  dimension: raw is to_json_string!(attrs)\n}\n")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_it(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            itp.main(["--package", str(self.pkg), "--out", str(self.tmp / "truth"), "--name", "t"])
+        return out.getvalue()
+
+    def test_a_whole_table_sql_source_is_carried_and_the_rest_are_named(self):
+        said = self.run_it()
+        truth = (self.tmp / "truth" / "truth.malloy").read_text()
+        self.assertIn('bq.sql("""select * from analytics.events_2*""")', truth)
+        self.assertNotIn("interval 1 day\"\"\")", truth.split("// NOT CARRIED")[0])
+        self.assertIn("not carried: pg m.malloy", said)
+        readme = (self.tmp / "truth" / "README.md").read_text()
+        self.assertIn("## Sources not carried over", readme)
+        self.assertIn("select * from logs where", readme)
+
+    def test_json_parses_are_named_with_the_dimension_to_add(self):
+        said = self.run_it()
+        self.assertIn("parses JSON column `payload` with json_value at $.geo.country", said)
+        self.assertIn("parses JSON column `attrs` with to_json_string", said)
+        truth = (self.tmp / "truth" / "truth.malloy").read_text()
+        self.assertIn("dimension: payload_geo_country is json_value!(payload, '$.geo.country')", truth)
+        self.assertIn("## JSON columns to add", (self.tmp / "truth" / "README.md").read_text())
+
+    def test_json_columns_reads_malloy_and_sql_calls(self):
+        self.assertEqual(itp.json_columns("x is json_value!string(p, '$.a')\n// json_value!(c, '$.z')\n"
+                                          "select JSON_EXTRACT_SCALAR(t.meta, '$.k')"),
+                         [("json_value", "p", "$.a"), ("json_extract_scalar", "t.meta", "$.k")])
+
 if __name__ == "__main__":
     os.chdir(os.path.dirname(__file__))
     unittest.main()

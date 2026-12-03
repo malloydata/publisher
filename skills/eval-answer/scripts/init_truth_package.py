@@ -66,6 +66,50 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import config  # noqa: E402
 
 TABLE_REF = re.compile(r"""(?P<conn>[A-Za-z_][\w]*)\.table\(\s*['"](?P<ref>[^'"]+)['"]\s*\)""")
+# A `<connection>.sql(...)` source: its SQL in triple, double or single quotes.
+SQL_REF = re.compile(r"""(?P<conn>[A-Za-z_]\w*)\.sql\(\s*(?:\"\"\"(?P<tq>.*?)\"\"\"|"(?P<dq>(?:[^"\\]|\\.)*)"|'(?P<sq>(?:[^'\\]|\\.)*)')\s*\)""",
+                     re.S)
+# SQL that only reads one table whole: safe to carry into the truth model as
+# it is, since it adds no filter, join or expression (no semantics). A
+# wildcard table (`dataset.events_2*`), which table() refuses, reads this way.
+SELECT_STAR = re.compile(r"^\s*select\s+\*\s+from\s+(?P<ref>[`\w.*\-\"]+)\s*;?\s*$", re.I)
+# A function that parses a JSON (or JSON-in-STRING) column, called raw with `!`
+# in Malloy or by name in SQL, and its first argument.
+JSON_CALL = re.compile(r"""\b(?P<fn>json_value|json_extract_scalar|json_extract_string|json_extract|json_query|json_value_array|json_extract_array|parse_json|to_json_string)(?:!\w*)?\s*\(\s*(?P<col>[A-Za-z_][\w.]*)(?:\s*,\s*['"](?P<path>[^'"]*)['"])?""",
+                       re.I)
+
+
+def json_columns(text: str) -> list[tuple[str, str, str | None]]:
+    """(function, column, JSON path or None) for every JSON parse in a model's
+    text, comments stripped, in order, each once."""
+    text = re.sub(r"//[^\n]*", "", text)
+    seen: list[tuple[str, str, str | None]] = []
+    for m in JSON_CALL.finditer(text):
+        item = (m.group("fn").lower(), m.group("col"), m.group("path"))
+        if item not in seen:
+            seen.append(item)
+    return seen
+
+
+def sql_refs(package: pathlib.Path) -> tuple[list[tuple[str, str, pathlib.Path]], list[tuple[str, str, str]]]:
+    """The sql() sources a truth model can carry (connection, the SQL, its
+    file) and those it cannot (connection, the file and a short excerpt, why)."""
+    carry: list[tuple[str, str, pathlib.Path]] = []
+    skipped: list[tuple[str, str, str]] = []
+    for f in config.malloy_files(package):
+        text = re.sub(r"//[^\n]*", "", f.read_text())
+        for m in SQL_REF.finditer(text):
+            body = m.group("tq") if m.group("tq") is not None else (m.group("dq") or m.group("sq") or "")
+            rel = f.relative_to(package).as_posix()
+            if SELECT_STAR.match(body):
+                if (m.group("conn"), body.strip()) not in [(c, b) for c, b, _ in carry]:
+                    carry.append((m.group("conn"), body.strip(), f))
+                continue
+            excerpt = " ".join(body.split())[:80]
+            skipped.append((m.group("conn"), f"{rel}: {excerpt}",
+                            "a sql() source that does more than read one table whole (a filter, a "
+                            "join or an expression is semantics a truth model must not copy)"))
+    return carry, skipped
 
 
 def table_refs(package: pathlib.Path) -> list[tuple[str, str, pathlib.Path]]:
@@ -146,6 +190,24 @@ def stem(ref: str) -> str:
     return "t_" + re.sub(r"\W+", "_", last).strip("_").lower()
 
 
+def skipped_notes(skipped: list[tuple[str, str, str]],
+                  parsed: list[tuple[str, str, str, str | None]]) -> str:
+    """The README's account of what the truth model does not cover yet."""
+    out = ""
+    if skipped:
+        out += ("\n## Sources not carried over\n\nQuestions over these cannot be derived here until "
+                "you add a raw source for each by hand:\n\n"
+                + "".join(f"- `{conn}`, {where}: {why}.\n" for conn, where, why in skipped))
+    if parsed:
+        out += ("\n## JSON columns to add\n\nThe model parses these JSON (or JSON-in-STRING) "
+                "columns. The truth server refuses JSON functions in an ad-hoc query, so a key that "
+                "needs one fails until the truth model has a dimension for that path. Add them "
+                "before deriving keys:\n\n"
+                + "".join(f"- `{col}` with `{fn}`" + (f" at `{path}`" if path else "") + f" ({where})\n"
+                          for where, fn, col, path in parsed))
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -178,6 +240,9 @@ def main(argv: list[str] | None = None) -> int:
                          f"start over")
 
     found = table_refs(a.package)
+    carried, skipped = sql_refs(a.package)
+    parsed = [(f.relative_to(a.package).as_posix(), fn, col, path)
+              for f in config.malloy_files(a.package) for fn, col, path in json_columns(f.read_text())]
     links: set[str] = set()
     refs: list[tuple[str, str]] = []
     for conn, ref, src in found:
@@ -186,8 +251,10 @@ def main(argv: list[str] | None = None) -> int:
             links.add(link)
         if (conn, served) not in refs:
             refs.append((conn, served))
-    if not refs:
-        raise SystemExit(f"no <connection>.table('...') references found under {a.package}")
+    if not refs and not carried:
+        raise SystemExit(f"no <connection>.table('...') references found under {a.package}"
+                         + (f"; {len(skipped)} sql() source(s) were not carried (they do more than "
+                            f"read one table)" if skipped else ""))
     names: dict[str, int] = {}
     lines = [
         f"// Truth sources for the {a.name} eval set. GENERATED by init_truth_package.py",
@@ -218,6 +285,28 @@ def main(argv: list[str] | None = None) -> int:
         else:
             names[n] = 1
         lines.append(f"source: {n} is {conn}.table('{ref}')")
+    for conn, body, _ in carried:
+        ref = SELECT_STAR.match(body).group("ref").strip('`"')
+        n = stem(ref.replace("*", ""))
+        if n in names:
+            names[n] += 1
+            n = f"{n}_{names[n]}"
+        else:
+            names[n] = 1
+        # Read whole, as the model's own sql() source does: a wildcard table
+        # cannot be a table() ref.
+        lines.append(f'source: {n} is {conn}.sql("""{body}""")')
+    if skipped or parsed:
+        lines.append("")
+    if skipped:
+        lines.append("// NOT CARRIED (see README.md): add a raw source for each by hand, or")
+        lines.append("// questions over it cannot be derived here.")
+        lines += [f"//   {conn}: {where}" for conn, where, _ in skipped]
+    if parsed:
+        lines.append("// JSON COLUMNS the model parses: the truth server refuses json_value! and the")
+        lines.append("// like in an ad-hoc query, so add a dimension per path a key needs, e.g.")
+        lines += [f"//   dimension: {col.split('.')[-1]}_{re.sub(r'[^A-Za-z0-9]+', '_', path or 'value').strip('_').lower()}"
+                  f" is {fn}!({col}{', ' + repr(path) if path else ''})" for _, fn, col, path in parsed]
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "truth.malloy").write_text("\n".join(lines) + "\n")
     for name in sorted(links):
@@ -255,7 +344,7 @@ Two rules:
 
 Every golden's `canonicalQuery` runs here. `verify_goldens.py --set <set>`
 re-derives them before each run.
-""")
+""" + skipped_notes(skipped, parsed))
 
     if a.publisher_config:
         cfg: dict = {"frozenConfig": False,
@@ -275,9 +364,18 @@ re-derives them before each run.
         a.publisher_config.parent.mkdir(parents=True, exist_ok=True)
         a.publisher_config.write_text(json.dumps(cfg, indent=2) + "\n")
 
-    print(f"{a.out}/truth.malloy  ({len(refs)} raw table sources)")
+    print(f"{a.out}/truth.malloy  ({len(refs) + len(carried)} raw table sources)")
     for conn, ref in refs:
         print(f"  {conn}.table('{ref}')")
+    for conn, body, _ in carried:
+        print(f"  {conn}.sql(\"\"\"{body}\"\"\")  (read whole, as the model reads it)")
+    for conn, where, why in skipped:
+        print(f"  ! not carried: {conn} {where}\n      why: {why}. Questions over it cannot be "
+              f"derived here until you add a raw source for it by hand.")
+    for where, fn, col, path in parsed:
+        print(f"  ! {where} parses JSON column `{col}` with {fn}{' at ' + path if path else ''}: the truth "
+              f"server refuses JSON functions in an ad-hoc query, so add a JSON-path dimension for it "
+              f"to the truth model before deriving keys (truth.malloy's notes have one per parse)")
     print(f"{a.out}/publisher.json  {a.out}/README.md")
     if a.publisher_config:
         print(f"{a.publisher_config}  (serve with: eval-loop/scripts/serve.py "
