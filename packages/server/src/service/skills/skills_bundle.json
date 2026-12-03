@@ -315,8 +315,8 @@
                "size": 29132
             },
             "scripts/agent_harness.py": {
-               "digest": "sha256:2f6fd93972e2f728e1075346a2c04536150fc772767f2a975e47788d6e734c03",
-               "size": 25848
+               "digest": "sha256:7b3ec2c451c653c56bdaa883ca559e660c1119514c618d0dff8e38eb94d8afbf",
+               "size": 27833
             },
             "scripts/agreement.py": {
                "digest": "sha256:f90712bc5156acdfc9fcdc834d95214e63240dd26f29fcef4398d072859df3d7",
@@ -453,6 +453,10 @@
             "scripts/retrieval_replay.py": {
                "digest": "sha256:4f810770e4d93c50246bf8e0373f3713b01ec0646a5c943315baafd3092eae38",
                "size": 39688
+            },
+            "scripts/role_skills.json": {
+               "digest": "sha256:22477d1181b0025fa26d11152e3bc6a5efa8737e0b7d15aae34ee25b2acac3e2",
+               "size": 1144
             },
             "scripts/routine.py": {
                "digest": "sha256:420d8a1f98c31f24f967b8bd3eacb1c2ddae8c80ed6ac70b5e42f35720367f65",

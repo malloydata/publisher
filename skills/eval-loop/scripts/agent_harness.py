@@ -165,16 +165,44 @@ ROLE_MANIFESTS = {
 }
 
 
+# Each role's skills as Publisher's manifest groups name them, shipped beside
+# these scripts. A tool that installs only skill folders (no manifests/ beside
+# them) still resolves a role from it. role_skills_test.py fails when it
+# differs from manifests/publisher-local.json; `python3 agent_harness.py
+# --write-role-skills` writes it again from that file.
+ROLE_SKILLS_FILE = pathlib.Path(__file__).resolve().parent / "role_skills.json"
+ROLE_SKILLS_SOURCE = "publisher-local"
+
+
+def shipped_role_skills() -> dict[str, list[str]]:
+    """`{"publisher-local#<group>": [skills]}`, from role_skills.json."""
+    try:
+        return json.loads(ROLE_SKILLS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def role_skills_from_manifest(repo_root: pathlib.Path) -> dict[str, list[str]]:
+    """What role_skills.json should hold: every group of the manifest."""
+    data = json.loads((repo_root / "manifests" / f"{ROLE_SKILLS_SOURCE}.json").read_text())
+    return {f"{ROLE_SKILLS_SOURCE}#{g}": list(v) for g, v in sorted((data.get("groups") or {}).items())}
+
+
 def default_manifest(role: str, repo_root: pathlib.Path) -> str:
     """The first manifest for `role` that exists under repo_root/manifests.
 
     Lets the same scripts run unchanged from either checkout: in agent-skills
     the answerer defaults to analysis-app, in a Publisher checkout to
-    publisher-local#analysis. A caller who passes --answerer-manifest
-    explicitly bypasses this.
+    publisher-local#analysis. With no manifests/ at all (skills installed as
+    folders only), the shipped role list's name. A caller who passes
+    --answerer-manifest explicitly bypasses this.
     """
     for cand in ROLE_MANIFESTS[role]:
         if (repo_root / "manifests" / f"{cand.split('#')[0]}.json").exists():
+            return cand
+    shipped = shipped_role_skills()
+    for cand in ROLE_MANIFESTS[role]:
+        if cand in shipped:
             return cand
     return ROLE_MANIFESTS[role][0]
 
@@ -192,14 +220,21 @@ def manifest_skills(manifest: str, repo_root: pathlib.Path) -> list[str]:
     # set: Publisher ships one manifest for everything it has (publisher-local)
     # with `analysis` and `modeling` groups naming what each role loads, where
     # a private repo's manifests may be one per role.
+    full = manifest
     manifest, _, group = manifest.partition("#")
     path = repo_root / "manifests" / f"{manifest}.json"
+    shipped = shipped_role_skills()
+    if not path.exists() and full in shipped:
+        # Skills installed as folders only: the role list shipped with these
+        # scripts, which a test keeps equal to the manifest it came from.
+        return list(shipped[full])
     if not path.exists():
         available = sorted(p.stem for p in
                            (repo_root / "manifests").glob("*.json"))
         raise FileNotFoundError(
             f"no manifest {manifest!r} in {repo_root / 'manifests'}. "
-            f"Available: {', '.join(available)}")
+            f"Available: {', '.join(available) or 'none'}; shipped role lists: "
+            f"{', '.join(sorted(shipped)) or 'none'}")
     data = json.loads(path.read_text())
     if group:
         groups = data.get("groups") or {}
@@ -554,3 +589,11 @@ def spawn_agent(prompt: str, *, skills: Iterable[str],
             "".join(json.dumps(e) + "\n" for e in res.events))
     shutil.rmtree(work, ignore_errors=True)
     return res
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--write-role-skills"]:
+        ROLE_SKILLS_FILE.write_text(json.dumps(role_skills_from_manifest(HERE_REPO), indent=2) + "\n")
+        print(f"wrote {ROLE_SKILLS_FILE}")
+    else:
+        raise SystemExit("usage: python3 agent_harness.py --write-role-skills")
