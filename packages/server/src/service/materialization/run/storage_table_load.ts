@@ -404,23 +404,33 @@ export async function writeTableAs(
    }
 }
 
-/** A create another transaction won: "already exists" in one session, DuckLake's "Transaction conflict ... created" at commit across sessions. */
-export const lostCreateRace = (error: unknown) => {
+/**
+ * A create another transaction won, in DuckDB's and DuckLake's own words: the bind-time
+ * "Catalog Error: ... already exists" in one session, DuckLake's commit-time conflict across
+ * sessions. Anchored on the wording, since a name or a cell a message quotes may hold "created"
+ * or "already exists".
+ */
+export const lostCreateRace = (
+   error: unknown,
+   kind: "table" | "schema" = "table",
+) => {
    const message = errMessage(error);
-   return (
-      /already exists/i.test(message) ||
-      (/Transaction conflict/i.test(message) && /created/i.test(message))
-   );
+   return kind === "table"
+      ? /^Catalog Error: Table with name .* already exists/.test(message) ||
+           /Transaction conflict - attempting to create \w+ .* - but this \w+ has been created by another transaction already/.test(
+              message,
+           )
+      : /^Catalog Error: Schema with name .* already exists/.test(message) ||
+           /Transaction conflict - attempting to create schema with name .* - but another transaction has created a schema with this name already/.test(
+              message,
+           );
 };
 
 /** DuckLake's commit-time refusal of a write into a schema another transaction dropped after this one began. */
-export const schemaDroppedMeanwhile = (error: unknown) => {
-   const message = errMessage(error);
-   return (
-      /Transaction conflict/i.test(message) &&
-      /dropped this schema/i.test(message)
+export const schemaDroppedMeanwhile = (error: unknown) =>
+   /Transaction conflict - attempting to .* - but another transaction has dropped this schema/.test(
+      errMessage(error),
    );
-};
 
 const tableAlreadyExists = (
    destination: string,

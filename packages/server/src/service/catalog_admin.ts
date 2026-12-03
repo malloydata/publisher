@@ -551,7 +551,7 @@ export class CatalogAdmin {
          try {
             await s.runSQL(`CREATE SCHEMA ${q(name)}.${q(schema)}`);
          } catch (error) {
-            if (lostCreateRace(error)) return false;
+            if (lostCreateRace(error, "schema")) return false;
             throw error;
          }
          return true;

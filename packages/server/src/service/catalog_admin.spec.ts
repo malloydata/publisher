@@ -2579,12 +2579,12 @@ describe("a define (PUT … columnsFrom)", () => {
       });
    });
 
-   it("answers a schema dropped during the define's transaction as a missing schema, as the precheck does", async () => {
+   it("answers a schema dropped during the define's transaction as a missing schema, as the precheck does, whatever the names hold", async () => {
       const { outcome } = await run({
          define: () =>
             Promise.reject(
                new Error(
-                  'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table "t" in schema "s" - but another transaction has dropped this schema',
+                  'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table orders_created in schema s with index "7" - but another transaction has dropped this schema',
                ),
             ),
       });

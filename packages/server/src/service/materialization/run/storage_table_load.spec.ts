@@ -1959,12 +1959,14 @@ describe("a create another transaction won, or a schema another dropped", () => 
    const created =
       'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table "t" in schema "s" - but this table has been created by another transaction already';
    const dropped =
-      'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table "t" in schema "s" - but another transaction has dropped this schema';
+      'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table "t" in schema "s" with index "7" - but another transaction has dropped this schema';
 
    it("tells a lost create from a dropped schema by DuckLake's words, from an error or a bare message", () => {
       expect(lostCreateRace(new Error(created))).toBe(true);
       expect(
-         lostCreateRace(new Error("Table with name t already exists!")),
+         lostCreateRace(
+            new Error('Catalog Error: Table with name "t" already exists!'),
+         ),
       ).toBe(true);
       expect(lostCreateRace(created)).toBe(true);
       expect(lostCreateRace(new Error(dropped))).toBe(false);
@@ -1976,6 +1978,33 @@ describe("a create another transaction won, or a schema another dropped", () => 
       expect(
          schemaDroppedMeanwhile(new Error('Schema "s" not found in catalog')),
       ).toBe(false);
+   });
+
+   it("reads a schema's lost create in the schema's words, and a table's in the table's", () => {
+      const schemaCommit =
+         'TransactionContext Error: Failed to commit: Transaction conflict - attempting to create schema with name "s" - but another transaction has created a schema with this name already';
+      const schemaBind = 'Catalog Error: Schema with name "s" already exists!';
+      expect(lostCreateRace(schemaCommit, "schema")).toBe(true);
+      expect(lostCreateRace(schemaBind, "schema")).toBe(true);
+      expect(lostCreateRace(schemaCommit)).toBe(false);
+      expect(lostCreateRace(schemaBind)).toBe(false);
+      expect(lostCreateRace(created, "schema")).toBe(false);
+   });
+
+   it("is not fooled by a name that holds 'created': a dropped schema stays a dropped schema", () => {
+      for (const name of ["orders_created", "created_x"]) {
+         const message = `TransactionContext Error: Failed to commit: Transaction conflict - attempting to create table ${name} in schema ${name} with index "7" - but another transaction has dropped this schema`;
+         expect(lostCreateRace(message)).toBe(false);
+         expect(lostCreateRace(message, "schema")).toBe(false);
+         expect(schemaDroppedMeanwhile(message)).toBe(true);
+      }
+   });
+
+   it("is not fooled by a reader's message that quotes a cell saying 'already exists'", () => {
+      const reader =
+         'Invalid Input Error: Error when sniffing file "/d/in.csv": Could not convert string "already exists" to \'INT64\' in column "qty", at line 3';
+      expect(lostCreateRace(reader)).toBe(false);
+      expect(lostCreateRace(reader, "schema")).toBe(false);
    });
 
    /** A session whose COMMIT answers `commitFailure`, as DuckLake does for a conflict it finds at commit. */
@@ -2019,7 +2048,7 @@ describe("a create another transaction won, or a schema another dropped", () => 
       await expect(copy(replaced.session, "replace")).rejects.toThrow(
          "Transaction conflict",
       );
-      const dropping = committing(dropped);
+      const dropping = committing(dropped.replaceAll('"t"', "orders_created"));
       const error = await copy(dropping.session, "create").catch((e) => e);
       expect(error).not.toBeInstanceOf(ConflictError);
       expect(error.message).toContain("dropped this schema");
