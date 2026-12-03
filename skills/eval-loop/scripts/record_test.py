@@ -95,7 +95,9 @@ class FakeEval:
             (d / "run.json").write_text(json.dumps({"status": "complete", "phase": "query-replay"}))
             (d / "results.jsonl").write_text("".join(json.dumps(
                 {"qid": f"w{i}", "source": "s", "median_ms": 100.0 * (i + 1), "max_ms": 120.0,
-                 "min_ms": 90.0, "query": "run: s -> v", "count": 4}) + "\n"
+                 "min_ms": 90.0, "query": "run: s -> v", "count": 4,
+                 # the warehouse reports the bytes it read for some rows, and none for others
+                 "query_cost_bytes": 5000 * (i + 1) if i < 2 else None}) + "\n"
                 for i in range(3)))
             return 0, ""
         if words[:2] == ["SCRIPT", "flip_triage.py"]:
@@ -456,6 +458,22 @@ class ImproveQualityTest(Base):
             self.assertAlmostEqual(float(r["low"]), low, places=9)
             self.assertAlmostEqual(float(r["high"]), high, places=9)
         self.assertEqual(got[("a", "holdout")]["high"], "1.0")
+
+    def test_check_counts_questions_with_no_usable_key_apart(self):
+        # Two keys are provisional: the runs leave them out (no verdict), and the
+        # check counts them with the no-golden ones, not as unscored. 2 of 10 is
+        # over the 5% limit, so counting them as unscored would make it INVALID.
+        gaps = set(QIDS[-2:])
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": "dev", "golden": {"status": "provisional" if q in gaps else "verified"}}) + "\n"
+            for q in QIDS))
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        for run in ("1a", "1b"):
+            self.fake.verdicts[f"q-{wf}-{run}"] = {**self.fake.default, **{q: None for q in gaps}}
+        self.R("measure"), self.R("measure"), self.R("check")
+        (ck,) = self.rows("opt_check__")
+        self.assertEqual((ck["verdict"], ck["unscored"], ck["no_golden"]), ("VALID", "0", "2"))
 
     def test_turn_limit_exits_3_and_leaves_the_step_open(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -1192,10 +1210,24 @@ class LatencyTest(Base):
         self.assertNotIn("--baseline", replay)
         sim = self.tmp / "sim1"
         sim.mkdir()
-        (sim / "options.csv").write_text("option,kind,usd_per_day\no1,materialize,1.5\n")
+        (sim / "options.csv").write_text("option,kind,usd_per_day,build_bytes,warehouse_bytes_per_day\n"
+                                         "o1,materialize,1.5,2500000,9000000\n")
+        (sim / "predictions.csv").write_text(
+            "option,qid,source,count,bytes,before_ms,predicted_ms,covered,table,why_not\n"
+            "o1,wl-1,orders,4,0,1200.0,300.0,yes,orders_stored,\n"
+            "o1,wl-2,users,1,52000,800.0,800.0,no,,another source\n")
         self.R("options", "--simulation", str(sim))
         (o,) = self.rows("opt_option__")
         self.assertEqual((o["run_id"], o["usd_per_day"]), (f"l-{wf}-1", "1.5"))
+        # What a refresh costs the warehouse is stored in bytes.
+        self.assertEqual((o["build_bytes"], o["warehouse_bytes_per_day"]), ("2500000", "9000000"))
+        # Each option's forecast for each replayed row: what the app's page of one row reads.
+        covered, not_covered = self.rows("opt_option_query__")
+        self.assertEqual((covered["simulation_id"], covered["option"], covered["query_id"], covered["covered"],
+                          covered["before_ms"], covered["predicted_ms"], covered["stored_table"], covered["times_run"]),
+                         ("sim1", "o1", "wl-1", "true", "1200.0", "300.0", "orders_stored", "4"))
+        self.assertEqual((not_covered["covered"], not_covered["why_not"], not_covered["bytes"]),
+                         ("false", "another source", "52000"))
         self.assertIn("names the simulated option", self.refused("candidate", "--title", "t"))
         self.R("candidate", "--option", "o1", "--title", "t")
         self.assertIn("not measured before it is published", self.refused("measure"))
@@ -1784,6 +1816,7 @@ class NamesTest(unittest.TestCase):
                 names.append(record.table_name("check_split", record.check_batch(wf, 12, role, k, v)))
         names += [record.table_name("flip", f"{wf}_12_fl_half-a"), record.table_name("candidate", cid),
                   record.table_name("candidate_run", f"{cid}_b"), record.table_name("option", f"{wf}_o9"),
+                  record.table_name("option_query", f"{wf}_oq9"),
                   record.table_name("log_sample", f"{wf}_ask_20261231")]
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
@@ -1877,6 +1910,118 @@ class HistoryModelTest(unittest.TestCase):
         self.assertEqual(r.stdout.split(), ["a1=done", "a2=done", "b1=running", "b2=done", "b3=done",
                                             "c1=running", "c2=running"], r.stderr)
 
+    def test_a_command_that_failed_and_then_passed_is_retried_not_stopped(self):
+        """Seen in the app: a measure that failed (exit 1) and passed when it
+        was run again read as "Improve quality: stopped: its command failed
+        (exit 1)" in the run's story, though the workflow went on and ended
+        done."""
+        import shutil as sh
+        import subprocess
+        import tempfile
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        at = record.now()
+        def step(wf, seq, task, event, command=False, status="", reason="", label="", run_id=""):
+            record.write(d, "step", f"{wf}_{seq}_{event[0]}", [{
+                "workflow_run_id": wf, "target": "t", "seq": seq, "task": task, "kind": record.TASK_KIND[task],
+                "event": event, "at": at, "status": status, "reason": reason, "command": command, "label": label,
+                "run_id": run_id}])
+        def command(wf, seq, status, reason="", label="", run_id=""):
+            step(wf, seq, "improve-quality", "started", True, label=label, run_id=run_id)
+            step(wf, seq, "improve-quality", "ended", True, status, reason, label=label, run_id=run_id)
+        with contextlib.redirect_stdout(io.StringIO()):
+            # r: the same command failed, then passed; the workflow ended done.
+            step("r", 1, "improve-quality", "started")
+            command("r", 2, "stopped", "exit 1", "Baseline, run a of check 1", "q-r-1a")
+            command("r", 3, "done", "", "Baseline, run a of check 1", "q-r-1a")
+            command("r", 4, "done", "", "Diagnose the failures", "q-r-1a")
+            step("r", 1, "improve-quality", "ended", status="done")
+            # o: an older run, which stored no label: the same measurement, run again.
+            step("o", 1, "improve-quality", "started")
+            command("o", 2, "stopped", "exit 2", run_id="q-o-1a")
+            command("o", 3, "done", run_id="q-o-1a")
+            step("o", 1, "improve-quality", "ended", status="done")
+            # f: a command failed and nothing ran it again, and the workflow went on and ended done.
+            step("f", 1, "improve-quality", "started")
+            command("f", 2, "stopped", "exit 1", "Check the setup")
+            step("f", 1, "improve-quality", "ended", status="done")
+            # s: the workflow itself was ended stopped, with its reason.
+            step("s", 1, "improve-quality", "started")
+            command("s", 2, "stopped", "exit 1", "Check the setup")
+            step("s", 1, "improve-quality", "ended", status="stopped", reason="budget_reached")
+        parts = {t: [] for t in record.SCHEMA}
+        parts["step"] = [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob("opt_step__*.csv"))]
+        src = history_model.sources(parts, "t")
+        run = lambda sql: subprocess.run(["duckdb", "-csv", "-noheader", "-c", sql], capture_output=True, text=True)  # noqa: E731
+        r = run(f"select workflow_run_id || seq || '=' || status from ({src['steps']}) order by 1")
+        self.assertEqual(r.stdout.split(), ["f1=done", "f2=stopped", "o1=done", "o2=retried", "o3=done",
+                                            "r1=done", "r2=retried", "r3=done", "r4=done",
+                                            "s1=stopped", "s2=stopped"], r.stderr)
+        # A kind takes its workflow step's status: a command that failed inside a workflow that ended done is
+        # not a stop, whether it was run again or not.
+        r = run("select workflow_run_id || '=' || status || ':' || coalesce(reason_label, '') "
+                f"from ({src['kind_status_labelled']}) order by 1")
+        self.assertEqual(r.stdout.splitlines(), ["f=done:", "o=done:", "r=done:", "s=stopped:the budget was reached"],
+                         r.stderr)
+        # The timeline says which try measured, which was the first attempt, and keeps a diagnosis its own label.
+        r = run(f"select seq || '=' || label || '|' || status from ({src['timeline']}) "
+                "where workflow_run_id = 'r' order by seq")
+        self.assertEqual([l.split("=", 1)[1].strip('"') for l in r.stdout.splitlines()],
+                         ["Improve quality|done", "Baseline, run a of check 1|retried",
+                          "Baseline, run a of check 1|done", "Diagnose the failures|done"], r.stderr)
+        self.assertEqual(record.STATUS_LABEL["retried"], "failed once, then passed when it was run again")
+        # Only a workflow that stopped needs a person.
+        r = run(f"select n from ({src['attention']}) where what = 'stopped'")
+        self.assertEqual(r.stdout.strip(), "1", r.stderr)
+
+    def test_a_model_reads_only_its_targets_batches(self):
+        """One database holds every target's batches, and each table read is
+        a round trip: a model that read them all asked for three times the
+        tables it used. A batch is named after its workflow run, whose id
+        starts with its target."""
+        wf = record.workflow_id("f1_racing", datetime.datetime(2026, 12, 3, 5, 42))
+        other = record.workflow_id("feederwatch", datetime.datetime(2026, 12, 3, 4, 27))
+        mine = [record.table_name("step", record.step_batch(wf, 3, "started", "improve-quality", True)),
+                record.table_name("answer", record.quality_label(wf, 1, "a", None)),
+                record.table_name("timing", record.latency_label(wf, 1)), "opt.case", "opt_case__f1_racing_seed"]
+        theirs = [record.table_name("answer", record.quality_label(other, 1, "a", None)),
+                  record.table_name("step", f"{other}_l003_s12_iq")]
+        for t in mine:
+            self.assertTrue(history_model.of_target(t, "f1_racing"), t)
+        for t in theirs:
+            self.assertFalse(history_model.of_target(t, "f1_racing"), t)
+            self.assertTrue(history_model.of_target(t, "feederwatch"), t)
+            self.assertTrue(history_model.of_target(t, None), t)   # no target: every batch
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "tables.txt").write_text("\n".join(mine + theirs) + "\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--target", "f1_racing",
+                                "--out", str(d / "history.malloy")])
+        model = (d / "history.malloy").read_text()
+        self.assertIn(mine[1], model)
+        for t in theirs:
+            self.assertNotIn(t, model)
+
+    def test_every_source_runs_and_reads_each_stored_table_once(self):
+        """Each source is one statement whose parts are named once and read
+        once. A source used to carry a copy of a part's SQL for every place
+        that read it: a candidate's status read the answers four times."""
+        import shutil as sh
+        import subprocess
+        src = history_model.sources({t: [f"opt_{t}__only"] for t in record.SCHEMA}, "t")
+        for name, sql in src.items():
+            for t in record.SCHEMA:
+                self.assertLessEqual(len(re.findall(rf"\bfrom opt_{t}__only\b", sql)), 2 if t in ("case", "golden") else 1,
+                                     f"{name} reads {t} more than once")
+        self.assertIn("h_answer as materialized", src["candidate_status"])
+        if not sh.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        empty = history_model.sources({t: [] for t in record.SCHEMA}, "t")
+        for name, sql in empty.items():
+            r = subprocess.run(["duckdb", "-c", f"select count(*) from ({sql}) x"], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, f"{name}: {r.stderr[:400]}")
+
 
 class WilsonTest(unittest.TestCase):
     """The 95% Wilson score interval, against published values."""
@@ -1911,7 +2056,9 @@ class StoredTextTest(Base):
             {"qid": q, "split": "dev", "expectedEntities": {"required": ["measure:s:total", "dimension:s:year"]}})
             + "\n" for q in QIDS))
         self.fake.attempt = {"final_query": "run: s -> { aggregate: total }", "answer_text": "It is 42.\n" * 400,
-                             "num_turns": 5, "wall_seconds": 15.5, "host_tool_uses": 4, "cost_usd": 0.2}
+                             "num_turns": 5, "wall_seconds": 15.5, "host_tool_uses": 4, "cost_usd": 0.2,
+                             "input_tokens": 224, "cache_read_tokens": 90000, "cache_write_tokens": 10000,
+                             "output_tokens": 1500}
         self.fake.score = {"reason": "The answer states 42,\n  as the rows do.", "judge_cost_usd": 0.1}
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
@@ -1922,6 +2069,8 @@ class StoredTextTest(Base):
         self.assertTrue(a["answer_text"].endswith(record.CUT))
         self.assertEqual((a["seconds"], a["turns"], a["tool_calls"]), ("15.5", "5", "4"))
         self.assertAlmostEqual(float(a["cost_usd"]), 0.3)
+        # What it read is every token it was sent, cache reads and writes included; not the few after the cache.
+        self.assertEqual((a["input_tokens"], a["output_tokens"]), ("100224", "1500"))
         self.assertEqual(a["entities_required"], "dimension:s:year,measure:s:total")
         self.assertEqual(a["entities_delivered"], "measure:s:total")
         (m,) = self.rows("opt_measurement__")
@@ -1960,6 +2109,29 @@ class StoredTextTest(Base):
                          ("90.0", "120.0", "run: s -> v", "4"))
         self.assertEqual(self.rows("opt_step__")[1]["label"], "Replay")
 
+    def test_a_replay_stores_the_bytes_each_row_read(self):
+        """What a replayed row cost the warehouse: the bytes Publisher's timed
+        call reported (queryCostBytes). A row the warehouse reported none for
+        stays empty: the app says "not recorded", never zero."""
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.R("measure")
+        rows = sorted(self.rows("opt_timing__"), key=lambda t: t["query_id"])
+        self.assertEqual([t["bytes"] for t in rows], ["5000", "10000", ""])
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        src = history_model.sources(parts, TARGET)
+        # One run of each (bytes_once), a day of the workload (each as often as it runs), and how many reported any.
+        r = subprocess.run(["duckdb", "-json", "-c", "select bytes_once, bytes_weighted, bytes_recorded, queries "
+                            f"from ({src['measurement_totals']}) x"], capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout), [{"bytes_once": 15000.0, "bytes_weighted": 60000.0,
+                                                 "bytes_recorded": 2, "queries": 3}], r.stderr)
+        r = subprocess.run(["duckdb", "-json", "-c", "select query_id, weighted_bytes, in_latest_replay "
+                            f"from ({src['timing_detail']}) x order by 1"], capture_output=True, text=True)
+        self.assertEqual([(t["weighted_bytes"], str(t["in_latest_replay"]).lower() == "true") for t in json.loads(r.stdout)],
+                         [(20000.0, True), (40000.0, True), (None, True)], r.stderr)
+
 
 class SchemaTest(unittest.TestCase):
     def test_no_forbidden_column(self):
@@ -1974,8 +2146,10 @@ class SchemaTest(unittest.TestCase):
         have = {(t, c) for t, (_, cols) in record.SCHEMA.items() if t not in record.SET_TABLES
                 for c, _, _ in cols if c in text and (t, c) != ("log_sample", "label")}
         self.assertEqual(have, set(record.STORED_TEXT))
-        self.assertEqual(record.clip("answer", "judge_reason", "x" * 999)[-len(record.CUT):], record.CUT)
-        self.assertEqual(len(record.clip("answer", "judge_reason", "x" * 999)), 300)
+        # A judge's reason is stored whole: a long one is not cut at a few lines.
+        self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
+        self.assertEqual(record.clip("answer", "judge_reason", "x" * 9999)[-len(record.CUT):], record.CUT)
+        self.assertEqual(len(record.clip("answer", "judge_reason", "x" * 9999)), 4000)
         self.assertIsNone(record.clip("answer", "answer_text", ""))
 
     def test_no_column_is_value_indexed(self):
@@ -2067,7 +2241,9 @@ class SchemaTest(unittest.TestCase):
         # An improve run's baseline check, shown even when it is INVALID.
         for m in ("baseline_low", "baseline_high", "baseline_out_of", "baseline_valid", "baseline_checks"):
             self.assertIn(m, row)
-        self.assertIn("checks.role = 'baseline' and checks.verdict = 'VALID'", model)
+        self.assertIn("count(*) filter (where role = 'baseline' and verdict = 'VALID') as baseline_valid", model)
+        # The run's numbers are computed once a run, in a source of their own that the runs table joins.
+        self.assertIn("join_one: facts is run_facts on workflow_run_id = facts.workflow_run_id", model)
         self.assertIn("group_by: workflow_run_id, check_n, cause, owner",
                       self.view_body(model, "flips", "by_class"))
         # Inconclusive is a status of its own, with its words.
@@ -2217,11 +2393,14 @@ class HistoryAppTest(unittest.TestCase):
         self.assertTrue((self.copy / "history.malloy").is_file())
         index = (self.copy / "public" / "index.html").read_text()
         template = (HERE.parent / "templates" / "history-package" / "public" / "index.html").read_text()
-        self.assertEqual(index, template.replace('<html lang="en">',
-                                                 '<html lang="en" data-run="ev_registrations_2026_20261202_0710">'))
+        # It names the target too, so the app shows whose history it is before it asks the model anything.
+        self.assertEqual(index, template.replace(
+            '<html lang="en">',
+            f'<html lang="en" data-run="ev_registrations_2026_20261202_0710" data-target="{TARGET}">'))
         self.assertEqual(sorted(f.name for f in (self.copy / "public").rglob("*.html")), ["index.html"])
         app = (self.copy / "public" / "app.js").read_text()
         self.assertIn("dataset.run", app)
+        self.assertIn("dataset.target", app)
 
     def test_the_app_is_whole_in_the_copy(self):
         """The page, its own script, words and styles, and the data app kit it

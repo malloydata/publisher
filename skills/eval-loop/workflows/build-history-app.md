@@ -70,14 +70,14 @@ run begins.
    is wrong or missing something, say so; the template is fixed in
    `eval-loop`, not in the copy.
 4. Reload the copy and run every view the app runs on its own:
-   `workflows -> run_labels`, `questions -> labels`, `measurements -> labels`,
-   `candidates -> labels`, `quality_points -> trend`,
+   `names -> every` (what the app calls each run, measurement, question and
+   candidate, in one answer), `quality_points -> trend`,
    `measurements -> latency_trend`, `workflows -> work_by_kind`,
    `attention -> needs_person`, `workflows -> run_row`,
    `candidates -> candidate_row`, `questions -> by_question`,
    `options -> by_option`, `set_events -> by_day`, `set_measured -> by_run`,
    `candidate_evidence -> story`, `recently_asked -> by_check`,
-   `log_samples -> by_window`. Each must compile and run, and
+   `log_samples -> by_window`, `timings -> latest_replay`. Each must compile and run, and
    `workflows -> run_row` must list this workflow run. Then run what a
    run's page needs, filtered to this run: `workflows -> run_row`,
    `timeline -> by_time` and `measurements -> in_run`, each with

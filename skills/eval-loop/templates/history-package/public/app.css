@@ -27,6 +27,17 @@
 .timeline__detail { color: var(--muted); }
 .timeline__status { font-size: 12.5px; text-align: right; max-width: 34ch; }
 
+/* The parts of one try, inside its row: a toggle under the label, then a smaller timeline of its own. */
+.timeline__label > .more { margin: 6px 0 0; }
+.timeline--inner { margin: 4px 0 0; padding-left: 12px; border-left: 2px solid var(--rule); }
+.timeline--inner li { font-size: 13px; padding: 5px 0; }
+.timeline--inner li:last-child { border-bottom: 0; }
+.dt td .more { margin: 6px 0 0; }
+.dt td .more .rows li { font-size: 13px; padding: 5px 0; }
+.rows--nested > li > div { min-width: 0; flex: 1; }
+.rows--nested .rows { margin: 4px 0 0; padding-left: 12px; border-left: 2px solid var(--rule); }
+.rows--nested .rows li { font-size: 13px; padding: 5px 0; }
+
 /* Chips that filter the table under them. */
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; align-items: center; }
 .chips__label { font-size: 12px; color: var(--faint); margin-right: 4px; }
@@ -48,6 +59,8 @@
 .lead2 { display: grid; gap: 28px 40px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
 .lead2__say { margin: 8px 0 12px; color: var(--body); max-width: 60ch; }
 .lead2 .figure { --figure-size: 52px; }
+.lead2 .asked { margin: 0 0 16px; }
+.lead2 .rates { margin-bottom: 14px; }
 .lead2__none { color: var(--muted); margin: 12px 0; max-width: 52ch; }
 
 /* Lists of links with a value at the right. */
@@ -61,6 +74,8 @@
 /* Text an agent wrote: an answer, a query, a summary. */
 .text { margin: 6px 0 0; padding: 12px 14px; background: var(--hover); border-radius: 6px; font: 13px/1.55 var(--mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
 .text--prose { font-family: inherit; font-size: 14.5px; }
+/* Text shown in full (the judge's reason, what a run was asked): it wraps and the block grows; nothing scrolls inside. */
+.text--full { max-height: none; overflow: visible; white-space: pre-wrap; max-width: 86ch; }
 .part { margin: 18px 0 0; }
 .part h3 { margin: 0; font-size: 13px; font-weight: 500; color: var(--muted); }
 .verdict { font-size: 22px; font-weight: 500; margin: 4px 0 0; }
@@ -83,6 +98,9 @@
 .dt--plain th span { display: block; padding: 6px 0 8px; }
 .dt--plain td:first-child { min-width: 14ch; }
 .part .dt--plain th:first-child { width: 56%; }
+/* A table of options: no column is the wide one. */
+.options .part .dt--plain th:first-child, .part .options .dt--plain th:first-child { width: auto; }
+.options .dt td { max-width: 40ch; }
 .dt__bar { flex-wrap: wrap; }
 .more-rows { margin: 10px 0 0; }
 
@@ -117,6 +135,11 @@
    jumps on every click, and a host with a bar fixed over its content hides the header under it. With this margin
    the host does not move when the header is already in view, and leaves room above it when it does. */
 #app { scroll-margin-top: 96px; }
+
+/* Room under the last row. A console that frames the app can float a box over the bottom of its window (an
+   "ask about this app" box); the frame is as tall as the app, so without this the last rows of every page sit
+   under that box and cannot be scrolled clear of it. */
+#app { padding-bottom: 200px; }
 
 /* The glossary. */
 .glossary { margin: 20px 0 40px; max-width: 86ch; }

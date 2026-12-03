@@ -151,6 +151,9 @@ EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic"
               "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac"}
 CODE_EVENT = {v: k for k, v in EVENT_CODE.items()}
 STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "running": "running",
+                # A command that failed and then passed when it was run again
+                # (history_model.py decides it; R never stores it).
+                "retried": "failed once, then passed when it was run again",
                 "lost": "no end recorded", "open": "open", "kept": "kept", "rejected": "rejected",
                 "inconclusive": "inconclusive", "predicted": "proposed, with its prediction",
                 "pr_opened": "PR open", "merged": "merged",
@@ -293,6 +296,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("final_query", "varchar", V), ("answer_text", "varchar", V), ("judge_reason", "varchar", V),
         ("seconds", "double", V), ("turns", "integer", V), ("tool_calls", "integer", V),
         ("cost_usd", "double", V),
+        # The answerer's tokens: everything it read (fresh input, cache reads
+        # and cache writes together) and everything it wrote.
+        ("input_tokens", "bigint", V), ("output_tokens", "bigint", V),
         # The model entities the golden depends on, and the ones of those
         # retrieval returned to the answerer: entity ids, comma-joined.
         ("entities_required", "varchar", V), ("entities_delivered", "varchar", V)]),
@@ -385,7 +391,23 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("stored_bytes", "double", V), ("usd_per_day", "double", V),
         ("warehouse_usd_per_day", "double", V), ("build_usd_per_day", "double", V),
         ("storage_usd_per_day", "double", V), ("feasible", "varchar", V),
-        ("why_not", "varchar", V)]),
+        ("why_not", "varchar", V),
+        # What the option costs the warehouse, in bytes and time: the bytes
+        # one refresh of its tables reads, and a day of the workload with it
+        # (its runs and its builds), in bytes read and in time.
+        ("build_bytes", "double", V), ("warehouse_bytes_per_day", "double", V),
+        ("warehouse_ms_per_day", "double", V)]),
+    # One simulated option's forecast for one workload row: its time before
+    # and with the option, whether a table of the option answers it
+    # (`covered`), which one (`stored_table`), and why not when none does.
+    "option_query": (("simulation_id", "option", "query_id"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
+        ("simulation_id", "varchar", V), ("option", "varchar", V), ("query_id", "varchar", V),
+        ("source_name", "varchar", V), ("times_run", "double", V),
+        ("before_ms", "double", V), ("predicted_ms", "double", V),
+        ("covered", "boolean", V), ("stored_table", "varchar", V), ("why_not", "varchar", V),
+        # The bytes the warehouse reads for it with the option (0 when a table answers).
+        ("bytes", "double", V)]),
     # The eval set (set_store.py). Keyed on target and qid with a revision:
     # readers take the highest revision per key, and nothing is updated.
     "case": (("target", "qid"), [
@@ -430,7 +452,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
 # The text columns of a run's rows, and the most characters each holds. A
 # longer value is cut, and ends with CUT.
 STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
-               ("answer", "judge_reason"): 300, ("timing", "query_text"): 4000,
+               ("answer", "judge_reason"): 4000, ("timing", "query_text"): 4000,
                ("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120}
 CUT = " […]"
 
@@ -1400,6 +1422,12 @@ def total(*costs) -> float | None:
     return round(sum(known), 6) if known else None
 
 
+def tokens(*counts) -> int | None:
+    """Token counts added up; None when the run stored none of them."""
+    have = [c for c in counts if isinstance(c, (int, float))]
+    return int(sum(have)) if have else None
+
+
 def file_time(path: pathlib.Path) -> str | None:
     """When a file was last written (UTC): a run's end, when run.json names none."""
     try:
@@ -1446,6 +1474,9 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
                   "judge_reason": clip("answer", "judge_reason", s.get("reason"), one_line=True),
                   "seconds": e.get("wall_seconds"), "turns": e.get("num_turns"), "tool_calls": calls,
                   "cost_usd": total(e.get("cost_usd"), s.get("judge_cost_usd")),
+                  "input_tokens": tokens(e.get("input_tokens"), e.get("cache_read_tokens"),
+                                         e.get("cache_write_tokens")),
+                  "output_tokens": tokens(e.get("output_tokens")),
                   "entities_required": required, "entities_delivered": delivered}
     return out
 
@@ -1828,7 +1859,8 @@ def cmd_check(a) -> int:
     vb = {q: v for r in p["b"] for q, v in r["verdicts"].items()}
     compared = sorted(set(va) & set(vb))
     changed = [q for q in compared if is_flip(va[q], vb[q])]
-    no_golden = sorted({q for r in p["a"] + p["b"] for q in r.get("no_golden") or []})
+    no_golden = sorted({q for r in p["a"] + p["b"] for q in r.get("no_golden") or []}
+                       | set(unscorable_in_set(a.set_dir, p.get("members"))))
     unscored = max(cases - sum(r["scored"] for r in side) for side in (p["a"], p["b"])) if cases else \
         max(sum(1 for v in side_v.values() if v is None) for side_v in (va, vb))
     unscored = max(unscored - len(no_golden), 0)
@@ -1903,6 +1935,29 @@ def split_doubts(runs: list[dict]) -> tuple[list[str], dict[str, list[str]]]:
     matched = {q: [r["label"] for r in runs if flip_table.outcome((r.get("verdicts") or {}).get(q)) == "pass"]
                for q in doubted}
     return [q for q in doubted if not matched[q]], {q: m for q, m in matched.items() if m}
+
+
+def unscorable_in_set(set_dir: pathlib.Path, members: list[str] | None = None) -> list[str]:
+    """The set's questions whose key cannot be scored (missing, provisional,
+    needs review, ...), limited to the selection when it has members.
+
+    A run leaves these out by design (run_baseline's `skip_unscorable`), so a
+    check counts them apart, with the no-golden ones, never as unscored.
+    Read from the set rather than from the runs, so a check rebuilt from
+    stored rows on another machine counts them the same way. Only qids leave
+    this function; no key value does."""
+    from ledger import read_jsonl
+    from run_baseline import golden_refusal
+    path = set_dir / "cases.jsonl"
+    if not path.is_file():
+        return []
+    cases = read_jsonl(path)
+    keep = set(members) if members else None
+    gaps = sorted(c["qid"] for c in cases if (keep is None or c["qid"] in keep) and golden_refusal(c.get("golden")))
+    # skip_unscorable answers every case when none is scorable (a set being
+    # bootstrapped); then nothing was left out, and nothing is counted apart.
+    in_scope = [c for c in cases if keep is None or c["qid"] in keep]
+    return [] if len(gaps) == len(in_scope) else gaps
 
 
 def check_size(a, p: dict) -> int:
@@ -2581,6 +2636,20 @@ def cmd_options(a) -> int:
     write(a.out, "option", f"{st.wf}_o{st['option_n']}", [{
         **{k: r.get(k) for k in keep}, **base_row(st), "run_id": a.run or st.get("baseline_replay") or "",
         "simulation_id": a.simulation.name} for r in rows])
+    # Each option's forecast for each workload row, when the simulation wrote
+    # it: what the app's page of one replayed row reads.
+    preds = a.simulation / "predictions.csv"
+    if preds.is_file():
+        with preds.open() as f:
+            write(a.out, "option_query", f"{st.wf}_oq{st['option_n']}", [{
+                **base_row(st), "run_id": a.run or st.get("baseline_replay") or "",
+                "simulation_id": a.simulation.name, "option": p.get("option"), "query_id": p.get("qid"),
+                "source_name": p.get("source"), "times_run": p.get("count") or None,
+                "before_ms": p.get("before_ms") or None, "predicted_ms": p.get("predicted_ms") or None,
+                "covered": {"yes": True, "no": False}.get(p.get("covered")),
+                "stored_table": p.get("table") or None, "why_not": p.get("why_not") or None,
+                "bytes": p.get("bytes") if p.get("bytes") not in (None, "") else None}
+                for p in csv.DictReader(f) if p.get("option") and p.get("qid")])
     st.save()
     return 0
 

@@ -115,7 +115,7 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "objective_basis", "objective_low", "objective_high", "freshness_basis",
                   "changes_shape", "basis"]
 PREDICTION_COLUMNS = ["option", "qid", "source", "count", "bytes", "before_ms", "predicted_ms",
-                      "covered", "why_not"]
+                      "covered", "table", "why_not"]
 
 
 # ------------------------------------------------------------------ inputs

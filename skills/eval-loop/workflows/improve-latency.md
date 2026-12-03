@@ -21,7 +21,9 @@ effect is measured after a person publishes.
    each source whose size the catalog reports, so stored size is known.
 3. **Loop**, at most 3 candidates:
    1. **Options.** `R exec -- EVAL simulate --set <set> --from <baseline
-      replay> --count-rows`, then `R options --simulation <its folder>`.
+      replay> --count-rows`, then `R options --simulation <its folder>`
+      (it stores each option, and each option's forecast for each query,
+      which the app's page of one query reads).
       The simulator scores, per source, a stored copy of the source and
       rollups, and picks `fastest`: the set of tables with the lowest
       latency inside the limits, with the fewest tables among equals. It

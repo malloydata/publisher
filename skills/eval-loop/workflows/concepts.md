@@ -53,6 +53,9 @@ Two things about a target can be optimized:
   (`R begin`), or a command inside it (a measurement, a diagnosis). Each is
   stored with a label that says what it did in plain words. A step you
   cannot finish is ended with why, as one code (Ending a step early, below).
+  A command that failed and then passed when you ran it again reads as
+  **retried** in the app, never as a stop: a run reads as stopped only when
+  its workflow step ended stopped or never recorded an end.
 - **measurement**: one eval run (each question of its selection answered
   once and judged) or one replay (every workload query timed). `R measure`
   makes one. This file
@@ -253,9 +256,12 @@ check that way; nothing is measured again:
   same count over every split, and over test alone, each with its range;
   and a pass rate weighted by how many people asked each question, a point
   estimate with no range.
-- **No asks in the window** (no log sample, or none of the set's questions
-  asked): the headline falls back to the test split of the check, as before,
-  and says so.
+- **Never a rate over fewer than 10 questions.** One question right out of
+  one is not "100%". The recently asked figure is the headline only when
+  the check scored 10 or more of those questions. Else it is the test split
+  of the check, when that has 10 or more; else every split together, with
+  the count and the range. With fewer than 10 scored in all, say the count
+  and no rate. Always say which number it is and why.
 
 Each window holds different questions, so compare two checks' recently
 asked figures only by whether their ranges overlap.
