@@ -1025,7 +1025,7 @@ describe("the extracts contract", () => {
          "`extract.snapshot` (required on an incremental generation, absent on a full one)",
          "it expires an explicit list of snapshots, never everything older than a cut-off",
          "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
-         "**phase 3 (extract builds).** DuckLake time travel is verified on the pinned engine (DuckDB v1.5.5, ducklake `d8a1881e`)",
+         "DuckLake time travel is verified on the pinned engine (DuckDB v1.5.5, ducklake `d8a1881e`)",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
       ]) {
          expect(d).toContain(phrase);
@@ -1188,7 +1188,7 @@ describe("the extracts contract", () => {
 
    it("the origin streams' additions", () => {
       const origin =
-         "`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-precision-lost`";
+         "`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
       for (const schemas of [v0, v1]) {
          expect(schemas.ExtractFindingCode.enum).toContain(
             "extract-collation-unsupported",
@@ -1213,9 +1213,37 @@ describe("the extracts contract", () => {
       expect(row("| `extract-precision-lost`")).toContain(
          "`an extract must hold every value exactly, and its timestamps hold microseconds`",
       );
+      // A build failure, never a load finding.
       expect(row("| `extract-precision-lost`")).toContain(
-         "a generation already bound keeps serving, as for any origin-state finding",
+         "A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`.",
       );
+      expect(row("| `extract-precision-lost`")).toContain(
+         "with none bound the extract stays `not_built`",
+      );
+      for (const schemas of [v0, v1]) {
+         expect(
+            flat(schemas.ExtractStatus.properties?.state?.description),
+         ).not.toContain("extract-precision-lost");
+         expect(flat(schemas.ExtractFindingCode.description)).toContain(
+            "`extract-precision-lost` appears only on a build failure, as that build's `SourceFailure` (with `extractFinding`), never at load.",
+         );
+         const failure = propertyOf(schemas.SourceFailure, "extractFinding");
+         expect(failure?.$ref).toBe(ref("ExtractFinding"));
+      }
+      expect(propertyOf(v1.SourceFailure, "reason")?.enum).toContain(
+         "EXTRACT_PRECISION_LOST",
+      );
+      expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(
+         "`extract-precision-lost` (an extract's build met a timestamp",
+      );
+      for (const phrase of [
+         "a column that compares punctuation-insensitively (`extract-collation-unsupported`), which no inferred `compare=` can acknowledge",
+         "a hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a rewritten declaration fails the load",
+         "and any column recollated punctuation-insensitively (`-pi`)",
+         "Reporting `extract-precision-lost` as a `SourceFailure` (v0 `code`, v1 `reason` `EXTRACT_PRECISION_LOST`) and populating `SourceFailure.extractFinding`",
+      ]) {
+         expect(d).toContain(phrase);
+      }
       for (const phrase of [
          "Snowflake `TIMESTAMP_LTZ` is stored as a UTC `TIMESTAMP`, so its Malloy type stays `timestamp`.",
          "**Collations are never kept.** DuckLake stores no collation",
