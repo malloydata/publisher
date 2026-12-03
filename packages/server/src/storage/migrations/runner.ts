@@ -114,6 +114,13 @@ export async function migrate(
    checksumOf: (migration: Migration) => string = migrationChecksum,
 ): Promise<MigrateResult> {
    assertWellFormed(migrations);
+   // A store from a release before the ledger (0.18.10 or earlier) has
+   // `environments` and no ledger. Its first boot runs every migration over
+   // what it already holds, so it is logged as that rather than as applied.
+   // A fresh file has no tables, and --initialize-storage drops `environments`.
+   const adopting =
+      !(await hasTable(db, LEDGER_TABLE)) &&
+      (await hasTable(db, "environments"));
    await db.run(LEDGER_DDL);
    const recorded = await db.all<LedgerRow>(
       `SELECT version, name, checksum, compatible_with_prior, applied_at FROM ${LEDGER_TABLE} ORDER BY version`,
@@ -196,18 +203,30 @@ export async function migrate(
          );
       });
       result.applied.push(label);
-      logger.debug(`publisher.db: applied migration ${label}`, {
-         durationMs: Date.now() - started,
-      });
+      logger.info(
+         adopting
+            ? `publisher.db: ran migration ${label} against a store from before the ledger, and recorded it`
+            : `publisher.db: applied migration ${label}`,
+         { durationMs: Date.now() - started },
+      );
    }
    if (result.applied.length > 0) {
+      const range = `${result.applied[0]} to ${result.applied[result.applied.length - 1]}`;
       logger.info(
-         `publisher.db: applied ${result.applied.length} migration(s), ${result.applied[0]} to ${result.applied[result.applied.length - 1]}`,
+         adopting
+            ? `publisher.db has no migration ledger (written by 0.18.10 or earlier): ran ${range} against it, each changing only what the store lacked, and recorded them`
+            : `publisher.db: applied ${result.applied.length} migration(s), ${range}`,
          { durationMs: Date.now() - startedAll },
       );
    }
 
    await assertDeclaredShape(db, migrations);
+   const ledger = await readLedger(db);
+   const top = ledger[ledger.length - 1];
+   logger.info(
+      `publisher.db: migrations complete, schema verified at ${top ? migrationLabel({ id: top.version, name: top.name }) : "an empty ledger"} ` +
+         `(${ledger.length} recorded, ${result.applied.length === 0 ? "none" : result.applied.length} applied this boot)`,
+   );
    return result;
 }
 
@@ -241,6 +260,14 @@ export async function assertDeclaredShape(
    if (differences.length > 0) {
       throw new StoreSchemaMismatchError(differences);
    }
+}
+
+async function hasTable(db: DuckDBConnection, table: string): Promise<boolean> {
+   const rows = await db.all<{ name: string }>(
+      "SELECT table_name AS name FROM duckdb_tables() WHERE schema_name = 'main' AND database_name = current_database() AND table_name = ?",
+      [table],
+   );
+   return rows.length > 0;
 }
 
 /** The ledger, oldest first; [] when the store has none. */

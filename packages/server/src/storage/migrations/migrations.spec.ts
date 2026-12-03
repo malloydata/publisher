@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -10,6 +10,7 @@ import {
    era,
    shapeKeys,
 } from "../../../tests/fixtures/stores/schema_history";
+import { logger } from "../../logger";
 import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
 import { MIGRATIONS } from "./index";
@@ -316,6 +317,76 @@ describe("the ledger", () => {
       await expect(migrate(db, [MIGRATIONS[1], MIGRATIONS[0]])).rejects.toThrow(
          "ids run 1, 2, 3",
       );
+   });
+});
+
+describe("what a boot logs", () => {
+   function infoLines(spy: { mock: { calls: unknown[][] } }): string[] {
+      return spy.mock.calls.map((call) => String(call[0]));
+   }
+
+   it("logs each migration at info, and a summary, on a fresh store", async () => {
+      const db = await store();
+      const info = spyOn(logger, "info");
+      try {
+         await migrate(db);
+         const lines = infoLines(info);
+         expect(lines).toContain(
+            "publisher.db: applied migration 0001_drop_projects_schema",
+         );
+         expect(lines).toContain(
+            "publisher.db: applied 19 migration(s), 0001_drop_projects_schema to 0019_versions_restore_status",
+         );
+      } finally {
+         info.mockRestore();
+      }
+   });
+
+   it("logs the first boot of a store from before the ledger as adopting it, not as applying", async () => {
+      const db = await store();
+      await seedEra(db, "0.18.9");
+      const info = spyOn(logger, "info");
+      try {
+         await migrate(db);
+         const lines = infoLines(info);
+         expect(lines).toContain(
+            "publisher.db: ran migration 0016_versions_host_owned against a store from before the ledger, and recorded it",
+         );
+         expect(
+            lines.some((l) =>
+               l.startsWith(
+                  "publisher.db has no migration ledger (written by 0.18.10 or earlier): ran 0001_drop_projects_schema to 0019_versions_restore_status",
+               ),
+            ),
+         ).toBe(true);
+         expect(lines.some((l) => l.startsWith("publisher.db: applied"))).toBe(
+            false,
+         );
+      } finally {
+         info.mockRestore();
+      }
+   });
+
+   it("ends every boot with one completion line, and a later boot applies nothing", async () => {
+      const db = await store();
+      const first = spyOn(logger, "info");
+      try {
+         await migrate(db);
+         expect(infoLines(first).at(-1)).toBe(
+            "publisher.db: migrations complete, schema verified at 0019_versions_restore_status (19 recorded, 19 applied this boot)",
+         );
+      } finally {
+         first.mockRestore();
+      }
+      const later = spyOn(logger, "info");
+      try {
+         await migrate(db);
+         expect(infoLines(later)).toEqual([
+            "publisher.db: migrations complete, schema verified at 0019_versions_restore_status (19 recorded, none applied this boot)",
+         ]);
+      } finally {
+         later.mockRestore();
+      }
    });
 });
 
