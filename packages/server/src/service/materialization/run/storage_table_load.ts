@@ -170,6 +170,7 @@ export async function loadStorageTable(params: {
    format: LoadFormat;
    options?: LoadOptions;
    mode: "create" | "replace";
+   record: TableRecord;
 }): Promise<{ rowCount: number; columns: { name: string; type: string }[] }> {
    const reader = readerSql(params.uri, params.format, params.options);
    return withLoadSession(
@@ -340,6 +341,8 @@ export async function writeTableAs(
       schemaName: string;
       tableName: string;
       mode: "create" | "replace";
+      /** Committed with the table, on its snapshot. */
+      record: TableRecord;
    },
    from: string,
    refused?: (error: unknown) => Error | null,
@@ -353,20 +356,29 @@ export async function writeTableAs(
       .join(".");
    const create =
       params.mode === "replace" ? "CREATE OR REPLACE TABLE" : "CREATE TABLE";
-   try {
-      await session.runSQL(`${create} ${target} AS SELECT * FROM ${from}`);
-   } catch (error) {
-      if (
-         params.mode === "create" &&
-         error instanceof Error &&
-         /already exists/i.test(error.message)
-      ) {
-         throw new ConflictError(
-            `Table '${schemaName}.${tableName}' already exists in '${destinationName}'.`,
+   await inTransaction(
+      session,
+      target,
+      async () => {
+         try {
+            await session.runSQL(
+               `${create} ${target} AS SELECT * FROM ${from}`,
+            );
+         } catch (error) {
+            if (params.mode === "create" && alreadyExists(error)) {
+               throw tableExists(destinationName, schemaName, tableName);
+            }
+            throw refused?.(error) ?? error;
+         }
+         await setCommitRecord(
+            session,
+            destinationName,
+            `put ${schemaName}.${tableName}`,
+            params.record,
          );
-      }
-      throw refused?.(error) ?? error;
-   }
+      },
+      "Failed to roll back a table write",
+   );
    // The SET above is only DuckLake's default: a catalog that records its own
    // data_inlining_row_limit (dataInliningRowLimit on POST/PATCH) keeps it, so a
    // table under that limit would sit as rows in the catalog database,
@@ -384,6 +396,34 @@ export async function writeTableAs(
    } catch (error) {
       return afterCommit(error);
    }
+}
+
+const alreadyExists = (error: unknown) =>
+   error instanceof Error && /already exists/i.test(error.message);
+
+/** DuckLake's commit-time refusal of a create another transaction won, where one session says "already exists". */
+const createdMeanwhile = (error: unknown) =>
+   error instanceof Error &&
+   /Transaction conflict/i.test(error.message) &&
+   /created/i.test(error.message);
+
+const tableExists = (destination: string, schema: string, table: string) =>
+   new ConflictError(
+      `Table '${schema}.${table}' already exists in '${destination}'.`,
+   );
+
+/** Sets the message and record of the snapshot the session's transaction commits. */
+function setCommitRecord(
+   session: DuckDBConnection,
+   destinationName: string,
+   message: string,
+   record: LoadRecord | TableRecord,
+): Promise<unknown> {
+   return runInternalSQL(
+      session,
+      `CALL ${q(destinationName)}.set_commit_message('${LOAD_COMMIT_AUTHOR}', ` +
+         `'${escapeSQL(message)}', extra_info => '${escapeSQL(JSON.stringify(record))}')`,
+   );
 }
 
 /** Moves the rows a table holds inlined in the catalog database into Parquet; a table with none is untouched. */
@@ -428,8 +468,25 @@ export interface LoadResult {
    cursorType?: string;
 }
 
-/** The author a load's snapshot carries, which the Load resource's reads filter on. */
+/** The author a table write's snapshot carries. */
 export const LOAD_COMMIT_AUTHOR = "publisher-admin";
+
+/** What a record starts with, which a reader matches as text: a record of one kind is never read as the other's, whatever an older replica checks. */
+export const LOAD_RECORD_PREFIX = '{"publisherLoad":1,';
+export const TABLE_RECORD_PREFIX = '{"publisherTable":1,';
+/** The start of a `define` record: what marks a table a define made. */
+export const DEFINE_RECORD_PREFIX = `${TABLE_RECORD_PREFIX}"kind":"define"`;
+
+/** The record of a table write that is not a load, on the snapshot that creates the table. */
+export type TableRecord =
+   | { publisherTable: 1; kind: "define" }
+   | {
+        publisherTable: 1;
+        kind: "copy";
+        requestDigest: string;
+        /** Whether the table was new, not replaced. */
+        created: boolean;
+     };
 
 /**
  * A load's record: the `extra_info` of the snapshot it commits, so it is
@@ -516,6 +573,9 @@ export const quotedList = (values: readonly string[]) =>
 const fold = (name: string) => name.replace(/[A-Z]/g, (c) => c.toLowerCase());
 const readObjects = (uris: readonly string[], options: string[] = []) =>
    `read_parquet(${[`[${quotedList(uris)}]`, NO_HIVE, ...options].join(", ")})`;
+/** The objects read as one table: a column an object lacks is NULL, and one they type differently takes the type that holds both. */
+const readObjectsByName = (uris: readonly string[], options: string[] = []) =>
+   readObjects(uris, ["union_by_name = true", ...options]);
 
 const SIGNED_INTEGERS = ["TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT"];
 const UNSIGNED_INTEGERS = [
@@ -916,7 +976,7 @@ async function assertObjectTypesConvert(
    const described = rows(
       await session.runSQL(
          [
-            describe("", readObjects(uris, ["union_by_name = true"])),
+            describe("", readObjectsByName(uris)),
             ...objects.map((uri) => describe(uri, readObjects([uri]))),
          ].join(" UNION ALL "),
       ),
@@ -978,6 +1038,22 @@ export function objectUnreadable(
 }
 
 /**
+ * The columns the objects hold, from their footers alone (no row is read) and
+ * checked as a load checks them: {@link sourceColumns}, then each type they
+ * differ in ({@link assertObjectTypesConvert}). The stage and a define both
+ * start here.
+ */
+async function readObjectColumns(
+   session: DuckDBConnection,
+   uris: readonly string[],
+): Promise<{ columns: string[]; nullTyped: string[] }> {
+   const shapes = await readSchemaShapes(session, uris);
+   const source = sourceColumns(shapes);
+   await assertObjectTypesConvert(session, uris, typeVariants(shapes));
+   return source;
+}
+
+/**
  * Reads the objects into a temporary stage keyed by their position in the
  * request, which decides which of two rows of one key is later, and returns
  * its columns. Each row also carries its place in its own object. The join to
@@ -990,11 +1066,9 @@ async function createStage(
 ): Promise<{ columns: Column[]; nullTyped: string[] }> {
    let nullTyped: string[];
    try {
-      const shapes = await readSchemaShapes(session, uris);
-      const source = sourceColumns(shapes);
+      const source = await readObjectColumns(session, uris);
       const columns = source.columns;
       nullTyped = source.nullTyped;
-      await assertObjectTypesConvert(session, uris, typeVariants(shapes));
       const positions = uris
          .map((uri, i) => `('${escapeSQL(uri)}', ${i})`)
          .join(", ");
@@ -1008,7 +1082,7 @@ async function createStage(
          await session.runSQL(
             `CREATE TEMP TABLE ${STAGE} AS SELECT ${columns.map((c) => `__r.${q(c)}`).join(", ")}, ` +
                "__u.pos AS __publisher_pos, __r.file_row_number AS __publisher_row " +
-               `FROM ${readObjects(uris, ["union_by_name = true", "filename = '__publisher_file'", "file_row_number = true"])} AS __r ` +
+               `FROM ${readObjectsByName(uris, ["filename = '__publisher_file'", "file_row_number = true"])} AS __r ` +
                `LEFT JOIN (VALUES ${positions}) AS __u(uri, pos) ON __r.__publisher_file = __u.uri`,
          );
       } finally {
@@ -1099,6 +1173,16 @@ async function settleStage(
       );
    }
    return { rows: stats.rows, cursorMax: stats.cursorMax };
+}
+
+/** The columns a first load creates a table with, and a define: the keys in request order, then the objects' other columns. */
+function writtenColumns(layout: LoadLayout): Column[] {
+   return [
+      ...layout.keys.map((name, i) => ({ name, type: layout.keyTypes[i] })),
+      ...layout.columns
+         .filter((c) => c.inStage)
+         .map(({ name, type }) => ({ name, type })),
+   ];
 }
 
 /** Names every table column, a bare NULL for those the objects lack: here DuckDB types it as the column (in a temp table, INTEGER) and no DEFAULT fills it. */
@@ -1505,6 +1589,8 @@ interface KeyedLoadParams {
    maxDeletedRows?: number;
    /** The load's identity, recorded in the snapshot it commits. */
    record: Pick<LoadRecord, "id" | "table" | "keyDigest" | "requestDigest">;
+   /** The live table was made by a define (its creating snapshot says so): while it holds no row, the load takes the objects' own layout, as a first load does. */
+   defined?: boolean;
    /** Throws when the caller's exclusion on the table is gone; called right before the commit. */
    assertLockHeld: () => Promise<void>;
    /** Internal: the bytes both sides of a compare pass may hold, in place of half the session's memory limit; tests set it small to force several passes. */
@@ -1533,41 +1619,117 @@ interface KeyedLoadParams {
 export async function mergeStorageTable(
    params: KeyedLoadParams,
 ): Promise<LoadOutcome> {
-   const { destinationName, schemaName, tableName } = params;
    return withLoadSession(
       { ...params, purpose: "load", uris: params.objects },
-      async (session) => {
-         await session.runSQL(
-            "SET ducklake_default_data_inlining_row_limit = 0",
-         );
-         await pinSessionToUTC(session);
-         const target = [destinationName, schemaName, tableName]
-            .map(q)
-            .join(".");
-         const stage = await createStage(session, params.objects);
-         const outcome = await inTransaction(
-            session,
-            target,
-            () => planAndApply(session, params, target, stage),
-            "Failed to roll back a table load",
-            (applied) => applied.committedAfter,
-         );
-         await flushInlinedRows(
-            session,
-            destinationName,
-            schemaName,
-            tableName,
-         ).catch((error: unknown) => {
-            // A load that changed nothing committed nothing, but its flush may have written files.
-            throw new FlushOutcomeUnknownError(
-               error,
-               (outcome.committedAfter ?? outcome.readAt)!,
-               outcome,
-            );
-         });
-         return outcome;
-      },
+      (session) => mergeIntoTable(session, params),
    );
+}
+
+/** {@link mergeStorageTable} on a session that has the destination attached; a test seam, as {@link writeTableAs} is. */
+export async function mergeIntoTable(
+   session: IsolatedSessionConnection,
+   params: KeyedLoadParams,
+): Promise<LoadOutcome> {
+   const { destinationName, schemaName, tableName } = params;
+   await session.runSQL("SET ducklake_default_data_inlining_row_limit = 0");
+   await pinSessionToUTC(session);
+   const target = [destinationName, schemaName, tableName].map(q).join(".");
+   const stage = await createStage(session, params.objects);
+   const outcome = await inTransaction(
+      session,
+      target,
+      () => planAndApply(session, params, target, stage),
+      "Failed to roll back a table load",
+      (applied) => applied.committedAfter,
+   );
+   await flushInlinedRows(
+      session,
+      destinationName,
+      schemaName,
+      tableName,
+   ).catch((error: unknown) => {
+      // A load that changed nothing committed nothing, but its flush may have written files.
+      throw new FlushOutcomeUnknownError(
+         error,
+         (outcome.committedAfter ?? outcome.readAt)!,
+         outcome,
+      );
+   });
+   return outcome;
+}
+
+/**
+ * Creates a table empty, with the columns a first load of `objects` would
+ * create, from the objects' footers alone: no row is read or written. The
+ * snapshot carries a define record, which makes a load into the table, while it
+ * is still empty, take the objects' own layout rather than meet this one. A
+ * table that exists is a {@link ConflictError}. The caller holds the table's
+ * lock; no load slot is needed, as nothing is written.
+ */
+export async function defineStorageTable(params: {
+   destinationName: string;
+   destinationConnection: ApiConnection;
+   schemaName: string;
+   tableName: string;
+   key: string[];
+   objects: string[];
+}): Promise<void> {
+   return withLoadSession(
+      { ...params, purpose: "load", uris: params.objects },
+      (session) => defineTable(session, params),
+   );
+}
+
+/** {@link defineStorageTable} on a session that has the destination attached; a test seam. */
+export async function defineTable(
+   session: IsolatedSessionConnection,
+   params: {
+      destinationName: string;
+      schemaName: string;
+      tableName: string;
+      key: readonly string[];
+      objects: readonly string[];
+   },
+): Promise<void> {
+   const { destinationName, schemaName, tableName, objects } = params;
+   const target = [destinationName, schemaName, tableName].map(q).join(".");
+   let source: { columns: string[]; nullTyped: string[] };
+   let described: Column[];
+   try {
+      source = await readObjectColumns(session, objects);
+      described = await describeColumns(
+         session,
+         `SELECT ${source.columns.map(q).join(", ")} FROM ${readObjectsByName(objects)}`,
+      );
+   } catch (error) {
+      throw objectUnreadable(error, objects) ?? error;
+   }
+   const layout = loadLayout(params, described, null, source.nullTyped);
+   try {
+      await inTransaction(
+         session,
+         target,
+         async () => {
+            await session.runSQL(
+               `CREATE TABLE ${target} (${writtenColumns(layout)
+                  .map((c) => `${q(c.name)} ${c.type}`)
+                  .join(", ")})`,
+            );
+            await setCommitRecord(
+               session,
+               destinationName,
+               `define ${schemaName}.${tableName}`,
+               { publisherTable: 1, kind: "define" },
+            );
+         },
+         "Failed to roll back a table define",
+      );
+   } catch (error) {
+      if (alreadyExists(error) || createdMeanwhile(error)) {
+         throw tableExists(destinationName, schemaName, tableName);
+      }
+      throw error;
+   }
 }
 
 /**
@@ -1740,26 +1902,30 @@ async function planAndApply(
    target: string,
    stage: { columns: readonly Column[]; nullTyped: readonly string[] },
 ): Promise<LoadOutcome> {
-   const exists =
+   const present =
       rows(
          await session.runSQL(
             `SELECT 1 FROM duckdb_tables() WHERE database_name = '${escapeSQL(params.destinationName)}' ` +
                `AND lower(schema_name) = lower('${escapeSQL(params.schemaName)}') AND lower(table_name) = lower('${escapeSQL(params.tableName)}')`,
          ),
       ).length > 0;
-   const layout = loadLayout(
-      params,
-      stage.columns,
-      exists ? await describeColumns(session, target) : null,
-      stage.nullTyped,
-   );
-   const stats = await settleStage(session, layout);
-   const rowsBefore = exists
+   const tableColumns = present ? await describeColumns(session, target) : null;
+   const rowsBefore = present
       ? Number(
            rows(await session.runSQL(`SELECT count(*) AS n FROM ${target}`))[0]
               .n,
         )
       : 0;
+   // An empty table a define made is no contract yet: it is replaced as an absent one is created.
+   const defined = present && !!params.defined && rowsBefore === 0;
+   const exists = present && !defined;
+   const layout = loadLayout(
+      params,
+      stage.columns,
+      exists ? tableColumns : null,
+      stage.nullTyped,
+   );
+   const stats = await settleStage(session, layout);
    const plan: LoadPlan = !exists
       ? { inserted: stats.rows, replaced: 0, deleted: 0, unchanged: 0 }
       : params.key.length > 0
@@ -1803,12 +1969,13 @@ async function planAndApply(
       ...(layout.cursor?.type ? { cursorType: layout.cursor.type } : {}),
    };
    const changesRows = plan.inserted + plan.replaced + plan.deleted > 0;
-   if (
-      !exists ||
-      changesRows ||
-      layout.added.length > 0 ||
-      layout.retyped.length > 0
-   ) {
+   const writes = defined
+      ? stats.rows > 0 || !sameColumns(tableColumns!, writtenColumns(layout))
+      : !exists ||
+        changesRows ||
+        layout.added.length > 0 ||
+        layout.retyped.length > 0;
+   if (writes) {
       return {
          result,
          committedAfter: await applyLoad(
@@ -1817,6 +1984,7 @@ async function planAndApply(
             layout,
             target,
             exists,
+            defined,
             changesRows,
             result,
          ),
@@ -1831,6 +1999,10 @@ async function planAndApply(
    return { result, readAt: Number(snapshot.id) };
 }
 
+const sameColumns = (a: readonly Column[], b: readonly Column[]) =>
+   a.length === b.length &&
+   a.every((c, i) => c.name === b[i].name && c.type === b[i].type);
+
 /**
  * Writes the stage to the table inside the load's transaction: the new and
  * widened columns, then, when rows change, the stale rows deleted and the new and
@@ -1843,13 +2015,10 @@ async function applyLoad(
    layout: LoadLayout,
    target: string,
    exists: boolean,
+   replacesDefined: boolean,
    changesRows: boolean,
    result: LoadResult,
 ): Promise<number> {
-   const written = [
-      ...layout.keys,
-      ...layout.columns.filter((c) => c.inStage).map((c) => c.name),
-   ];
    const keyed = params.key.length > 0;
    const statements = keyed
       ? mergeStatements({
@@ -1865,8 +2034,12 @@ async function applyLoad(
    const message =
       params.commitMessage ?? `load ${params.schemaName}.${params.tableName}`;
    if (!exists) {
+      const columns = writtenColumns(layout).map((c) => q(c.name));
+      const create = replacesDefined
+         ? "CREATE OR REPLACE TABLE"
+         : "CREATE TABLE";
       await session.runSQL(
-         `CREATE TABLE ${target} AS SELECT ${written.map(q).join(", ")} FROM ${STAGE}`,
+         `${create} ${target} AS SELECT ${columns.join(", ")} FROM ${STAGE}`,
       );
    } else {
       for (const column of layout.added) {
@@ -1908,11 +2081,7 @@ async function applyLoad(
       mode: params.mode,
       result,
    };
-   await runInternalSQL(
-      session,
-      `CALL ${q(params.destinationName)}.set_commit_message('${LOAD_COMMIT_AUTHOR}', ` +
-         `'${escapeSQL(message)}', extra_info => '${escapeSQL(JSON.stringify(record))}')`,
-   );
+   await setCommitRecord(session, params.destinationName, message, record);
    const [snapshot] = rows(
       await runInternalSQL(
          session,

@@ -19,10 +19,14 @@ import {
    checkTableFiles,
    CommittedLoadError,
    comparePasses,
+   defineTable,
    filesPresent,
+   LOAD_COMMIT_AUTHOR,
+   LOAD_RECORD_PREFIX,
    LoadRefusalError,
    loadLayout,
    loadStorageTable,
+   mergeIntoTable,
    mergeStatements,
    notNullViolation,
    objectUnreadable,
@@ -32,8 +36,10 @@ import {
    parquetRowBytes,
    readerSql,
    sourceColumns,
+   TABLE_RECORD_PREFIX,
    typeVariants,
    writeTableAs,
+   type TableRecord,
 } from "./storage_table_load";
 import {
    CommitOutcomeUnknownError,
@@ -42,6 +48,13 @@ import {
 } from "./materialization_build_session";
 
 type ApiConnection = components["schemas"]["Connection"];
+
+const copyRecord: TableRecord = {
+   publisherTable: 1,
+   kind: "copy",
+   requestDigest: "d",
+   created: true,
+};
 
 const dest = {
    name: "sales",
@@ -122,6 +135,7 @@ describe("loadStorageTable refuses before attaching", () => {
       tableName: "orders",
       format: "csv" as const,
       mode: "create" as const,
+      record: copyRecord,
    };
 
    it("reads nothing outside the destination's own prefix, a sibling prefix included", async () => {
@@ -497,6 +511,7 @@ describe("writeTableAs: a table PUT's write", () => {
       schemaName: "s",
       tableName: "t",
       mode,
+      record: copyRecord,
    });
    const ROWS = "(SELECT * FROM (VALUES (1, 'a'), (2, 'b')) AS v(id, label))";
 
@@ -1530,5 +1545,404 @@ describe("a read that finds a table file gone", () => {
          ),
       ).toBe(false);
       expect(tableFileMissing("IO Error: HTTP 404", OBJECTS)).toBe(false);
+   });
+});
+
+describe("a define, and the first load after it", () => {
+   let lake: ReturnType<typeof createIsolatedBuildSession> | undefined;
+   let counter = 0;
+   afterEach(async () => {
+      if (!lake) return;
+      await lake.session.runSQL("DETACH lake");
+      await lake.dispose();
+      lake = undefined;
+   });
+
+   async function attached(): Promise<IsolatedSessionConnection> {
+      lake = createIsolatedBuildSession("define");
+      const { session, workDir } = lake;
+      await session.runSQL("INSTALL ducklake");
+      await session.runSQL("LOAD ducklake");
+      await session.runSQL(
+         `ATTACH 'ducklake:${join(workDir, "catalog.ducklake")}' AS lake ` +
+            `(DATA_PATH '${join(workDir, "data")}/', DATA_INLINING_ROW_LIMIT 0)`,
+      );
+      await session.runSQL("CREATE SCHEMA lake.s");
+      return session;
+   }
+
+   /** A Parquet object in the session's work directory, written from `select`. */
+   async function object(
+      session: IsolatedSessionConnection,
+      select: string,
+   ): Promise<string> {
+      const file = join(lake!.workDir, `o${counter++}.parquet`);
+      await session.runSQL(`COPY (${select}) TO '${file}' (FORMAT parquet)`);
+      return file;
+   }
+
+   const defineParams = (
+      table: string,
+      objects: string[],
+      key: string[] = ["id"],
+   ) => ({
+      destinationName: "lake",
+      schemaName: "s",
+      tableName: table,
+      key,
+      objects,
+   });
+
+   const mergeParams = (
+      table: string,
+      objects: string[],
+      over: { defined?: boolean; key?: string[] } = {},
+   ) => ({
+      destinationName: "lake",
+      destinationConnection: dest,
+      schemaName: "s",
+      tableName: table,
+      mode: "merge" as const,
+      key: over.key ?? ["id"],
+      objects,
+      record: { id: "1", table: `s.${table}`, requestDigest: "d" },
+      defined: over.defined,
+      assertLockHeld: async () => undefined,
+   });
+
+   /** A load on the one session a spec shares, which a load's own session would not outlive. */
+   async function merge(
+      session: IsolatedSessionConnection,
+      params: ReturnType<typeof mergeParams>,
+   ) {
+      try {
+         return await mergeIntoTable(session, params);
+      } finally {
+         await session.runSQL('DROP TABLE IF EXISTS "__publisher_stage"');
+         await session.runSQL('DROP TABLE IF EXISTS "__publisher_changes"');
+      }
+   }
+
+   const rowsOf = async (session: IsolatedSessionConnection, sql: string) =>
+      (
+         (await session.runSQL(sql)) as unknown as {
+            rows: Record<string, unknown>[];
+         }
+      ).rows;
+
+   async function describeTable(
+      session: IsolatedSessionConnection,
+      table: string,
+   ) {
+      return (await rowsOf(session, `DESCRIBE lake.s.${table}`)).map((r) => [
+         r.column_name,
+         r.column_type,
+         r.null,
+      ]);
+   }
+
+   async function countOf(session: IsolatedSessionConnection, table: string) {
+      return (
+         await rowsOf(
+            session,
+            `SELECT count(*)::INTEGER AS n FROM lake.s.${table}`,
+         )
+      )[0].n;
+   }
+
+   async function snapshotCount(session: IsolatedSessionConnection) {
+      return (
+         await rowsOf(
+            session,
+            "SELECT count(*)::INTEGER AS n FROM lake.snapshots()",
+         )
+      )[0].n;
+   }
+
+   async function refusal(run: Promise<unknown>): Promise<LoadRefusalError> {
+      const error = await run.then(
+         () => undefined,
+         (e) => e,
+      );
+      expect(error).toBeInstanceOf(LoadRefusalError);
+      return error as LoadRefusalError;
+   }
+
+   it("makes the table a first load would, from the same objects, with no row", async () => {
+      const session = await attached();
+      // The key is not the first column, and a column is INTEGER in one object and BIGINT in the next.
+      const a = await object(
+         session,
+         "SELECT 1::INTEGER AS qty, 'a' AS label, 10 AS id",
+      );
+      const b = await object(
+         session,
+         "SELECT 2::BIGINT AS qty, 'b' AS label, 20 AS id, 1.5::DOUBLE AS extra",
+      );
+      const c = await object(
+         session,
+         "SELECT 3::BIGINT AS qty, 'c' AS label, 30 AS id, [1, 2] AS tags",
+      );
+      await defineTable(session, defineParams("defined", [a, b, c]));
+      await merge(session, mergeParams("loaded", [a, b, c]));
+      expect(await describeTable(session, "defined")).toEqual(
+         await describeTable(session, "loaded"),
+      );
+      expect((await describeTable(session, "defined"))[0][0]).toBe("id");
+      expect(await countOf(session, "defined")).toBe(0);
+      expect(await countOf(session, "loaded")).toBe(3);
+   });
+
+   it("reads no row of the objects: it defines from a file whose data is destroyed but whose footer stands, which a load refuses", async () => {
+      const session = await attached();
+      const file = await object(
+         session,
+         "SELECT i AS id, 'x' || i AS v FROM range(5000) t(i)",
+      );
+      const bytes = fs.readFileSync(file);
+      const footerStart =
+         bytes.length - 8 - bytes.readUInt32LE(bytes.length - 8);
+      bytes.fill(0, 4, footerStart);
+      fs.writeFileSync(file, bytes);
+      const statements: string[] = [];
+      const run = session.runSQL.bind(session);
+      const spy = spyOn(session, "runSQL").mockImplementation(((
+         sql: string,
+      ) => {
+         statements.push(sql);
+         return run(sql);
+      }) as never);
+      try {
+         await defineTable(session, defineParams("t", [file]));
+      } finally {
+         spy.mockRestore();
+      }
+      // The footer's schema, the described select, then the table with its record in one transaction.
+      expect(statements.map((s) => s.split(/[ (]/)[0])).toEqual([
+         "SELECT",
+         "DESCRIBE",
+         "BEGIN",
+         "CREATE",
+         "CALL",
+         "COMMIT",
+      ]);
+      expect(statements[0]).toContain("parquet_schema");
+      expect(statements[1]).toStartWith("DESCRIBE SELECT");
+      expect(await countOf(session, "t")).toBe(0);
+      const refused = await refusal(
+         merge(session, mergeParams("loaded", [file])),
+      );
+      expect(refused.reason).toBe("OBJECT_UNREADABLE");
+   });
+
+   it("refuses what a first load refuses of the objects' columns: a key they lack, a NULL key, columns that differ only by case", async () => {
+      const session = await attached();
+      const plain = await object(session, "SELECT 1 AS id, 'x' AS v");
+      // A column its writer typed NULL (pyarrow's nulls()): id, v and an all-NULL junk.
+      const nulls = join(
+         __dirname,
+         "../../../../tests/integration/admin_catalogs/fixtures/all_null_column.parquet",
+      );
+      const upper = await object(session, 'SELECT 1 AS "ID", 2 AS v');
+      const before = await snapshotCount(session);
+      const refused = async (objects: string[], key: string[]) => {
+         const r = await refusal(
+            defineTable(session, defineParams("t", objects, key)),
+         );
+         return [r.reason, r.detail?.violation];
+      };
+      expect(await refused([plain], ["nope"])).toEqual([
+         "LOAD_COLUMN_MISMATCH",
+         "missing_key",
+      ]);
+      expect(await refused([nulls], ["junk"])).toEqual([
+         "LOAD_COLUMN_MISMATCH",
+         "null_key",
+      ]);
+      expect(await refused([plain, upper], ["id"])).toEqual([
+         "LOAD_COLUMN_MISMATCH",
+         "case_collision",
+      ]);
+      expect(await snapshotCount(session)).toBe(before);
+   });
+
+   it("refuses a table that exists, as a conflict, whatever the name's case", async () => {
+      const session = await attached();
+      const file = await object(session, "SELECT 1 AS id");
+      await session.runSQL("CREATE TABLE lake.s.t (id INTEGER)");
+      await expect(
+         defineTable(session, defineParams("t", [file])),
+      ).rejects.toBeInstanceOf(ConflictError);
+      await expect(
+         defineTable(session, defineParams("T", [file])),
+      ).rejects.toBeInstanceOf(ConflictError);
+   });
+
+   it("commits a record that no load reader reads: its own prefix, on the table's snapshot", async () => {
+      const session = await attached();
+      const file = await object(session, "SELECT 1 AS id");
+      await defineTable(session, defineParams("t", [file]));
+      await writeTableAs(
+         session,
+         {
+            destinationName: "lake",
+            schemaName: "s",
+            tableName: "c",
+            mode: "create",
+            record: copyRecord,
+         },
+         "(SELECT 1 AS id)",
+      );
+      const [define, copy] = (
+         await rowsOf(
+            session,
+            "SELECT author, commit_message, commit_extra_info FROM lake.snapshots() ORDER BY snapshot_id",
+         )
+      ).slice(-2);
+      expect(define.commit_extra_info).toBe(
+         '{"publisherTable":1,"kind":"define"}',
+      );
+      expect(copy.commit_extra_info).toBe(JSON.stringify(copyRecord));
+      for (const { commit_extra_info } of [define, copy]) {
+         expect(String(commit_extra_info).startsWith(LOAD_RECORD_PREFIX)).toBe(
+            false,
+         );
+         expect(String(commit_extra_info).startsWith(TABLE_RECORD_PREFIX)).toBe(
+            true,
+         );
+      }
+      expect(define.author).toBe(LOAD_COMMIT_AUTHOR);
+   });
+
+   describe("a load into a table a define made, while it is empty", () => {
+      /** `a` types a column an integer, `b` text, and `b` lacks `extra`. */
+      async function files(session: IsolatedSessionConnection) {
+         return {
+            a: await object(
+               session,
+               "SELECT 1 AS id, 5 AS price, 7 AS extra, 'x' AS label",
+            ),
+            b: await object(
+               session,
+               "SELECT 1 AS id, 'five' AS price, 'x' AS label",
+            ),
+         };
+      }
+
+      it("takes the objects' own layout: a changed type and a dropped column, as a first load would", async () => {
+         const session = await attached();
+         const { a, b } = await files(session);
+         await defineTable(session, defineParams("t", [a]));
+         const outcome = await merge(
+            session,
+            mergeParams("t", [b], { defined: true }),
+         );
+         expect(outcome.result).toMatchObject({
+            rowsInserted: 1,
+            rowsReplaced: 0,
+            rowCount: 1,
+         });
+         expect(outcome.committedAfter).toBeDefined();
+         await merge(session, mergeParams("first", [b]));
+         expect(await describeTable(session, "t")).toEqual(
+            await describeTable(session, "first"),
+         );
+         expect(await countOf(session, "t")).toBe(1);
+      });
+
+      it("still meets a table that has rows, and one DDL made (its NOT NULL kept)", async () => {
+         const session = await attached();
+         const { a, b } = await files(session);
+         await merge(session, mergeParams("full", [a]));
+         const full = await refusal(
+            merge(session, mergeParams("full", [b], { defined: true })),
+         );
+         expect([full.reason, full.detail?.violation]).toEqual([
+            "LOAD_COLUMN_MISMATCH",
+            "type_change",
+         ]);
+         await session.runSQL(
+            "CREATE TABLE lake.s.ddl (id INTEGER, price INTEGER NOT NULL, extra INTEGER, label VARCHAR)",
+         );
+         const ddl = await refusal(merge(session, mergeParams("ddl", [b])));
+         expect(ddl.detail?.violation).toBe("type_change");
+         await merge(session, mergeParams("ddl", [a]));
+         expect(
+            (await describeTable(session, "ddl")).find(
+               (c) => c[0] === "price",
+            )![2],
+         ).toBe("NO");
+      });
+
+      it("no longer pins a layout an earlier, failed load chose: a corrected file loads", async () => {
+         const session = await attached();
+         const { a, b } = await files(session);
+         const nullKey = await object(
+            session,
+            "SELECT NULL::INTEGER AS id, 5 AS price, 7 AS extra, 'x' AS label",
+         );
+         await defineTable(session, defineParams("t", [a]));
+         const failed = await refusal(
+            merge(session, mergeParams("t", [nullKey], { defined: true })),
+         );
+         expect(failed.detail?.violation).toBe("null_key");
+         await merge(session, mergeParams("t", [b], { defined: true }));
+         expect(await countOf(session, "t")).toBe(1);
+      });
+
+      it("writes no snapshot for a load of no rows that fits the layout, twice over", async () => {
+         const session = await attached();
+         const file = await object(session, "SELECT 1 AS id, 'x' AS v");
+         const empty = await object(
+            session,
+            "SELECT 1 AS id, 'x' AS v WHERE false",
+         );
+         await defineTable(session, defineParams("t", [file]));
+         const before = await snapshotCount(session);
+         for (let i = 0; i < 2; i++) {
+            const outcome = await merge(
+               session,
+               mergeParams("t", [empty], { defined: true }),
+            );
+            expect(outcome.committedAfter).toBeUndefined();
+            expect(outcome.result.rowsInserted).toBe(0);
+         }
+         expect(await snapshotCount(session)).toBe(before);
+      });
+
+      it("replaces the table, with no row, when the objects' layout differs", async () => {
+         const session = await attached();
+         const file = await object(session, "SELECT 1 AS id, 'x' AS v");
+         const other = await object(
+            session,
+            "SELECT 1 AS id, 2 AS w WHERE false",
+         );
+         await defineTable(session, defineParams("t", [file]));
+         const outcome = await merge(
+            session,
+            mergeParams("t", [other], { defined: true }),
+         );
+         expect(outcome.committedAfter).toBeDefined();
+         expect((await describeTable(session, "t")).map((c) => c[0])).toEqual([
+            "id",
+            "w",
+         ]);
+      });
+
+      it("is an ordinary table once that load has replaced it, so a retry of the load finds nothing to do", async () => {
+         const session = await attached();
+         const { a, b } = await files(session);
+         await defineTable(session, defineParams("t", [a]));
+         await merge(session, mergeParams("t", [b], { defined: true }));
+         const again = await merge(
+            session,
+            mergeParams("t", [b], { defined: false }),
+         );
+         expect(again.result).toMatchObject({
+            rowsInserted: 0,
+            rowsUnchanged: 1,
+         });
+         expect(again.committedAfter).toBeUndefined();
+      });
    });
 });

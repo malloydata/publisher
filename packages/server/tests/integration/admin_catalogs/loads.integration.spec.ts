@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import type { components } from "../../../src/api";
+import { ConflictError } from "../../../src/errors";
 import { logger } from "../../../src/logger";
 import { loadSlots } from "../../../src/query_concurrency";
 import { resetInstrumentsForTesting } from "../../../src/telemetry";
@@ -44,6 +45,7 @@ import {
    CommittedLoadError,
    FlushOutcomeUnknownError,
    type LoadRefusalError,
+   defineStorageTable,
    mergeStatements,
    mergeStorageTable,
 } from "../../../src/service/materialization/run/storage_table_load";
@@ -945,29 +947,29 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             }
          }
 
-         it("adds one read to a load that commits and a keyed no-op, two to a keyed load that commits, three to a replay, and none to a no-op", async () => {
+         it("adds one read to a load that commits and a keyed no-op, two to a keyed load that commits or replays, and none to a no-op", async () => {
             const a = await rowsObject("a");
             const b = await rowsObject("b");
             await merge("rd_count", [a]);
             const noop = await lockReads(() => outcome("rd_count", [a]));
-            // The load's own reads and the fence's query, which has nothing to end.
-            expect(noop).toBe(4);
+            // The load's own reads (one asks whether a define made the table) and the fence's query, which has nothing to end.
+            expect(noop).toBe(5);
             expect(await lockReads(() => outcome("rd_count", [b]))).toBe(
                noop + 1,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
                noop + 2,
             );
-            // A replay also reads the next load's snapshot, to bound the check, and the files its load wrote.
+            // A replay asks nothing of a define, but reads the next load's snapshot, to bound the check, and the files its load wrote.
             expect(await lockReads(() => outcome("rd_count", [a], "k"))).toBe(
-               noop + 3,
+               noop + 2,
             );
             expect(await lockReads(() => outcome("rd_count", [a], "j"))).toBe(
                noop + 1,
             );
             expect(
                await lockReads(() => refusal(outcome("rd_count", [b], "k"))),
-            ).toBe(noop);
+            ).toBe(noop - 1);
             // On the success path the fence ends nothing.
             expect(fenced.length).toBeGreaterThan(0);
             expect(fenced).toEqual(fenced.map(() => ({ ended: 0, stuck: [] })));
@@ -2003,7 +2005,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
                      const killing =
                         (read: typeof held.pg): typeof held.pg =>
                         async (query) => {
-                           if (query.includes("ducklake_snapshot_changes")) {
+                           if (
+                              query.includes("ducklake_snapshot_changes") &&
+                              !query.includes('"kind":"define"')
+                           ) {
                               const [{ pid }] = await held.pg(
                                  "SELECT pg_backend_pid() AS pid",
                               );
@@ -3870,6 +3875,251 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(failed.message).toContain("failed to offload");
          expect(await snapshotId()).toBe(snapshot);
          expect(await rowsOf("oom")).toHaveLength(3);
+      });
+   });
+
+   describe("a define (PUT … columnsFrom)", () => {
+      const define = (
+         table: string,
+         objects: string[],
+         key: string[] = ["id"],
+      ) =>
+         admin.putTable(
+            CATALOG,
+            "s",
+            table,
+            { columnsFrom: { objects, key } },
+            true,
+         );
+
+      const columnsOf = async (table: string) =>
+         (await admin.getTable(CATALOG, "s", table)).columns.map(
+            (c) => `${c.name} ${c.type}`,
+         );
+
+      /** The latest snapshot that carries a record (a flush after a copy writes one that does not). */
+      async function latestRecord() {
+         const [row] = await superuser(
+            `select author, commit_message, commit_extra_info from ${CATALOG}.ducklake_snapshot_changes where commit_extra_info is not null order by snapshot_id desc limit 1`,
+            DB,
+         );
+         return row;
+      }
+
+      it("answers 201 with the table empty and readable, takes a load into it, and refuses a second define as 412 in any case", async () => {
+         const a = await parquet(
+            "SELECT i AS id, 'v' || i AS v FROM range(1, 4) t(i)",
+         );
+         const { table, created } = await define("dfn", [a]);
+         expect(created).toBe(true);
+         expect(table.columns.map((c) => `${c.name} ${c.type}`)).toEqual([
+            "id BIGINT",
+            "v VARCHAR",
+         ]);
+         expect(table.rowCount).toBe(0);
+         expect(await latestRecord()).toMatchObject({
+            author: "publisher-admin",
+            commit_extra_info: '{"publisherTable":1,"kind":"define"}',
+         });
+         expect(await rowsOf("dfn")).toEqual([]);
+         expect(await merge("dfn", [a])).toMatchObject({
+            rowsInserted: 3,
+            rowCount: 3,
+         });
+         expect(await rowsOf("dfn")).toHaveLength(3);
+         for (const name of ["dfn", "DFN"]) {
+            const again = await refusal(define(name, [a]));
+            expect([again.status, again.reason]).toEqual([412, "TABLE_EXISTS"]);
+         }
+      });
+
+      it("is no contract until a load writes it: a first load that fails does not pin its layout, and a corrected file with a changed type loads", async () => {
+         const first = await parquet(
+            "SELECT i AS id, i AS price FROM range(1, 4) t(i)",
+         );
+         await define("pin", [first]);
+         const nullKey = await parquet(
+            "SELECT * FROM (VALUES (NULL::BIGINT, 5::BIGINT), (2::BIGINT, 6::BIGINT)) t(id, price)",
+         );
+         const failed = await refusal(merge("pin", [nullKey]));
+         expect([
+            failed.status,
+            failed.reason,
+            failed.detail?.violation,
+         ]).toEqual([422, "LOAD_COLUMN_MISMATCH", "null_key"]);
+         const corrected = await parquet(
+            "SELECT i AS id, 'p' || i AS price FROM range(1, 4) t(i)",
+         );
+         expect(await merge("pin", [corrected])).toMatchObject({
+            rowsInserted: 3,
+            rowCount: 3,
+         });
+         expect(await columnsOf("pin")).toEqual(["id BIGINT", "price VARCHAR"]);
+      });
+
+      it("leaves a table DDL made, and one a load emptied, to the contract they have", async () => {
+         const typed = await parquet(
+            "SELECT i AS id, 'p' || i AS price FROM range(1, 4) t(i)",
+         );
+         await sql(
+            writer,
+            `CREATE TABLE ${CATALOG}.s.ddl_empty (id BIGINT, price BIGINT)`,
+         );
+         const ddl = await refusal(merge("ddl_empty", [typed]));
+         expect([ddl.status, ddl.detail?.violation]).toEqual([
+            422,
+            "type_change",
+         ]);
+
+         const numbers = await parquet(
+            "SELECT i AS id, i AS price FROM range(1, 4) t(i)",
+         );
+         await merge("emptied", [numbers]);
+         await load("emptied", {
+            mode: "replace",
+            key: ["id"],
+            objects: [
+               await parquet(
+                  "SELECT 1::BIGINT AS id, 1::BIGINT AS price WHERE false",
+               ),
+            ],
+            maxDeletedRows: 3,
+         });
+         expect(await rowsOf("emptied", "id::INTEGER AS id")).toEqual([]);
+         const emptied = await refusal(merge("emptied", [typed]));
+         expect([emptied.status, emptied.detail?.violation]).toEqual([
+            422,
+            "type_change",
+         ]);
+      });
+
+      it("takes only the table's lock: busy while a load holds it, and not blocked by the load slot", async () => {
+         const a = await parquet("SELECT 1::BIGINT AS id");
+         await admin.withTableLock(CATALOG, "s", "busy", async () => {
+            const error = await refusal(define("busy", [a]));
+            expect([error.status, error.reason]).toEqual([503, "LOAD_BUSY"]);
+         });
+         const held = loadSlots.tryAcquire()!;
+         try {
+            expect((await define("busy", [a])).created).toBe(true);
+         } finally {
+            held.release();
+         }
+      });
+
+      it("refuses a missing schema, a reserved one, and the objects a load refuses", async () => {
+         const a = await parquet("SELECT 1::BIGINT AS id");
+         const put = (schema: string, objects: string[]) =>
+            refusal(
+               admin.putTable(
+                  CATALOG,
+                  schema,
+                  "x",
+                  { columnsFrom: { objects } },
+                  true,
+               ),
+            );
+         expect((await put("nope", [a])).reason).toBe("SCHEMA_NOT_FOUND");
+         expect((await put("main", [a])).reason).toBe("SCHEMA_RESERVED");
+         const outside = await put("s", [join(root, "elsewhere.parquet")]);
+         expect([outside.status, outside.reason]).toEqual([
+            400,
+            "OBJECT_OUTSIDE_DATA_PATH",
+         ]);
+         const missing = await put("s", [
+            join(dataPath, "staging", "absent.parquet"),
+         ]);
+         expect([missing.status, missing.reason]).toEqual([
+            422,
+            "OBJECT_UNREADABLE",
+         ]);
+         expect(
+            (await admin.listTables(CATALOG, "s")).map((t) => t.name),
+         ).not.toContain("x");
+      });
+
+      it("answers a define that lost the race to another as a conflict, in either of DuckLake's words", async () => {
+         const a = await parquet("SELECT 1::BIGINT AS id");
+         const params = {
+            destinationName: CATALOG,
+            destinationConnection: {
+               name: CATALOG,
+               type: "ducklake",
+               ducklakeConnection: {
+                  catalog: {
+                     postgresConnection: { connectionString: conninfo },
+                     metadataSchema: CATALOG,
+                  },
+               },
+            } as components["schemas"]["Connection"],
+            schemaName: "s",
+            tableName: "defined_twice",
+            key: ["id"],
+            objects: [a],
+         };
+         const settled = await Promise.allSettled([
+            defineStorageTable(params),
+            defineStorageTable(params),
+         ]);
+         expect(settled.map((r) => r.status).sort()).toEqual([
+            "fulfilled",
+            "rejected",
+         ]);
+         const lost = settled.find((r) => r.status === "rejected");
+         expect((lost as PromiseRejectedResult).reason).toBeInstanceOf(
+            ConflictError,
+         );
+      });
+
+      it("lets a keyed retry of the load that replaced the empty table replay it", async () => {
+         const a = await parquet(
+            "SELECT i AS id, i AS price FROM range(1, 4) t(i)",
+         );
+         await define("replay", [a]);
+         const changed = await parquet(
+            "SELECT i AS id, 'p' || i AS price FROM range(1, 4) t(i)",
+         );
+         const body = { mode: "merge", key: ["id"], objects: [changed] };
+         const first = await admin.loadTable(
+            CATALOG,
+            "s",
+            "replay",
+            body,
+            "run-1",
+         );
+         const retry = await admin.loadTable(
+            CATALOG,
+            "s",
+            "replay",
+            body,
+            "run-1",
+         );
+         expect(first.created).toBe(true);
+         expect(retry).toMatchObject({ created: true });
+         expect((retry.load as Load).id).toBe((first.load as Load).id);
+         expect(
+            await rowsOf("replay", "id::INTEGER AS id, price AS v"),
+         ).toHaveLength(3);
+      });
+
+      it("records a {source} PUT's commit as a copy, which no load read finds", async () => {
+         const file = join(dataPath, "staging", "copy.csv");
+         mkdirSync(dirname(file), { recursive: true });
+         writeFileSync(file, "id,v\n1,a\n");
+         const source = { uri: file, format: "csv" };
+         await admin.putTable(CATALOG, "s", "copied", { source }, true);
+         expect(await latestRecord()).toMatchObject({
+            author: "publisher-admin",
+            commit_extra_info: JSON.stringify({
+               publisherTable: 1,
+               kind: "copy",
+               // The digest is of the source as validated: its options default to none.
+               requestDigest: canonicalSha({ ...source, options: {} }),
+               created: true,
+            }),
+         });
+         const listed = await admin.listLoads(CATALOG, "s", "copied", 10);
+         expect(listed.items).toEqual([]);
       });
    });
 });

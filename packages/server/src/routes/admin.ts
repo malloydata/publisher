@@ -175,6 +175,7 @@ export function registerAdminRoutes(
             req.params.tableName,
             req.body ?? {},
             req.get("If-None-Match") === "*",
+            req.get("Idempotency-Key"),
          );
          res.status(created ? 201 : 200).json(result);
       }),

@@ -336,12 +336,14 @@ paths:
     put:
       tags: [tables]
       operationId: put-table
-      summary: Create or replace a table from a source
+      summary: Create or replace a table from a source, or define an empty one
       description: |
         The schema may not be the one a storage destination builds into
-        (`409 SCHEMA_IS_DESTINATION`, below).
+        (`409 SCHEMA_IS_DESTINATION`, below). The body is exactly one of
+        `source` (a copy, below) and `columnsFrom` (a define, further below);
+        both, neither or any other key is `400 INVALID_REQUEST`.
 
-        Writes the table from `source`: one CSV, Parquet, Excel or JSON object
+        **A copy** writes the table from `source`: one CSV, Parquet, Excel or JSON object
         under the catalog's data path, the only location the session can read.
         The bytes are rewritten as the catalog's own Parquet, never registered
         in place and never left as rows in the catalog database, so an
@@ -361,13 +363,43 @@ paths:
         credential, a full spill disk), and a retry is safe: it writes the whole
         table from the same object again. `201` when the table is new,
         `200` when it replaced one; with `If-None-Match: *` an existing table is
-        refused with `412 TABLE_EXISTS`. Synchronous: it answers when the table
-        is written.
+        refused with `412 TABLE_EXISTS`, which finds the table by its name
+        whatever the case. Synchronous: it answers when the table is written.
+        The snapshot that writes the table carries a copy record
+        (`{"publisherTable":1,"kind":"copy",…}`), which is no load and which
+        the Load resource never lists.
+
+        **A define** (`columnsFrom`) creates the table empty, with the columns a
+        first load of `columnsFrom.objects` would give it, so that a package
+        that names the table compiles before its first load succeeds. The
+        columns come from the objects' Parquet footers alone: no row is read or
+        written. `columnsFrom.key` (as a load's) names columns the objects
+        must hold, and is refused the same way
+        (`422 LOAD_COLUMN_MISMATCH` with `missing_key`, `null_key`,
+        `case_collision`, `no_columns` or `reserved_name`); an object outside
+        the data path is `400 OBJECT_OUTSIDE_DATA_PATH` and one that cannot be
+        read is `422 OBJECT_UNREADABLE`. A define needs `If-None-Match: *`
+        (a define never replaces a table) and refuses an `Idempotency-Key`
+        (a resend answers `412 TABLE_EXISTS`). It is refused in `main`
+        (`400 SCHEMA_RESERVED`), as a load is, and answers `201` with the table
+        and `rowCount` 0. It takes the table's lock, as a load does, and
+        answers `503 LOAD_BUSY` when it is held; it takes no load slot, since
+        it writes no data. The snapshot carries a define record
+        (`{"publisherTable":1,"kind":"define"}`).
+
+        A table a define made is no contract until a load writes it: while it
+        holds no row, a load takes the objects' own layout (a changed type, a
+        dropped column), and replaces the table only when it writes rows or its
+        layout differs, so a corrected file is not held to a layout an earlier,
+        failed file chose. A table made any other way, and one a load has
+        emptied, keeps its columns. The define record lasts as long as its
+        snapshot, and a column added to a defined table before its first load
+        is replaced by that load.
       parameters:
         - name: If-None-Match
           in: header
           required: false
-          description: "`*` to create only, refusing a table that exists."
+          description: "`*` to create only, refusing a table that exists. Required for a define."
           schema:
             type: string
             enum: ["*"]
@@ -402,19 +434,19 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "412":
-          description: "`If-None-Match: *` and the table exists (`TABLE_EXISTS`)"
+          description: "`If-None-Match: *` and the table exists, whatever the case of its name (`TABLE_EXISTS`); always the answer to a define of a table that exists"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: The source object is missing, is not the format it claims, or holds a value its column cannot (`OBJECT_UNREADABLE`), or the write outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`); nothing was written, and a retry fails the same way
+          description: The source object is missing, is not the format it claims, or holds a value its column cannot (`OBJECT_UNREADABLE`), or the write outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`); or a define's objects or key break the table contract (`LOAD_COLUMN_MISMATCH`); nothing was written, and a retry fails the same way
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or this server is already running a load or table write (`LOAD_BUSY`); the write was refused, not queued, so retry
+          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or this server is already running a load or table write, or the table's lock is held (`LOAD_BUSY`); the write was refused, not queued, so retry
           content:
             application/json:
               schema:
@@ -459,7 +491,8 @@ paths:
         storage destination builds into (`409 SCHEMA_IS_DESTINATION`, below).
 
         Applies Parquet objects under the catalog's data path to the table,
-        creating it when it does not exist. `merge` upserts the objects' rows by
+        creating it when it does not exist (or, with the layout of the objects,
+        when it is an empty table a define made). `merge` upserts the objects' rows by
         `key`; `replace` makes the table equal to the objects, by `key` when one
         is given and as a whole table when not (a replace is the whole stream in
         one call). A replace that would delete more rows than `maxDeletedRows`
@@ -1108,11 +1141,47 @@ components:
             `month`, `day`, `hour` or `bucket(N)`
 
     TableWrite:
+      description: Exactly one of `source` and `columnsFrom`
+      oneOf:
+        - $ref: "#/components/schemas/TableCopy"
+        - $ref: "#/components/schemas/TableDefinition"
+
+    TableCopy:
       type: object
       required: [source]
       properties:
         source:
           $ref: "#/components/schemas/ObjectSource"
+      additionalProperties: false
+
+    TableDefinition:
+      type: object
+      required: [columnsFrom]
+      properties:
+        columnsFrom:
+          type: object
+          required: [objects]
+          description: The Parquet objects whose footers give the table its columns, as a first load of them would
+          properties:
+            objects:
+              type: array
+              minItems: 1
+              maxItems: 1000
+              uniqueItems: true
+              items:
+                type: string
+              description: Parquet objects under the catalog's data path
+            key:
+              type: array
+              minItems: 1
+              maxItems: 16
+              uniqueItems: true
+              items:
+                type: string
+                pattern: "^[a-z_][a-z0-9_]*$"
+              description: Columns the objects must hold, as a load's `key`; the table is created with them first
+          additionalProperties: false
+      additionalProperties: false
 
     ObjectSource:
       type: object

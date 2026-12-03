@@ -68,7 +68,8 @@ import { refuseUnderSimulation } from "./simulation";
 import { containsStatementSeparator } from "./single_select";
 import { withStatementUsage } from "./statement_usage";
 import {
-   LOAD_COMMIT_AUTHOR,
+   DEFINE_RECORD_PREFIX,
+   LOAD_RECORD_PREFIX,
    type LoadFormat,
    type LoadOptions,
    type LoadRecord,
@@ -79,6 +80,7 @@ import {
    LoadRefusalError,
    PostApplyError,
    checkFilesPresent,
+   defineStorageTable,
    flushCommittedLoad,
    loadStorageTable,
    mergeStorageTable,
@@ -685,24 +687,38 @@ export class CatalogAdmin {
    }
 
    /**
-    * Creates or replaces a table from one object under the catalog's data path.
-    * `ifAbsent` refuses a table that exists (the `If-None-Match: *`
-    * precondition). Returns the table and whether it is new.
+    * Creates or replaces a table from one object under the catalog's data path
+    * (`source`), or defines one empty from the columns Parquet objects would
+    * give it (`columnsFrom`, see {@link defineTable}). `ifAbsent` refuses a
+    * table that exists (the `If-None-Match: *` precondition). Returns the table
+    * and whether it is new.
     */
    async putTable(
       name: string,
       schema: string,
       table: string,
-      request: { source?: unknown },
+      body: unknown,
       ifAbsent: boolean,
+      idempotencyKey?: string,
    ): Promise<{ table: CatalogTable; created: boolean }> {
       refuseUnderSimulation("writing a catalog table");
       // Before the load slot, so a reserved name never waits for one.
       attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
       identifier(table, "table");
+      const write = tableWrite(body);
+      if ("columnsFrom" in write) {
+         return this.defineTable(
+            name,
+            schema,
+            table,
+            write.columnsFrom,
+            ifAbsent,
+            idempotencyKey,
+         );
+      }
       this.refuseDestinationSchema(name, schema);
-      const source = tableSource(request.source);
+      const { source } = write;
       // Taken first, as a load takes it, so a busy server refuses before reading anything.
       const created = await withLoadSlot(async () => {
          const owner = await this.withCatalogDatabase(async (pg) => {
@@ -712,13 +728,11 @@ export class CatalogAdmin {
          // A schema that does not exist answers 404 (SCHEMA_NOT_FOUND) here,
          // before anything is read.
          const existing = await this.listTables(name, schema);
-         const exists = existing.some((t) => t.name === table);
+         const exists = existing.some(
+            (t) => t.name.toLowerCase() === table.toLowerCase(),
+         );
          if (exists && ifAbsent) {
-            throw new CatalogAdminError(
-               412,
-               "TABLE_EXISTS",
-               `Table '${schema}.${table}' already exists in catalog '${name}'.`,
-            );
+            throw tableExists(name, schema, table);
          }
          const mode = ifAbsent ? "create" : "replace";
          try {
@@ -740,6 +754,12 @@ export class CatalogAdmin {
                      format: source.format,
                      options: source.options,
                      mode,
+                     record: {
+                        publisherTable: 1,
+                        kind: "copy",
+                        requestDigest: canonicalSha(source),
+                        created: !exists,
+                     },
                   }),
                (r) => r.rowCount,
             );
@@ -747,11 +767,7 @@ export class CatalogAdmin {
             // Another create-only PUT won the race between the existence check
             // and the load: the same answer as if it had come first.
             if (ifAbsent && error instanceof ConflictError) {
-               throw new CatalogAdminError(
-                  412,
-                  "TABLE_EXISTS",
-                  `Table '${schema}.${table}' already exists in catalog '${name}'.`,
-               );
+               throw tableExists(name, schema, table);
             }
             const mapped = this.redacted(error);
             // Once the table is committed, "nothing was written" would mislead.
@@ -769,6 +785,80 @@ export class CatalogAdmin {
          return !exists;
       });
       return { table: await this.getTable(name, schema, table), created };
+   }
+
+   /**
+    * Creates a table empty, with the columns a first load of the objects would
+    * give it, and answers it with no row: so a package that names it compiles
+    * before its first load succeeds. Never replaces (`If-None-Match: *` is
+    * required) and takes only the table's lock, not the load slot: it writes
+    * nothing but the table's definition, so it is no load to queue behind one.
+    * It also takes no fence, which would end an in-doubt load's commit for the
+    * sake of an optional call. A resend finds the table and answers 412.
+    */
+   private async defineTable(
+      name: string,
+      schema: string,
+      table: string,
+      definition: TableDefinition,
+      ifAbsent: boolean,
+      idempotencyKey: string | undefined,
+   ): Promise<{ table: CatalogTable; created: true }> {
+      refuseReserved(schema, TABLE_SCHEMA_HINT);
+      this.refuseDestinationSchema(name, schema);
+      if (!ifAbsent) {
+         throw badRequest(
+            "'columnsFrom' needs 'If-None-Match: *': a define never replaces a table.",
+         );
+      }
+      if (idempotencyKey !== undefined) {
+         throw badRequest(
+            "'columnsFrom' takes no Idempotency-Key: a resend answers 412 TABLE_EXISTS.",
+         );
+      }
+      await this.withTableLock(name, schema, table, async ({ pg, tag }) => {
+         await this.requireCatalog(pg, name);
+         await requireRecordedSchema(pg, name, schema);
+         // On the lock's connection and by folded name, as a load finds its table.
+         if (await liveTableExists(pg, name, schema, table)) {
+            throw tableExists(name, schema, table);
+         }
+         const owner = await this.schemaOwner(pg, name);
+         try {
+            await withStatementUsage(
+               {
+                  environment: "",
+                  connection: name,
+                  catalog: name,
+                  surface: "load",
+               },
+               () =>
+                  defineStorageTable({
+                     destinationName: name,
+                     destinationConnection: this.connection(name, owner, tag),
+                     schemaName: schema,
+                     tableName: table,
+                     ...definition,
+                  }),
+            );
+         } catch (error) {
+            // Another define or load created it between the check and the commit.
+            if (error instanceof ConflictError) {
+               throw tableExists(name, schema, table);
+            }
+            throw this.loadFailure(error);
+         }
+      });
+      logger.info("Defined a table in a DuckLake catalog", {
+         catalog: name,
+         schema,
+         table,
+         objects: definition.objects.length,
+      });
+      return {
+         table: await this.getTable(name, schema, table),
+         created: true,
+      };
    }
 
    /** Drops a table. A table that does not exist is not an error. */
@@ -1245,6 +1335,12 @@ export class CatalogAdmin {
                };
                let applied: { outcome: LoadOutcome; stored?: StoredLoad };
                try {
+                  const defined = await readDefinedTable(
+                     pg,
+                     name,
+                     schema,
+                     table,
+                  );
                   applied = await withStatementUsage(
                      {
                         environment: "",
@@ -1259,6 +1355,7 @@ export class CatalogAdmin {
                                  ...request,
                                  ...target,
                                  record,
+                                 defined,
                                  assertLockHeld,
                               }),
                            };
@@ -1420,7 +1517,7 @@ export class CatalogAdmin {
          return new CatalogAdminError(
             404,
             "SCHEMA_NOT_FOUND",
-            "The schema was dropped before the load began.",
+            "The schema was dropped before the write began.",
          );
       }
       return (
@@ -1749,6 +1846,54 @@ function tableSource(value: unknown): TableSource {
    };
 }
 
+const tableExists = (catalog: string, schema: string, table: string) =>
+   new CatalogAdminError(
+      412,
+      "TABLE_EXISTS",
+      `Table '${schema}.${table}' already exists in catalog '${catalog}'.`,
+   );
+
+/** What a table PUT's body asks for: a copy of one object, or the definition of an empty table. */
+type TableWrite = { source: TableSource } | { columnsFrom: TableDefinition };
+
+/** The columns of a table a define creates, from the footers of `objects`; `key` is checked as a load's is. */
+interface TableDefinition {
+   key: string[];
+   objects: string[];
+}
+
+function tableWrite(value: unknown): TableWrite {
+   const body = value as Record<string, unknown> | undefined;
+   if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw badRequest("The request body must be a JSON object.");
+   }
+   onlyKeys(body, ["source", "columnsFrom"], "");
+   if ((body.source === undefined) === (body.columnsFrom === undefined)) {
+      throw badRequest(
+         "The body takes exactly one of 'source' and 'columnsFrom'.",
+      );
+   }
+   return body.columnsFrom === undefined
+      ? { source: tableSource(body.source) }
+      : { columnsFrom: tableDefinition(body.columnsFrom) };
+}
+
+function tableDefinition(value: unknown): TableDefinition {
+   const definition = value as Record<string, unknown> | undefined;
+   if (
+      !definition ||
+      typeof definition !== "object" ||
+      Array.isArray(definition)
+   ) {
+      throw badRequest("'columnsFrom' must be an object.");
+   }
+   onlyKeys(definition, ["objects", "key"], "columnsFrom.");
+   return {
+      key: loadKey(definition.key),
+      objects: loadObjects(definition.objects),
+   };
+}
+
 /** An object may carry only its own shape's keys, as the spec's `additionalProperties: false` says; `prefix` is the path the refusal names them under. */
 function onlyKeys(
    source: Record<string, unknown>,
@@ -1811,10 +1956,7 @@ function loadRequest(value: unknown): LoadRequest {
    if (mode !== "merge" && mode !== "replace") {
       throw badRequest("'mode' must be 'merge' or 'replace'.");
    }
-   const key = stringList(body.key, "key", MAX_LOAD_KEYS, LOAD_COLUMN) ?? [];
-   if (body.key !== undefined && key.length === 0) {
-      throw badRequest("'key' must list at least one column.");
-   }
+   const key = loadKey(body.key);
    if (mode === "merge" && key.length === 0) {
       throw badRequest("A merge needs a 'key'.");
    }
@@ -1840,10 +1982,7 @@ function loadRequest(value: unknown): LoadRequest {
          "'cursor' must be a lowercase column name ([a-z_][a-z0-9_]*).",
       );
    }
-   const objects = stringList(body.objects, "objects", MAX_LOAD_OBJECTS);
-   if (!objects || objects.length === 0) {
-      throw badRequest("'objects' must list at least one object.");
-   }
+   const objects = loadObjects(body.objects);
    return {
       ...(commitMessage !== undefined
          ? { commitMessage: commitMessage as string }
@@ -1856,6 +1995,24 @@ function loadRequest(value: unknown): LoadRequest {
          ? { maxDeletedRows: maxDeletedRows as number }
          : {}),
    };
+}
+
+/** A load's or a define's `key`: empty when absent, never an empty list. */
+function loadKey(value: unknown): string[] {
+   const key = stringList(value, "key", MAX_LOAD_KEYS, LOAD_COLUMN) ?? [];
+   if (value !== undefined && key.length === 0) {
+      throw badRequest("'key' must list at least one column.");
+   }
+   return key;
+}
+
+/** A load's or a define's `objects`: at least one. */
+function loadObjects(value: unknown): string[] {
+   const objects = stringList(value, "objects", MAX_LOAD_OBJECTS);
+   if (!objects || objects.length === 0) {
+      throw badRequest("'objects' must list at least one object.");
+   }
+   return objects;
 }
 
 /** An optional list of distinct strings, at most `max` long, each matching `pattern` when given. */
@@ -1965,12 +2122,76 @@ async function readLoads(
    return found.flatMap((r) => (r.stored ? [r.stored] : []));
 }
 
+/** A live table's `column` (a scalar subquery), found by its folded name in the catalog's own tables. */
+const liveTable = (
+   meta: string,
+   schema: string,
+   table: string,
+   column: "table_id" | "begin_snapshot",
+) =>
+   `(SELECT t.${column} FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
+   `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
+   "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)";
+
+/** Whether the catalog records a live table by this folded name. */
+async function liveTableExists(
+   pg: CatalogQuery,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<boolean> {
+   const found = await pg(
+      `SELECT 1 WHERE ${liveTable(pgIdent(catalog), schema, table, "table_id")} IS NOT NULL`,
+   );
+   return found.length > 0;
+}
+
 /**
- * A table's recorded loads, newest first, read on the catalog database itself
- * (one query) from the snapshots their records are the `extra_info` of. The
- * record is matched as text, then parsed and checked against the selection
- * here, never cast in SQL: a snapshot another writer annotated is a row with
- * no load, not an error.
+ * The snapshots whose record starts with `prefix` that also meet `where`, newest
+ * first, read on the catalog database itself (one query) from the snapshots
+ * their records are the `extra_info` of. The prefix is what keeps one kind of
+ * record from being read as another's.
+ */
+function readRecords(
+   pg: CatalogQuery,
+   meta: string,
+   prefix: string,
+   where: string[],
+   filter: { limit: number; oldestFirst?: boolean },
+): Promise<Record<string, unknown>[]> {
+   return pg(
+      "SELECT c.snapshot_id, " +
+         `to_char(s.snapshot_time AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS committed_at, ` +
+         "c.author, c.commit_message, c.commit_extra_info " +
+         `FROM ${meta}.ducklake_snapshot_changes c JOIN ${meta}.ducklake_snapshot s ON s.snapshot_id = c.snapshot_id ` +
+         `WHERE ${[`c.commit_extra_info LIKE ${pgLiteral(`${prefix}%`)}`, ...where].join(" AND ")} ` +
+         `ORDER BY c.snapshot_id ${filter.oldestFirst ? "ASC" : "DESC"} LIMIT ${filter.limit}`,
+   );
+}
+
+/** Whether the live table was made by a define: the snapshot that created it carries a define record. */
+async function readDefinedTable(
+   pg: CatalogQuery,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<boolean> {
+   const meta = pgIdent(catalog);
+   const found = await readRecords(
+      pg,
+      meta,
+      DEFINE_RECORD_PREFIX,
+      [`c.snapshot_id = ${liveTable(meta, schema, table, "begin_snapshot")}`],
+      { limit: 1 },
+   );
+   return found.length > 0;
+}
+
+/**
+ * A table's recorded loads, newest first (see {@link readRecords}). The record
+ * is matched as text, then parsed and checked against the selection here, never
+ * cast in SQL: a snapshot another writer annotated is a row with no load, not
+ * an error.
  */
 async function readLoadRows(
    pg: CatalogQuery,
@@ -1982,19 +2203,12 @@ async function readLoadRows(
    const meta = pgIdent(catalog);
    const has = (field: string, value: string) =>
       `position(${pgLiteral(`"${field}":${JSON.stringify(value)}`)} in c.commit_extra_info) > 0`;
-   const where = [
-      `c.author = ${pgLiteral(LOAD_COMMIT_AUTHOR)}`,
-      `c.commit_extra_info LIKE '{"publisherLoad":1,%'`,
-      has("table", foldedTableName(schema, table)),
-   ];
+   const where = [has("table", foldedTableName(schema, table))];
    if (filter.id) where.push(has("id", filter.id));
    if (filter.keyDigest) {
       where.push(
          has("keyDigest", filter.keyDigest),
-         `c.snapshot_id >= (SELECT t.begin_snapshot FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ` +
-            "ON t.schema_id = sc.schema_id " +
-            `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
-            "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)",
+         `c.snapshot_id >= ${liveTable(meta, schema, table, "begin_snapshot")}`,
       );
    }
    if (filter.below !== undefined) {
@@ -2003,13 +2217,7 @@ async function readLoadRows(
    if (filter.above !== undefined) {
       where.push(`c.snapshot_id > ${filter.above}`);
    }
-   const found = await pg(
-      "SELECT c.snapshot_id, " +
-         `to_char(s.snapshot_time AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS committed_at, ` +
-         "c.author, c.commit_message, c.commit_extra_info " +
-         `FROM ${meta}.ducklake_snapshot_changes c JOIN ${meta}.ducklake_snapshot s ON s.snapshot_id = c.snapshot_id ` +
-         `WHERE ${where.join(" AND ")} ORDER BY c.snapshot_id ${filter.oldestFirst ? "ASC" : "DESC"} LIMIT ${filter.limit}`,
-   );
+   const found = await readRecords(pg, meta, LOAD_RECORD_PREFIX, where, filter);
    const folded = foldedTableName(schema, table);
    return found.map((row) => {
       const snapshotId = Number(row.snapshot_id);
@@ -2071,10 +2279,7 @@ export async function readFilesSince(
       }
    }
    const meta = pgIdent(catalog);
-   const liveTable =
-      `(SELECT t.table_id FROM ${meta}.ducklake_table t JOIN ${meta}.ducklake_schema sc ON t.schema_id = sc.schema_id ` +
-      `WHERE sc.schema_name = ${pgLiteral(schema)} AND lower(t.table_name) = ${pgLiteral(table.toLowerCase())} ` +
-      "AND sc.end_snapshot IS NULL AND t.end_snapshot IS NULL)";
+   const tableId = liveTable(meta, schema, table, "table_id");
    const nextFileId = (snapshot: number) =>
       `COALESCE((SELECT next_file_id FROM ${meta}.ducklake_snapshot WHERE snapshot_id = ` +
       `(SELECT MAX(snapshot_id) FROM ${meta}.ducklake_snapshot WHERE snapshot_id <= ${snapshot})), 0)`;
@@ -2082,7 +2287,7 @@ export async function readFilesSince(
    const readByLiveData = `data_file_id IN (SELECT data_file_id FROM ${meta}.ducklake_data_file WHERE end_snapshot IS NULL)`;
    const live = (idColumn: string, from: string, extra = "") =>
       `SELECT ${idColumn} AS id, path FROM ${meta}.${from} ` +
-      `WHERE table_id = ${liveTable} AND end_snapshot IS NULL AND ${idColumn} >= ${nextFileId(fromSnapshot)}` +
+      `WHERE table_id = ${tableId} AND end_snapshot IS NULL AND ${idColumn} >= ${nextFileId(fromSnapshot)}` +
       (throughSnapshot === undefined
          ? ""
          : ` AND ${idColumn} < ${nextFileId(throughSnapshot)}`) +

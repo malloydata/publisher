@@ -148,6 +148,42 @@ describe("the admin listener", () => {
       expect(ifAbsent).toBe(true);
    });
 
+   it("routes a define PUT to the service with its body, If-None-Match and Idempotency-Key as given, and answers its 201", async () => {
+      const seen: unknown[] = [];
+      const app = createAdminApp(
+         catalogs({
+            putTable: async (_c, _s, _t, body, absent, key) => {
+               seen.push([body, absent, key]);
+               return {
+                  table: {
+                     schema: "s",
+                     name: "t",
+                     columns: [{ name: "id", type: "BIGINT" }],
+                     rowCount: 0,
+                     partitionedBy: [],
+                  },
+                  created: true,
+               };
+            },
+         }),
+         watch,
+      );
+      const path = "/api/v0/catalogs/ds_x/schemas/s/tables/t";
+      const body = {
+         columnsFrom: { objects: ["gs://b/p/a.parquet"], key: ["id"] },
+      };
+      const res = await request(app)
+         .put(path)
+         .set("If-None-Match", "*")
+         .send(body);
+      expect([res.status, res.body.rowCount]).toEqual([201, 0]);
+      await request(app).put(path).set("Idempotency-Key", "k").send(body);
+      expect(seen).toEqual([
+         [body, true, undefined],
+         [body, false, "k"],
+      ]);
+   });
+
    it("routes a load POST with the body and Idempotency-Key as given: 201 with a Location for a created load, 200 with none for a no-op, and a refusal's detail", async () => {
       const seen: unknown[] = [];
       let refuse: CatalogAdminError | undefined = undefined;

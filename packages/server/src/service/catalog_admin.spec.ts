@@ -6,7 +6,7 @@ import { createHash } from "crypto";
 import { readdirSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { parse } from "yaml";
-import { BadRequestError } from "../errors";
+import { BadRequestError, ConflictError } from "../errors";
 import { logger } from "../logger";
 import { loadSlots } from "../query_concurrency";
 import { resetInstrumentsForTesting } from "../telemetry";
@@ -30,10 +30,12 @@ import {
 import type { Environment } from "./environment";
 import type { LoadedEnvironmentsReader } from "./environment_ports";
 import * as tableLoad from "./materialization/run/storage_table_load";
+import { canonicalSha } from "./package_revision";
 import * as pgConninfo from "./postgres_conninfo";
 import {
    CommittedLoadError,
    FlushOutcomeUnknownError,
+   LOAD_RECORD_PREFIX,
    LoadRefusalError,
    PostApplyError,
    loadLayout,
@@ -238,6 +240,26 @@ describe("a storage destination's schema", () => {
       expect((error as CatalogAdminError).message).toContain(
          "built by Publisher",
       );
+   });
+
+   it("is refused as the target of a define, as of a copy", async () => {
+      const a = adminOver([
+         {
+            name: "prod",
+            destinations: [lake("dest", "c", "materialized")],
+         },
+      ]);
+      expect(
+         await refusalOf(() =>
+            a.putTable(
+               "c",
+               "Materialized",
+               "t",
+               { columnsFrom: { objects: ["o"] } },
+               true,
+            ),
+         ),
+      ).toEqual([409, "SCHEMA_IS_DESTINATION"]);
    });
 
    it("is main when the destination sets no destinationSchema: a PUT is refused as the destination's, a load as reserved", async () => {
@@ -1916,6 +1938,8 @@ describe("a load whose commit or flush outcome is unknown", () => {
       flush?: Error;
       filesError?: Error;
       lockLost?: boolean;
+      /** The live table was made by a define. */
+      defined?: boolean;
    }
 
    /** What a load answers, and the order of what it ran, with the lock, the merge and the file checks doubled. */
@@ -1926,6 +1950,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
       const internals = target as unknown as Record<string, unknown>;
       const order: string[] = [];
       let record: { id: string; requestDigest: string } | undefined;
+      let defined: boolean | undefined;
       const answers = [...(s.fences ?? [])];
       let fenced = 0;
       const stored = (snapshot: number, extra: Record<string, unknown>) => ({
@@ -1943,6 +1968,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
       });
       const pg = async (sql: string) => {
          if (sql.includes("ducklake_snapshot_changes")) {
+            if (sql.includes('"kind":"define"')) return s.defined ? [{}] : [];
             if (sql.includes('"keyDigest"')) {
                order.push("earlier");
                return s.earlier
@@ -2011,9 +2037,11 @@ describe("a load whose commit or flush outcome is unknown", () => {
          ),
          spyOn(tableLoad, "mergeStorageTable").mockImplementation(((params: {
             record: { id: string; requestDigest: string };
+            defined?: boolean;
          }) => {
             order.push("merge");
             record = params.record;
+            defined = params.defined;
             return (
                s.merge?.() ??
                Promise.resolve({ result: RESULT, committedAfter: 5 })
@@ -2045,6 +2073,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
             outcome,
             order: order.slice(order.indexOf("fence") + 1),
             record,
+            defined,
             checked,
             warns: warn.mock.calls.map((c) => String(c[0])),
             errors: error.mock.calls.map((c) => String(c[0])),
@@ -2067,6 +2096,11 @@ describe("a load whose commit or flush outcome is unknown", () => {
       (digestOf ??= (await run({})).record!.requestDigest);
 
    const after = (order: string[]) => order.slice(order.indexOf("merge") + 1);
+
+   it("hands the load whether the live table was made by a define", async () => {
+      expect((await run({ defined: true })).defined).toBe(true);
+      expect((await run({})).defined).toBe(false);
+   });
 
    it("answers a commit that reported failure but committed, metered, after fencing and before reading back", async () => {
       const { outcome, order, warns, usage, checked } = await run({
@@ -2354,5 +2388,401 @@ describe("a load whose commit or flush outcome is unknown", () => {
       const held = await run({ merge: async () => failure() });
       expect(held.outcome).not.toBeInstanceOf(CatalogAdminError);
       expect(held.outcome.message).toContain("terminating connection");
+   });
+});
+
+describe("a table PUT's body", () => {
+   const definition = { objects: ["gs://b/p/a.parquet"], key: ["id"] };
+   const refused = (body: unknown, ifAbsent = true, idempotencyKey?: string) =>
+      admin.putTable("c", "s", "t", body, ifAbsent, idempotencyKey).then(
+         () => undefined,
+         (e) => e as CatalogAdminError,
+      );
+
+   it.each([
+      ["both forms", { source, columnsFrom: definition }, "exactly one"],
+      ["neither form", {}, "exactly one"],
+      [
+         "a body that is not an object",
+         [definition],
+         "body must be a JSON object",
+      ],
+      [
+         "an unknown top-level key beside columnsFrom",
+         { columnsFrom: definition, bogus: 1 },
+         "Unknown key 'bogus'.",
+      ],
+      [
+         "an unknown top-level key beside source",
+         { source, bogus: 1 },
+         "Unknown key 'bogus'.",
+      ],
+      [
+         "a columnsFrom that is not an object",
+         { columnsFrom: "x" },
+         "'columnsFrom' must be an object",
+      ],
+      [
+         "a key columnsFrom does not take",
+         { columnsFrom: { ...definition, mode: "merge" } },
+         "Unknown key 'columnsFrom.mode'.",
+      ],
+      [
+         "no objects",
+         { columnsFrom: { key: ["id"] } },
+         "'objects' must list at least one object.",
+      ],
+      [
+         "an empty list of objects",
+         { columnsFrom: { objects: [] } },
+         "'objects' must list at least one object.",
+      ],
+      [
+         "the same object twice",
+         { columnsFrom: { objects: ["o", "o"] } },
+         "'objects' must be a list of at most 1000 distinct object URIs.",
+      ],
+      [
+         "a key that is not a lowercase column name",
+         { columnsFrom: { ...definition, key: ["ID"] } },
+         "'key' must be a list of at most 16 distinct lowercase column names",
+      ],
+      [
+         "an empty key",
+         { columnsFrom: { ...definition, key: [] } },
+         "'key' must list at least one column.",
+      ],
+   ])(
+      "is refused as a 400 for %s, before any lock",
+      async (_, body, message) => {
+         const error = await refused(body);
+         expect(error).toBeInstanceOf(CatalogAdminError);
+         expect([error!.status, error!.reason]).toEqual([
+            400,
+            "INVALID_REQUEST",
+         ]);
+         expect(error!.message).toContain(message);
+      },
+   );
+
+   it("takes a define that has no key, as a table without one", async () => {
+      const error = await refused({ columnsFrom: { objects: ["o"] } });
+      // Past every refusal, it fails reaching the unreachable catalog database.
+      expect((error as Error).message).not.toMatch(/INVALID/);
+      expect(error).not.toBeInstanceOf(CatalogAdminError);
+   });
+
+   it("refuses a define without If-None-Match, and one with an Idempotency-Key", async () => {
+      const without = await refused({ columnsFrom: definition }, false);
+      expect([without!.status, without!.reason]).toEqual([
+         400,
+         "INVALID_REQUEST",
+      ]);
+      expect(without!.message).toContain("If-None-Match: *");
+      const keyed = await refused({ columnsFrom: definition }, true, "run-1");
+      expect([keyed!.status, keyed!.reason]).toEqual([400, "INVALID_REQUEST"]);
+      expect(keyed!.message).toContain("Idempotency-Key");
+   });
+
+   it("refuses a define into a reserved schema as a load is, saying where tables go", async () => {
+      for (const schema of ["main", "Main"]) {
+         const error = (await admin
+            .putTable("c", schema, "t", { columnsFrom: definition }, true)
+            .catch((e) => e)) as CatalogAdminError;
+         expect([error.status, error.reason]).toEqual([400, "SCHEMA_RESERVED"]);
+         expect(error.message).toContain(
+            "PUT /catalogs/{catalog}/schemas/{schema}",
+         );
+      }
+   });
+});
+
+describe("a define (PUT … columnsFrom)", () => {
+   const columnsFrom = { objects: ["gs://b/p/a.parquet"], key: ["id"] };
+   const TABLE = {
+      schema: "s",
+      name: "t",
+      columns: [{ name: "id", type: "BIGINT" }],
+      rowCount: 0,
+      partitionedBy: [],
+   };
+
+   interface Scenario {
+      /** The live table the catalog database finds, if any. */
+      exists?: boolean;
+      /** What the lock does in place of running its body. */
+      lock?: () => Promise<never>;
+      define?: () => Promise<void>;
+      table?: string;
+   }
+
+   /** The define, with the lock, the catalog database and the write doubled. */
+   async function run(s: Scenario = {}) {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const queries: string[] = [];
+      const locked: string[][] = [];
+      const pg = async (sql: string) => {
+         queries.push(sql);
+         if (sql.includes("ducklake_table")) return s.exists ? [{}] : [];
+         return sql.includes("ducklake_schema") ? [{}] : [];
+      };
+      const defined: Record<string, unknown>[] = [];
+      const spies = [
+         spyOn(target, "withTableLock").mockImplementation(((
+            name: string,
+            schema: string,
+            table: string,
+            fn: (lock: unknown) => unknown,
+         ) => {
+            locked.push([name, schema, table]);
+            return s.lock
+               ? s.lock()
+               : fn({ pg, tag: "publisher-load:00ff00ff00ff00ff" });
+         }) as never),
+         spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+            undefined as never,
+         ),
+         spyOn(internals, "schemaOwner" as never).mockResolvedValue(
+            "o" as never,
+         ),
+         spyOn(target, "getTable").mockResolvedValue(TABLE as never),
+         spyOn(tableLoad, "defineStorageTable").mockImplementation(((
+            params: Record<string, unknown>,
+         ) => {
+            defined.push(params);
+            return s.define?.() ?? Promise.resolve();
+         }) as never),
+      ];
+      try {
+         const outcome = await target
+            .putTable("c", "s", s.table ?? "t", { columnsFrom }, true)
+            .catch((e) => e);
+         return { outcome, queries, locked, defined };
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   }
+
+   it("answers the empty table, defined from the objects and key, under the table's lock", async () => {
+      const { outcome, locked, defined } = await run();
+      expect(outcome).toEqual({ table: TABLE, created: true });
+      expect(locked).toEqual([["c", "s", "t"]]);
+      expect(defined).toHaveLength(1);
+      expect(defined[0]).toMatchObject({
+         destinationName: "c",
+         schemaName: "s",
+         tableName: "t",
+         ...columnsFrom,
+      });
+   });
+
+   it("takes no load slot: it runs while this process's slot is held", async () => {
+      const held = loadSlots.tryAcquire()!;
+      try {
+         const { outcome, defined } = await run();
+         expect(outcome).toEqual({ table: TABLE, created: true });
+         expect(defined).toHaveLength(1);
+      } finally {
+         held.release();
+      }
+   });
+
+   it("answers a held table lock as 503 LOAD_BUSY, as the lock raises it, and writes nothing", async () => {
+      const busy = new CatalogAdminError(
+         503,
+         "LOAD_BUSY",
+         "A load of 'c.s.t' is already running.",
+      );
+      const { outcome, defined } = await run({
+         lock: () => Promise.reject(busy),
+      });
+      expect(outcome).toBe(busy);
+      expect(defined).toEqual([]);
+   });
+
+   it("answers a table that exists as 412 TABLE_EXISTS, found by its folded name, without writing", async () => {
+      const { outcome, queries, defined } = await run({
+         exists: true,
+         table: "T",
+      });
+      expect([outcome.status, outcome.reason]).toEqual([412, "TABLE_EXISTS"]);
+      expect(defined).toEqual([]);
+      expect(queries.some((q) => q.includes("lower(t.table_name) = 't'"))).toBe(
+         true,
+      );
+   });
+
+   it("answers a table another transaction created first as 412 TABLE_EXISTS", async () => {
+      const { outcome } = await run({
+         define: () =>
+            Promise.reject(
+               new ConflictError("Table 's.t' already exists in 'c'."),
+            ),
+      });
+      expect([outcome.status, outcome.reason]).toEqual([412, "TABLE_EXISTS"]);
+   });
+
+   it("answers a schema dropped meanwhile as 404, and leaves any other failure to answer 500", async () => {
+      const dropped = await run({
+         define: () =>
+            Promise.reject(
+               new Error(
+                  'Binder Error: Schema "s" not found in DuckLakeCatalog "c"',
+               ),
+            ),
+      });
+      expect([dropped.outcome.status, dropped.outcome.reason]).toEqual([
+         404,
+         "SCHEMA_NOT_FOUND",
+      ]);
+      const other = new Error("boom");
+      expect((await run({ define: () => Promise.reject(other) })).outcome).toBe(
+         other,
+      );
+   });
+
+   it("answers an object the objects refuse as the load does", async () => {
+      const { outcome } = await run({
+         define: () =>
+            Promise.reject(
+               new LoadRefusalError(
+                  "LOAD_COLUMN_MISMATCH",
+                  "Key column 'id' is not a column of the objects.",
+                  {
+                     violation: "missing_key",
+                  },
+               ),
+            ),
+      });
+      expect([
+         outcome.status,
+         outcome.reason,
+         outcome.detail?.violation,
+      ]).toEqual([422, "LOAD_COLUMN_MISMATCH", "missing_key"]);
+   });
+});
+
+describe("a {source} PUT", () => {
+   const put = async (
+      existing: { name: string }[],
+      ifAbsent: boolean,
+      table = "t",
+   ) => {
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      const written: Record<string, unknown>[] = [];
+      const spies = [
+         spyOn(internals, "withCatalogDatabase" as never).mockResolvedValue(
+            "o" as never,
+         ),
+         spyOn(internals, "listTables" as never).mockResolvedValue(
+            existing as never,
+         ),
+         spyOn(target, "getTable").mockResolvedValue({} as never),
+         spyOn(tableLoad, "loadStorageTable").mockImplementation(((
+            params: Record<string, unknown>,
+         ) => {
+            written.push(params);
+            return Promise.resolve({ rowCount: 1, columns: [] });
+         }) as never),
+      ];
+      try {
+         const outcome = await target
+            .putTable("c", "s", table, { source }, ifAbsent)
+            .catch((e) => e);
+         return { outcome, written };
+      } finally {
+         for (const spy of spies) spy.mockRestore();
+      }
+   };
+
+   it("finds an existing table in any case for its If-None-Match, as a load does", async () => {
+      const { outcome, written } = await put(
+         [{ name: "Orders" }],
+         true,
+         "orders",
+      );
+      expect([outcome.status, outcome.reason]).toEqual([412, "TABLE_EXISTS"]);
+      expect(written).toEqual([]);
+   });
+
+   it("commits a copy record that says whether the table is new, with the digest of its source", async () => {
+      const fresh = await put([], true);
+      expect(fresh.written[0].record).toEqual({
+         publisherTable: 1,
+         kind: "copy",
+         requestDigest: canonicalSha({ ...source, options: {} }),
+         created: true,
+      });
+      const replaced = await put([{ name: "T" }], false);
+      expect(replaced.written[0].record).toMatchObject({
+         kind: "copy",
+         created: false,
+      });
+   });
+});
+
+describe("a table write's record", () => {
+   const pgOver = (stored: Record<string, unknown>[]) => {
+      const queries: string[] = [];
+      const target = new CatalogAdmin({
+         catalogDatabase: "host=127.0.0.1 port=1 dbname=none",
+      });
+      const internals = target as unknown as Record<string, unknown>;
+      spyOn(internals, "requireCatalog" as never).mockResolvedValue(
+         undefined as never,
+      );
+      spyOn(internals, "withCatalogDatabase" as never).mockImplementation(((
+         fn: (pg: unknown) => unknown,
+      ) =>
+         fn(async (sql: string) => {
+            queries.push(sql);
+            return stored;
+         })) as never);
+      return { target, queries };
+   };
+   const row = (snapshot: number, extra: string) => ({
+      snapshot_id: snapshot,
+      committed_at: "2026-01-01T00:00:00.000Z",
+      author: "publisher-admin",
+      commit_message: null,
+      commit_extra_info: extra,
+   });
+
+   it("is never read as a load, whatever the author: a define and a copy answer no load, and the query asks for the load prefix alone", async () => {
+      const { target, queries } = pgOver([
+         row(5, JSON.stringify({ publisherTable: 1, kind: "define" })),
+         row(
+            4,
+            JSON.stringify({
+               publisherTable: 1,
+               kind: "copy",
+               requestDigest: "d",
+               created: true,
+            }),
+         ),
+      ]);
+      expect((await target.listLoads("c", "s", "t", 10)).items).toEqual([]);
+      // The reader of an older replica filters on this prefix and the author alone: neither record starts with it.
+      expect(queries[0]).toContain(`LIKE '${LOAD_RECORD_PREFIX}%'`);
+      expect(queries[0]).not.toContain("c.author =");
+      for (const record of [
+         { publisherTable: 1, kind: "define" },
+         {
+            publisherTable: 1,
+            kind: "copy",
+            requestDigest: "d",
+            created: false,
+         },
+      ]) {
+         expect(JSON.stringify(record).startsWith(LOAD_RECORD_PREFIX)).toBe(
+            false,
+         );
+      }
    });
 });
