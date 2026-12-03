@@ -1000,7 +1000,7 @@
     },
     {
       "name": "publisher-migrate",
-      "description": "Use to upgrade a Malloy Publisher deployment or its packages to a newer release, or to clear deprecation warnings. Finds the version this directory runs (or asks), lists what is breaking between it and the target, and offers to migrate what it can - setting names, retired settings, package versions, skill sets, `#(rollup)` - one change at a time, after the user says yes."
+      "description": "Use to upgrade a Malloy Publisher deployment or its packages to a newer release. Finds the version this directory runs (or asks), lists what is breaking between it and the target, and offers to migrate what it can - setting names, retired settings, package versions, skill sets, `#(rollup)` - one change at a time, after the user says yes."
     }
   ]
 }

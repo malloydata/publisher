@@ -18,9 +18,10 @@ From 0.18.9 a package declares `skillSets` and `workflows` in its `publisher.jso
 
 For each package in scope:
 
-1. **A root `skills/` folder** holding `<skill>/SKILL.md`, with no `skillSets` entry whose `path` is `skills` or a folder above it.
-2. **A skill named like a bundled skill:** a folder under that `skills/` (or under the `default` set's path) named like a skill this release bundles (`malloy-*`, `eval-*`, `publisher-*`).
-3. **`agents`** in `publisher.json`, and the `agents/` folder it uses: each agent's task files, its standing `instructions`, and its own `skills/<x>/` folders.
+1. **A root `skills/` folder** holding `<skill>/SKILL.md`, with no `skillSets` entry whose `path` is `skills` or a folder under it (`skills/<x>`). A set at `.` or at any folder above `skills/` does not count.
+2. **A skill named like a bundled skill:** a folder under that `skills/` (or under the `default` set's path) whose name is exactly the name of a skill the target release bundles. Every `malloy-*` and `eval-*` name is reserved for bundled skills, and `publisher-migrate` is one too, from the release after 0.18.10.
+3. **`agents`** in `publisher.json`, and the `agents/` folder it uses: each agent's task files, its standing `instructions`, its own `skills/<x>/` folders, and its `schedules`, `budget` and `model`.
+4. **Two task files with one name** under different agents (`a/weekly.md`, `b/weekly.md`): both would become the workflow `weekly`.
 
 Report each with its file.
 
@@ -38,14 +39,15 @@ Report each with its file.
    - Each task file becomes a workflow named after it, with the file as its instructions: `weekly-report.md` becomes `"workflows": { "weekly-report": { "instructions": "workflows/weekly-report/instructions.md" } }`, and the file moves there.
    - Its standing `instructions` become a skill: a `SKILL.md` with frontmatter `name` (the folder's name) and a one-sentence `description` of when to read it, then the old text. Ask the user for the description. Put it in a skill set the agent's workflows list (`"skillSets": ["<set>"]` on each workflow), or in `default` if it must reach every session.
    - Its own `skills/<x>/` folders move into that set.
-   - Drop `schedules`, `budget` and `model`: nothing reads them. A recurring job needs a scheduler of its own that fetches the workflow.
+   - Nothing reads `schedules`, `budget` or `model` any more. **Before dropping them, report each one's value per agent**: each schedule's `cron` and the task it ran, the budget's limits, the model. They hold no secrets, and the user needs the crons to set up a scheduler of their own that fetches each workflow.
+   - Two task files with one name (Detect 4) need two workflow names: ask the user for them before moving either file.
    - Delete the `agents` key and the `agents/` folder.
 
    Names are 1 to 64 lowercase letters, digits and single hyphens. A package declares at most 32 sets and 64 workflows; a workflow lists at most 8 sets, and its instructions are one `.md` file of at most 16 KiB.
 
 ## Verify
 
-Every package in scope declares `skillSets` (and `workflows` where it had agents), and has no `agents` key. With the user's agreement, run the target release's `--check`: no `package-agents-not-read` or `package-skills-dir-not-read` warning.
+Every package in scope declares `skillSets` (and `workflows` where it had agents), and has no `agents` key. With the user's agreement, run the target release's `--check` (every target of this check is 0.18.9 or later, so it has `--check`): no `package-agents-not-read` or `package-skills-dir-not-read` warning.
 
 ## More
 

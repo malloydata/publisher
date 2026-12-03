@@ -32,7 +32,7 @@ From 0.18.8 a publish from a location always publishes the immutable version its
 
 ## Verify
 
-Every `publisher.json` in scope has a semantic `version`. With the user's agreement, run the target release's `--check` against the configuration: no package fails with `MANIFEST_VERSION_MISSING` or `MANIFEST_VERSION_INVALID`.
+Every `publisher.json` in scope has a semantic `version`. With the user's agreement, run the target release's `--check` against the configuration (every target of this check is 0.18.8 or later, so it has `--check`): no package fails with `MANIFEST_VERSION_MISSING` or `MANIFEST_VERSION_INVALID`.
 
 ## More
 

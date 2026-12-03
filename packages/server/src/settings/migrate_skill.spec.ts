@@ -43,15 +43,47 @@ function compare(a: string, b: string): number {
 
 /**
  * A breaking section's heading, in every spelling RELEASE_NOTES.md has used:
- * `— (BREAKING)`, `— (BREAKING for generated clients)`, `— breaking:`,
- * `— BREAKING:`, `— Breaking:`. The capture is the version or `Unreleased`.
+ * `— (BREAKING) …`, `— (BREAKING for generated clients) …`, `— … (BREAKING)`
+ * at the end, `— breaking:`, `— BREAKING:`, `— Breaking:`. The capture is the
+ * version or `Unreleased`; the rest of the heading is its title.
  */
 const BREAKING_HEADING =
-   /^## \[([^\]]+)\] — (?:\(breaking[^)]*\)|breaking:)/gim;
+   /^## \[([^\]]+)\] — (?:\(breaking[^)]*\).*|breaking:.*|.*\(breaking\))$/gim;
 
-/** The versions (or `Unreleased`) of RELEASE_NOTES.md's breaking sections. */
+/** The versions (or `Unreleased`) of RELEASE_NOTES.md's breaking sections, one per section. */
 function breakingHeadings(notes: string): string[] {
    return [...notes.matchAll(BREAKING_HEADING)].map((match) => match[1]!);
+}
+
+/**
+ * How many breaking sections each version has, leaving out the "upgrading
+ * from …: the checklist" sections, which summarize the others.
+ */
+function breakingSectionCounts(notes: string): Map<string, number> {
+   const counts = new Map<string, number>();
+   for (const match of notes.matchAll(BREAKING_HEADING)) {
+      if (/: the checklist$/.test(match[0])) continue;
+      counts.set(match[1]!, (counts.get(match[1]!) ?? 0) + 1);
+   }
+   return counts;
+}
+
+/** How many change rows each section of releases.md has. */
+function mappedRowCounts(map: string): Map<string, number> {
+   const counts = new Map<string, number>();
+   for (const section of map.split(/^(?=## )/m)) {
+      const heading = /^## (\d+\.\d+\.\d+|Unreleased)$/m.exec(section);
+      if (!heading) continue;
+      const rows = section
+         .split("\n")
+         .filter((line) => line.startsWith("| "))
+         .filter(
+            (line) =>
+               !line.startsWith("| Change |") && !line.startsWith("| --- |"),
+         );
+      counts.set(heading[1]!, rows.length);
+   }
+   return counts;
 }
 
 /** The released versions RELEASE_NOTES.md marks breaking, from FIRST_MAPPED on. */
@@ -119,7 +151,9 @@ describe("the publisher-migrate skill", () => {
          "## [0.14.0] — BREAKING: a materialized source serves its table",
          "## [0.9.16] — Breaking: the alias is no longer read",
          "## [Unreleased] — breaking: something",
+         "## [0.17.0] — a gate inherited through `->` filters the base (BREAKING)",
          "## [0.18.10] — a fix that is not breaking",
+         "## [0.18.10] — a note on (BREAKING) changes elsewhere",
       ].join("\n");
       expect(breakingHeadings(sample)).toEqual([
          "0.15.0",
@@ -128,6 +162,7 @@ describe("the publisher-migrate skill", () => {
          "0.14.0",
          "0.9.16",
          "Unreleased",
+         "0.17.0",
       ]);
    });
 
@@ -145,6 +180,25 @@ describe("the publisher-migrate skill", () => {
       expect(
          unmapped.filter((v) => compare(v, newest) > 0).length,
       ).toBeLessThanOrEqual(unreleased ? 1 : 0);
+   });
+
+   it("gives each breaking section of RELEASE_NOTES.md at least one row in releases.md", () => {
+      const notes = read(path.join(REPO, "RELEASE_NOTES.md"));
+      const rows = mappedRowCounts(read(path.join(SKILL_DIR, "releases.md")));
+      // A positive control, so the count cannot pass by reading nothing.
+      expect(
+         mappedRowCounts(
+            "## 0.1.0\n\n| Change | Check | Shows in |\n| --- | --- | --- |\n| a | none | b |\n| c | none | d |\n",
+         ).get("0.1.0"),
+      ).toBe(2);
+      const short = [...breakingSectionCounts(notes)]
+         .filter(([version]) => rows.has(version))
+         .filter(([version, sections]) => rows.get(version)! < sections)
+         .map(
+            ([version, sections]) =>
+               `${version}: ${sections} breaking sections, ${rows.get(version)} rows`,
+         );
+      expect(short).toEqual([]);
    });
 
    it("has `## Unreleased` in releases.md while RELEASE_NOTES.md has an unreleased breaking section", () => {

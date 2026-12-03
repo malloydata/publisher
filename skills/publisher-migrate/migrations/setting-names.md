@@ -74,7 +74,9 @@ If a derived name is already set for the same setting, keep one line, ask which 
 
 ## Verify
 
-With the user's agreement, run the target release with `--check` and the changed configuration (`--config <file>` when the file is not in the working directory). It binds no port, but it loads every package. Its startup output has no deprecation warning naming a setting, and it does not fail on a conflict between two names.
+On a target of 0.18.7 or later, and with the user's agreement, run the target release with `--check` and the changed configuration (`--config <file>` when the file is not in the working directory). It binds no port, but it loads every package. Its startup output has no deprecation warning naming a setting, and it does not fail on a conflict between two names.
+
+On a target before 0.18.7, `--check` does not exist: an older release ignores it and starts a normal server. Verify there by reading the changed files: no old name is left in scope.
 
 ## More
 

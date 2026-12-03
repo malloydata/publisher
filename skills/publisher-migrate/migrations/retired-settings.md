@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 | | |
 | --- | --- |
 | id | `retired-settings` |
-| since | 0.18.7 (four settings), 0.18.8 (the rest) |
+| since | 0.18.0 (`materialize.admissionMode`), 0.18.7 (four settings), 0.18.8 (the rest) |
 | kind | breaking: a removed setting is ignored, with a startup warning, and what it switched off is on |
 | applies to | environment files, compose and Kubernetes files, scripts, CLI flags, `publisher.config.json` |
 
@@ -25,6 +25,7 @@ SPDX-License-Identifier: MIT
 | `materialize.enabled` | `PUBLISHER_MATERIALIZE_ENABLED`, `PUBLISHER_MATERIALIZE` | `--materialize-enabled`, `--no-materialize-enabled` | `materialize.enabled` | materialization v2 is always on |
 | `persist.storageMode` | `PUBLISHER_PERSIST_STORAGE_MODE`, `PERSIST_STORAGE_MODE` | `--persist-storage-mode` | `persist.storageMode` | a storage= source is always built into its destination and served from it |
 | `persist.collisionEnforcementEnabled` | `PUBLISHER_PERSIST_COLLISION_ENFORCEMENT_ENABLED`, `PERSIST_COLLISION_ENFORCE` | `--persist-collision-enforcement-enabled`, `--no-persist-collision-enforcement-enabled` | `persist.collisionEnforcementEnabled` | two persist sources resolving to the same table always fail the publish and the load |
+| `materialize.admissionMode` | `PUBLISHER_MATERIALIZE_ADMISSION_MODE`, `PUBLISHER_ADMISSION_MODE` | `--materialize-admission-mode` | `materialize.admissionMode` | read admission always looks up the facts the load, the bind and the build recorded; the probe and shadow modes are gone |
 | `materialize.gatedSources` | `PUBLISHER_MATERIALIZE_GATED_SOURCES` | `--materialize-gated-sources`, `--no-materialize-gated-sources` | `materialize.gatedSources` | it stays off until a security review: a stored table answers past a row-level gate only under its source's own gate |
 | `packageVersioning` | `PUBLISHER_PACKAGE_VERSIONING` |  | `packageVersioning` | a publish from a location always publishes the immutable version its publisher.json declares, and a missing or non-semver version is refused (400) |
 | `materialization.schedulerMaxFiresPerTick` | `PUBLISHER_MATERIALIZATION_SCHEDULER_MAX_FIRES_PER_TICK` | `--materialization-scheduler-max-fires-per-tick` | `materialization.schedulerMaxFiresPerTick` | the scheduler fires at most 10 packages per sweep, and a capped package fires on a later one |
@@ -50,11 +51,12 @@ Before removing it, check the value. These values switched off something that is
 | `materialize.gatedSources` set to `true` | Gated-source serving stays off: a stored table answers past a row-level gate only under its source's own gate. | Nothing to change in files. |
 | `packageVersioning` set to `off` | Every publish from a location is an immutable version. | Run `package-versioning`. |
 | `workloadLog.store` set | Access records go to the log only; the `workload_log` table in `publisher.db` is dropped at startup. | Read access records from the log. |
+| `materialize.admissionMode` set to `probe` or `shadow` | Read admission looks up the facts the load, the bind and the build recorded, as the old default `lookup` did. Releases 0.18.0 to 0.18.10 ignore the name without a warning. | Nothing to change in files. |
 | `retrieval.egress.preset` set | `#(index)` alone decides whether a dimension's values reach the embedding provider and the LLM. | To keep values on this machine, set `retrieval.dimensionValues.enabled` to `false`. |
 
 ## Verify
 
-Run the target release's `--check` against the changed configuration (ask first: it loads every package). Its startup output warns about no retired setting, and no package fails on a table collision or a missing storage destination.
+On a target of 0.18.7 or later, run its `--check` against the changed configuration (ask first: it loads every package). On an earlier target, verify by reading the files: no retired name is left in scope. Its startup output warns about no retired setting, and no package fails on a table collision or a missing storage destination.
 
 ## More
 
