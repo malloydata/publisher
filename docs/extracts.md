@@ -156,8 +156,7 @@ It takes a query slot (503 when none is free).
   | Databricks | one statement per request | `DESCRIBE QUERY` |
   | DuckDB | Publisher's lockdown parse, then `prepare()`, which refuses more than one statement | the prepared statement's result types, read without executing it |
 
-  On every dialect the route accepts exactly one SELECT statement, and the database itself
-  enforces the single statement and describes the query without executing it: Postgres by
+  On every dialect the route accepts exactly one SELECT statement, and the database itself enforces a single statement (on SQL Server, executes nothing) and describes the query without executing it: Postgres by
   extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false`
   and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's
   describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one
