@@ -2844,7 +2844,7 @@ def cmd_parquet(a) -> int:
 #   local    files, no host needed: each batch is copied to <dir>/<table>/ as
 #            <order>__<batch>.csv, and <target>-opt's model reads every file
 #            of a table with one glob (history_model.py --local <dir>). <dir>
-#            is [storage] dir, else <[truth] package_dir>/data: inside the
+#            is [storage] dir, else <[truth] package_dir>/rows: inside the
 #            -opt package, so the server that serves it may read the files.
 #   command  a loader your host gives you, run by the shell. `append` loads a
 #            batch into its keyed table, `create` loads it as a table of its
@@ -2888,7 +2888,7 @@ def storage(a) -> dict:
             if not pkg:
                 raise Refused("[storage] kind = \"local\" names no dir, and [truth] has no package_dir.",
                               "set [storage] dir, or [truth] package_dir (the <target>-opt package)")
-            d = pathlib.Path(pkg) / "data"
+            d = pathlib.Path(pkg) / "rows"
         st["dir"] = pathlib.Path(d)
     if kind == "command":
         if not (st.get("append") or st.get("create")):

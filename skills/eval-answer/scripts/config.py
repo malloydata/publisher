@@ -163,7 +163,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # draft), and pull_set.py can read the set from `<target>-opt` there.
     "published": {"publisher": str, "environment": str},
     # Where record.py's rows go (eval-loop's record.py, "storage"): `local`
-    # files in `dir` (default <[truth] package_dir>/data), a `command`
+    # files in `dir` (default <[truth] package_dir>/rows), a `command`
     # loader your host gives you (`append`, `create`, `database`), or
     # `manual` (your host loads what R prints). Unset, R push refuses and
     # the conductor asks the person which they want.

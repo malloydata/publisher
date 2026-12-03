@@ -52,7 +52,7 @@ run begins.
    `opt.<table>` beside the batch tables (`opt.case`, `opt.golden` and
    `opt.set_meta` hold the set). With a command loader, `R push` writes that
    file, and `<db>` is `[storage] database`. With local files there is no
-   listing: pass `--local <copy>/data` in place of `--database` and
+   listing: pass `--local <copy>/rows` in place of `--database` and
    `--tables` in step 3.
 3. **Write the app:**
 

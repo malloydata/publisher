@@ -1819,7 +1819,7 @@ class PushTest(Base):
         self.assertIn("your host loads", self.refused("push"))
 
     def test_local_storage_copies_each_batch_into_its_table_folder_in_order(self):
-        store = self.tmp / "opt-pkg" / "data"
+        store = self.tmp / "opt-pkg" / "rows"
         self.storage(f'[storage]\nkind = "local"\ndir = "{store}"\n')
         self.assertEqual(self.push(), 0)
         self.assertEqual(self.cmds, [])
@@ -1840,7 +1840,7 @@ class PushTest(Base):
         pkg.mkdir()
         self.storage(f'[truth]\npackage_dir = "{pkg}"\n[storage]\nkind = "local"\n')
         self.assertEqual(self.push(), 0)
-        self.assertTrue(any((pkg / "data" / "workflow").glob("*__*.csv")))
+        self.assertTrue(any((pkg / "rows" / "workflow").glob("*__*.csv")))
 
     def test_flush_loads_with_a_local_store_and_confirms(self):
         store = self.tmp / "store"

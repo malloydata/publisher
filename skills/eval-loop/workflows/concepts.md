@@ -452,7 +452,7 @@ says so, and `R push` refuses), stop before the first measurement and ask
 the person which they want, with one line on each:
 
 - **Local files** (`kind = "local"`): the rows stay on this machine, in the
-  `data/` folder of the `<target>-opt` package, and a local Publisher serves
+  `rows/` folder of the `<target>-opt` package, and a local Publisher serves
   the history app from them. Nothing to set up; nobody else sees them.
 - **A loader command** (`kind = "command"`): the rows go to your host's
   storage, where the team's hosted `<target>-opt` reads them. The person
@@ -461,7 +461,7 @@ the person which they want, with one line on each:
 Write the answer into `eval.toml` and go on:
 
     [storage]
-    kind = "local"            # dir defaults to <[truth] package_dir>/data
+    kind = "local"            # dir defaults to <[truth] package_dir>/rows
 
     [storage]
     kind     = "command"
