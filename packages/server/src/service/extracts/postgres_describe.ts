@@ -462,8 +462,28 @@ async function withText(
       };
    }
    if (row.typname === "bpchar" && row.nspname === "pg_catalog") {
-      // As text the padding is gone, so values compare as Postgres
-      // compared them: the preferred fix.
+      const under = await collation();
+      if (under.kind === "equality" || under.kind === "unknown") {
+         // Padding aside, the collation changes equality too (or cannot be
+         // read): no cast makes the copy compare as the origin does, so the
+         // one fix is to acknowledge it, saying what is lost.
+         return {
+            ...t,
+            text: {
+               kind: "equality",
+               reason:
+                  under.kind === "equality"
+                     ? `is ${t.origin}, which ignores trailing spaces, and ${under.reason}`
+                     : `is ${t.origin}, which ignores trailing spaces, and its collation could not be read (${under.reason})`,
+            },
+            exactNote:
+               "the stored copy compares the column exactly: the matches the origin made by ignoring trailing spaces, case or accents are lost, so a filter, a grouping, a join or an access gate over it answers differently, and a deny-list gate fails open",
+         };
+      }
+      // As text the padding is gone, so two stored values compare as
+      // Postgres compared them: the one fix, with compare="exact".
+      const orderedBy =
+         under.kind === "order" ? under.collation : "bytes, as the copy does";
       return {
          ...t,
          text: {
@@ -473,7 +493,7 @@ async function withText(
          textCast: {
             cast: '::"text"',
             changesValues: true,
-            note: 'casts to text, which drops the trailing spaces, and declares the column compare="exact": equality then matches the origin\'s, and the copy orders by bytes where the origin orders by its default collation (Malloy cannot write a COLLATE in the cast)',
+            note: `casts to text, which drops the trailing spaces, and declares the column compare="exact": equality between stored values then matches the origin's, but a literal with trailing spaces (= 'AB  ') that matched at the origin no longer matches in the copy; the copy orders by bytes where the origin orders by ${orderedBy} (Malloy cannot write a COLLATE in the cast)`,
          },
       };
    }

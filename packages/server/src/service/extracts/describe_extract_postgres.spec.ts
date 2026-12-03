@@ -87,6 +87,7 @@ INSERT INTO wide VALUES
   (1, 999999999999999999999999999999999999.99, 99999999999999999999999999.99, 1.5),
   (1, 999999999999999999999999999999999999.99, 99999999999999999999999999.99, 2.5);
 CREATE VIEW orders_v AS SELECT ciname, plain, name FROM orders;
+ALTER TABLE orders ADD COLUMN cicode char(3) COLLATE ci;
 `;
 
 const MODEL = `
@@ -108,6 +109,7 @@ query: wide_sums is pg.table('public.wide') -> {
 }
 query: through_view is pg.table('public.orders_v') -> { select: ciname, plain, name }
 query: through_union is pg.sql("""SELECT ciname AS u FROM orders UNION ALL SELECT ciname FROM orders""") -> { select: u }
+query: padded_ci is orders -> { select: cicode }
 query: through_sql is pg.sql("""SELECT name AS n, cname AS c, ciname || '' AS e FROM orders""") -> { select: n, c, e }
 `;
 
@@ -413,9 +415,42 @@ describe.skipIf(!POSTGRES_URL)(
          ]);
       });
 
+      it("refuses char(n) under a nondeterministic collation with an acknowledgement alone, saying the matches are lost", async () => {
+         const d = await describeQuery(reader, MODEL, "padded_ci");
+         const [cicode] = findingsAt(d, "cicode");
+         expect(cicode.message).toContain(
+            "padded_ci.cicode is character(3), which ignores trailing spaces, and compares under ci, a nondeterministic collation",
+         );
+         // No cast makes the copy compare as the origin does: no fix claims
+         // it, only the acknowledgement.
+         expect(cicode.fix).toEqual([
+            {
+               requiresConfirmation: true,
+               note: expect.stringContaining("are lost"),
+               edits: [
+                  {
+                     kind: "set_column_compare",
+                     queryName: "padded_ci",
+                     column: "cicode",
+                     value: "exact",
+                  },
+               ],
+            },
+         ]);
+      });
+
       it('offers char(n) one fix: the cast to text and compare="exact" together', async () => {
          const d = await describeQuery(reader, MODEL, "projection");
          const [code] = findingsAt(d, "code");
+         expect(code.message).toContain(
+            "so 'AB' = 'AB  ' holds there; the stored copy compares exactly, where 'AB' != 'AB  '. Cast code to text and declare #(column) compare=\"exact\" on it, the one fix offered",
+         );
+         expect(code.fix[0].note).toContain(
+            "equality between stored values then matches the origin's, but a literal with trailing spaces (= 'AB  ')",
+         );
+         expect(code.fix[0].note).toContain(
+            "orders by the database default (en_US.utf8)",
+         );
          expect(code.fix).toHaveLength(1);
          expect(code.fix[0].requiresConfirmation).toBe(true);
          expect(code.fix[0].edits).toEqual([
