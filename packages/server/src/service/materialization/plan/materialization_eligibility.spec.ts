@@ -1881,8 +1881,8 @@ source: stored is duckdb.table('lab') extend {
          for (const type of ["postgres", "bigquery", "snowflake"]) {
             expect(() =>
                assertTierEligible(source, true, {
-                  connectionTypes: { duckdb: "publisher" },
-                  hostConnectionTypes: { duckdb: type },
+                  connectionTypes: { duckdb: type },
+                  proxiedConnections: ["duckdb"],
                }),
             ).not.toThrow();
          }
@@ -1892,8 +1892,8 @@ source: stored is duckdb.table('lab') extend {
          const source = (await persistSources(model)).stored;
          const err = refusalOf(() =>
             assertTierEligible(source, true, {
-               connectionTypes: { duckdb: "publisher" },
-               hostConnectionTypes: { duckdb: "duckdb" },
+               connectionTypes: { duckdb: "duckdb" },
+               proxiedConnections: ["duckdb"],
             }),
          );
          expect(err.reason).toBe("storage_source_unsupported");
@@ -1907,8 +1907,8 @@ source: stored is duckdb.table('lab') extend {
          const source = (await persistSources(model)).stored;
          const err = refusalOf(() =>
             assertTierEligible(source, true, {
-               connectionTypes: { duckdb: "publisher" },
-               hostConnectionTypes: { duckdb: "ducklake" },
+               connectionTypes: { duckdb: "ducklake" },
+               proxiedConnections: ["duckdb"],
             }),
          );
          expect(err.reason).toBe("storage_source_unsupported");
@@ -1932,8 +1932,8 @@ source: stored(p::number) is base -> { group_by: region; aggregate: c is count()
          expect(asProxy.reason).toBe("storage_source_unsupported");
          const asHost = refusalOf(() =>
             assertTierEligible(source, true, {
-               connectionTypes: { duckdb: "publisher" },
-               hostConnectionTypes: { duckdb: "postgres" },
+               connectionTypes: { duckdb: "postgres" },
+               proxiedConnections: ["duckdb"],
             }),
          );
          expect(asHost.reason).toBe("free_parameter");
@@ -1944,8 +1944,8 @@ source: stored(p::number) is base -> { group_by: region; aggregate: c is count()
          const out = collectSourceEligibility({
             tables: { [source.sourceID]: { source, kind: "persist" } as never },
             connectionDigests: {},
-            connectionTypes: { duckdb: "publisher" },
-            hostConnectionTypes: { duckdb: "postgres" },
+            connectionTypes: { duckdb: "postgres" },
+            proxiedConnections: ["duckdb"],
             addresses: {},
          });
          expect(out.refused[source.sourceID]).toBeUndefined();

@@ -109,6 +109,7 @@ import {
 import {
    BUILD_PLAN_REFRESH_WAIT_MS,
    destinationOfAlias,
+   type DestinationAbsence,
    type PackageMaterialization,
    SimulationCache,
    simulateBuild,
@@ -2716,10 +2717,7 @@ export class Environment {
          this.simulationCaches.set(packageName, cache);
       }
       try {
-         const missing = new Map<
-            string,
-            Promise<"not_declared" | "catalog_missing" | undefined>
-         >();
+         const missing = new Map<string, ReturnType<DestinationAbsence>>();
          const simulatedAt = Date.now();
          const build = await simulateBuild({
             pkg,
@@ -2728,12 +2726,12 @@ export class Environment {
             packagePath: pkg.getPackagePath(),
             cache,
             // A lookup attaches read-only and never creates a catalog. A
-            // name no destination here declares (a `publisher` entry is
-            // never found by name) is the host's destination.
+            // `publisher` entry is never found by name, so nothing here
+            // builds into it.
             destinationAbsence: (name) => {
                let known = missing.get(name);
                if (!known) {
-                  known = this.namedDestinations().some((d) => d.name === name)
+                  known = this.hasStorageDestination(name)
                      ? this.getStorageDestinationMalloyConfig()
                           .connections.lookupConnection(name)
                           .then(
@@ -2743,7 +2741,13 @@ export class Environment {
                                    ? ("catalog_missing" as const)
                                    : undefined,
                           )
-                     : Promise.resolve("not_declared" as const);
+                     : Promise.resolve(
+                          this.destinations.some(
+                             (d) => d.name === name && isProxyDestination(d),
+                          )
+                             ? ("proxy" as const)
+                             : ("not_declared" as const),
+                       );
                   missing.set(name, known);
                }
                return known;

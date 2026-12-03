@@ -74,8 +74,8 @@ interface EligibilityPlan {
    addresses: PlanAddresses;
    /** See `CompiledBuildPlan.connectionTypes`. */
    connectionTypes?: Record<string, string>;
-   /** See `CompiledBuildPlan.hostConnectionTypes`. */
-   hostConnectionTypes?: Record<string, string>;
+   /** See `CompiledBuildPlan.proxiedConnections`. */
+   proxiedConnections?: string[];
    /** See `CompiledBuildPlan.managedConnections`. */
    managedConnections?: readonly string[];
    /** See `CompiledBuildPlan.accessReads`. */
@@ -535,7 +535,7 @@ export function tierGateInputs(
       EligibilityPlan,
       | "tables"
       | "connectionTypes"
-      | "hostConnectionTypes"
+      | "proxiedConnections"
       | "managedConnections"
       | "accessReads"
    >,
@@ -543,7 +543,7 @@ export function tierGateInputs(
    return {
       tables: compiled.tables,
       connectionTypes: compiled.connectionTypes,
-      hostConnectionTypes: compiled.hostConnectionTypes,
+      proxiedConnections: compiled.proxiedConnections,
       managedConnections: compiled.managedConnections,
       accessReads: compiled.accessReads,
    };
@@ -761,7 +761,7 @@ function eligibilityOf(
       assertMaterializationEligible(source, deriveAnnotationFields(source), {
          gateEnforcedAtRead: keepsGate,
          connectionTypes: ctx.gateInputs.connectionTypes,
-         hostConnectionTypes: ctx.gateInputs.hostConnectionTypes,
+         proxiedConnections: ctx.gateInputs.proxiedConnections,
       }),
    );
    return storage
@@ -877,7 +877,7 @@ function storageVerdict(
       assertMaterializationEligible(source, deriveAnnotationFields(source), {
          gateEnforcedAtRead: kept,
          connectionTypes: compiled.connectionTypes,
-         hostConnectionTypes: compiled.hostConnectionTypes,
+         proxiedConnections: compiled.proxiedConnections,
       });
       // A table whose build reads the current time is not served, however it
       // was built.

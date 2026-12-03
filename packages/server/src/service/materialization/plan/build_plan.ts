@@ -3069,17 +3069,25 @@ export function projectRefusals(
 }
 
 /**
- * The plan's `hostConnectionTypes`, when its caller asked to plan proxies as
- * the host and any proxy named its host's type; nothing otherwise. A proxy
- * whose host named no type is left out and plans as a proxy (refused).
+ * The plan's `connectionTypes` and `proxiedConnections`: each connection's
+ * configured type, and, when its caller asked to plan proxies as the host,
+ * each proxy whose host named its type recorded as that type and listed as
+ * proxied. A proxy whose host named no type keeps `publisher` and plans as a
+ * proxy (refused).
  */
-function hostConnectionTypesOf(ctx: {
-   connections: ReadonlyMap<string, object>;
+export function connectionTypesOf(ctx: {
+   connections: Map<string, MalloyConnection>;
    planProxiesAsHost?: boolean;
-}): { hostConnectionTypes?: Record<string, string> } {
-   if (!ctx.planProxiesAsHost) return {};
-   const types = resolveRemoteConnectionTypes(ctx.connections);
-   return Object.keys(types).length > 0 ? { hostConnectionTypes: types } : {};
+}): { connectionTypes: Record<string, string>; proxiedConnections?: string[] } {
+   const connectionTypes = resolveConnectionTypes(ctx.connections);
+   if (!ctx.planProxiesAsHost) return { connectionTypes };
+   const host = resolveRemoteConnectionTypes(ctx.connections);
+   const proxied = Object.keys(host).sort();
+   if (proxied.length === 0) return { connectionTypes };
+   return {
+      connectionTypes: { ...connectionTypes, ...host },
+      proxiedConnections: proxied,
+   };
 }
 
 /**
@@ -3116,7 +3124,7 @@ export function finishBuildPlan(
       keepIncrementalUnbuildable?: boolean;
       /**
        * Plan each `publisher` proxy as the host connection it stands for
-       * ({@link CompiledBuildPlan.hostConnectionTypes}). Set by the caller
+       * ({@link CompiledBuildPlan.proxiedConnections}). Set by the caller
        * for simulated materialization of an unversioned package; read
        * nowhere else, since plan/ reads no setting.
        */
@@ -3147,8 +3155,7 @@ export function finishBuildPlan(
       ),
       connectionDigests: ctx.connectionDigests,
       ...(ctx.upstreamSchemas ? { upstreamSchemas: ctx.upstreamSchemas } : {}),
-      connectionTypes: resolveConnectionTypes(ctx.connections),
-      ...hostConnectionTypesOf(ctx),
+      ...connectionTypesOf(ctx),
       managedConnections: resolveManagedConnections(ctx.connections),
       connections: ctx.connections,
       ...(ctx.keyCheckCompilers && ctx.keyCheckCompilers.size > 0
@@ -3778,8 +3785,8 @@ export function derivePackagePlan(
       builds: compiled.builds,
       connectionDigests: compiled.connectionDigests,
       connectionTypes: compiled.connectionTypes ?? {},
-      ...(compiled.hostConnectionTypes
-         ? { hostConnectionTypes: compiled.hostConnectionTypes }
+      ...(compiled.proxiedConnections
+         ? { proxiedConnections: compiled.proxiedConnections }
          : {}),
       managedConnections: compiled.managedConnections ?? [],
       buildConnectionNames: [

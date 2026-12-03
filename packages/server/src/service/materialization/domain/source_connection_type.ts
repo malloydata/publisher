@@ -43,7 +43,7 @@ export function unreadableSourceConnectionMessage(
    type: string | undefined,
    /**
     * Set when `type` is the type of the host connection a `publisher` proxy
-    * stands for (`CompiledBuildPlan.hostConnectionTypes`): the host would
+    * stands for (`CompiledBuildPlan.proxiedConnections`): the host would
     * refuse the source too, for the same reason.
     */
    { proxied = false }: { proxied?: boolean } = {},

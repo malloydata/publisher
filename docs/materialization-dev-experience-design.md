@@ -185,10 +185,11 @@ the same dialect. With no lake proxy,
 or none matching the destination `storage=` names, the verdicts that need the destination are
 `not_knowable_locally` and the rest is still predicted.
 
-**Shipped (source side).** The plan carries `hostConnectionTypes`, the remote type of each proxy,
-when its caller asks it to plan proxies as the host: under simulation, for an unversioned package,
-decided on the main thread and sent to the load worker, since `plan/` reads no setting. The `storage=`
-gate reads it in place of `publisher`. A proxy's simulated stats go through its stats forward
+**Shipped (source side).** When its caller asks it to plan proxies as the host, the plan records each
+proxy's remote type in `connectionTypes` in place of `publisher`, and lists it in `proxiedConnections`
+for the messages. The caller is the package load pool, for every load that plans (publish, reload,
+package-scope compile, a connection edit's re-derivation): under simulation, for an unversioned
+package, decided on the main thread and sent to the load worker, since `plan/` reads no setting. A proxy's simulated stats go through its stats forward
 (`method: "host"`), except a bare table name on a host other than DuckLake, which the host would
 qualify by a schema this side does not know, so its catalog is read through the proxy. A destination `storage=` names that this server does not declare is reported in a
 `destination` fact, and the table's queries are answered live. Reading the lake proxy is still to come.
@@ -664,7 +665,7 @@ stats API (#2086, #2107, #2125) ─────────────┘      
   `not_rerooted` (#2099), and the scaffolded simulate default (#2121).
 - **Next:** Credible's forwarding and lake proxy. Publisher still owes reading the lake proxy: the
   planner does not read a `publisher` destination entry yet, so a host's destination is reported as
-  not declared here.
+  not declared here, or as a proxy when one is declared.
 - **After:** `compare`, `estimate-sql` and build-cost calibration; the draft rung needs DuckLake
   branches and an answer for the database tier.
 

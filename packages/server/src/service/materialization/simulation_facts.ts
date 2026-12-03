@@ -491,10 +491,13 @@ async function upstreamTableStats(
               ? tablePath
               : undefined;
       if (schemaName !== undefined) {
+         // The budget's abort ends the request when the read loses its
+         // race, rather than holding it open to the introspection timeout.
          const forwarded = await forwardedTableStats(
             config,
             schemaName,
             tablePath,
+            signal,
          );
          if (forwarded) return forwarded;
       }

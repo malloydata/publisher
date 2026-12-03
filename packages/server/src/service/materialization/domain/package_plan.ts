@@ -180,8 +180,8 @@ export interface PackagePlan<Finding = unknown> {
    connectionDigests: Record<string, string>;
    /** Each connection's configured type, by name (see `CompiledBuildPlan`). */
    connectionTypes: Record<string, string>;
-   /** See `CompiledBuildPlan.hostConnectionTypes`; absent when none. */
-   hostConnectionTypes?: Record<string, string>;
+   /** See `CompiledBuildPlan.proxiedConnections`; absent when none. */
+   proxiedConnections?: string[];
    /** The connections configured `managed` (see `CompiledBuildPlan`). */
    managedConnections: string[];
    /**

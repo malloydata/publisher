@@ -196,9 +196,9 @@ export interface LoadPackageRequest {
    publishedVersion?: boolean;
    /**
     * Plan each `publisher` proxy as the host connection it stands for
-    * (`CompiledBuildPlan.hostConnectionTypes`). Decided on the main thread,
-    * which reads the setting (simulated materialization, unversioned
-    * package). Absent: proxies plan as proxies.
+    * (`CompiledBuildPlan.proxiedConnections`). Decided on the main thread
+    * by the package load pool for every job that plans (`plansProxiesAsHost`
+    * in service/simulation.ts). Absent: proxies plan as proxies.
     */
    planProxiesAsHost?: boolean;
    /**

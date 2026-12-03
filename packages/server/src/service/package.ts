@@ -1854,9 +1854,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             withEntities: true,
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
-            ...(plansProxiesAsHost(versionId)
-               ? { planProxiesAsHost: true }
-               : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
          }),
       );
@@ -2083,7 +2080,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
    /** See `BuildPlanPackage.plansProxiesAsHost`. */
    public plansProxiesAsHost(): boolean {
-      return plansProxiesAsHost(this.getVersionId());
+      return plansProxiesAsHost({
+         publishedVersion: this.getVersionId() !== undefined,
+      });
    }
 
    /** `getPackageMetadata().scope`, without building the rest of the metadata. */
@@ -2752,9 +2751,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                computeBuildPlan: true,
                ...(this.getVersionId() !== undefined
                   ? { publishedVersion: true }
-                  : {}),
-               ...(this.plansProxiesAsHost()
-                  ? { planProxiesAsHost: true }
                   : {}),
                // Behind publishes, reloads and compiles: a connection edit's
                // re-derivations never hold a user's load up for more than

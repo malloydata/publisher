@@ -120,8 +120,8 @@ export function assertMaterializationEligible(
       gateEnforcedAtRead?: boolean;
       /** The plan's connection types (`TierGateInputs.connectionTypes`). */
       connectionTypes?: TierGateInputs["connectionTypes"];
-      /** See `TierGateInputs.hostConnectionTypes`. */
-      hostConnectionTypes?: TierGateInputs["hostConnectionTypes"];
+      /** See `TierGateInputs.proxiedConnections`. */
+      proxiedConnections?: TierGateInputs["proxiedConnections"];
    } = {},
 ): void {
    const sourceName = persistSource.name;
@@ -173,28 +173,27 @@ export function assertMaterializationEligible(
  *
  * Decided from the connection's configured type, resolved through the package
  * (the sandbox is the package's, every other connection the environment's),
- * never from its name; a proxy the plan plans as the host
- * (`hostConnectionTypes`) is decided from the type of the host connection it
- * stands for. A connection with no recorded type, or not resolved, is left to
+ * never from its name; a proxy the plan plans as the host records the type
+ * of the host connection it stands for (`proxiedConnections`), so it is
+ * decided as that connection. A connection with no recorded type, or not resolved, is left to
  * the build, which refuses that source alone (storage_build_strategy.ts).
  */
 function assertStorageBuildReadsConnection(
    persistSource: PersistSource,
    {
       connectionTypes,
-      hostConnectionTypes,
-   }: Pick<TierGateInputs, "connectionTypes" | "hostConnectionTypes">,
+      proxiedConnections,
+   }: Pick<TierGateInputs, "connectionTypes" | "proxiedConnections">,
 ): void {
-   // A proxy the plan plans as the host's connection is checked as that
-   // connection, so its source meets the rules the host would apply.
-   const hostType = hostConnectionTypes?.[persistSource.connectionName];
-   const type = hostType ?? connectionTypes?.[persistSource.connectionName];
+   const type = connectionTypes?.[persistSource.connectionName];
    if (type === undefined) return;
    if (!storageBuildReadsConnectionType(type)) {
       throw new MaterializationEligibilityError({
          reason: "storage_source_unsupported",
          message: unreadableSourceConnectionMessage(persistSource, type, {
-            proxied: hostType !== undefined,
+            proxied:
+               proxiedConnections?.includes(persistSource.connectionName) ===
+               true,
          }),
       });
    }
@@ -1018,11 +1017,11 @@ export interface TierGateInputs {
     */
    connectionTypes?: Readonly<Record<string, string>>;
    /**
-    * The host connection type of each `publisher` proxy the plan plans as
-    * the host's connection (`CompiledBuildPlan.hostConnectionTypes`); the
-    * `storage=` gate reads it in place of `publisher`.
+    * The `publisher` proxies whose `connectionTypes` entry is their host
+    * connection's type (`CompiledBuildPlan.proxiedConnections`), for the
+    * refusal's wording.
     */
-   hostConnectionTypes?: Readonly<Record<string, string>>;
+   proxiedConnections?: readonly string[];
    /**
     * The connections configured `managed`, by name
     * (`CompiledBuildPlan.managedConnections`): every table built on one is
@@ -1177,7 +1176,7 @@ export function assertTierEligible(
       assertMaterializationEligible(source, annotationFields, {
          gateEnforcedAtRead: gateEnforcedAtRead(source.sourceID, plan, true),
          connectionTypes: plan?.connectionTypes,
-         hostConnectionTypes: plan?.hostConnectionTypes,
+         proxiedConnections: plan?.proxiedConnections,
       });
       assertBuildReadsNoCurrentTime(source, plan);
       return;

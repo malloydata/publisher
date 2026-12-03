@@ -65,6 +65,7 @@ import type { PlanDiagnostic } from "../service/materialization/domain/plan_diag
 import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
+import { plansProxiesAsHost } from "../service/simulation";
 import type {
    PackageMaterializationConfig,
    PackageScope,
@@ -333,8 +334,6 @@ export interface LoadPackageJob {
    computeBuildPlan?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
-   /** See {@link LoadPackageRequest.planProxiesAsHost}. */
-   planProxiesAsHost?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
    withEntities?: boolean;
    /** See {@link LoadPackageRequest.readWorkflows}. */
@@ -734,7 +733,13 @@ export class PackageLoadPool {
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
-         ...(qj.request.planProxiesAsHost ? { planProxiesAsHost: true } : {}),
+         // Decided here, for every load that plans, so no caller can miss it.
+         ...(qj.request.computeBuildPlan &&
+         plansProxiesAsHost({
+            publishedVersion: qj.request.publishedVersion === true,
+         })
+            ? { planProxiesAsHost: true }
+            : {}),
          withEntities: qj.request.withEntities,
          ...(qj.request.readWorkflows
             ? { readWorkflows: qj.request.readWorkflows }

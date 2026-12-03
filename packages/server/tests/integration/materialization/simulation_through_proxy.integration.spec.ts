@@ -24,7 +24,7 @@ import { pollFor } from "./polling";
 
 /**
  * Simulated materialization of a `storage=` source whose connection is a
- * `publisher` proxy, the way a Credible author's connections reach the host.
+ * `publisher` proxy, the way an author whose connections all proxy to a host reaches it.
  * Two real servers: a host serving a Postgres connection, and an authoring
  * server under simulation whose only connection is a proxy to it. The source
  * is planned as the host plans it (as a Postgres source), simulated with the
@@ -262,5 +262,6 @@ describe.skipIf(!url)("simulation through a publisher proxy", () => {
       expect(destination?.value).toContain(
          'storage destination "host_lake" is not declared on this server',
       );
+      expect(destination?.value).toContain("it is the host's");
    });
 });

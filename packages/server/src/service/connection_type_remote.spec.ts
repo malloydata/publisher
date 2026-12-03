@@ -16,6 +16,7 @@ import os from "os";
 import path from "path";
 import { installSettings } from "../test_helpers/settings_env";
 import { buildEnvironmentMalloyConfig } from "./connection";
+import { connectionTypesOf } from "./materialization/plan/build_plan";
 import {
    connectionTypeOf,
    proxyRemoteTypeOf,
@@ -23,6 +24,43 @@ import {
    remoteConnectionTypeOf,
    resolveRemoteConnectionTypes,
 } from "./connection_type";
+
+describe("a plan's connection types", () => {
+   const connections = new Map([
+      [
+         "warehouse",
+         recordConnectionType({}, "publisher", { remoteType: "postgres" }),
+      ],
+      ["unnamed", recordConnectionType({}, "publisher")],
+      ["direct", recordConnectionType({}, "bigquery")],
+   ]) as unknown as Parameters<typeof connectionTypesOf>[0]["connections"];
+
+   it("record a proxy as a proxy, and list none as proxied, unless the plan plans proxies as the host", () => {
+      for (const planProxiesAsHost of [false, undefined]) {
+         expect(connectionTypesOf({ connections, planProxiesAsHost })).toEqual({
+            connectionTypes: {
+               warehouse: "publisher",
+               unnamed: "publisher",
+               direct: "bigquery",
+            },
+         });
+      }
+   });
+
+   it("record a proxy as its host's type, and list it, when the plan plans proxies as the host", () => {
+      expect(
+         connectionTypesOf({ connections, planProxiesAsHost: true }),
+      ).toEqual({
+         // A proxy whose host named no type stays a proxy.
+         connectionTypes: {
+            warehouse: "postgres",
+            unnamed: "publisher",
+            direct: "bigquery",
+         },
+         proxiedConnections: ["warehouse"],
+      });
+   });
+});
 
 describe("a proxy's remote connection type", () => {
    it("is read from the connection data the proxy holds, and nothing else", () => {
