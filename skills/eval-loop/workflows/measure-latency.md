@@ -42,6 +42,10 @@ set's `eval.toml` records their yes (`[performance] replay_approved =
 true`). A smaller written workload (`R measure --workload <file>`) runs
 fewer.
 
+**Locally, a speed loop predicts and proposes; it never accepts.** The
+measured effect of a table comes only from a confirm replay on the host,
+after a person publishes it.
+
 **On a local server, every time is live.** A local server cannot build a
 table, so it times the warehouse, never a stored table. Label each local
 number `live`, and say which connection timed it: a direct one (laptop to

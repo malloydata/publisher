@@ -3,6 +3,13 @@
 Read `concepts.md` first, "Latency: the goal and when a change counts" above
 all: the goal, the two limits and the same-answers rule are there.
 
+**Locally, this loop predicts and proposes; it never accepts.** A local
+server cannot build tables, so every table's effect here is a forecast. A
+candidate ends `predicted`, never `confirmed`: the measured check is a
+confirm replay on the host after a person publishes. Do not run `eval.py
+publish` or `experiment start` to build a candidate over a proxy to a host:
+both refuse, and their Fix line says what to do instead.
+
 **Goal:** materialization annotations that lower the latency of the target's
 queries (the share over 1 second, the p95, the p50) with every answer
 unchanged, within the refresh cadence and the build budget, proposed with

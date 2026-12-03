@@ -77,6 +77,36 @@ def message(body: Any) -> str:
     return (body.get("message") or json.dumps(body)) if isinstance(body, dict) else str(body)
 
 
+def proxy_connections(base: str, env: str) -> list[str] | None:
+    """The environment's connections that are proxies to a host (`type:
+    "publisher"`), from its connection resource; None when it cannot be read."""
+    status, body = send(base, "GET", f"api/v0/environments/{urllib.parse.quote(env)}/connections",
+                        timeout=30)
+    if status != 200 or not isinstance(body, list):
+        return None
+    return sorted(str(c.get("name")) for c in body
+                  if isinstance(c, dict) and c.get("type") == "publisher")
+
+
+ALLOW_PROXY = "--allow-proxy-connections"
+
+
+def refuse_proxies(base: str, env: str, allow: bool) -> None:
+    """A local speed loop predicts and proposes; it never builds. Over
+    connections that proxy to a host, a publish here would build every
+    persisted table through the host's warehouse. Refused unless asked for."""
+    proxies = proxy_connections(base, env)
+    if not proxies or allow:
+        return
+    raise SystemExit(
+        f"Refused: {env} on {base} reaches its data through a proxy to a host "
+        f"({', '.join(proxies)}: type \"publisher\"). A publish here builds the model's tables "
+        f"through the host's warehouse, and a local run only predicts and proposes.\n"
+        f"Fix: leave the edit in the editable copy and propose it (R predict, then a pull request); "
+        f"a person publishes it on the host, and a confirm replay there measures it. To quality-test "
+        f"an edit, reload the watched package instead. To publish here anyway, pass {ALLOW_PROXY}.")
+
+
 def base_version(package_dir: pathlib.Path) -> str | None:
     try:
         return json.loads((package_dir / "publisher.json").read_text()).get("version")
@@ -189,10 +219,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="skip the materialization build; queries on persisted "
                          "sources then compute live")
     ap.add_argument("--no-warm", action="store_true")
+    ap.add_argument(ALLOW_PROXY, dest="allow_proxy", action="store_true",
+                    help="publish even when the model server's connections proxy to a host")
     a = ap.parse_args(argv)
     cfg = config.load(a.set_dir)
     base = cfg.model_publisher()
     env = cfg.need(None, "model", "environment")
+    refuse_proxies(base, env, a.allow_proxy)
     pkg = cfg.need(None, "model", "package")
     location = a.dir or cfg.need(None, "model", "repo")
     name = experiment_package(pkg, a.as_name) if a.as_name else pkg

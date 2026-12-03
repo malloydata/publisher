@@ -4,6 +4,16 @@ Run the optimize workflows (`workflows/`) on a laptop: Claude Code, two
 local Publishers, and plain files for storage. No host is needed. This file
 is the "host's setup" the workflows refer to, for that case.
 
+**A local speed loop predicts and proposes. It never accepts.** It cannot
+build a table, so it measures live times and forecasts what a table would
+do. The measured check comes only after a person publishes the change: the
+host builds the tables, and a confirm replay there (`measure-latency
+--confirm`) says whether the forecast held. `eval.py publish` and
+`experiment start` refuse when the model server reaches its data through a
+proxy to a host (`type: "publisher"`), since a publish would build through
+the host; `--allow-proxy-connections` overrides that. A quality loop is not
+affected: it reloads the watched package.
+
 ## The commands, start to finish
 
 `E` is `python3 skills/eval-loop/scripts/eval.py` and `R` is

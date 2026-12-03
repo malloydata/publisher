@@ -241,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--from", dest="ref", default=None, help="a git commit or branch")
     ap.add_argument("--dir", type=pathlib.Path, default=None, help="a package directory")
     ap.add_argument("--no-build", action="store_true")
+    ap.add_argument(publish.ALLOW_PROXY, dest="allow_proxy", action="store_true",
+                    help="start even when the model server's connections proxy to a host")
     a = ap.parse_args(argv)
     cfg = config.load(a.set_dir)
     if a.action == "list":
@@ -264,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"synced {a.name}: {rec['environment']}/{rec['package']} serves {a.dir}")
         print(f'"sourceContentSha":"{content_sha(cfg, rec)}"')
         return 0
+    publish.refuse_proxies(cfg.model_publisher(), cfg.need(None, "model", "environment"), a.allow_proxy)
     rec = start(cfg, a.name, a.ref, a.dir, not a.no_build)
     print(f"started {a.name}: {rec['environment']}/{rec['package']} from {rec['from']}")
     b = rec.get("build")

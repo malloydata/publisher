@@ -64,6 +64,45 @@ class Publish(unittest.TestCase):
         self.assertEqual(publish.experiment_package("nyc-taxi", "tip-fix"), "nyc-taxi.tip-fix")
 
 
+class ProxyConnections(unittest.TestCase):
+    """A local speed loop predicts; it never builds through a host's proxy."""
+
+    CONNS = {("GET", "api/v0/environments/e/connections"): (200, [
+        {"name": "bq", "type": "publisher"}, {"name": "duckdb", "type": "duckdb"}])}
+
+    def setUp(self):
+        self.set = pathlib.Path(tempfile.mkdtemp())
+        pkg = self.set / "pkg"
+        pkg.mkdir()
+        (pkg / "publisher.json").write_text('{"name": "p", "version": "1.0.0"}')
+        (self.set / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\nrepo = "pkg"\n'
+                                            'publisher = "http://h"\n')
+
+    def tearDown(self):
+        shutil.rmtree(self.set, ignore_errors=True)
+
+    def test_publish_and_experiment_start_refuse_a_proxy_with_the_fix(self):
+        with mock.patch.object(publish, "send", side_effect=replies(self.CONNS)):
+            for run in (lambda: publish.main(["--set", str(self.set)]),
+                        lambda: experiment.main(["start", "x", "--set", str(self.set)])):
+                with self.assertRaises(SystemExit) as e:
+                    run()
+                msg = str(e.exception)
+                self.assertIn("bq", msg)
+                self.assertIn("Fix:", msg)
+                self.assertIn("--allow-proxy-connections", msg)
+
+    def test_the_flag_or_direct_connections_let_it_through(self):
+        with mock.patch.object(publish, "send", side_effect=replies(self.CONNS)):
+            publish.refuse_proxies("http://h", "e", allow=True)
+        direct = {("GET", "api/v0/environments/e/connections"): (200, [{"name": "d", "type": "duckdb"}])}
+        with mock.patch.object(publish, "send", side_effect=replies(direct)):
+            publish.refuse_proxies("http://h", "e", allow=False)
+        # Unreadable: nothing is known, so nothing is refused.
+        with mock.patch.object(publish, "send", side_effect=replies({("GET", "api"): (500, "x")})):
+            publish.refuse_proxies("http://h", "e", allow=False)
+
+
 class Experiment(unittest.TestCase):
     def test_names_that_would_put_a_double_dash_in_a_path_are_refused(self):
         cfg = mock.Mock()
