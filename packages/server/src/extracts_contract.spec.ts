@@ -204,7 +204,14 @@ describe("the extracts contract", () => {
             "extract",
          );
          const instruction = schemas.ExtractInstruction;
-         expect(keys(instruction)).toEqual(["generation"]);
+         expect(keys(instruction)).toEqual(
+            sorted(["generation", "mode", "base"]),
+         );
+         expect(instruction.properties?.mode?.enum).toEqual([
+            "full",
+            "incremental",
+         ]);
+         expect(instruction.properties?.base?.required).toEqual(["generation"]);
          expect(instruction.required).toEqual(["generation"]);
          expect(instruction.description).toContain(
             "`<address>__g<generation>`",
@@ -220,7 +227,24 @@ describe("the extracts contract", () => {
          expect(field?.$ref).toBe(ref("ExtractManifestFields"));
          const fields = schemas.ExtractManifestFields;
          expect(keys(fields)).toEqual(
-            sorted(["target", "address", "generation"]),
+            sorted([
+               "target",
+               "address",
+               "generation",
+               "snapshot",
+               "watermark",
+               "upstreams",
+            ]),
+         );
+         expect(
+            sorted(fields.properties?.upstreams?.items?.required ?? []),
+         ).toEqual(sorted(["target", "generation"]));
+         // An incremental generation shares its base's table; expiry spares bound snapshots.
+         expect(flat(fields.description)).toContain(
+            "any generation on that table included: an incremental generation shares its base's table",
+         );
+         expect(flat(fields.description)).toContain(
+            "Snapshot expiry never expires a snapshot a bound manifest or a serving replica names",
          );
          expect(sorted(fields.required ?? [])).toEqual(
             sorted(["target", "address", "generation"]),
@@ -282,6 +306,7 @@ describe("the extracts contract", () => {
                ...tableId,
                "generation",
                "dataAsOf",
+               "snapshot",
                "manifestGeneration",
                "freshnessMaxSeconds",
                "expiresAt",
@@ -938,6 +963,31 @@ describe("the extracts contract", () => {
       expect(row("| `extract-raw-sql`")).toContain(
          "`A statement on '<connection>' reads <what>, which it may not: in a package that declares extracts into '<connection>', SQL on it reads only one SELECT over the package's own extracts and the tables of <connection>'s main schema or one its readableSchemas lists`",
       );
+   });
+
+   it("incremental extracts: snapshot generations on the wire", () => {
+      for (const schemas of [v0, v1]) {
+         expect(schemas.QueryPathExtract.properties?.snapshot?.type).toBe(
+            "integer",
+         );
+         expect(schemas.QueryPathExtract.required ?? []).not.toContain(
+            "snapshot",
+         );
+         expect(flat(schemas.ExtractInstruction.description)).toContain(
+            "its table name is the base's `<address>__g<base.generation>`, it takes the next generation number",
+         );
+      }
+      const d = flat(docs);
+      for (const phrase of [
+         "### Incremental extracts",
+         "Readers read `<table> AT (VERSION => <snapshot>)`",
+         "`extract.snapshot` (required on an incremental generation, absent on a full one)",
+         "it expires an explicit list of snapshots, never everything older than a cut-off",
+         "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
+         "**phase 3 (extract builds).** Incremental extracts from the start",
+      ]) {
+         expect(d).toContain(phrase);
+      }
    });
 
    it("docs/extracts.md words every finding code with its class", () => {

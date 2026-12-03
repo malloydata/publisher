@@ -15095,14 +15095,43 @@ components:
         `auto` mode chooses 1 plus the highest generation of the address
         found in either its manifest store or a listing of the destination
         schema, whichever is higher, so a generation a crashed run wrote but
-        never recorded is skipped rather than written again.
+        never recorded is skipped rather than written again; it reads the
+        snapshots of its manifest store as well, since an incremental
+        generation adds no table. An incremental generation (`mode`
+        `incremental`) is the base generation's table plus one DuckLake
+        snapshot holding the delta: its table name is the base's
+        `<address>__g<base.generation>`, it takes the next generation
+        number, and it is refused when a snapshot over that generation
+        already exists.
       required: [generation]
       properties:
         generation:
           type: integer
           format: int64
           minimum: 1
-          description: The generation this build writes, the suffix of its table's name.
+          description: >-
+            The generation this build writes: the suffix of its table's name
+            for a full generation, the next number of the address's one
+            sequence for an incremental one.
+        mode:
+          type: string
+          enum: [full, incremental]
+          default: full
+          description: >-
+            `full` writes a new table, `<address>__g<generation>`: the first
+            build, a reseed, or a changed address. `incremental` commits the
+            delta of an extract declared `refresh="incremental"` onto the base
+            generation's table as a new DuckLake snapshot.
+        base:
+          type: object
+          description: With `mode` `incremental`, the generation it extends. Refused (400) otherwise.
+          required: [generation]
+          properties:
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: The base generation, whose table the delta is committed onto.
 
     ExtractManifestFields:
       type: object
@@ -15153,7 +15182,11 @@ components:
 
         A host may drop the table `<address>__g<n>` only when no stored
         manifest bound to a loaded version names it AND no serving replica's
-        `/status` reports it as an extract's `generation`. Publisher drops an
+        `/status` reports it as an extract's `generation`, any generation on
+        that table included: an incremental generation shares its base's
+        table. Snapshot expiry never expires a snapshot a bound manifest or a
+        serving replica names: it expires an explicit list of snapshots,
+        never everything older than a cut-off. Publisher drops an
         extract's tables only (a) a failed build's tables it created itself,
         and (b) in `auto` mode, an archived or deleted version's own tables
         that no other run names. Deleting a run is record-only. Every other
@@ -15183,6 +15216,36 @@ components:
             The generation, as the build instruction chose it. Publisher orders
             nothing by it: a host may bind an older generation again (a
             rollback to the last good table) by echoing its entry.
+        snapshot:
+          type: integer
+          format: int64
+          description: >-
+            The DuckLake snapshot holding an incremental generation, which
+            readers read at. Required on an incremental generation, whose
+            table is its base's; absent on a full one.
+        watermark:
+          type: string
+          description: >-
+            For an extract declared `refresh="incremental"`: the high-water
+            mark of its watermark column this generation reached, as text,
+            which the next delta reads from (less `lookback=`).
+        upstreams:
+          type: array
+          description: >-
+            For a chained extract, each upstream extract generation it read.
+            It is due once a newer upstream generation binds, and its
+            `dataAsOf` is the oldest of its upstreams'.
+          items:
+            type: object
+            required: [target, generation]
+            properties:
+              target:
+                type: string
+                description: The upstream's target.
+              generation:
+                type: integer
+                format: int64
+                description: The upstream generation read.
 
     ExtractStatus:
       type: object
@@ -15269,6 +15332,13 @@ components:
           description: >-
             The bound generation's `dataAsOf`, as its manifest entry carries
             it; its age is measured from it. Present with `physicalTableName`.
+        snapshot:
+          type: integer
+          format: int64
+          description: >-
+            The DuckLake snapshot the bound generation is read at, for an
+            incremental generation (readers read `<table> AT (VERSION =>
+            <snapshot>)`). Absent for a full generation.
         manifestGeneration:
           type: integer
           format: int64
@@ -15515,6 +15585,10 @@ components:
           type: integer
           format: int64
           description: Its generation.
+        snapshot:
+          type: integer
+          format: int64
+          description: The DuckLake snapshot read, for an incremental generation. Absent for a full one.
         dataAsOf:
           type: string
           format: date-time

@@ -286,6 +286,31 @@ chooses 1 plus the highest generation of the address found in either its manifes
 listing of the destination schema, whichever is higher, so a generation a crashed run wrote but
 never recorded is skipped rather than written again.
 
+### Incremental extracts
+
+`#(extract) … refresh="incremental" watermark="<col>" [merge_key="<col>"] [lookback="<duration>"]`
+builds each refresh as a generation of its own, never an append to one. Validation is a stored
+table's (the dialect rules, the merge key, a list watermark only on co-extracted pairs).
+
+- A **full generation**, `<address>__g<N>`, is the first build, a reseed (`--reseed`, a changed
+  address, or a failed merge-key check), or any build of an extract that is not incremental.
+- An **incremental generation** is the base generation's table plus one DuckLake snapshot holding
+  the delta (an append, or for `merge_key=` a delete and insert, with a rolling window's trim) in one
+  transaction. Its instruction carries `extract.mode: incremental` and `extract.base.generation`,
+  its table name is the base's, and it takes the next number of the address's one generation
+  sequence. Readers read `<table> AT (VERSION => <snapshot>)`, so each generation stays immutable
+  and the bind atomic; binding an older generation rolls back.
+- The delta is the rows at or past the previous generation's `watermark`, less `lookback=`, on every
+  origin; a chained extract's delta is its upstream's change between the snapshots it read.
+
+The manifest entry carries `extract.snapshot` (required on an incremental generation, absent on a
+full one), `extract.watermark`, and, for a chained extract, `extract.upstreams` (each upstream's
+`target` and `generation`; it is due once a newer upstream generation binds, and its `dataAsOf` is
+the oldest of its upstreams'). `/status` and the path report show `snapshot` beside `generation`.
+`auto` mode reads its manifest store's snapshots as well as the table listing, since an incremental
+generation adds no table. Write-once holds per generation: an incremental build is refused when a
+snapshot over that generation already exists.
+
 ### Manifest entries
 
 The build reports one manifest entry per generation it wrote (v0 `BuildManifest.entries`, v1
@@ -302,6 +327,9 @@ version's included, as it does `ledger`.
 | `extract.target` | required | as `ExtractPlan.target` |
 | `extract.address` | required | as `ExtractPlan.address` |
 | `extract.generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
+| `extract.snapshot` | with an incremental generation | the DuckLake snapshot holding it ([Incremental extracts](#incremental-extracts)) |
+| `extract.watermark` | | the high-water mark an incremental extract reached |
+| `extract.upstreams` | with a chained extract | each upstream generation read |
 
 The entry carries no freshness values (Publisher enforces only the declaration's
 `freshness.max`), no fallback, and no `neverLive` (Publisher derives it from the compiled model).
@@ -326,7 +354,11 @@ alike, bind neither: Publisher never picks one.
 never byte for byte, so the same instant echoed at another precision or offset is the same.
 
 **Garbage collection.** A host may drop `<address>__g<n>` only when no stored manifest bound to a
-loaded version names it AND no serving replica's `/status` reports it as an extract's `generation`.
+loaded version names it AND no serving replica's `/status` reports it as an extract's `generation`,
+any generation on that table included (an incremental generation shares its base's table). Snapshot
+expiry never expires a snapshot a bound manifest or a serving replica names: it expires an explicit
+list of snapshots, never everything older than a cut-off, which would pin expiry for every table on
+a shared catalog.
 Publisher drops an extract's tables only (a) a failed build's tables it created itself, and (b) in
 `auto` mode, an archived or deleted version's own tables that no other run names. Deleting a run is
 record-only. Every other generation, including one a host instructed and never bound, is the
@@ -357,6 +389,7 @@ sufficient: a host that rewrites one URI in place cannot tell two builds apart b
 | `target`, the target's form (`queryName`, or `sourceName` and `viewName`, or `sourceName`), `modelPath`, `address` | required | as on `ExtractPlan` |
 | `state` | required | `bound`, `not_built`, `refused` or `expired` (below). An open set: read an unknown value as "not serving" |
 | `physicalTableName` / `tableName`, `storageDestinationName` / `destinationName`, `generation`, `dataAsOf` (v1 also `tableId`) | while a generation is bound (`bound`, `expired`) | the table readers compile to here, its generation and its entry's `dataAsOf` |
+| `snapshot` | with an incremental generation bound | the DuckLake snapshot readers read it at |
 | `manifestGeneration` | | the generation the bound manifest names for the target; absent when none does |
 | `freshnessMaxSeconds`, `expiresAt` | when the declaration has a max | the max, and `dataAsOf` plus the max |
 | `finding` | exactly when `refused` | the `ExtractFinding` that refused it |
@@ -386,7 +419,7 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
 | `extract-invalid` | declaration | `#(extract) on <q>: <the annotation's parse problem>`; `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set |
-| `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window= and freshness.max=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
+| `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
 | `extract-compare-invalid` | declaration | `#(column) on <q>.<column>: compare="<value>" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"` |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
@@ -451,7 +484,8 @@ A refused extract appears in `BuildPlan.refusedSources` with `reason` `extract_f
 A query that read one or more extracts, a call of an extract's target included, reports
 `servedBy.kind: extract`, with `servedBy.extracts`
 listing each (`QueryPathExtract`): `target`, the table (`physicalTableName` / `tableName`),
-`generation` and `dataAsOf`, all required, and v1's `tableId`.
+`generation` and `dataAsOf`, all required, `snapshot` for an incremental generation, and v1's
+`tableId`.
 
 ### The `EXTRACT_*` errors
 
@@ -483,63 +517,71 @@ never on the message.
 
 ### What the implementations still owe
 
-This contract is chosen here, and the phase PRs match it:
+This contract is chosen here, and the phase PRs and the release's later steps match it. Each
+item is owed by the PR or step named.
 
-- phase 1 (#2197): reading `#(column) compare=` on the extract query's output fields in place of
-  `bytewise=` (`extract-compare-invalid` for any value but `exact`; `#(column)` elsewhere unread and
-  never failing a package); `extract-caller-dependent` for an extract query that reads a given or
-  passes through a gated source, at any depth upstream.
-- phase 1 (#2197), which owns the load-time describe hook (`ExtractColumnPredictor`, called from
-  `ExtractBinder.predict`): carrying the describe's notices through that hook and emitting each as
-  the `warn` package load warning line above, its message `<message>: <why>`;
-  `freshness.window=` optional on `#(extract)` and resolved through the model
-  file and the package as a stored table's is, with no `extract-freshness-window-missing` (it
-  requires the window today), and the max-at-least-window check against the resolved window;
-  `extract-target-duplicate` comparing targets case-insensitively;
-  `extract-table-unqualified`, `extract-connection-identity-incomplete` and
-  `extract-destination-unconfigured` (renamed from `extract-destination-unreachable`) as worded
-  above; `extract-into-invalid` limiting each part to `^[A-Za-z_][A-Za-z0-9_]*$` (done at its head);
-  `extract-raw-sql`'s load lines in the `<file>:<line>: [<code>] <message>` form (it emits
-  `<file>: extract-raw-sql: <message>` today), and its query-time refusal as a 400 with `reason`
-  `EXTRACT_SQL_REFUSED` (the per-statement check answers a 400 with no `reason` today); `extract-invalid` for
-  `freshness.max` with every `freshness.window` replaced, its example included;
-  `extract-type-unmapped` in phase 2's wording; the bound table named `<address>__g<generation>`;
-  expiry measured from the entry's `dataAsOf`, with the `EXTRACT_EXPIRED` detail above and no
-  "age cannot be read" case; `freshness.max` from the declaration only; the `extract` details on
-  the 409 body; `EXTRACT_*` on MCP as the 409 it is, not an internal error; and MotherDuck refused
-  as `extract-origin-unsupported` with the `why` above, in place of
-  `extract-connection-identity-incomplete` and "set organization on <conn>", which names a field
-  the connection does not have.
-- phase 2 (#2195): `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
+- **phase 1 (#2197).** At its head (`762662393`) it has generations (the bound table is
+  `<address>__g<generation>`, from the generation a manifest names), the typed 409 and 400 bodies,
+  `extract-destination-unconfigured`, and `extract-into-invalid` limiting each part to
+  `^[A-Za-z_][A-Za-z0-9_]*$`. Still owed:
+  - reading `#(column) compare=` on the extract query's output fields in place of `bytewise=`
+    (`extract-compare-invalid` for any value but `exact`; `#(column)` elsewhere unread and never
+    failing a package); `extract-caller-dependent` for an extract query that reads a given or
+    passes through a gated source, at any depth upstream, a joined source's gate included;
+  - `freshness.window=` optional on `#(extract)` and resolved through the model file and the
+    package as a stored table's is, with no `extract-freshness-window-missing` (it requires the
+    window today), and the max-at-least-window check against the resolved window; `extract-invalid`
+    for `freshness.max` with every `freshness.window` replaced, its example included;
+  - as the owner of the load-time describe hook (`ExtractColumnPredictor`, called from
+    `ExtractBinder.predict`): carrying the describe's notices through that hook and emitting each as
+    the `warn` package load warning line above, its message `<message>: <why>`;
+  - scanning views and query-shaped sources as targets; `extract-not-query` for a table-shaped
+    source; `extract-refined` for model-level refinements and nests that do not hold against the
+    copy; chained reads of the package's own extracts; no `extract-query-referenced`;
+  - the DuckDB file rule (a package-relative path, by content hash; a URL, by ETag; refusing a path
+    outside the package), the `publisher` proxy's identity from its remote, and a `.sql()` origin's
+    identity for a generated extract;
+  - `extract-target-duplicate` comparing targets case-insensitively; `extract-table-unqualified`,
+    `extract-connection-identity-incomplete` and `extract-destination-unconfigured` (renamed from
+    `extract-destination-unreachable`) as worded above; MotherDuck refused as
+    `extract-origin-unsupported` with the `why` above, in place of
+    `extract-connection-identity-incomplete` and "set organization on <conn>", which names a field
+    the connection does not have;
+  - `extract-raw-sql`'s load lines in the `<file>:<line>: [<code>] <message>` form (it emits
+    `<file>: extract-raw-sql: <message>` today);
+  - `extract-type-unmapped` in phase 2's wording; expiry measured from the entry's `dataAsOf`,
+    with the `EXTRACT_EXPIRED` detail above and no "age cannot be read" case; `freshness.max` from
+    the declaration only; the `extract` details on the 409 body; `EXTRACT_*` on MCP as the 409 it
+    is, not an internal error.
+- **phase 2 (#2195).** `requiresConfirmation` for `requires_confirmation`, the `set_column_compare`
   edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan's
   `exactCompare` for `bytewise`, the `extract-numeric-unconstrained` note that varies with its
   cast, the order case as a notice, not an `info` finding (an `ExtractFinding` is `error` only;
   #2195 reports it in `ExtractDescription.notices`), and a 0-based `location.line`.
-- phase 3: `BuildInstruction.extract`, the write-once rule, `auto` mode's generation above both
-  the manifest store and the destination listing, the manifest entry's `extract` with its required
-  `dataAsOf` (an external manifest's included), the `/status` extracts, the path-report kind; and
-  a guarded v0 storage drop, by extending `drop-materialized-table` or adding a route, that reaches
+- **phase 3 (extract builds).** Incremental extracts from the start: `extract.mode` and
+  `extract.base`, snapshot generations bound `AT (VERSION => …)`, the delta on every origin,
+  `snapshot`, `watermark` and `upstreams` on the manifest entry, `snapshot` on `/status` and the
+  path report, `auto` mode reading snapshots, and snapshot-safe expiry. Also
+  `BuildInstruction.extract`, the write-once rule, `auto` mode's generation above both the manifest
+  store and the destination listing, the manifest entry's `extract` with its required `dataAsOf`
+  (an external manifest's included), the `/status` extracts, the path-report kind; and a guarded v0
+  storage drop, by extending `drop-materialized-table` or adding a route, that reaches
   storage-destination tables with `drop-table`'s guards, loaded copies' storage bindings included.
-- runs (release step 6): a call of a named query or a view, and every query on a query-shaped
+- **phase 4 (#2199).** Its query guard (`extract_query_guard.ts`) and `EXTRACT_QUERY_NOT_RUNNABLE`
+  replaced by the refinement rule, the call shape read by `extractRunViewCall` and
+  `extractRunQueryCall`; `extract-reader-stored` as worded above, applying only to stored tables
+  that are not extracts; the `EXTRACT_SQL_REFUSED` reason on its package-scoped raw-SQL refusal (it
+  answers a 400 with no `reason` today), as on phase 1's per-statement check (likewise);
+  `EXTRACT_TARGET_REFUSED` on its `extract-target-introspection` refusal (likewise); and
+  `neverLive` is first emitted once phase 3 builds extracts and phase 4's surfaces fail readers closed, after both phases 3 and 4.
+- **runs (release step 6).** A call of a named query or a view, and every query on a query-shaped
   source, answered from the copy; `EXTRACT_REFINEMENT_REFUSED` with its `where:` rule;
   `extract-refinement-filters-output`; `servedBy.kind: extract` for a call.
-- the rewrite (release step 8): generated extracts (compile, derive, bind, then compile against
+- **the origins (release step 7a–h).** Snowflake, DuckDB and the `publisher` proxy first, then
+  MySQL, SQL Server, Trino and Databricks, and DuckLake for chained extracts, each with its
+  describe, type mapping, collation reads, identity and exact read path.
+- **the rewrite (release step 8).** Generated extracts (compile, derive, bind, then compile against
   the binding, in every `compile_model` scope and what-if too); `generatedFrom`; the inferred
   `compare="exact"`, BigQuery project and numeric cast; the `storage-rewritten` warning; the failure
   scope and the origin-state rule with a generation bound; rollups and stored readers over a
   rewritten base; the second `extract-destination-unconfigured` message.
-- the origins (release step 7a–h): Snowflake, DuckDB and the `publisher` proxy first, then
-  MySQL, SQL Server, Trino and Databricks, and DuckLake for chained extracts, each with its describe,
-  type mapping, collation reads, identity and exact read path.
-- phase 1 (#2197): the DuckDB file rule (a package-relative path, by content hash; a URL, by ETag;
-  refusing a path outside the package), the `publisher` proxy's identity from its remote, and a
-  `.sql()` origin's identity for a generated extract.
-- phase 1 (#2197): scanning views and query-shaped sources as targets; `extract-not-query` for a
-  table-shaped source; `extract-refined` for model-level refinements and nests that do not hold
-  against the copy; chained reads of the package's own extracts; no `extract-query-referenced`.
-- phase 4 (#2199): its query guard (`extract_query_guard.ts`) and `EXTRACT_QUERY_NOT_RUNNABLE`
-  replaced by the refinement rule, the call shape read by `extractRunViewCall` and
-  `extractRunQueryCall`; `extract-reader-stored` as worded above, applying only to stored tables
-  that are not extracts; the `EXTRACT_SQL_REFUSED` reason on
-  its package-scoped raw-SQL refusal (it answers a 400 with no `reason` today);
-  `EXTRACT_TARGET_REFUSED` on its `extract-target-introspection` refusal (likewise); and `neverLive` is first emitted once phase 3 builds extracts and phase 4's surfaces fail readers closed, after both phases 3 and 4.
