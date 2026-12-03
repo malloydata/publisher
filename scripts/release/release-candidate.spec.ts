@@ -1,10 +1,15 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Choosing the commit a release takes, from the marks commits carry.
+// Choosing what a release run does: finish a tagged draft, delete a staging
+// that never reached its tag, or take the newest commit whose marks pass.
 
 import { describe, expect, it } from "bun:test";
-import { destinations, newestPassing } from "./release-candidate.mjs";
+import {
+  destinations,
+  newestPassing,
+  reconcile,
+} from "./release-candidate.mjs";
 import { GATES, latestByContext, passed } from "./statuses.mjs";
 
 const APP = "publisher-release[bot]";
@@ -81,5 +86,34 @@ describe("where a release goes", () => {
       publisher_version: "",
       latest: "false",
     });
+  });
+});
+
+describe("reconcile", () => {
+  const draft = (tag: string, id = 1) => ({ id, tag, draft: true });
+  const published = (tag: string) => ({ id: 9, tag, draft: false });
+
+  it("finishes a draft whose tag exists, and deletes one whose tag does not", () => {
+    const tags = new Set(["v0.19.4", "v0.19.5"]);
+    const { resume, stale } = reconcile(
+      [draft("v0.19.6", 3), draft("v0.19.5", 2), published("v0.19.4")],
+      (tag: string) => tags.has(tag),
+    );
+    expect(resume?.tag).toBe("v0.19.5");
+    expect(stale.map((d) => d.tag)).toEqual(["v0.19.6"]);
+  });
+
+  it("finishes the draft created first, when there are several", () => {
+    const { resume } = reconcile(
+      [draft("v0.19.10", 7), draft("@malloy-publisher/skills@0.2.0", 5)],
+      () => true,
+    );
+    expect(resume?.tag).toBe("@malloy-publisher/skills@0.2.0");
+  });
+
+  it("leaves a draft that is not named for a release tag alone", () => {
+    const { resume, stale } = reconcile([draft("notes-draft")], () => false);
+    expect(resume).toBeNull();
+    expect(stale).toEqual([]);
   });
 });

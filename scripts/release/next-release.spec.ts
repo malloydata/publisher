@@ -3,7 +3,7 @@
 
 // The release plan read from a real git history: tags as releases, the tags the
 // old process put beside main, several PRs in one push, and a release that was
-// tagged but never finished.
+// tagged but never finished, which the next release moves past.
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -11,11 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { prsInPush } from "./git.mjs";
-import {
-  nextRelease,
-  releasePlan,
-  unfinishedRelease,
-} from "./next-release.mjs";
+import { nextRelease, releasePlan } from "./next-release.mjs";
 
 let dir: string;
 let tick = 0;
@@ -143,49 +139,28 @@ describe("a push that lands several PRs", () => {
 });
 
 describe("a release tagged but not finished", () => {
-  it("is found, and planned again from the release before it", async () => {
+  it("is moved past: the next version goes beyond its tag, and its changes are in the next notes", () => {
     git("tag", "v0.19.1");
-    const tagged = git("rev-parse", "HEAD");
-    const unfinished = await unfinishedRelease({
-      cwd: dir,
-      hasRelease: async (tag: string) => tag !== "v0.19.1",
-    });
-    expect(unfinished).toEqual({ sha: tagged, tags: ["v0.19.1"] });
-
     land("fix(server): later (#15)", { "packages/server/src/a.ts": "6" });
-    const resumed = releasePlan(
+    const p = releasePlan(
       nextRelease({
-        ref: tagged,
-        skipSha: tagged,
         cwd: dir,
         fallbackVersion: npm,
+        finished: (tag: string) => tag !== "v0.19.1",
       }),
-      { repoUrl: "u", tagged: new Map([["publisher", "0.19.1"]]) },
+      { repoUrl: "u" },
     );
-    expect(resumed.sha).toBe(tagged);
-    expect(resumed.releases.map((r) => r.tag)).toEqual(["v0.19.1"]);
-    expect(resumed.prs).toEqual([14]);
+    expect(p.primary?.tag).toBe("v0.19.2");
+    expect(p.releases[0].previous).toBe("v0.19.0");
+    expect(p.abandoned).toEqual(["v0.19.1"]);
+    expect(p.prs.sort()).toEqual([14, 15]);
+    expect(p.notes).toContain("v0.19.1, tagged but not released");
   });
 
-  it("is not reported for a tag on a commit the branch never held", async () => {
-    git("checkout", "-q", "-b", "elsewhere");
-    land("fix(server): never reviewed (#16)", {
-      "packages/server/src/z.ts": "1",
-    });
-    git("tag", "v0.19.9");
-    git("checkout", "-q", "main");
-    expect(
-      await unfinishedRelease({
-        cwd: dir,
-        hasRelease: async (tag: string) => tag !== "v0.19.9",
-      }),
-    ).toBeNull();
-    git("tag", "-d", "v0.19.9");
-  });
-
-  it("is not reported once its GitHub Release exists", async () => {
-    expect(
-      await unfinishedRelease({ cwd: dir, hasRelease: async () => true }),
-    ).toBeNull();
+  it("counts from the tag once its release finished", () => {
+    const p = plan();
+    expect(p.primary?.tag).toBe("v0.19.2");
+    expect(p.abandoned).toEqual([]);
+    expect(p.prs).toEqual([15]);
   });
 });

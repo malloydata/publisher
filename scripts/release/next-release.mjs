@@ -7,10 +7,12 @@
 //
 //   node scripts/release/next-release.mjs [--ref <sha>] [--out <dir>]
 //
-// Each line (Publisher, skills, the scaffolder) counts from its own newest tag:
-// the shipped PRs since it decide its level, and a line with none is not
-// released. The scaffolder pins the Publisher version, so it is released with
-// every Publisher release.
+// Each line (Publisher, skills, the scaffolder) counts its notes from its last
+// finished release: the shipped PRs since it decide its level, and a line with
+// none is not released. Its version goes past its newest tag, finished or not,
+// so a version a run tagged and then abandoned is never reused, and that
+// version's changes are in the next release's notes. The scaffolder pins the
+// Publisher version, so it is released with every Publisher release.
 //
 // Writes plan.json and notes.md to --out, or prints the plan. Which commit a
 // release takes is release-candidate.mjs's decision; this plans any commit.
@@ -23,15 +25,17 @@ import {
   changesetsBetween,
   commitOf,
   commitsBetween,
-  isAncestor,
   lastRelease,
-  releaseTags,
-  shaOf,
-  tagsAt,
 } from "./git.mjs";
 import { authorsOf, repo } from "./github.mjs";
 import { DIRS, LINES } from "./paths.mjs";
-import { bumpVersion, maxLevel, planRelease, renderNotes } from "./plan.mjs";
+import {
+  bumpVersion,
+  compareVersions,
+  maxLevel,
+  planRelease,
+  renderNotes,
+} from "./plan.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
@@ -50,7 +54,9 @@ function touches(entry, line) {
  * @param fallbackVersion  name → the version a line with no tag yet counts
  *                         from (its npm `latest`); its commits count from the
  *                         Publisher line's last release.
- * @param skipSha          tags on this commit are passed over (--resume).
+ * @param finished         tag → whether its release finished (has a published
+ *                         GitHub Release). Notes count from the last finished
+ *                         release; the version goes past the newest tag.
  */
 export function nextRelease({
   ref = "HEAD",
@@ -58,21 +64,29 @@ export function nextRelease({
   fallbackVersion = () => {
     throw new Error("no fallback version");
   },
-  skipSha = null,
+  finished = () => true,
 } = {}) {
   const { sha, committedAt } = commitOf(ref, cwd);
-  const anchor = lastRelease(PUBLISHER_LINE, { ref, skipSha, cwd });
-  if (!anchor) throw new Error("no Publisher release tag to count from");
+  const anchor = lastRelease(PUBLISHER_LINE, { ref, accept: finished, cwd });
+  if (!anchor) throw new Error("no Publisher release to count from");
 
   const lines = LINES.map((line) => {
     const last = (line === PUBLISHER_LINE
       ? anchor
-      : lastRelease(line, { ref, skipSha, cwd })) ?? {
+      : lastRelease(line, { ref, accept: finished, cwd })) ?? {
       tag: null,
       version: fallbackVersion(line.packages[0]),
       sha: null,
       base: anchor.base,
     };
+    // The newest tag, finished or not: the version goes past it.
+    const newest = lastRelease(line, { ref, cwd });
+    const abandoned =
+      newest &&
+      newest.tag !== last.tag &&
+      compareVersions(newest.version, last.version) > 0
+        ? newest
+        : null;
     const { entries, levels } = planRelease({
       commits: commitsBetween(last.base, ref, cwd),
       changesets: changesetsBetween(last.base, ref, cwd),
@@ -82,6 +96,7 @@ export function nextRelease({
     return {
       line,
       last,
+      abandoned,
       level: level ?? null,
       entries: entries.filter((entry) => touches(entry, line)),
     };
@@ -98,56 +113,21 @@ export function nextRelease({
         `${l.line.id} would be a major release; while Publisher is pre-1.0 a breaking change is a minor`,
       );
     }
-    l.version = l.level ? bumpVersion(l.last.version, l.level) : null;
+    l.version = l.level
+      ? bumpVersion((l.abandoned ?? l.last).version, l.level)
+      : null;
   }
   return { sha, committedAt, anchor, lines };
-}
-
-/**
- * A release that was tagged but not finished: the newest tag of a line whose
- * commit's release tags have no GitHub Release. Only a tag on `ref`'s own
- * history counts, so a tag on a commit main never held (the old process's
- * release/v<version> branches) is not finished for it. Null when every release is finished.
- */
-export async function unfinishedRelease({
-  ref = "HEAD",
-  cwd = process.cwd(),
-  hasRelease,
-}) {
-  for (const line of LINES) {
-    const [newest] = releaseTags(line, { cwd });
-    if (!newest) continue;
-    const sha = shaOf(newest.tag, cwd);
-    if (!isAncestor(sha, ref, cwd)) continue;
-    const tags = tagsAt(sha, cwd).filter((tag) =>
-      LINES.some((l) => tag.startsWith(l.tagPrefix)),
-    );
-    let finished = false;
-    for (const tag of tags) {
-      if (await hasRelease(tag)) finished = true;
-    }
-    if (!finished) return { sha, tags };
-  }
-  return null;
 }
 
 /**
  * The plan for a release: what is released, at which versions and tags, the
  * version of every package in play (a package not released keeps its last
  * version, which its dependents' published ranges name), the notes and the
- * PRs they credit. `tagged` (resume) maps a line id to the version its tag on
- * this commit already names.
+ * PRs they credit.
  */
-export function releasePlan(
-  next,
-  { repoUrl, authors = new Map(), tagged = null },
-) {
-  const released = next.lines.filter((l) =>
-    tagged ? tagged.has(l.line.id) : l.version,
-  );
-  for (const l of released) {
-    if (tagged) l.version = tagged.get(l.line.id);
-  }
+export function releasePlan(next, { repoUrl, authors = new Map() }) {
+  const released = next.lines.filter((l) => l.version);
   const versions = {};
   for (const l of next.lines) {
     const version = released.includes(l) ? l.version : l.last.version;
@@ -168,8 +148,15 @@ export function releasePlan(
     }
   }
   const [primary, ...others] = released;
+  const abandoned = released
+    .filter((l) => l.abandoned)
+    .map((l) => l.abandoned.tag);
+  const unreleasedNote = abandoned.length
+    ? `Includes the changes of ${abandoned.join(", ")}, tagged but not released.\n\n`
+    : "";
   const notes = primary
-    ? renderNotes({
+    ? unreleasedNote +
+      renderNotes({
         entries,
         also: others.map((l) => ({
           name: l.line.packages.length > 1 ? "Publisher" : l.line.packages[0],
@@ -180,6 +167,7 @@ export function releasePlan(
     : "";
   return {
     sha: next.sha,
+    abandoned,
     committedAt: next.committedAt,
     releases: released.map((l) => ({
       line: l.line.id,
