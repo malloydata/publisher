@@ -190,9 +190,10 @@ export const JOIN_PATHS_PER_FIELD = 3;
  * paths the scope admits, then by path. Each is the field as `from` holds
  * it (its name the dotted path, on `from`'s model files, its join path), and
  * the scope must admit that, as it admits a field of `from` itself (a pinned
- * field name, a model path) — and, through the join path, no source on the
- * path may be one dropped for this caller (authorize.ts, inScope). None for a
- * source, a view, or a field that is itself a joined copy.
+ * field name, a model path). A source on the path that is dropped for this
+ * caller does not stop it: gates are edge controls, so a query entering
+ * `from` reads through it (authorize.ts, inScope). None for a source, a
+ * view, or a field that is itself a joined copy.
  */
 function joinedOffers(
    index: FcjIndex,

@@ -383,25 +383,28 @@ export async function rerank(args: {
    // Every chat request of this box, pick or ordering, goes through one
    // gate, so `retrieval.llm.concurrency` bounds them all.
    const gate = concurrencyGate(args.concurrency);
-   // The ordering call: started just after the first round's picks are
-   // queued, and waited for until the stage deadline. One request: no retry
+   // The ordering call: queued just before the first round's picks, and
+   // waited for until the stage deadline. One request: no retry
    // and no JSON repair re-ask, since a reply it cannot use only leaves box
    // 4's order.
    const startOrdering = (): Promise<number[] | undefined> =>
       orderSent
          ? gate(() =>
-              chat.complete({
-                 system: orderSystemPrompt(),
-                 prompt: renderOrderPrompt(
-                    index,
-                    groups,
-                    targets,
-                    args.question,
-                 ),
-                 maxTokens: orderMaxTokens(groups.length),
-                 retry: ONE_TRY,
-                 signal: stageSignal,
-              }),
+              // A call still queued when the stage deadline passed is not sent.
+              stageSignal.aborted
+                 ? Promise.reject(stageSignal.reason)
+                 : chat.complete({
+                      system: orderSystemPrompt(),
+                      prompt: renderOrderPrompt(
+                         index,
+                         groups,
+                         targets,
+                         args.question,
+                      ),
+                      maxTokens: orderMaxTokens(groups.length),
+                      retry: ONE_TRY,
+                      signal: stageSignal,
+                   }),
            )
               .then((r) => parseAndValidate(r.text, validateOrder))
               .catch(() => undefined)
@@ -469,12 +472,13 @@ export async function rerank(args: {
       ) {
          if (stageSignal.aborted) break;
          const tried = pending;
-         // Every attempt is queued at once; the gate decides how many run.
-         const running = runPooled(tried, tried.length, (j) =>
+         // The ordering call is queued first, so it takes the first free
+         // slot rather than waiting behind the first round's picks; then
+         // every attempt is queued at once, and the gate decides how many run.
+         ordering ??= startOrdering();
+         const results = await runPooled(tried, tried.length, (j) =>
             gate(() => attempt(j)),
          );
-         ordering ??= startOrdering();
-         const results = await running;
          tried.forEach((j, i) => {
             attempts.set(j, (attempts.get(j) ?? 0) + 1);
             outcomes.set(j, results[i]);

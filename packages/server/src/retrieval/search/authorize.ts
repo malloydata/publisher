@@ -15,7 +15,7 @@
  * warning), or the answer for an index that is not ready yet.
  */
 
-import { lockedReach, sourceContextKey } from "../model/package_entities";
+import { sourceContextKey } from "../model/package_entities";
 import type { CatalogNode } from "../model/catalog";
 import type { FcjIndex } from "../index/index_build";
 import type { FcjState } from "../index/fcj_state";
@@ -23,7 +23,6 @@ import { callerKeyOf, lockedSourcesFor } from "../index/values_index";
 import {
    searchAnswer,
    searchFailure,
-   type JoinTopology,
    type PackageIndex,
    type ResolvedRequest,
    type SearchResult,
@@ -86,8 +85,11 @@ export function targetsOf(request: ResolvedRequest): Target[] {
 
 /**
  * Whether a node survives the request's model, source and field scope and the
- * caller's dropped sources: neither its own source nor, for a field reached
- * through joins, any source on its join path may be dropped.
+ * caller's dropped sources: its own source may not be dropped. A field
+ * reached through joins is judged by the source that holds it, not by the
+ * sources on its path: gates are edge controls (docs/authorize.md), so a
+ * query entering that source reads through a join to a dropped one, and
+ * search offers what a query can read.
  */
 export function inScope(
    request: ResolvedRequest,
@@ -109,13 +111,6 @@ export function inScope(
       ) {
          return false;
       }
-      if (
-         node.joinPath &&
-         dropped.size > 0 &&
-         passesDropped(node, pkgIndex.topology, dropped)
-      ) {
-         return false;
-      }
       if (request.modelPath && !node.modelPaths.includes(request.modelPath)) {
          return false;
       }
@@ -130,36 +125,6 @@ export function inScope(
       }
       return true;
    };
-}
-
-/**
- * Whether a field reached through joins (a joined copy the model holds, or a
- * field box 4 offers through a join) passes through, or lands on, a dropped
- * source: some prefix of its join path, read from its source's join
- * topology, reaches one locked to this caller. (A path through a deny-all
- * source is already gone from the topology: package_entities.ts prunes it.) Such a
- * field is never searched, offered or named, so neither the pick prompt's
- * "through the join" line nor a card's `join_path` can name the path.
- *
- * An `#(agent-hidden)` source on the path does not refuse it: a hidden
- * source is not dropped, only unlisted, and its fields reach the sources
- * that join it by design (catalog.ts, unservedCopies). A deny-all or locked
- * source is an access decision, so nothing is reached through it.
- */
-function passesDropped(
-   node: CatalogNode,
-   topology: JoinTopology,
-   dropped: ReadonlySet<string>,
-): boolean {
-   const path = node.joinPath!.split(".");
-   return node.modelPaths.some(
-      (mp) =>
-         lockedReach(
-            topology.get(sourceContextKey(mp, node.source)),
-            path,
-            dropped,
-         ) !== undefined,
-   );
 }
 
 /**

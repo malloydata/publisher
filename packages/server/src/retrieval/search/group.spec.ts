@@ -327,6 +327,8 @@ describe("groupBySource, a field through a join that the scope refuses", () => {
 });
 
 describe("groupBySource, a field through a join that passes a dropped source", () => {
+   // Gates are edge controls (docs/authorize.md): a query entering legs reads
+   // through a join to a source dropped for the caller, so search offers it.
    let p: FcjIndexFixture;
    beforeAll(async () => {
       p = await buildFcjIndexFixture();
@@ -374,14 +376,18 @@ describe("groupBySource, a field through a join that passes a dropped source", (
       ]);
    });
 
-   it("offers nothing through flights when flights is locked or denied for the caller", () => {
-      // A per-caller lock (discovery_lock) and a deny-all source both reach
-      // box 1 as a dropped source; legs itself stays visible.
-      expect(offeredOnLegs(["flights"])).toEqual([]);
+   it("still offers it when flights, on the path, is locked or denied for the caller", () => {
+      expect(offeredOnLegs(["flights"])).toEqual([
+         "flight.arrival.airport_name",
+         "flight.origin.airport_name",
+      ]);
    });
 
-   it("offers nothing when the source the path lands on is dropped", () => {
-      expect(offeredOnLegs(["airports"])).toEqual([]);
+   it("still offers it when the source the path lands on is dropped", () => {
+      expect(offeredOnLegs(["airports"])).toEqual([
+         "flight.arrival.airport_name",
+         "flight.origin.airport_name",
+      ]);
    });
 
    it("still offers it when a source past the field is dropped", () => {
@@ -452,8 +458,8 @@ source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
          };
          expect(offered([])).toEqual(["dd.cc.colour_name"]);
          // The same path with d_src dropped (denied, or locked for the
-         // caller) instead of hidden offers nothing.
-         expect(offered(["d_src"])).toEqual([]);
+         // caller) still offers it: a query entering a_src reads it.
+         expect(offered(["d_src"])).toEqual(["dd.cc.colour_name"]);
       } finally {
          await f.close();
       }
@@ -469,7 +475,7 @@ source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
 });
 
 describe("groupBySource, a field through a deny-all source", () => {
-   it("is not offered: nothing is reached through an #(authorize) false source", async () => {
+   it("is offered, as a query entering a_src reads it: gates are edge controls", async () => {
       const f = await buildFcjIndexFixture(DEFAULT_FCJ_SETTINGS, {
          "m.malloy": `##! experimental { givens }
 source: c_src is duckdb.sql("select 1 as id, 'x' as colour_name") extend {
@@ -477,7 +483,7 @@ source: c_src is duckdb.sql("select 1 as id, 'x' as colour_name") extend {
 }
 
 #(authorize) false
-source: d_src is duckdb.sql("select 1 as id, 1 as c_id") extend {
+source: d_src is duckdb.sql("select 1 as id, 1 as c_id, 'k' as secret_code") extend {
   join_one: cc is c_src on cc.id = c_id
 }
 
@@ -492,6 +498,16 @@ source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
          const colour = "dimension:c_src@m.malloy:colour_name";
          const total = "measure:a_src@m.malloy:total_amt";
          expect(cat.nodes.has(colour) && cat.nodes.has(total)).toBe(true);
+         // d_src's own columns, as a_src reaches them, are searchable, with
+         // none of d_src's docs.
+         const throughDenyAll = [...cat.nodes.values()].filter(
+            (n) => n.source === "a_src" && n.joinPath === "dd",
+         );
+         expect(throughDenyAll.map((n) => n.name).sort()).toEqual([
+            "dd.c_id",
+            "dd.id",
+            "dd.secret_code",
+         ]);
          expect(
             f.pkgIndex.droppedSources.has(
                sourceContextKey("m.malloy", "d_src"),
@@ -525,7 +541,7 @@ source: a_src is duckdb.sql("select 1 as id, 1 as d_id, 5 as amt") extend {
                .find((s) => s.source === "a_src@m.malloy")
                ?.offers.get(1) ?? []
          ).map((o) => fieldOf(cat, o.hit.key)!.name);
-         expect(offered).toEqual([]);
+         expect(offered).toEqual(["dd.cc.colour_name"]);
       } finally {
          await f.close();
       }
