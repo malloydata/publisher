@@ -107,7 +107,9 @@ exports `withDataAppNonce(src, nonce)` and the envelope and payload types (`Publ
 `givens.set`; any other type throws a `TypeError`. `query.ran` carries each query's text and givens
 to the host. Call `destroy()` when the iframe unmounts. A `send` waits until the page's link has seen
 the bridge's newest hello, so a send made after the iframe's load goes to the document that load
-made: queued sends post at the proof, ahead of the bind, and one still waiting after 5 s rejects.
+made: queued sends flush once the link has seen that hello, at the proof when the proof names it,
+ahead of the bind, and otherwise at the page's `hello.seen` for it, which may follow the bind; a send
+with no reply 5 s after it was made rejects.
 
 ## Advanced reference: `examples/data-app`
 

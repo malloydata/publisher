@@ -36,8 +36,8 @@
 //   - Publisher.setToken(token)  (override Bearer token; default uses cookies)
 //   - Publisher.on(type, fn) → unsubscribe  (host → page: app.* and givens.set; fn(payload, meta)
 //       may return a value or promise, which answers a request)
-//   - Publisher.emit(type, payload) → boolean  (page → host event, app.* only; true when posted or held
-//       for a host's reply, false when the bus is off, no host is expected to answer, or the payload cannot be cloned)
+//   - Publisher.emit(type, payload) → boolean  (page → host event, app.* only; true when posted or queued
+//       for the bind, false when the bus is off, no host is expected to answer, the queue (100 events) is full, or the payload cannot be cloned)
 //   - Publisher.givens (a copy), setGivens(g), onGivensChange(fn) → unsubscribe
 //       A page-held name→value map, merged under opts.givens of every query on the page's own
 //       package once non-empty (never on a query aimed at another package). A null value removes
@@ -1027,7 +1027,7 @@
          // encoded-slash handling.
          encodeURIComponent(modelPath) +
          "/query";
-      // The host's token and givens ride this query, not a 401 and a retry.
+      // The host's token, and its givens when the page takes them by now, ride this query, not a 401 and a retry.
       await awaitBind();
       var body = { compactJson: compactJson };
       if (malloyQuery) body.query = malloyQuery;
@@ -1751,7 +1751,7 @@
             if (h === lastHeight) return;
             lastHeight = h;
             try {
-               // Bound: a host has said hello. Legacy hosts never do, and resize is only a height.
+               // Linked: a host has said hello. Legacy hosts never do, and resize is only a height.
                window.parent.postMessage(
                   { type: "publisher:resize", height: h },
                   (link && link.origin) || "*",

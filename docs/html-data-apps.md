@@ -146,9 +146,9 @@ and adds nothing to the page's markup.
 | `Publisher.context` | property | `{ environment, package }` inferred from the URL, else taken from the injected [page context](#page-context) |
 | `Publisher.setToken` | `(token \| null)` | `undefined`; the token then applies to all later queries on the page |
 | `Publisher.on` | `(type, fn)` | an unsubscribe function; `fn(payload, meta)` handles a message from the host (`app.*` or `givens.set`; any other type throws a `TypeError`), and what it returns answers a request |
-| `Publisher.emit` | `(type, payload?)` | `true` if the event was posted or queued, `false` if the bus is off, no host can bind, or the payload cannot be cloned; `type` must be `app.*`, else a `TypeError` |
+| `Publisher.emit` | `(type, payload?)` | `true` if the event was posted or queued, `false` if the bus is off, no host can bind, the queue (100 events) is full, or the payload cannot be cloned; `type` must be `app.*`, else a `TypeError` |
 | `Publisher.givens` | property | a copy of the page's givens store |
-| `Publisher.setGivens` | `(givens)` | `undefined`; merges `givens` into the store, notifies `onGivensChange` listeners, emits `givens.changed`. Does nothing when the store would not change |
+| `Publisher.setGivens` | `(givens)` | `undefined`; merges `givens` into the store, notifies `onGivensChange` listeners; a bound host hears the store as `givens.changed` (see [Talking to the host](#talking-to-the-host)). Does nothing when the store would not change |
 | `Publisher.onGivensChange` | `(fn)` | an unsubscribe function; `fn(givens)` runs after a `setGivens` that changes the store |
 | `Publisher.model` | `(modelPath, opts?)` | `Promise<Model>`: the model's sources, fields and their annotations |
 | `Publisher.packageResource` | `("build-plan" \| "materializations", opts?)` | `Promise<JSON>`: what Publisher builds for the package, and its runs, newest first (`opts.limit` reads only the newest) |
@@ -457,9 +457,10 @@ reply to the page's `auth.token.request`, and an identity switch reloads the
 frame. A query waits for the bind first, so the first request already carries the
 token. When a query gets a `401`:
 
-- while its link is unbound, it waits for that link to settle (its bind, its
-  replacement, or its 15 second wait, so at most 15 seconds from the proof, not
-  from the query), and retries at once if the bind brought a new token;
+- while its link is unbound, it waits for that link to settle, at most 15 seconds
+  from that link's proof, not from the query: a bind with a new token retries at
+  once, a replacement link is waited on the same way from its own proof, and a
+  link whose wait runs out fails the query with its `401`;
 - if the page already holds a newer token than the request carried, it retries at
   once;
 - otherwise it sends the request `auth.token.request` once, waits up to 10 seconds
@@ -634,8 +635,8 @@ travels on a `MessagePort`.
 
 On the bind the page takes the token, posts the events it queued, tells the host
 its handles if they changed since the proof, applies the host's givens through its
-`givens.set` handlers, so they win over defaults the page set at startup, and
-releases its waiting queries. `handles.changed` and `givens.changed` are
+`givens.set` handlers, so they win over defaults the page set at startup (a page
+with none keeps them in its seed, below), and releases its waiting queries. `handles.changed` and `givens.changed` are
 snapshots, not events: they go only on a bound link, and only when they differ
 from what that link was last told, the baseline being the proof's handles and the
 bind's givens. `givens.changed` is never sent for a store the page has not set.
@@ -654,8 +655,8 @@ queued, and `false` when the bus is off, no host has said hello in time, the
 link's wait has run out, the queue is full, or the payload cannot be cloned.
 
 **Queries wait for the bind**, up to 5 seconds from the runtime's start, so the
-host's token and givens ride the first request and the first render has the
-host's state. There is no wait on a page with no nonce, with the bus off, or whose
+host's token rides the first request, and its givens too when the page takes
+`givens.set` by then. There is no wait on a page with no nonce, with the bus off, or whose
 parent's origin is known and matches no `hostOrigins` pattern. If no host binds,
 the query goes ahead without one.
 
@@ -676,9 +677,11 @@ givens patch it receives, the bind's and each `givens.set` (still answered
 removal. The seed is never dropped while the document lives. It applies when the
 page first takes `givens.set`: through the handlers first, then a
 `givens.changed` if the store differs from what the host was told, then
-`handles.changed`. **A givens handler registered while a seed is held runs before
-`onGivensChange` or `Publisher.on` returns**, so a handler must not rely on the
-unsubscribe function those calls return. The page's own `setGivens` applies when
+`handles.changed`. **A givens handler registered while a seed is held can run before
+`onGivensChange` or `Publisher.on` returns**: a `Publisher.on` handler always
+does, and an `onGivensChange` listener does when applying the seed changes the
+store. So a handler must not rely on the unsubscribe function those calls
+return. The page's own `setGivens` applies when
 made; made before registration, it loses to the seed on the seed's keys.
 
 **The nonce.** The host puts a random `#publisher-nonce=<n>` in the iframe's
@@ -773,8 +776,10 @@ unsubscribe; `send(type, payload)` resolves with the reply's payload and rejects
 with an `Error` (carrying `.code`) for an error reply or a timeout, and rejects
 if the payload cannot be cloned. A `send` waits until the page's link has seen the
 host's newest hello, so a send made after the iframe's load goes to the document
-that load made: queued sends post at the proof, ahead of the bind, and one still
-waiting after 5 seconds rejects.
+that load made: queued sends flush once the link has seen that hello, at the proof
+when the proof names it, ahead of the bind, and otherwise at the page's
+`hello.seen` for it, which may follow the bind; a send with no reply 5 seconds
+after it was made rejects.
 
 **React hosts.** `createDataAppBridge` in `@malloy-publisher/sdk` is the same
 host side for an `<iframe>` you render yourself:
@@ -925,7 +930,7 @@ the manifest field reference is [packages.md](packages.md).
   bus does not work with a frame whose origin is opaque (sandboxed without
   `allow-same-origin`): its origin cannot be named, and a stock Publisher rejects
   its requests anyway (CORS refuses `Origin: null`). The embed's sandbox is
-  `allow-scripts allow-same-origin allow-forms`. Containing a page's own
+  `allow-scripts allow-same-origin allow-forms allow-downloads allow-popups`. Containing a page's own
   JavaScript from the rest of its origin is the per-package-origin design in
   [security-posture.md](security-posture.md#known-gaps), not an option of the bus.
 - **A navigated document gets nothing.** The host sends nothing on a port until

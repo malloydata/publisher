@@ -14,7 +14,7 @@
 // nothing on a port until that checks out, so a document that navigated into the frame gets nothing.
 // The one reply to the proof is the bind { kind: "bind", token?, givens }, whose givens are what the host holds: its
 // givens.set sends merged, replaced whole by a givens.changed from a page that handles givens.set (what a page reported
-// before it did becomes held then). The page applies them when it has a handler for them; the host never pushes them.
+// before it did becomes held then). A page with no givens handler keeps them, and each givens.set, in a seed it applies at its first handler; the host never pushes them.
 // A later hello the page sees from this host is answered with the event `hello.seen` { n }, which releases the host's sends.
 
 /** Payload of each known event type. */

@@ -462,7 +462,7 @@ same origin as the REST API. The consequences follow from that and are all inten
   - **Every host post names an exact origin.** The host never posts to `*`, so the bus does not
     serve a frame with an opaque origin (sandboxed without `allow-same-origin`), whose origin cannot
     be named and whose requests a stock Publisher rejects anyway (CORS refuses `Origin: null`). The
-    embed's sandbox is `allow-scripts allow-same-origin allow-forms`. Containing a page's own
+    embed's sandbox is `allow-scripts allow-same-origin allow-forms allow-downloads allow-popups`. Containing a page's own
     JavaScript is the per-package-origin design in Known gaps 8.
 - **`trustPageContextHeader` needs a gateway that strips the header.** With the setting on
   (default off), the request header `x-publisher-page-context` overrides a page's environment,
