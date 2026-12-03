@@ -14538,6 +14538,13 @@ components:
         sourceName:
           type: string
           description: The persist source's declared name, for reporting.
+        extractFinding:
+          $ref: "#/components/schemas/ExtractFinding"
+          description: >-
+            In development; not yet emitted by any release. Present on an
+            extract's build failure that carries an `ExtractFinding` (today
+            `extract-precision-lost`), so its fix reaches an agent. Absent
+            otherwise.
         reason:
           type: string
           description: >-
@@ -14646,7 +14653,13 @@ components:
             `retryable: true`, and `refused` and `refusalReason` absent.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
-            `retryable` until the caller reads the plan again). Every
+            `retryable` until the caller reads the plan again).
+            `extract-precision-lost` (in development: an extract's build met a
+            timestamp with a digit past the microsecond; `reason` is the
+            finding's message and `extractFinding` carries it with its fix;
+            previous generations keep serving, and with none bound the extract
+            stays `not_built`). It is not `retryable`: a rebuild fails the same
+            way until the origin's data or the model changes. Every
             instructed source ends in `entries` or `failures`: one the run's
             plan refused since the caller read it is a refusal carrying the
             plan's reason, and any other unmatched instruction fails with this
@@ -15546,7 +15559,7 @@ components:
               by a load finding (`finding`), with no generation bound.
               Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
               still serve. Only a finding from the origin's state
-              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained` and `extract-collation-unacknowledged`), on an extract with a generation
+              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
               bound at its current address in the manifest bound at (re)load,
               does not refuse it: it stays `bound` and keeps serving that
               generation, with `finding` set and a package warning naming it,
@@ -15621,6 +15634,8 @@ components:
         - extract-type-unmapped
         - extract-numeric-unconstrained
         - extract-collation-unacknowledged
+        - extract-collation-unsupported
+        - extract-precision-lost
         - extract-caller-dependent
         - extract-origin-unreachable
         - extract-origin-unsupported
@@ -15628,7 +15643,10 @@ components:
         In development; not yet emitted by any release. The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
         carries it. Every one is a refusal (`error`): the extract's readers
-        fail `EXTRACT_REFUSED`, and the rest of the package serves.
+        fail `EXTRACT_REFUSED`, and the rest of the package serves. One
+        exception: `extract-precision-lost` appears only on a build failure,
+        as that build's `SourceFailure` (with `extractFinding`), never at
+        load.
 
         `extract-collation-order` is not an `ExtractFindingCode`: it is a
         notice, which refuses nothing and is never an `ExtractFinding`. It
