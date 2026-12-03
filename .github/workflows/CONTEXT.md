@@ -359,10 +359,12 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 ### Rules that bite (not guessable from the YAML)
 
 - **Trusted publishers match the top-level workflow file.** npm matches the workflow a run started
-  from, not a reusable workflow it calls ([npm's docs](https://docs.npmjs.com/trusted-publishers)).
-  Every package's entry names `release.yml`, so renaming or splitting that file stops every publish
-  until each package has an entry for the new name. A package can hold up to 10 entries, so one can
-  be added before the old one is removed. A new entry expires unless it publishes within 2 days.
+  from, not a reusable workflow it calls ([npm's docs](https://docs.npmjs.com/trusted-publishers)),
+  and the environment the entry names. Every package's entry names `release.yml` and the `release`
+  environment, which only `main` can enter, so a job that publishes or moves a dist-tag must run in
+  it. Renaming or splitting `release.yml` stops every publish until each package has an entry for
+  the new name. A package can hold up to 10 entries, so one can be added before the old one is
+  removed. A new entry expires unless it publishes within 2 days.
 - **OIDC auto-enables provenance, which requires `repository.url`** in each published
   `package.json`. A package without it fails with a `422 ... provenance` error.
 - **Publish steps need scripts enabled.** `prepack` copies `skills/` into the skills package and
@@ -429,11 +431,11 @@ names any other digest. Things that are not obvious from the YAML:
 ### Adding a published package
 
 Publish the first version by hand: npm will not accept a trusted-publisher entry until the package
-exists. Then add the `repository` field, register its trusted publisher naming `release.yml` with
-"Allow npm dist-tag" on, and publish through it within 2 days or the entry expires. Set
-its `version` to `0.0.0-dev`, add it to `RELEASED_PACKAGES`, `DIRS` and `LINES` in
-`scripts/release/paths.mjs` (and its path rule there), and to `build-packages.sh`. A new line with
-no tag counts from npm's `latest` until its first release.
+exists. Then add the `repository` field, register its trusted publisher naming `release.yml` and
+the `release` environment with "Allow npm dist-tag" on, and publish through it within 2 days or the
+entry expires. Set its `version` to `0.0.0-dev`, add it to `RELEASED_PACKAGES`, `DIRS` and `LINES`
+in `scripts/release/paths.mjs` (and its path rule there), and to `build-packages.sh`. A new line
+with no tag counts from npm's `latest` until its first release.
 
 ### Recovering a failed release
 
