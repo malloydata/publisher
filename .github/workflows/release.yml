@@ -179,7 +179,7 @@ jobs:
             name="$(jq -r 'if (.publish | index("@malloy-publisher/server")) then "@malloy-publisher/server" else .publish[0] end' <<<"$plan")"
             echo "name=$name" >> "$GITHUB_OUTPUT"
             echo "version=$(jq -r --arg n "$name" '.versions[$n]' <<<"$plan")" >> "$GITHUB_OUTPUT"
-            jq -r '.publish[] | sub("^@malloy-publisher/"; "packages/")' <<<"$plan" | sort -u | tr '\n' ' ' > dirs.txt
+            jq -r '.publish[] | sub("^@malloy-publisher/"; "packages/")' <<<"$plan" | sort -u | paste -sd ' ' - > dirs.txt
           fi
 
       - uses: oven-sh/setup-bun@v2
@@ -412,8 +412,11 @@ jobs:
         with:
           node-version: "24"
 
+      # bash, so pipefail holds: a `held` that errors fails the run rather
+      # than releasing past a hold it could not read.
       - name: Held?
         id: hold
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/preview.mjs held | tee -a "$GITHUB_OUTPUT"
@@ -428,11 +431,18 @@ jobs:
           HELD: ${{ steps.hold.outputs.held }}
         run: |
           set -euo pipefail
-          if [ "$HELD" = "true" ]; then
-            echo "::notice title=Release::The Next release issue carries hold-release; nothing is released."
-            echo "action=none" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          case "$HELD" in
+            true)
+              echo "::notice title=Release::The Next release issue carries hold-release; nothing is released."
+              echo "action=none" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            false) ;;
+            *)
+              echo "::error title=Release::could not tell whether releases are held (held='$HELD'); nothing is released"
+              exit 1
+              ;;
+          esac
           node scripts/release/release-candidate.mjs \
             --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm
 
@@ -441,6 +451,7 @@ jobs:
         with:
           name: release-plan
           path: release-plan/
+          if-no-files-found: error
 
       # A resumed release publishes the tarballs its draft holds.
       - uses: actions/upload-artifact@v4
@@ -490,7 +501,7 @@ jobs:
             node scripts/set-version.mjs "$version" "packages/${name#@malloy-publisher/}/package.json" >/dev/null
           done
           node scripts/release/package-notes.mjs --plan release-plan/plan.json --notes release-plan/notes.md
-          jq -r '.dirs[]' release-plan/plan.json | tr '\n' ' ' > dirs.txt
+          jq -r '.dirs[]' release-plan/plan.json | paste -sd ' ' - > dirs.txt
 
       - name: Build and check
         env:
@@ -617,8 +628,10 @@ jobs:
           node-version: "24"
 
       # The plan chose this commit by its marks; the job that tags reads them
-      # again, for a resumed release too.
+      # again before tagging. A resumed release is already tagged: a gate re-run
+      # since then cannot take its versions back, so it is not asked again.
       - name: The commit carries its gate marks
+        if: needs.plan.outputs.action == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
@@ -807,7 +820,10 @@ jobs:
           fi
           node scripts/release/draft.mjs publish --id "$DRAFT_ID" --tag "$TAG" --latest "$LATEST"
 
+      # Best-effort, as is the issue rewrite below: the release is published
+      # by now, and neither may keep it from being marked finished.
       - name: Comment on every included PR
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ needs.plan.outputs.primary }}
@@ -819,6 +835,7 @@ jobs:
             --release "$TAG" --release-url "$RELEASE_URL"
 
       - name: Rewrite the Next release issue
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -888,6 +905,39 @@ jobs:
             mark --context publisher/release --state failure \
               --description "$TAG is tagged but not finished; the next release run finishes it" --url "$RUN_URL"
           fi
+
+  # The release's plan stays on its GitHub Release until the release is marked
+  # finished, since a run that resumes it reads it from there. Once it is,
+  # the plan goes. If this job fails, the plan stays on the page and nothing
+  # else is affected; re-run it.
+  clean-release:
+    name: Remove the release's plan
+    needs: [plan, github-release, mark-release]
+    if: >-
+      !cancelled() && needs.github-release.result == 'success' && needs.mark-release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.plan.outputs.primary }}
+        run: node scripts/release/draft.mjs clean --tag "$TAG"
 
   # Gives up on a release that was tagged but cannot be finished, and of which
   # nothing shipped: its releases are deleted, so the next release moves past

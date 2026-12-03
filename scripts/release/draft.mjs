@@ -9,8 +9,11 @@
 //   node scripts/release/draft.mjs create --tag <tag> --sha <commit> --body <file> <asset>...
 //        creates the draft with its assets; prints draft_id=<id>
 //   node scripts/release/draft.mjs publish --id <id> --tag <tag> --latest true|false
-//        checks the draft's files against <tag>'s record, removes the files
-//        only the release needed, and publishes it
+//        checks the draft's files against <tag>'s record, removes any file the
+//        release did not stage, and publishes it at the record's tag and commit
+//   node scripts/release/draft.mjs clean --tag <tag>
+//        removes the files only the release needed (its plan), once the
+//        release is marked finished: a run that resumes it reads them
 //   node scripts/release/draft.mjs abandon --tag <tag> --creator <evidence App>
 //        gives up on the unfinished release <tag> names: deletes the release
 //        App's releases for it, refused once the release finished or once any
@@ -161,9 +164,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     output({ draft_id: release.id });
   } else if (command === "publish") {
     // The draft's files are checked against the release's record before it is
-    // published, since anyone with push access can add to a draft: the files
-    // the release needed go, a tarball must be the one staged, the notes file
-    // stays, and anything else goes.
+    // published, since anyone with push access can add to a draft: a tarball
+    // must be the one staged, the notes file and the files the release needs
+    // stay, and anything else goes. The tag and commit come from the record,
+    // so an edited draft cannot publish another tag or commit.
     const id = option("id");
     const record = localRecord(option("tag"));
     if (!record) {
@@ -184,20 +188,41 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           );
           process.exit(1);
         }
-      } else if (asset.name !== NOTES_FILE) {
+      } else if (
+        asset.name !== NOTES_FILE &&
+        !INTERNAL_FILES.includes(asset.name)
+      ) {
         await request("DELETE", `/repos/${repo()}/releases/assets/${asset.id}`);
-        if (!INTERNAL_FILES.includes(asset.name)) {
-          console.error(
-            `removed ${asset.name}, which the release did not stage`,
-          );
-        }
+        console.error(`removed ${asset.name}, which the release did not stage`);
       }
     }
     const release = await request("PATCH", `/repos/${repo()}/releases/${id}`, {
+      tag_name: option("tag"),
+      target_commitish: record.sha,
       draft: false,
       make_latest: option("latest") === "true" ? "true" : "false",
     });
     console.log(`published ${release.tag_name}`);
+  } else if (command === "clean") {
+    const tag = option("tag");
+    const ours = (await listReleases()).filter(
+      (r) => r.tag === tag && r.author === RELEASE_BOT && !r.draft,
+    );
+    for (const release of ours) {
+      const assets = await request(
+        "GET",
+        `/repos/${repo()}/releases/${release.id}/assets?per_page=100`,
+      );
+      for (const asset of assets) {
+        if (INTERNAL_FILES.includes(asset.name)) {
+          await request(
+            "DELETE",
+            `/repos/${repo()}/releases/assets/${asset.id}`,
+          );
+          console.error(`removed ${asset.name} from ${tag}`);
+        }
+      }
+    }
   } else if (command === "abandon") {
     const tag = option("tag");
     const token = { token: process.env.RELEASE_TOKEN };
