@@ -35,7 +35,8 @@ export function createDuckDBRepository(
          environments.createEnvironment(environment),
       updateEnvironment: (id, updates) =>
          environments.updateEnvironment(id, updates),
-      deleteEnvironment: (id) => environments.deleteEnvironmentCascade(id),
+      deleteEnvironment: (id, within) =>
+         environments.deleteEnvironmentCascade(id, within),
 
       listPackages: (environmentId) => packages.listPackages(environmentId),
       getPackageById: (id) => packages.getPackageById(id),
@@ -43,7 +44,7 @@ export function createDuckDBRepository(
          packages.getPackageByName(environmentId, name),
       createPackage: (pkg) => packages.createPackage(pkg),
       updatePackage: (id, updates) => packages.updatePackage(id, updates),
-      deletePackage: (id) => versions.deletePackage(id),
+      deletePackage: (id, within) => versions.deletePackage(id, within),
       setPackageDescription: (environmentId, name, description) =>
          packages.setPackageDescription(environmentId, name, description),
       async hasPackageRunState(environmentId, packageName) {
@@ -126,6 +127,7 @@ export function createDuckDBRepository(
       updateConnection: (id, updates) =>
          connections.updateConnection(id, updates),
       deleteConnection: (id) => connections.deleteConnection(id),
+      deleteConnections: (ids) => connections.deleteConnections(ids),
 
       listStorageDestinations: (environmentId) =>
          destinations.list(environmentId),
@@ -134,6 +136,7 @@ export function createDuckDBRepository(
       upsertStorageDestination: (destination) =>
          destinations.upsert(destination),
       deleteStorageDestination: (id) => destinations.deleteById(id),
+      deleteStorageDestinations: (ids) => destinations.deleteByIds(ids),
       deleteStorageDestinationsByEnvironmentId: (id) =>
          destinations.deleteByEnvironmentId(id),
 

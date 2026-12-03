@@ -82,6 +82,16 @@ export class StorageDestinationRepository {
       await this.db.run("DELETE FROM storage_destinations WHERE id = ?", [id]);
    }
 
+   /** One transaction, so a prune that fails part-way removes none of its rows. */
+   async deleteByIds(ids: string[]): Promise<void> {
+      if (ids.length === 0) return;
+      await this.db.transaction(async (tx) => {
+         for (const id of ids) {
+            await tx.run("DELETE FROM storage_destinations WHERE id = ?", [id]);
+         }
+      });
+   }
+
    async deleteByEnvironmentId(environmentId: string): Promise<void> {
       await this.db.run(
          "DELETE FROM storage_destinations WHERE environment_id = ?",

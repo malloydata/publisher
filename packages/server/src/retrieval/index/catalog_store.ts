@@ -8,7 +8,10 @@
  * failed write is logged by the caller and never fails a search.
  */
 
-import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import type {
+   DuckDBConnection,
+   TransactionQueries,
+} from "../../storage/duckdb/DuckDBConnection";
 import {
    JOIN_WALK_MAX_HOPS,
    JOIN_WALK_MAX_PATHS,
@@ -20,7 +23,7 @@ import {
 const INSERT_BATCH = 200;
 
 async function insertBatched(
-   db: DuckDBConnection,
+   db: Pick<TransactionQueries, "run">,
    head: string,
    rowPlaceholder: string,
    rows: unknown[][],
@@ -34,7 +37,11 @@ async function insertBatched(
    }
 }
 
-/** Replace the stored catalog of one package with `catalog`. */
+/**
+ * Replace the stored catalog of one package with `catalog`, in one
+ * transaction: a failure part-way (a bad row, a full disk) leaves the catalog
+ * the package had, not an empty or half-written one.
+ */
 export async function saveCatalog(
    db: DuckDBConnection,
    environmentName: string,
@@ -42,30 +49,20 @@ export async function saveCatalog(
    catalog: Catalog,
    textOf: (nodeKey: string) => string,
 ): Promise<void> {
-   for (const table of ["catalog_nodes", "catalog_edges"]) {
-      await db.run(
-         `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ?`,
-         [environmentName, packageName],
-      );
-   }
+   // Built before the transaction opens, so it holds the connection only for the writes.
    const now = new Date().toISOString();
-   await insertBatched(
-      db,
-      `INSERT INTO catalog_nodes (environment_name, package_name, node_key, entity_id, kind, source_key, name, model_paths, derived_text, updated_at)`,
-      "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      [...catalog.nodes.values()].map((n) => [
-         environmentName,
-         packageName,
-         n.key,
-         n.id,
-         n.kind,
-         n.sourceKey,
-         n.name,
-         JSON.stringify(n.modelPaths),
-         textOf(n.key),
-         now,
-      ]),
-   );
+   const nodeRows = [...catalog.nodes.values()].map((n) => [
+      environmentName,
+      packageName,
+      n.key,
+      n.id,
+      n.kind,
+      n.sourceKey,
+      n.name,
+      JSON.stringify(n.modelPaths),
+      textOf(n.key),
+      now,
+   ]);
    const seen = new Set<string>();
    const edgeRows: unknown[][] = [];
    for (const e of catalog.edges) {
@@ -75,12 +72,26 @@ export async function saveCatalog(
       seen.add(id);
       edgeRows.push([environmentName, packageName, e.kind, e.from, e.to, path]);
    }
-   await insertBatched(
-      db,
-      `INSERT INTO catalog_edges (environment_name, package_name, kind, from_key, to_key, path)`,
-      "(?, ?, ?, ?, ?, ?)",
-      edgeRows,
-   );
+   await db.transaction(async (tx) => {
+      for (const table of ["catalog_nodes", "catalog_edges"]) {
+         await tx.run(
+            `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ?`,
+            [environmentName, packageName],
+         );
+      }
+      await insertBatched(
+         tx,
+         `INSERT INTO catalog_nodes (environment_name, package_name, node_key, entity_id, kind, source_key, name, model_paths, derived_text, updated_at)`,
+         "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         nodeRows,
+      );
+      await insertBatched(
+         tx,
+         `INSERT INTO catalog_edges (environment_name, package_name, kind, from_key, to_key, path)`,
+         "(?, ?, ?, ?, ?, ?)",
+         edgeRows,
+      );
+   });
 }
 
 /**
@@ -100,21 +111,37 @@ export const ENGINE_TABLES = [
 
 /**
  * Remove a deleted package's rows (or, with no `packageName`, a deleted
- * environment's) from every engine table. `dimension_values`,
- * `dimension_value_reads` and `value_embeddings` hold warehouse values, so a
- * delete must not leave them.
+ * environment's) from every engine table, in one transaction: a failure
+ * part-way removes none of them, never the catalog without the stored values
+ * beside it. `dimension_values`, `dimension_value_reads` and `value_embeddings`
+ * hold warehouse values, so a delete must not leave them.
  */
 export async function deleteEngineRows(
    db: DuckDBConnection,
    environmentName: string,
    packageName?: string,
 ): Promise<void> {
+   await db.transaction((tx) =>
+      deleteEngineRowsIn(tx, environmentName, packageName),
+   );
+}
+
+/**
+ * {@link deleteEngineRows} on a transaction the caller already holds, for a
+ * delete that removes more than the engine's rows in one commit. The
+ * connection does not nest transactions, so one cannot call the other.
+ */
+export async function deleteEngineRowsIn(
+   tx: Pick<TransactionQueries, "run">,
+   environmentName: string,
+   packageName?: string,
+): Promise<void> {
    for (const table of ENGINE_TABLES) {
       await (packageName === undefined
-         ? db.run(`DELETE FROM ${table} WHERE environment_name = ?`, [
+         ? tx.run(`DELETE FROM ${table} WHERE environment_name = ?`, [
               environmentName,
            ])
-         : db.run(
+         : tx.run(
               `DELETE FROM ${table} WHERE environment_name = ? AND package_name = ?`,
               [environmentName, packageName],
            ));

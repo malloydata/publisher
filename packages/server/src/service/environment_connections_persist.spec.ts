@@ -22,6 +22,7 @@ import { EnvironmentStore } from "./environment_store";
 import { installSettings } from "../test_helpers/settings_env";
 import { parseEnvironmentName } from "./identity";
 import { startedStore } from "../test_helpers/started_store";
+import { failNthWrite } from "../test_helpers/write_failure";
 
 /**
  * An environment's connection list has replace semantics: a PATCH that leaves
@@ -115,6 +116,34 @@ describe("environment connection list persistence", () => {
 
       const second = await restart();
       expect(await connectionNames(second)).toEqual(["keep_me"]);
+   });
+
+   it("a prune that fails part-way removes none of the removed connections' rows", async () => {
+      const first = await openStore();
+      await first.addEnvironment({
+         name: ENV,
+         connections: [pg("keep_me"), pg("drop_a"), pg("drop_b")],
+      } as never);
+      const db = first.storageManager.getDuckDbConnection();
+      const stored = async () =>
+         (await db.all<{ name: string }>("SELECT name FROM connections"))
+            .map((r) => r.name)
+            .sort();
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep_me"]);
+
+      // The second of the two row deletes fails.
+      const failing = failNthWrite(db, 2, /^\s*DELETE FROM connections\b/i);
+      await first
+         .updateEnvironment(ENV, {
+            name: ENV,
+            connections: [pg("keep_me")],
+         } as never)
+         .catch(() => undefined);
+      failing.restore();
+
+      // Neither removed row went: not drop_a alone, which the next boot would
+      // read back as the connection list.
+      expect(await stored()).toEqual(["drop_a", "drop_b", "keep_me"]);
    });
 
    it("still persists an added and an updated connection across a restart", async () => {

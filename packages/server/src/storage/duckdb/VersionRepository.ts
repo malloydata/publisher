@@ -378,9 +378,12 @@ export class VersionRepository {
     * version goes too) or after it (and is refused with a 404: the package has
     * no row). A crash leaves all of it or none. Returns the version ids it
     * deleted: what the transaction saw, a version that committed just before
-    * it included.
+    * it included. `within` runs on the same transaction, after the deletes.
     */
-   async deletePackage(id: string): Promise<string[]> {
+   async deletePackage(
+      id: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
+   ): Promise<string[]> {
       return this.db.transaction(async (tx) => {
          const pkg = await tx.get<{ environment_id: string; name: string }>(
             "SELECT environment_id, name FROM packages WHERE id = ?",
@@ -399,6 +402,9 @@ export class VersionRepository {
             key,
          );
          await tx.run("DELETE FROM packages WHERE id = ?", [id]);
+         // Last, in the same commit: what the caller keyed by this package
+         // (retrieval's rows) goes with the row, or stays with it.
+         await within?.(tx);
          return deleted.map((r) => r.version_id);
       });
    }

@@ -101,6 +101,16 @@ export class ConnectionRepository {
       await this.db.run("DELETE FROM connections WHERE id = ?", [id]);
    }
 
+   /** One transaction, so a prune that fails part-way removes none of its rows. */
+   async deleteConnections(ids: string[]): Promise<void> {
+      if (ids.length === 0) return;
+      await this.db.transaction(async (tx) => {
+         for (const id of ids) {
+            await tx.run("DELETE FROM connections WHERE id = ?", [id]);
+         }
+      });
+   }
+
    async deleteConnectionsByEnvironmentId(id: string): Promise<void> {
       await this.db.run("DELETE FROM connections WHERE environment_id = ?", [
          id,

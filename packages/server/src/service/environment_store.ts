@@ -55,6 +55,7 @@ import {
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    storageDestinationRoot,
    validateConnectionSqlFields,
@@ -366,6 +367,19 @@ const connectionSaveFailureCounter = lazyCounter(
    "Environment syncs to the database whose connection rows did not all save, so the connections in memory will differ after a restart. Label: path ('request'|'boot'|'load'|'reload').",
 );
 
+type RetrievalPurgeKind = "package" | "environment";
+
+/**
+ * Deletes of the rows retrieval derived from a deleted package or environment
+ * that failed. They are logged here and nothing else reports them off-box;
+ * what a failed one leaves is search-index rows and stored warehouse values
+ * with no package to belong to.
+ */
+const retrievalPurgeFailureCounter = lazyCounter(
+   "publisher_retrieval_purge_failures_total",
+   "Deletes of the retrieval rows of a deleted package or environment that failed, leaving them behind. Label: scope ('package'|'environment').",
+);
+
 /**
  * Each connection's attached database names and S3 regions, as a 400
  * (connection_config.ts). On a request, also each name that would be attached
@@ -493,10 +507,23 @@ interface EnvironmentHooks {
     * not handed to an Environment. Best effort: a rejection is logged.
     */
    packageDeleted:
-      | ((environmentName: string, packageName: string) => Promise<void>)
+      | ((
+           environmentName: string,
+           packageName: string,
+           within?: TransactionQueries,
+        ) => Promise<void>)
       | null;
-   /** An environment was deleted; like {@link packageDeleted}, for all of it. */
-   environmentDeleted: ((environmentName: string) => Promise<void>) | null;
+   /**
+    * An environment was deleted; like {@link packageDeleted}, for all of it.
+    * With `within`, the hook deletes on that transaction instead of its own,
+    * so its rows commit or roll back with the rows they belong to.
+    */
+   environmentDeleted:
+      | ((
+           environmentName: string,
+           within?: TransactionQueries,
+        ) => Promise<void>)
+      | null;
 }
 
 /** The hooks the store fires itself rather than handing to an Environment. */
@@ -1508,21 +1535,31 @@ export class EnvironmentStore
    public async deleteEnvironmentFromDatabase(
       environmentName: string,
    ): Promise<void> {
-      // Before the metadata lookup: see deletePackageFromDatabase.
-      this.cleanupEnvironmentEmbeddings(environmentName);
-
       const repository = this.storageManager.getRepository();
+      const hook = this.hooks.environmentDeleted;
+      const purge = hook
+         ? (tx?: TransactionQueries) => hook(environmentName, tx)
+         : null;
 
       const dbEnvironment =
          await repository.getEnvironmentByName(environmentName);
 
       if (!dbEnvironment) {
          logger.error(`Environment "${environmentName}" not found in database`);
+         // Retrieval's rows are written off the in-memory environment, which
+         // can outlive a lost metadata row, so they are still owed a delete.
+         await this.purgeAlone("environment", { environmentName }, purge);
          return;
       }
 
-      // Cascades to connections and packages.
-      await repository.deleteEnvironment(dbEnvironment.id);
+      // Cascades to connections and packages, and takes retrieval's rows in
+      // the same commit.
+      await this.deleteRowsWithPurge(
+         "environment",
+         { environmentName },
+         purge,
+         (within) => repository.deleteEnvironment(dbEnvironment.id, within),
+      );
       logger.info(`Deleted environment "${environmentName}" from database`);
    }
 
@@ -1752,20 +1789,24 @@ export class EnvironmentStore
          failures.unlisted = true;
          return failures;
       }
-      for (const row of stored) {
-         if (kept.has(row.name)) continue;
-         try {
-            await repository.deleteConnection(row.id);
+      // One transaction: a prune that fails part-way removes none of its rows,
+      // so the next boot reads back the state this one started from, not a
+      // half-pruned one.
+      const removed = stored.filter((row) => !kept.has(row.name));
+      if (removed.length === 0) return failures;
+      try {
+         await repository.deleteConnections(removed.map((row) => row.id));
+         for (const row of removed) {
             logger.info(
                `Removed connection ${row.name} from environment ${environmentName}`,
             );
-         } catch (err: unknown) {
-            logger.error(
-               `Could not delete removed connection "${row.name}" of environment "${environmentName}"`,
-               extractErrorDataFromError(err),
-            );
-            failures.unremoved.push(row.name);
          }
+      } catch (err: unknown) {
+         logger.error(
+            `Could not delete the removed connections ${removed.map((row) => `"${row.name}"`).join(", ")} of environment "${environmentName}"`,
+            extractErrorDataFromError(err),
+         );
+         failures.unremoved.push(...removed.map((row) => row.name));
       }
       return failures;
    }
@@ -1809,9 +1850,13 @@ export class EnvironmentStore
          }
 
          const stored = await repository.listStorageDestinations(environmentId);
-         for (const row of stored) {
-            if (!kept.has(row.name)) {
-               await repository.deleteStorageDestination(row.id);
+         // One transaction: a prune that fails part-way removes none of them.
+         const removed = stored.filter((row) => !kept.has(row.name));
+         if (removed.length > 0) {
+            await repository.deleteStorageDestinations(
+               removed.map((row) => row.id),
+            );
+            for (const row of removed) {
                logger.info(
                   `Removed storage destination ${row.name} from environment ${environment.metadata?.name}`,
                );
@@ -1935,18 +1980,23 @@ export class EnvironmentStore
       environmentName: string,
       packageName: string,
    ): Promise<string[]> {
-      // Before the metadata lookups: embeddings are written off the
-      // in-memory environment, which can outlive a lost metadata row,
-      // so the cleanup must not sit behind the missing-row early return.
-      this.cleanupPackageEmbeddings(environmentName, packageName);
-
       const repository = this.storageManager.getRepository();
+      const hook = this.hooks.packageDeleted;
+      const purge = hook
+         ? (tx?: TransactionQueries) => hook(environmentName, packageName, tx)
+         : null;
+      // Retrieval's rows are written off the in-memory environment, which can
+      // outlive a lost metadata row, so with no row to delete they are still
+      // owed a delete: the early returns below do it.
+      const purgeAlone = () =>
+         this.purgeAlone("package", { environmentName, packageName }, purge);
 
       const dbEnvironment =
          await repository.getEnvironmentByName(environmentName);
 
       if (!dbEnvironment) {
          logger.error(`Environment "${environmentName}" not found in database`);
+         await purgeAlone();
          return [];
       }
 
@@ -1955,8 +2005,19 @@ export class EnvironmentStore
          packageName,
       );
 
-      if (!existingPackage) return [];
-      const deleted = await repository.deletePackage(existingPackage.id);
+      if (!existingPackage) {
+         await purgeAlone();
+         return [];
+      }
+      // The package's row and retrieval's rows for it go in one commit: a
+      // crash leaves both or neither, never retrieval's rows (stored warehouse
+      // values among them) with nothing left to collect them.
+      const deleted = await this.deleteRowsWithPurge(
+         "package",
+         { environmentName, packageName },
+         purge,
+         (within) => repository.deletePackage(existingPackage.id, within),
+      );
       logger.info(`Deleted package "${packageName}" from database`);
       return deleted;
    }
@@ -1964,9 +2025,10 @@ export class EnvironmentStore
    /**
     * Best-effort, non-blocking: fire the packageDeleted hook, which drops a
     * deleted package's cached embeddings so churn does not grow publisher.db
-    * forever. Not awaited: it queues behind the package's sync mutex, which a
-    * bulk embed can hold for minutes. An orphaned row is inert, so failure is
-    * logged, never propagated.
+    * forever. For a package whose row is already gone (a version removal that
+    * dropped it); {@link deletePackageFromDatabase} awaits its own purge in
+    * the transaction that deletes the row. Failure is logged and counted,
+    * never propagated.
     */
    public cleanupPackageEmbeddings(
       environmentName: string,
@@ -1976,41 +2038,87 @@ export class EnvironmentStore
       if (!hook) return;
       try {
          hook(environmentName, packageName).catch((error: unknown) => {
-            logger.warn("Failed to clean up entity embeddings for package", {
-               environmentName,
-               packageName,
-               error: error instanceof Error ? error.message : String(error),
-            });
-         });
-      } catch (error) {
-         logger.warn("Failed to clean up entity embeddings for package", {
-            environmentName,
-            packageName,
-            error: error instanceof Error ? error.message : String(error),
-         });
-      }
-   }
-
-   /** Environment-wide variant of {@link cleanupPackageEmbeddings}. */
-   private cleanupEnvironmentEmbeddings(environmentName: string): void {
-      const hook = this.hooks.environmentDeleted;
-      if (!hook) return;
-      try {
-         hook(environmentName).catch((error: unknown) => {
-            logger.warn(
-               "Failed to clean up entity embeddings for environment",
-               {
-                  environmentName,
-                  error: error instanceof Error ? error.message : String(error),
-               },
+            this.reportPurgeFailure(
+               "package",
+               { environmentName, packageName },
+               error,
             );
          });
       } catch (error) {
-         logger.warn("Failed to clean up entity embeddings for environment", {
-            environmentName,
-            error: error instanceof Error ? error.message : String(error),
-         });
+         this.reportPurgeFailure(
+            "package",
+            { environmentName, packageName },
+            error,
+         );
       }
+   }
+
+   /**
+    * Run a delete of a package's or environment's rows with retrieval's purge
+    * on the same transaction (`deleteRows` hands `within` to the repository),
+    * so both commit or neither does. A purge that fails is logged and counted,
+    * and the delete is repeated without it: retrieval's rows are derived data,
+    * and a purge that cannot run must not keep the package from being deleted.
+    * A repository that does not run `within` (it found no row to delete) gets
+    * the purge on its own afterwards.
+    */
+   private async deleteRowsWithPurge<T>(
+      kind: RetrievalPurgeKind,
+      names: { environmentName: string; packageName?: string },
+      purge: ((tx?: TransactionQueries) => Promise<void>) | null,
+      deleteRows: (
+         within?: (tx: TransactionQueries) => Promise<void>,
+      ) => Promise<T>,
+   ): Promise<T> {
+      if (!purge) return deleteRows();
+      let ran = false;
+      let failed = false;
+      const within = async (tx: TransactionQueries): Promise<void> => {
+         try {
+            await purge(tx);
+            ran = true;
+         } catch (error) {
+            failed = true;
+            this.reportPurgeFailure(kind, names, error);
+            throw error;
+         }
+      };
+      let result: T;
+      try {
+         result = await deleteRows(within);
+      } catch (error) {
+         if (!failed) throw error;
+         // Rolled back with the purge's statement: delete without it.
+         return deleteRows();
+      }
+      if (!ran) await this.purgeAlone(kind, names, purge);
+      return result;
+   }
+
+   /** The purge on its own, awaited; a failure is logged and counted, never thrown. */
+   private async purgeAlone(
+      kind: RetrievalPurgeKind,
+      names: { environmentName: string; packageName?: string },
+      purge: ((tx?: TransactionQueries) => Promise<void>) | null,
+   ): Promise<void> {
+      if (!purge) return;
+      try {
+         await purge();
+      } catch (error) {
+         this.reportPurgeFailure(kind, names, error);
+      }
+   }
+
+   private reportPurgeFailure(
+      kind: RetrievalPurgeKind,
+      names: { environmentName: string; packageName?: string },
+      error: unknown,
+   ): void {
+      retrievalPurgeFailureCounter().add(1, { scope: kind });
+      logger.warn(`Failed to clean up retrieval rows for ${kind}`, {
+         ...names,
+         error: error instanceof Error ? error.message : String(error),
+      });
    }
 
    private async cleanupAndCreatePublisherPath() {

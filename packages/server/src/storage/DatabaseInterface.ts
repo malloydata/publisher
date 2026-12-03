@@ -6,6 +6,7 @@ import type {
    IncrementalStrategy,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
+import type { TransactionQueries } from "./duckdb/DuckDBConnection";
 
 // The materialization domain types moved to service/materialization/domain/types.ts;
 // re-exported here so the store and its repositories keep compiling unchanged.
@@ -40,7 +41,16 @@ export interface ResourceRepository {
       id: string,
       updates: Partial<EnvironmentRecord>,
    ): Promise<EnvironmentRecord>;
-   deleteEnvironment(id: string): Promise<void>;
+   /**
+    * Deletes the environment and everything keyed by it. `within` runs on the
+    * transaction that deletes the rows keyed by it, so what it deletes commits
+    * or rolls back with them; the environment's own row goes after that
+    * transaction commits (DuckDB's foreign-key limitation).
+    */
+   deleteEnvironment(
+      id: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
+   ): Promise<void>;
 
    // Packages
    listPackages(environmentId: string): Promise<PackageRecord[]>;
@@ -59,9 +69,14 @@ export interface ResourceRepository {
    /**
     * Deletes the package's row and everything keyed by it, versions included,
     * in one transaction. Returns the ids of the versions it deleted (none when
-    * the package has no row), which their reclaim needs.
+    * the package has no row), which their reclaim needs. `within` runs on that
+    * transaction when the package has a row, so what it deletes (retrieval's
+    * rows for the package) commits or rolls back with the package's row.
     */
-   deletePackage(id: string): Promise<string[]>;
+   deletePackage(
+      id: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
+   ): Promise<string[]>;
    /**
     * Set a package's own description (null clears it) on its existing row,
     * in one statement. Never creates the row: false when there is none (the
@@ -204,6 +219,8 @@ export interface ResourceRepository {
       updates: Partial<ConnectionRecord>,
    ): Promise<ConnectionRecord>;
    deleteConnection(id: string): Promise<void>;
+   /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
+   deleteConnections(ids: string[]): Promise<void>;
 
    // Storage destinations
    listStorageDestinations(
@@ -217,6 +234,8 @@ export interface ResourceRepository {
       destination: Omit<StorageDestination, "id" | "createdAt" | "updatedAt">,
    ): Promise<StorageDestination>;
    deleteStorageDestination(id: string): Promise<void>;
+   /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
+   deleteStorageDestinations(ids: string[]): Promise<void>;
    deleteStorageDestinationsByEnvironmentId(id: string): Promise<void>;
 
    // Materializations
