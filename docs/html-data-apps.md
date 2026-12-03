@@ -149,7 +149,7 @@ and adds nothing to the page's markup.
 | `Publisher.emit` | `(type, payload?)` | `true` if the event was posted or queued, `false` if the bus is off, no host can bind, the queue (100 events) is full, or the payload cannot be cloned; `type` must be `app.*`, else a `TypeError` |
 | `Publisher.givens` | property | a copy of the page's givens store |
 | `Publisher.setGivens` | `(givens)` | `undefined`; merges `givens` into the store, notifies `onGivensChange` listeners; a bound host hears the store as `givens.changed` (see [Talking to the host](#talking-to-the-host)). Does nothing when the store would not change |
-| `Publisher.onGivensChange` | `(fn)` | an unsubscribe function; `fn(givens)` runs after a `setGivens` that changes the store |
+| `Publisher.onGivensChange` | `(fn)` | an unsubscribe function; `fn(givens)` runs after a `setGivens` that changes the store, and during the `onGivensChange` call itself when a seed is held and applying it changes the store (see [Talking to the host](#talking-to-the-host)) |
 | `Publisher.model` | `(modelPath, opts?)` | `Promise<Model>`: the model's sources, fields and their annotations |
 | `Publisher.packageResource` | `("build-plan" \| "materializations", opts?)` | `Promise<JSON>`: what Publisher builds for the package, and its runs, newest first (`opts.limit` reads only the newest) |
 | `Publisher.colorScheme` | property | `"light"`, `"dark"`, or `null` until the framing page sends one |
@@ -634,12 +634,13 @@ travels on a `MessagePort`.
    into the frame, and never saw the nonce, gets nothing.
 
 On the bind the page takes the token, posts the events it queued, tells the host
-its handles if they changed since the proof, applies the host's givens through its
-`givens.set` handlers, so they win over defaults the page set at startup (a page
-with none keeps them in its seed, below), and releases its waiting queries. `handles.changed` and `givens.changed` are
-snapshots, not events: they go only on a bound link, and only when they differ
-from what that link was last told, the baseline being the proof's handles and the
-bind's givens. `givens.changed` is never sent for a store the page has not set.
+its handles if they changed since the proof, applies the host's givens through
+its `givens.set` handlers, so they win over defaults the page set at startup (a
+page with none keeps them in its seed, below), and releases its waiting queries.
+`handles.changed` and `givens.changed` are snapshots, not events: they go only
+on a bound link, and only when they differ from what that link was last told,
+the baseline being the proof's handles and the bind's givens. `givens.changed`
+is never sent for a store the page has not set.
 
 **Only events queue.** What the page sends before its link binds
 (`Publisher.emit`, `query.ran`, `version.unavailable`) is queued, up to 100, and
@@ -656,9 +657,9 @@ link's wait has run out, the queue is full, or the payload cannot be cloned.
 
 **Queries wait for the bind**, up to 5 seconds from the runtime's start, so the
 host's token rides the first request, and its givens too when the page takes
-`givens.set` by then. There is no wait on a page with no nonce, with the bus off, or whose
-parent's origin is known and matches no `hostOrigins` pattern. If no host binds,
-the query goes ahead without one.
+`givens.set` by then. There is no wait on a page with no nonce, with the bus
+off, or whose parent's origin is known and matches no `hostOrigins` pattern. If
+no host binds, the query goes ahead without one.
 
 **A reload keeps the givens.** A reloaded page starts with an empty givens
 store. The host holds the givens it puts in every bind: its own `givens.set`

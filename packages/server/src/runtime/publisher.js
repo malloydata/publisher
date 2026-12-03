@@ -37,7 +37,8 @@
 //   - Publisher.on(type, fn) → unsubscribe  (host → page: app.* and givens.set; fn(payload, meta)
 //       may return a value or promise, which answers a request)
 //   - Publisher.emit(type, payload) → boolean  (page → host event, app.* only; true when posted or queued
-//       for the bind, false when the bus is off, no host is expected to answer, the queue (100 events) is full, or the payload cannot be cloned)
+//       for the bind, false when the bus is off, no host is expected to answer, the queue (100 events) is full,
+//       or the payload cannot be cloned)
 //   - Publisher.givens (a copy), setGivens(g), onGivensChange(fn) → unsubscribe
 //       A page-held name→value map, merged under opts.givens of every query on the page's own
 //       package once non-empty (never on a query aimed at another package). A null value removes
@@ -66,11 +67,13 @@
 // The host sends nothing on a port until the nonce checks out, so a document that navigated into the frame
 // gets nothing. Events (app.*, query.ran, version.unavailable) queue, up to 100, until the link binds, and
 // are dropped if no host has said hello in 5 s from start or no bind comes in 15 s from the proof, after which
-// the same host's next hello is proved afresh, as if from a new host; the page
-// tells a bound link its handles and givens, as snapshots, whenever they differ from what it has heard. A
-// query waits up to 5 s from start for the bind; on a 401 it retries once, at once if a newer token arrived,
-// else after auth.token.request (10 s from its post), which is only posted on a bound link. Page → host:
-// handles.changed, givens.changed, query.ran, version.unavailable, auth.token.request, hello.seen, app.*.
+// the same host's next hello is proved afresh, as if from a new host; the page tells a bound link its handles and
+// givens, as snapshots, whenever they differ from what it has heard. A query waits up to 5 s from start for the bind;
+// on a 401 it retries once, at once if a newer token arrived, else after auth.token.request (10 s from its post),
+// which is only posted on a bound link. A 401 on a link that has not bound waits for it to settle, at most 15 s from
+// that link's proof; a replacement link starts its own wait, and a link whose wait runs out fails the query with its
+// 401. Page → host: handles.changed, givens.changed, query.ran, version.unavailable, auth.token.request, hello.seen,
+// app.*.
 // Host → page: givens.set and app.*. The host puts what it holds in every bind { givens }. Until the page has a givens
 // handler (onGivensChange or on("givens.set")) the bind's givens and each givens.set, which is still answered
 // "unhandled", wait in a seed, merged in arrival order and kept across a link replacement; the first handler applies the
