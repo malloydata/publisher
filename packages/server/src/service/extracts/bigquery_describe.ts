@@ -29,7 +29,7 @@ import type {
    BigQueryTableField,
    BigQueryTableResource,
 } from "../bigquery_table_get";
-import type { ExtractColumnShape } from "../governance/ir/extract_columns";
+import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
 import {
    bqPathSegments,
    canaryPassed,
@@ -42,11 +42,7 @@ import {
    type DescribeDeadline,
    DescribeTimeoutError,
 } from "./describe_timeout";
-import type {
-   DescribedColumn,
-   OriginType,
-   TextComparison,
-} from "./extract_types";
+import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
 
 /** A field of a BigQuery result or table schema, as the API spells it. */
 type SchemaField = BigQueryTableField;
@@ -229,7 +225,7 @@ export async function describeBigQueryColumns(
    sql: string,
    shapes: ReadonlyMap<string, ExtractColumnShape>,
    deadline: DescribeDeadline,
-): Promise<DescribedColumn[]> {
+): Promise<OriginColumn[]> {
    const io = catalogIO(connection);
    if (io.dryRun === undefined || io.tableGet === undefined) {
       throw new Error("the connection runs no dry run");
@@ -304,7 +300,7 @@ export async function describeBigQueryColumns(
       return t;
    };
 
-   const out: DescribedColumn[] = [];
+   const out: OriginColumn[] = [];
    for (const raw of fields as SchemaField[]) {
       const name = raw.name ?? "";
       const shape = shapes.get(name);

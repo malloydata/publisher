@@ -17,6 +17,11 @@
  * origin, which the describe reads as unknown and reports.
  *
  * Pure: it reads what it is handed and duck-types every slot.
+ *
+ * Not to be confused with `service/extracts/extract_columns.ts`, the
+ * binding's predictor seam (`ExtractColumnPredictor`, and the
+ * `ExtractColumn` a table holds), which owns those names: this module only
+ * reads a query's shape, for the describe behind that seam.
  */
 
 import { preparedQueryView, resolveStructRef } from "./prepared_query";

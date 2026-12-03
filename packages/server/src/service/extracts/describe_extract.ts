@@ -7,7 +7,7 @@
  * as (which holds every value exactly), and how each text leaf compares at
  * the origin; and the findings that refuse a column no DuckDB type holds, a
  * numeric with no fixed scale, or text whose equality changes once it
- * compares bytes and that `bytewise=` does not acknowledge.
+ * compares exactly and that `#(column) compare="exact"` does not acknowledge.
  *
  * Postgres, BigQuery and Snowflake describe; any other origin is refused with
  * `extract-origin-unsupported`, and an origin that cannot describe the query
@@ -23,14 +23,14 @@ import type { Connection } from "@malloydata/malloy";
 import {
    type ExtractColumnShape,
    extractColumnShapes,
-} from "../governance/ir/extract_columns";
+} from "../governance/ir/extract_query_shape";
 import { describeBigQueryColumns } from "./bigquery_describe";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
    DescribeDeadline,
 } from "./describe_timeout";
 import {
-   type DescribedColumn,
+   type OriginColumn,
    type ExtractDescription,
    judgeExtractColumns,
 } from "./extract_types";
@@ -44,7 +44,7 @@ import {
 } from "./snowflake_describe";
 
 export type {
-   ExtractColumn,
+   DescribedExtractColumn,
    ExtractDescription,
    ExtractStringPath,
    TextComparison,
@@ -55,6 +55,12 @@ export type {
    ExtractFindingCode,
    ExtractFix,
    ExtractNotice,
+   ExtractTarget,
+} from "./extract_findings";
+import {
+   type ExtractTarget,
+   targetFields,
+   targetText,
 } from "./extract_findings";
 
 /** An extract query, compiled against its origin connection. */
@@ -69,10 +75,14 @@ export interface ExtractQuery {
 export interface DescribeExtractOptions {
    /** The model file declaring the extract, for findings. */
    readonly file?: string;
-   /** The extract query's name, for findings and fixes. */
-   readonly query?: string;
-   /** The `bytewise=` list: text paths (`name`, `rec.field`, `tags[]`) acknowledged to compare byte-wise. */
-   readonly bytewise?: readonly string[];
+   /** The extract's target, as the plan names it, for findings and fixes. */
+   readonly target?: ExtractTarget;
+   /**
+    * The output columns declared `#(column) compare="exact"` (the plan's
+    * `exactCompare`): each accepts that the stored copy compares its text
+    * exactly, every text value in a record or array column included.
+    */
+   readonly exactCompare?: readonly string[];
    /**
     * The most the describe waits on its origin, in milliseconds
     * ({@link DEFAULT_DESCRIBE_TIMEOUT_MS} unless given): the connect, a lock,
@@ -206,19 +216,19 @@ export async function describeExtractColumns(
    const ctx = {
       connectionName: connection.name,
       ...(options.file !== undefined ? { file: options.file } : {}),
-      ...(options.query !== undefined ? { query: options.query } : {}),
-      bytewise: options.bytewise ?? [],
+      ...(options.target !== undefined ? { target: options.target } : {}),
+      exactCompare: options.exactCompare ?? [],
    };
    const location = {
       ...(options.file !== undefined ? { file: options.file } : {}),
-      ...(options.query !== undefined ? { query: options.query } : {}),
+      ...targetFields(options.target),
    };
    const shapes = new Map(query.columns.map((c) => [c.name, c]));
    const dialect = connection.dialectName;
    const deadline = new DescribeDeadline(
       options.timeoutMs ?? DEFAULT_DESCRIBE_TIMEOUT_MS,
    );
-   let described: DescribedColumn[];
+   let described: OriginColumn[];
    try {
       if (dialect === "postgres") {
          const statement = `extract_describe_${crypto.randomBytes(6).toString("hex")}`;
@@ -257,7 +267,7 @@ export async function describeExtractColumns(
                   code: "extract-origin-unsupported",
                   severity: "error",
                   location,
-                  message: `${connection.name} is a ${dialect} connection; an extract reads from Postgres, BigQuery or Snowflake`,
+                  message: `${connection.name} is a ${dialect} connection, which an extract cannot read from`,
                   why: "an extract's columns are described from its origin, which this dialect cannot do yet",
                   fix: [],
                },
@@ -273,7 +283,7 @@ export async function describeExtractColumns(
                code: "extract-origin-unreachable",
                severity: "error",
                location,
-               message: `${connection.name} could not describe ${options.query ?? "the extract query"}: ${err instanceof Error ? err.message : String(err)}`,
+               message: `${connection.name} could not describe ${options.target !== undefined ? targetText(options.target) : "the extract query"}: ${err instanceof Error ? err.message : String(err)}`,
                why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
                fix: [],
             },

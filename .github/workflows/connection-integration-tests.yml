@@ -55,7 +55,7 @@ on:
       - "packages/server/src/service/materialization/**"
       # An extract's describe, and the IR reader it reads a query's columns with.
       - "packages/server/src/service/extracts/**"
-      - "packages/server/src/service/governance/ir/extract_columns.ts"
+      - "packages/server/src/service/governance/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"
@@ -123,7 +123,7 @@ on:
       - "packages/server/src/service/materialization/**"
       # An extract's describe, and the IR reader it reads a query's columns with.
       - "packages/server/src/service/extracts/**"
-      - "packages/server/src/service/governance/ir/extract_columns.ts"
+      - "packages/server/src/service/governance/ir/extract_query_shape.ts"
       - "packages/server/src/service/environment.ts"
       - "packages/server/src/storage/**"
       - "packages/server/tests/component/materialization_key_check_rebind.component.spec.ts"

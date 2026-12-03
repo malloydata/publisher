@@ -6,10 +6,11 @@
  * extract finding follows: a kebab-case `code`, a `location` in model names
  * (never a physical table), a `message`, a `why`, and `fix`, ordered
  * alternatives each an ordered list of edits, first preferred. An
- * alternative that changes answers (a `bytewise` entry, a rounding cast)
- * carries `requiresConfirmation`: an agent applies only unflagged ones and
- * asks about the rest. Edits are `set_query_column` and `add_bytewise`
- * (`docs/extracts.md`, `ExtractFinding` in the API documents).
+ * alternative that changes answers (a `#(column) compare="exact"`, a
+ * rounding cast) carries `requiresConfirmation`: an agent applies only
+ * unflagged ones and asks about the rest. Edits are `set_query_column` and
+ * `set_column_compare`; every fix makes at least one (`docs/extracts.md`,
+ * `ExtractFinding` in the API documents).
  *
  * Every finding refuses its extract: at load that extract alone, and a host
  * rejects a publish carrying one whose `fix` is empty. What refuses nothing
@@ -23,28 +24,62 @@ export type ExtractFindingCode =
    | "extract-type-unmapped"
    /** A Postgres `numeric` with no fixed scale (a bare column, `avg`, arithmetic). */
    | "extract-numeric-unconstrained"
-   /** Text that compares differently for equality, or compares unknown, not listed in `bytewise=`. */
+   /** Text that compares differently for equality, or compares unknown, on a column not declared `#(column) compare="exact"`. */
    | "extract-collation-unacknowledged"
    /** The origin could not describe the query. */
    | "extract-origin-unreachable"
    /** The origin's dialect has no describe. */
    | "extract-origin-unsupported";
 
-/** One edit a fix makes to the model. */
+/**
+ * An extract's target, in the form the plan names it: a named query, a view
+ * of a source, or a query-shaped source.
+ */
+export type ExtractTarget =
+   | { readonly queryName: string }
+   | { readonly sourceName: string; readonly viewName: string }
+   | { readonly sourceName: string };
+
+/** Every field a target's form may carry. */
+interface TargetForm {
+   readonly queryName: string;
+   readonly sourceName: string;
+   readonly viewName: string;
+}
+
+/** A target as messages write it: `q`, `s -> v` or `s`. */
+export function targetText(target: ExtractTarget): string {
+   if ("queryName" in target) return target.queryName;
+   return "viewName" in target
+      ? `${target.sourceName} -> ${target.viewName}`
+      : target.sourceName;
+}
+
+/** A target's form, as a location or an edit carries it. */
+export function targetFields(
+   target: ExtractTarget | undefined,
+): ExtractTarget | Record<string, never> {
+   if (target === undefined) return {};
+   if ("queryName" in target) return { queryName: target.queryName };
+   return "viewName" in target
+      ? { sourceName: target.sourceName, viewName: target.viewName }
+      : { sourceName: target.sourceName };
+}
+
+/** One edit a fix makes to the model, to the target it names. */
 export type ExtractEdit =
-   | {
-        /** Sets the column's output expression in the extract query, adding it if absent. */
+   | ({
+        /** Sets the column's output expression in the target, adding it if absent. */
         readonly kind: "set_query_column";
-        readonly query?: string;
         readonly column: string;
         readonly expression: string;
-     }
-   | {
-        /** Adds each path in `value` to the extract annotation's `bytewise=` list, without duplicates. */
-        readonly kind: "add_bytewise";
-        readonly query?: string;
-        readonly value: readonly string[];
-     };
+     } & Partial<TargetForm>)
+   | ({
+        /** Sets `#(column) compare=` on output `column` of the extract query. */
+        readonly kind: "set_column_compare";
+        readonly column: string;
+        readonly value: "exact";
+     } & Partial<TargetForm>);
 
 /** One alternative fix: its edits, applied in order. */
 export interface ExtractFix {
@@ -58,7 +93,9 @@ export interface ExtractFindingLocation {
    readonly file?: string;
    /** 0-based line of the extract query's declaration, when known (the describe does not know it). */
    readonly line?: number;
-   readonly query?: string;
+   readonly queryName?: string;
+   readonly sourceName?: string;
+   readonly viewName?: string;
    /** The output column, or a path into it (`rec.field`, `tags[]`). */
    readonly column?: string;
 }
@@ -77,30 +114,40 @@ export interface ExtractFinding {
  * Something the describe notes that refuses nothing: text whose equality
  * is unchanged but whose sort order differs once extracted. It is never an
  * {@link ExtractFinding}; the load reports it as a `warn` package warning,
- * `<file>:<line>: [extract-collation-order] <message>` with a 1-based line.
+ * `<file>:<line>: [extract-collation-order] <message>: <why>` with a 1-based
+ * line (a warning has no field for `why`). A column declared
+ * `#(column) compare="exact"` has acknowledged it, and gets none.
  */
 export interface ExtractNotice {
    readonly code: "extract-collation-order";
    readonly message: string;
-   /** The extract query, when known. */
-   readonly query?: string;
+   readonly why: string;
+   /** The target's form, when known. */
+   readonly queryName?: string;
+   readonly sourceName?: string;
+   readonly viewName?: string;
    /** The output column, or a path into it (`rec.field`, `tags[]`). */
    readonly path: string;
 }
 
-/** The fix that lists `path` in `bytewise=`: always the author's call. */
-export function bytewiseFix(
-   query: string | undefined,
-   path: string,
+/**
+ * The fix that declares output `column` `#(column) compare="exact"`: always
+ * the author's call. It covers every text value in the column, a record's
+ * and an array's included.
+ */
+export function compareExactFix(
+   target: ExtractTarget | undefined,
+   column: string,
 ): ExtractFix {
    return {
       requiresConfirmation: true,
-      note: "extracted, the column compares byte for byte; a filter, a grouping, a join or an access gate over it may answer differently",
+      note: "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
       edits: [
          {
-            kind: "add_bytewise",
-            ...(query !== undefined ? { query } : {}),
-            value: [path],
+            kind: "set_column_compare",
+            ...targetFields(target),
+            column,
+            value: "exact",
          },
       ],
    };
@@ -108,7 +155,7 @@ export function bytewiseFix(
 
 /** The fix that casts output `column` of the extract query. */
 export function castFix(
-   query: string | undefined,
+   target: ExtractTarget | undefined,
    column: string,
    expression: string,
    requiresConfirmation: boolean,
@@ -120,7 +167,7 @@ export function castFix(
       edits: [
          {
             kind: "set_query_column",
-            ...(query !== undefined ? { query } : {}),
+            ...targetFields(target),
             column,
             expression,
          },

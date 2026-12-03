@@ -68,15 +68,15 @@ describe.skipIf(!PROJECT)(
          await bq.close();
       });
 
-      async function describeQuery(query: string, bytewise: string[] = []) {
+      async function describeQuery(query: string, exactCompare: string[] = []) {
          const prepared = await runtime
             .loadModel(MODEL)
             .loadQueryByName(query)
             .getPreparedQuery();
          return describeExtractColumns(bq, extractQueryOf(prepared), {
             file: "plays.malloy",
-            query,
-            bytewise,
+            target: { queryName: query },
+            exactCompare,
          });
       }
 
@@ -138,7 +138,7 @@ describe.skipIf(!PROJECT)(
          });
          expect(at("dt")).toEqual([]);
          expect(at("ci")[0].message).toBe(
-            "kinds.ci compares under the collation und:ci on bq, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'",
+            `kinds.ci compares under the collation und:ci on bq, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on ci to accept that`,
          );
          expect(at("st.cc")[0].code).toBe("extract-collation-unacknowledged");
          expect(d.columns.find((c) => c.name === "st")?.originType).toBe(
@@ -161,8 +161,8 @@ describe.skipIf(!PROJECT)(
          });
       });
 
-      it("takes bytewise= as the acknowledgement of each collated path", async () => {
-         const d = await describeQuery("kinds", ["ci", "st.cc"]);
+      it('takes #(column) compare="exact" on a column as covering every text value in it', async () => {
+         const d = await describeQuery("kinds", ["ci", "st"]);
          expect(d.findings.map((f) => f.code).sort()).toEqual([
             "extract-type-unmapped",
          ]);

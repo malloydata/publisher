@@ -120,7 +120,7 @@ async function describeQuery(
    connection: PostgresConnection,
    model: string,
    query: string,
-   bytewise: string[] = [],
+   exactCompare: string[] = [],
    timeoutMs?: number,
 ): Promise<Described> {
    const runtime = new SingleConnectionRuntime({ connection } as never);
@@ -131,8 +131,8 @@ async function describeQuery(
    const extract = extractQueryOf(prepared);
    const d = await describeExtractColumns(connection, extract, {
       file: "orders.malloy",
-      query,
-      bytewise,
+      target: { queryName: query },
+      exactCompare,
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
    });
    return { ...d, sql: extract.sql };
@@ -256,7 +256,7 @@ describe.skipIf(!POSTGRES_URL)(
          const d = await describeQuery(reader, MODEL, "projection", [
             "name",
             "dname",
-            "tags[]",
+            "tags",
             "ciname",
             "code",
             "ciexpr",
@@ -309,7 +309,7 @@ describe.skipIf(!POSTGRES_URL)(
             edits: [
                {
                   kind: "set_query_column",
-                  query: "projection",
+                  queryName: "projection",
                   column: "bare",
                   expression: 'bare::"numeric(38,9)"',
                },
@@ -369,7 +369,7 @@ describe.skipIf(!POSTGRES_URL)(
                code: "extract-type-unmapped",
                location: {
                   file: "orders.malloy",
-                  query: "places",
+                  queryName: "places",
                   column: "a",
                },
                fix: [
@@ -381,7 +381,7 @@ describe.skipIf(!POSTGRES_URL)(
                      edits: [
                         {
                            kind: "set_query_column",
-                           query: "places",
+                           queryName: "places",
                            column: "a",
                            expression: 'a::"text"',
                         },
@@ -403,7 +403,7 @@ describe.skipIf(!POSTGRES_URL)(
                edits: [
                   {
                      kind: "set_query_column",
-                     query: "projection",
+                     queryName: "projection",
                      column: "f4",
                      expression: 'f4::"float8"',
                   },
@@ -412,20 +412,21 @@ describe.skipIf(!POSTGRES_URL)(
          ]);
       });
 
-      it("offers char(n) a cast to text first, then bytewise=", async () => {
+      it('offers char(n) a cast to text first, then compare="exact"', async () => {
          const d = await describeQuery(reader, MODEL, "projection");
          const [code] = findingsAt(d, "code");
          expect(code.fix.map((f) => f.edits[0])).toEqual([
             {
                kind: "set_query_column",
-               query: "projection",
+               queryName: "projection",
                column: "code",
                expression: 'code::"text"',
             },
             {
-               kind: "add_bytewise",
-               query: "projection",
-               value: ["code"],
+               kind: "set_column_compare",
+               queryName: "projection",
+               column: "code",
+               value: "exact",
             },
          ]);
          const model = `${MODEL}
@@ -468,7 +469,7 @@ query: padded is orders -> { select: code is code::"text" }`;
                   edits: [
                      {
                         kind: "set_query_column",
-                        query: "wide_sums",
+                        queryName: "wide_sums",
                         column,
                         expression,
                      },
@@ -578,7 +579,7 @@ query: padded is orders -> { select: code is code::"text" }`;
          expect(refused).toEqual([
             [
                "name",
-               "projection.name is citext, which compares case-insensitively on pg, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'",
+               `projection.name is citext, which compares case-insensitively on pg, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on name to accept that`,
             ],
             [
                "dname",
@@ -618,9 +619,10 @@ query: padded is orders -> { select: code is code::"text" }`;
                note: expect.any(String),
                edits: [
                   {
-                     kind: "add_bytewise",
-                     query: "projection",
-                     value: ["tags[]"],
+                     kind: "set_column_compare",
+                     queryName: "projection",
+                     column: "tags",
+                     value: "exact",
                   },
                ],
             },
@@ -638,7 +640,7 @@ query: padded is orders -> { select: code is code::"text" }`;
          expect(strings.plain.kind).toBe("order");
          expect(strings.cplain.kind).toBe("order");
          expect(strings.ciexpr.kind).toBe("equality");
-         expect(d.notices.map((n) => [n.code, n.query, n.path])).toEqual([
+         expect(d.notices.map((n) => [n.code, n.queryName, n.path])).toEqual([
             ["extract-collation-order", "projection", "plain"],
             ["extract-collation-order", "projection", "txts[]"],
             ["extract-collation-order", "projection", "cplain"],
@@ -648,11 +650,11 @@ query: padded is orders -> { select: code is code::"text" }`;
          ).toEqual([]);
       });
 
-      it("takes bytewise= as the acknowledgement, path by path", async () => {
+      it('takes #(column) compare="exact" as the acknowledgement, column by column', async () => {
          const d = await describeQuery(reader, MODEL, "projection", [
             "name",
             "dname",
-            "tags[]",
+            "tags",
             "ciname",
             "code",
             "ciexpr",
@@ -673,11 +675,13 @@ query: padded is orders -> { select: code is code::"text" }`;
                acknowledged: true,
             },
          ]);
-         // `tags` alone does not acknowledge its elements.
+         // The column's declaration covers its elements; another column's
+         // does not.
          const partial = await describeQuery(reader, MODEL, "projection", [
             "tags",
          ]);
-         expect(findingsAt(partial, "tags[]")).toHaveLength(1);
+         expect(findingsAt(partial, "tags[]")).toHaveLength(0);
+         expect(findingsAt(partial, "name")).toHaveLength(1);
       });
 
       it("each cast fix, applied, clears its finding", async () => {
@@ -738,7 +742,7 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
          const d = await describeExtractColumns(
             blackholed,
             extractQueryOf(prepared),
-            { query: "aggregates", timeoutMs: 1500 },
+            { target: { queryName: "aggregates" }, timeoutMs: 1500 },
          );
          expect(Date.now() - started).toBeLessThan(10_000);
          expect(d.findings.map((f) => f.code)).toEqual([
@@ -761,7 +765,7 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
             const d = await describeExtractColumns(
                unreachable,
                extractQueryOf(prepared),
-               { query: "aggregates" },
+               { target: { queryName: "aggregates" } },
             );
             expect(d.columns).toEqual([]);
             expect(d.findings.map((f) => f.code)).toEqual([

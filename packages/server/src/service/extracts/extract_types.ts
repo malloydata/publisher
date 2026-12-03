@@ -11,17 +11,22 @@
  * Text is judged per leaf, by path: `name`, `rec.field`, `tags[]`,
  * `items[].sku`. A leaf that compares differently for equality (a
  * nondeterministic collation, `citext`, `character(n)`, BigQuery `und:ci`),
- * or that the describe could not read, is refused until its path is in
- * `bytewise=`; a leaf whose equality is unchanged but whose sort order
- * differs gets a notice (`ExtractNotice`), never a finding.
+ * or that the describe could not read, is refused until its column is
+ * declared `#(column) compare="exact"` (the declaration covers every text
+ * value in the column, a record's and an array's included); a leaf whose
+ * equality is unchanged but whose sort order differs gets a notice
+ * (`ExtractNotice`), never a finding, unless the column is declared exact.
  */
 
 import {
-   bytewiseFix,
    castFix,
+   compareExactFix,
    type ExtractFinding,
    type ExtractNotice,
    type ExtractFix,
+   type ExtractTarget,
+   targetFields,
+   targetText,
 } from "./extract_findings";
 
 /** How a text leaf compares at the origin, as a byte-wise copy changes it. */
@@ -82,7 +87,7 @@ export type OriginType =
         /**
          * For text that compares differently for equality, a cast that makes
          * it compare byte-wise as the origin compares it (`character(n)`
-         * as text): offered before `bytewise=`.
+         * as text): offered before `#(column) compare="exact"`.
          */
         readonly textCast?: OriginCast;
      }
@@ -118,17 +123,17 @@ export type OriginType =
         }[];
      };
 
-/** How one text leaf of a column compares, and whether `bytewise=` lists it. */
+/** How one text leaf of a column compares, and whether its column is declared exact. */
 export interface ExtractStringPath {
    /** `name`, `rec.field`, `tags[]`. */
    readonly path: string;
    readonly comparison: TextComparison;
-   /** Whether `bytewise=` lists the path. */
+   /** Whether its column is declared `#(column) compare="exact"`. */
    readonly acknowledged: boolean;
 }
 
 /** One output column of an extract, described. */
-export interface ExtractColumn {
+export interface DescribedExtractColumn {
    readonly name: string;
    /** The origin's type, as the origin names it. */
    readonly originType: string;
@@ -143,7 +148,7 @@ export interface ExtractColumn {
 
 /** What the describe says of an extract query: its columns, and its findings. */
 export interface ExtractDescription {
-   readonly columns: readonly ExtractColumn[];
+   readonly columns: readonly DescribedExtractColumn[];
    readonly findings: readonly ExtractFinding[];
    /** What refuses nothing: each a `warn` package warning at load, never a finding. */
    readonly notices: readonly ExtractNotice[];
@@ -154,13 +159,14 @@ export interface ExtractContext {
    /** The origin connection's name, for messages. */
    readonly connectionName: string;
    readonly file?: string;
-   readonly query?: string;
-   /** The paths listed in `bytewise=`. */
-   readonly bytewise: readonly string[];
+   /** The extract's target, as the plan names it. */
+   readonly target?: ExtractTarget;
+   /** The output columns declared `#(column) compare="exact"`. */
+   readonly exactCompare: readonly string[];
 }
 
 /** One described column, before judging: its name, type and Malloy text. */
-export interface DescribedColumn {
+export interface OriginColumn {
    readonly name: string;
    readonly type: OriginType;
    /** The Malloy text the column was written as, for a cast fix. */
@@ -198,7 +204,7 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
 }
 
 /** The Malloy text of `column` with `cast` applied. */
-function castExpression(column: DescribedColumn, cast: OriginCast): string {
+function castExpression(column: OriginColumn, cast: OriginCast): string {
    return castText(column.code ?? column.name, cast);
 }
 
@@ -237,7 +243,7 @@ function leavesOf(t: OriginType, path: string, out: Leaf[] = []): Leaf[] {
  * the advice in its `why`. No fix this module returns has empty `edits`.
  */
 function memberFix(
-   query: string | undefined,
+   target: ExtractTarget | undefined,
    column: string,
    path: string,
    fix: OriginCast,
@@ -245,7 +251,7 @@ function memberFix(
    if (path.includes("[]")) return undefined;
    const own = path.replace(/\./g, "_");
    return castFix(
-      query,
+      target,
       own,
       castText(path, fix),
       true,
@@ -257,23 +263,24 @@ function memberFix(
  * The findings and description of `columns`, under `ctx`: an unmapped or
  * unconstrained leaf refuses its column (a cast fix when the leaf is the
  * column itself); a text leaf that compares differently for equality, or
- * unknown, refuses it until `bytewise=` lists its path; a text leaf with a
- * different sort order gets a notice, never a finding.
+ * unknown, refuses it until its column is declared exact; a text leaf with
+ * a different sort order gets a notice, never a finding, unless its column
+ * is declared exact.
  */
 export function judgeExtractColumns(
-   columns: readonly DescribedColumn[],
+   columns: readonly OriginColumn[],
    ctx: ExtractContext,
 ): ExtractDescription {
-   const acknowledged = new Set(ctx.bytewise);
+   const exact = new Set(ctx.exactCompare);
    const findings: ExtractFinding[] = [];
    const notices: ExtractNotice[] = [];
-   const out: ExtractColumn[] = [];
+   const out: DescribedExtractColumn[] = [];
    const at = (column: string) => ({
       ...(ctx.file !== undefined ? { file: ctx.file } : {}),
-      ...(ctx.query !== undefined ? { query: ctx.query } : {}),
+      ...targetFields(ctx.target),
       column,
    });
-   const where = ctx.query !== undefined ? `${ctx.query}.` : "";
+   const where = ctx.target !== undefined ? `${targetText(ctx.target)}.` : "";
    for (const column of columns) {
       let refused = false;
       const strings: ExtractStringPath[] = [];
@@ -284,14 +291,14 @@ export function judgeExtractColumns(
             refused = true;
             const member =
                t.fix && !top
-                  ? memberFix(ctx.query, column.name, leaf.path, t.fix)
+                  ? memberFix(ctx.target, column.name, leaf.path, t.fix)
                   : undefined;
             const fix: ExtractFix[] = !t.fix
                ? []
                : top
                  ? [
                       castFix(
-                         ctx.query,
+                         ctx.target,
                          column.name,
                          castExpression(column, t.fix),
                          t.fix.changesValues,
@@ -324,7 +331,7 @@ export function judgeExtractColumns(
                fix: top
                   ? [
                        castFix(
-                          ctx.query,
+                          ctx.target,
                           column.name,
                           castExpression(
                              column,
@@ -341,7 +348,7 @@ export function judgeExtractColumns(
                   : [],
             });
          } else if (t.kind === "scalar" && t.text !== undefined) {
-            const listed = acknowledged.has(leaf.path);
+            const listed = exact.has(column.name);
             strings.push({
                path: leaf.path,
                comparison: t.text,
@@ -371,8 +378,8 @@ export function judgeExtractColumns(
                   location: at(leaf.path),
                   message:
                      c.kind === "equality"
-                        ? `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}, so 'Acme' = 'ACME' may hold there; extracted, it compares bytes, and 'Acme' != 'ACME'`
-                        : `could not determine how ${where}${leaf.path} compares on ${ctx.connectionName} (${c.reason}); confirm it is safe to compare exactly`,
+                        ? `${where}${leaf.path} ${c.reason} on ${ctx.connectionName}, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on ${column.name} to accept that`
+                        : `could not determine how ${where}${leaf.path} compares on ${ctx.connectionName} (${c.reason}); declare #(column) compare="exact" on ${column.name} if it may compare exactly`,
                   why:
                      c.kind === "equality"
                         ? "a filter, a grouping, a join or an access gate over this column can answer differently once extracted; a deny-list gate fails open"
@@ -381,7 +388,7 @@ export function judgeExtractColumns(
                      ...(top && t.textCast
                         ? [
                              castFix(
-                                ctx.query,
+                                ctx.target,
                                 column.name,
                                 castExpression(column, t.textCast),
                                 t.textCast.changesValues,
@@ -389,14 +396,15 @@ export function judgeExtractColumns(
                              ),
                           ]
                         : []),
-                     bytewiseFix(ctx.query, leaf.path),
+                     compareExactFix(ctx.target, column.name),
                   ],
                });
-            } else if (c.kind === "order") {
+            } else if (c.kind === "order" && !listed) {
                notices.push({
                   code: "extract-collation-order",
-                  message: `${where}${leaf.path} orders by ${c.collation} on ${ctx.connectionName}, by bytes extracted`,
-                  ...(ctx.query !== undefined ? { query: ctx.query } : {}),
+                  message: `${where}${leaf.path} orders by ${c.collation} on ${ctx.connectionName}; its stored copy compares exactly, in codepoint order`,
+                  why: "equality is unchanged; order_by, min, max and range filters over it can differ",
+                  ...targetFields(ctx.target),
                   path: leaf.path,
                });
             }
@@ -414,24 +422,23 @@ export function judgeExtractColumns(
 }
 
 /**
- * The text paths of `columns` that a rewritten `storage=` declaration gives
- * `compare="exact"` (settled 3 and Q-O): every leaf whose equality changes
- * once extracted, on any axis, and every leaf whose comparison could not be
- * read. A leaf no declaration acknowledges (`unsupported`, Snowflake's
- * `-pi`) is left out, so it still refuses. A hand-written extract infers
- * none of these.
+ * The output columns of `columns` that a rewritten `storage=` declaration
+ * gives `#(column) compare="exact"` (settled 3 and Q-O): each with a text
+ * leaf whose equality changes once extracted, on any axis, or whose
+ * comparison could not be read. A leaf no declaration acknowledges
+ * (`unsupported`, Snowflake's `-pi`) adds nothing, so it still refuses. A
+ * hand-written extract infers none of these.
  */
-export function pathsToInferExact(
-   columns: readonly DescribedColumn[],
+export function columnsToInferExact(
+   columns: readonly OriginColumn[],
 ): string[] {
    const out: string[] = [];
    for (const column of columns) {
-      for (const leaf of leavesOf(column.type, column.name)) {
+      const inferred = leavesOf(column.type, column.name).some((leaf) => {
          const c = leaf.type.kind === "scalar" ? leaf.type.text : undefined;
-         if (c?.kind === "equality" || c?.kind === "unknown") {
-            out.push(leaf.path);
-         }
-      }
+         return c?.kind === "equality" || c?.kind === "unknown";
+      });
+      if (inferred) out.push(column.name);
    }
    return out;
 }

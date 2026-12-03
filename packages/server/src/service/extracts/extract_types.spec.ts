@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-   type DescribedColumn,
+   type OriginColumn,
    duckdbTypeOf,
    judgeExtractColumns,
    type OriginType,
@@ -12,8 +12,8 @@ import {
 const CTX = {
    connectionName: "pg",
    file: "orders.malloy",
-   query: "orders_extract",
-   bytewise: [] as string[],
+   target: { queryName: "orders_extract" },
+   exactCompare: [] as string[],
 };
 
 const text = (
@@ -68,8 +68,8 @@ describe("duckdbTypeOf", () => {
 });
 
 describe("judgeExtractColumns", () => {
-   it("refuses equality-changing and unknown text until bytewise= lists the path, and notes a sort-order change", () => {
-      const columns: DescribedColumn[] = [
+   it('refuses equality-changing and unknown text until its column is declared compare="exact", and notes a sort-order change', () => {
+      const columns: OriginColumn[] = [
          { name: "name", type: text("equality") },
          { name: "note", type: text("unknown") },
          { name: "city", type: text("order") },
@@ -95,27 +95,41 @@ describe("judgeExtractColumns", () => {
          {
             code: "extract-collation-order",
             message:
-               "orders_extract.city orders by en_US on pg, by bytes extracted",
-            query: "orders_extract",
+               "orders_extract.city orders by en_US on pg; its stored copy compares exactly, in codepoint order",
+            why: "equality is unchanged; order_by, min, max and range filters over it can differ",
+            queryName: "orders_extract",
             path: "city",
          },
       ]);
       expect(refused.findings[0].fix).toEqual([
          {
             requiresConfirmation: true,
-            note: "extracted, the column compares byte for byte; a filter, a grouping, a join or an access gate over it may answer differently",
+            note: "the stored copy compares the column exactly; a filter, a grouping, a join or an access gate over it may answer differently",
             edits: [
                {
-                  kind: "add_bytewise",
-                  query: "orders_extract",
-                  value: ["name"],
+                  kind: "set_column_compare",
+                  queryName: "orders_extract",
+                  column: "name",
+                  value: "exact",
                },
             ],
          },
       ]);
-      expect(refused.findings[1].message).toBe(
-         "could not determine how orders_extract.note compares on pg (the read failed); confirm it is safe to compare exactly",
+      expect(refused.findings[0].message).toBe(
+         `orders_extract.name is citext on pg, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on name to accept that`,
       );
+      expect(refused.findings[1].message).toBe(
+         'could not determine how orders_extract.note compares on pg (the read failed); declare #(column) compare="exact" on note if it may compare exactly',
+      );
+      // An array's declaration is on the column; the fix names it.
+      expect(refused.findings[2].fix[0].edits).toEqual([
+         {
+            kind: "set_column_compare",
+            queryName: "orders_extract",
+            column: "tags",
+            value: "exact",
+         },
+      ]);
       expect(refused.columns.map((c) => c.duckdbType)).toEqual([
          undefined,
          undefined,
@@ -125,10 +139,16 @@ describe("judgeExtractColumns", () => {
 
       const acknowledged = judgeExtractColumns(columns, {
          ...CTX,
-         bytewise: ["name", "note", "tags[]"],
+         exactCompare: ["name", "note", "tags"],
       });
       expect(acknowledged.findings).toEqual([]);
       expect(acknowledged.notices.map((n) => n.path)).toEqual(["city"]);
+      // A column declared exact has acknowledged its order too: no notice.
+      const all = judgeExtractColumns(columns, {
+         ...CTX,
+         exactCompare: ["name", "note", "tags", "city"],
+      });
+      expect(all.notices).toEqual([]);
       expect(acknowledged.columns.map((c) => c.duckdbType)).toEqual([
          "VARCHAR",
          "VARCHAR",
@@ -164,19 +184,19 @@ describe("judgeExtractColumns", () => {
       expect(d.findings.map((f) => f.fix[0].edits[0])).toEqual([
          {
             kind: "set_query_column",
-            query: "orders_extract",
+            queryName: "orders_extract",
             column: "a",
             expression: '(amount * 2)::"numeric(38,9)"',
          },
          {
             kind: "set_query_column",
-            query: "orders_extract",
+            queryName: "orders_extract",
             column: "b",
             expression: 'amount.avg()::"numeric(38,9)"',
          },
          {
             kind: "set_query_column",
-            query: "orders_extract",
+            queryName: "orders_extract",
             column: "c",
             expression: 'c::"text"',
          },
@@ -212,7 +232,7 @@ describe("judgeExtractColumns", () => {
             code: "extract-type-unmapped",
             location: {
                file: "orders.malloy",
-               query: "orders_extract",
+               queryName: "orders_extract",
                column: "r.i",
             },
             fix: [
@@ -222,7 +242,7 @@ describe("judgeExtractColumns", () => {
                   edits: [
                      {
                         kind: "set_query_column",
-                        query: "orders_extract",
+                        queryName: "orders_extract",
                         column: "r_i",
                         expression: 'r.i::"text"',
                      },
@@ -269,12 +289,48 @@ describe("judgeExtractColumns", () => {
             code: "extract-type-unmapped",
             location: {
                file: "orders.malloy",
-               query: "orders_extract",
+               queryName: "orders_extract",
                column: "items[].bn",
             },
             why: 'an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin\'s SQL (::"NUMERIC"), or leave items out of the query; rounds to 9 decimal places at the origin',
             fix: [],
          }),
       ]);
+   });
+
+   it("names a view's target as sourceName and viewName, and writes it s -> v", () => {
+      const d = judgeExtractColumns(
+         [
+            { name: "name", type: text("equality") },
+            { name: "city", type: text("order") },
+         ],
+         {
+            connectionName: "pg",
+            target: { sourceName: "orders", viewName: "by_name" },
+            exactCompare: [],
+         },
+      );
+      expect(d.findings[0].location).toEqual({
+         sourceName: "orders",
+         viewName: "by_name",
+         column: "name",
+      });
+      expect(d.findings[0].message).toStartWith(
+         "orders -> by_name.name is citext",
+      );
+      expect(d.findings[0].fix[0].edits).toEqual([
+         {
+            kind: "set_column_compare",
+            sourceName: "orders",
+            viewName: "by_name",
+            column: "name",
+            value: "exact",
+         },
+      ]);
+      expect(d.notices[0]).toMatchObject({
+         sourceName: "orders",
+         viewName: "by_name",
+         path: "city",
+      });
    });
 });
