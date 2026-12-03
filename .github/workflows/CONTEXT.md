@@ -122,6 +122,18 @@ Each job writes its job summary from a JSON report (`hammer-report.json`, `upgra
 `mixed-version-report.json`) that is uploaded with the logs (the hammer's on every run, the others'
 when they fail); post a nightly result from that report, never from raw logs.
 
+`store-migrations.yml` is a pull-request check, run only when a pull request changes
+`packages/server/src/storage/**`, the store fixtures or tests, `hammer/store/**`, `hammer/upgrade/**`
+or `hammer/lib/**` (and on `workflow_dispatch`, with an optional release). Its `upgrade` job runs
+`hammer/upgrade/run.ts`, as nightly's does, against the pull request's build; its `downgrade` job runs
+`hammer/store/downgrade.ts`: the pull request's build writes a store, the latest released server must
+start on it without re-initializing and serve the same, and the pull request's build then reopens it
+without applying a migration. Its `hammer` job runs the `store-migrations` hammer scenarios against the pull
+request's build: a server stopped, its store read and edited, moved to another mount path and started on other
+ports, refused and repaired. Together they are the release-to-release half of `docs/migrations.md`;
+the in-process half (every migration against every release's schema, three released stores upgraded by
+a second process) runs on every pull request in `test:unit` and `test:integration`.
+
 `main-thread-regression.yml` is the main-thread regression check
 (`packages/server/tests/perf/main-thread/README.md`): a storm-lite A/B of two server builds on
 one runner, added after Publisher 0.13.1 pinned the worker's main thread
