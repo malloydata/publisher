@@ -178,7 +178,8 @@ info:
     connection, not a source, and run no `#(authorize)` or `#(access_filter)` gate, so a deployment that gates a
     package keeps them from that package's callers at its gateway.
 
-    - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds. `/status`
+    - Every operation but `/status` may answer 429 `RATE_LIMITED`; 429 and 503 carry `Retry-After` in seconds, except a
+    503 `CONNECTION_UNRECOVERABLE`, which has none. `/status`
     is never rate-limited and never answers 503, because it is the orchestrator's heartbeat: it reports `initializing`
     and `draining` in its body.
 
@@ -1156,7 +1157,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying
-            fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `MANIFEST_UNAVAILABLE`,
+            fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `MANIFEST_UNAVAILABLE`,
             `PACKAGE_FETCH_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
@@ -1219,7 +1220,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1381,7 +1382,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `MANIFEST_UNAVAILABLE`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `MANIFEST_UNAVAILABLE`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1472,7 +1473,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1584,7 +1585,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1666,7 +1667,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1711,8 +1712,18 @@ paths:
               $ref: "#/components/headers/RequestId"
         "400":
           $ref: "#/components/responses/BadRequest"
-          description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
-            `COMPILE_ERROR`, `QUERY_REJECTED`."
+          description: "The request is malformed, or the Malloy or SQL in it was refused, or it crashed its connection's
+            database engine and must not be resent unchanged. `reason`: `INVALID_REQUEST`, `COMPILE_ERROR`,
+            `QUERY_REJECTED`, `CONNECTION_CRASHED_BY_QUERY`.
+            `EXTRACT_REFINEMENT_REFUSED` (in development): a refinement of an extract's target that its stored copy cannot answer.
+            `EXTRACT_TIMEZONE_REFUSED` (in development): a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field.
+            `EXTRACT_SQL_REFUSED` (in development): SQL the query runs on an extract-bound connection reads past its extracts' scope."
+        "409":
+          $ref: "#/components/responses/Conflict"
+          description: "An extract the query reads cannot answer (in development; not yet emitted by any release). `reason`:
+            `EXTRACT_NOT_BUILT`: no table for its target here yet.
+            `EXTRACT_REFUSED`: the extract was refused when the version loaded.
+            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
@@ -1735,7 +1746,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+            setup crashes its database engine; a server restart reruns the same setup), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1804,7 +1816,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1872,7 +1884,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -1941,7 +1953,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2041,7 +2053,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2098,7 +2110,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2158,7 +2170,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2213,7 +2225,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2271,7 +2283,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2340,7 +2352,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2407,7 +2419,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2476,7 +2488,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version's skill sets and workflows could not be read when it loaded (a folder the server could not list), so none is served until it reloads; the message names the cause. A name the `publisher.json` never declared is still a 404."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2534,7 +2546,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2613,7 +2625,7 @@ paths:
           $ref: "#/components/responses/Gone"
         "424":
           $ref: "#/components/responses/DependencyFailed"
-          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
+          description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`, `SKILL_SETS_UNAVAILABLE`. `SKILL_SETS_UNAVAILABLE` means the version declares a `default` skill set, and the load could not read the version's skill sets (a set's folder or a workflow's instructions file the server could not read, or a walk that threw), so the skills are refused, bundled names included, because a `default` skill can replace a bundled one; the message names the cause."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2669,7 +2681,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2720,7 +2732,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2825,7 +2837,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2886,7 +2898,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2939,7 +2951,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3079,7 +3091,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3318,7 +3330,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3367,7 +3379,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3427,7 +3439,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3478,7 +3490,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3526,7 +3538,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3589,7 +3601,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED` (the connection's own setup crashes its database
+            engine; a server restart reruns the same setup)."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3645,7 +3658,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3712,7 +3725,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3768,7 +3781,7 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED`, `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3814,7 +3827,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
           description: "The request is malformed, or the Malloy or SQL in it was refused. `reason`: `INVALID_REQUEST`,
-            `QUERY_REJECTED`."
+            `QUERY_REJECTED`. No extract reason: a version's connections are its `duckdb` sandbox, which binds no extract."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "The database ran the statement and storage refused its read. `reason`: `STORAGE_ACCESS_DENIED`
@@ -3835,7 +3848,8 @@ paths:
         "424":
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
-            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `VERSION_LOAD_FAILED`."
+            way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
+            setup crashes its database engine; a server restart reruns the same setup), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -4227,7 +4241,12 @@ components:
           $ref: "#/components/headers/RequestId"
     Unavailable:
       description: The server is initializing, draining, or refusing load under memory back-pressure (`UNAVAILABLE`,
-        `ADMISSION_REFUSED`). Retry after `Retry-After` seconds.
+        `ADMISSION_REFUSED`), or a DuckDB instance a fatal error invalidated is being replaced (`CONNECTION_REPLACING`)
+        or cannot be reopened until the server restarts or is redeployed (`CONNECTION_UNRECOVERABLE`, with no
+        `Retry-After`; a hold kept only while a dead instance drains clears when the drain ends, and the server's other
+        connections are unaffected), or the server's own database could not be
+        reopened and the server is restarting (`STORE_UNRECOVERABLE`). Retry after `Retry-After` seconds where it is
+        sent. A router reruns the request on another replica for any of the three.
       content:
         application/json:
           schema:
@@ -5189,9 +5208,11 @@ components:
                   enum:
                     - CONNECTION_FAILED
                     - CONNECTION_AUTH_FAILED
+                    - CONNECTION_SETUP_CRASHED
                     - GATEWAY_TIMEOUT
                   description: "`CONNECTION_FAILED`: the database could not be reached. `CONNECTION_AUTH_FAILED`: it refused the
-                    credentials. `GATEWAY_TIMEOUT`: it did not answer in time."
+                    credentials. `CONNECTION_SETUP_CRASHED`: the connection's own setup crashed its DuckDB engine. `GATEWAY_TIMEOUT`:
+                    it did not answer in time."
       readOnly: true
 
     ContentChangedDetails:
@@ -5930,7 +5951,7 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_QUERY_NOT_RUNNABLE` (in development;
+            `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED` (in development;
             not yet emitted by any release): `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
@@ -5946,11 +5967,21 @@ components:
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
-        EXTRACT_QUERY_NOT_RUNNABLE (400, also in development) means the query is rooted at an extract query itself (by
-        `queryName`, an ad-hoc `run:` or MCP): only the extract's build runs it; read the extract through its target's
-        `.table()`. EXTRACT_SQL_REFUSED (400, also in development) means SQL a query runs on a connection the package
-        extracts into (an ad-hoc `sql_*` expression included) reads past what its extracts may read. Neither is
-        retried."
+        A call of an extract's target (a named query, `<source> -> <view>`, or a query on a query-shaped source) is
+        answered from its stored copy, never live. EXTRACT_REFINEMENT_REFUSED (400, also in development) means a
+        refinement of the call that the copy cannot answer: it does not compile against the copy, its `where:` reads an
+        output that is not a plain projection of a same-named source field, or it nests a view target or calls it on
+        an extension of its source. EXTRACT_TIMEZONE_REFUSED (400, also in development) means a query that sets
+        `timezone:` reads a stored zone-dependent truncation of an extract that cannot be carried to read time (an
+        aggregated `group_by: d is ts.day`): the copy holds it in the build's zone; the message names the field.
+        EXTRACT_SQL_REFUSED (400, also in development) means SQL on a connection the package extracts into
+        that the package may not run: a model query's statement reading past its extracts' scope, or any statement on a
+        package-scoped raw-SQL route; its message names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
+        package's table. EXTRACT_TARGET_REFUSED (400, also in development) means a package-scoped read of a declared
+        target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
+        out. None of the three is retried. In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
+        form, and no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
+        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -5959,8 +5990,10 @@ components:
         - EXTRACT_NOT_BUILT
         - EXTRACT_REFUSED
         - EXTRACT_EXPIRED
-        - EXTRACT_QUERY_NOT_RUNNABLE
+        - EXTRACT_REFINEMENT_REFUSED
+        - EXTRACT_TIMEZONE_REFUSED
         - EXTRACT_SQL_REFUSED
+        - EXTRACT_TARGET_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY
@@ -5976,6 +6009,11 @@ components:
         - INTERNAL
         - UNAVAILABLE
         - ADMISSION_REFUSED
+        - CONNECTION_REPLACING
+        - CONNECTION_UNRECOVERABLE
+        - STORE_UNRECOVERABLE
+        - CONNECTION_CRASHED_BY_QUERY
+        - CONNECTION_SETUP_CRASHED
         - RATE_LIMITED
         - CONNECTION_FAILED
         - CONNECTION_AUTH_FAILED
@@ -6014,23 +6052,40 @@ components:
       type: object
       description: >-
         In development; not yet emitted by any release. What a build plan says
-        of an extract: a named query annotated `#(extract) into=`, whose rows
-        are copied into a table of a managed database's storage destination
-        and read in place of the origin, never live. Carried on the extract
-        query's `PersistSourcePlan` as `extract`. That entry's mechanism
-        (`origin` in v0, `kind` in v1) is `query`, since an extract annotates a
-        named query; what makes it an extract is this block, and what makes it
-        never live is `neverLive`, which a host must not infer from either.
+        of an extract: a query-shaped target annotated `#(extract) into=` (a
+        named query, a view, or a query-shaped source), whose rows are copied
+        into a table of a managed database's storage destination and read in
+        place of the origin, never live. The extract query is the target's
+        query: the named query, `<source> -> <view>`, or the source's own.
+        Carried on the target's `PersistSourcePlan` as `extract`. That entry's
+        mechanism (`origin` in v0, `kind` in v1) names the target's kind:
+        `query` for a named query, `view` for a view, `persist` for a
+        query-shaped source. What makes it an extract is this block, and what
+        makes it never live is `neverLive`, which a host must not infer from
+        either. `#(extract)` annotates only a query-shaped target, never a
+        table-shaped source: an extract copies an explicit column list, so
+        nothing is copied by accident. Running the target answers from its
+        stored copy, never live. A `storage=` declaration (`#(materialize)
+        storage=`, `#@ persist storage=`) is retired: at load it is rewritten
+        into a generated extract, which carries `generatedFrom`, and its
+        target is re-rooted on the copy. The query is built for no caller,
+        which is stricter than a stored table's build: one that reads a
+        given, or passes through a gated source at any depth, a joined
+        source's gate included, is refused (`extract-caller-dependent`).
         The freshness window is the plan entry's own `freshness` window, a
-        signal that a refresh is due and never a refusal, and its
-        `freshness.max=` is the plan entry's own max (v0
+        signal that a refresh is due and never a refusal: optional, resolved
+        as a stored table's is (the tag's `freshness.window=`, then the model
+        file's, then the package's), and absent when no layer sets one, so
+        the extract is never late. Its
+        `freshness.max=`, read from the tag only and never inherited, is the
+        plan entry's own max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
         `PersistSourcePlan.freshness.maxSeconds`). An extract never answers
         live, so a `freshness.fallback=` written on `#(extract)` is refused
         (`extract-unknown-key`, failing the load), and one inherited from the
         model file or the package is ignored. docs/extracts.md is the reference, and the source of truth for
         these shapes and their wording.
-      required: [target, address, queryName, modelPath]
+      required: [target, address, modelPath]
       properties:
         target:
           type: string
@@ -6038,7 +6093,8 @@ components:
             The logical name readers write, `<connection>.<name>` as `into=`
             names it (`credible.orders`): `credible.table('orders')` in this
             package reads the extract. One extract per target per package.
-            `<name>` is letters, digits and underscores.
+            Each part matches `^[A-Za-z_][A-Za-z0-9_]*$`: a letter or
+            underscore, then letters, digits and underscores.
         address:
           type: string
           pattern: "^[a-z0-9_]+__x[0-9a-f]{16}$"
@@ -6047,8 +6103,11 @@ components:
             `<name>` lower-cased. The hash covers the extract query's text and
             the text of every definition it reads (its upstream sources and
             queries, transitively), its `into=` target, the dataset identity
-            of each connection it reads (never a credential or a principal),
-            and the environment and package. It does not cover the package
+            of each connection it reads (never a credential or a principal;
+            for a `.sql()` origin, its SQL text and its connection's
+            identity; for a `publisher` proxy, the remote connection's
+            identity as the remote reports it), and the environment and
+            package. It does not cover the package
             version or the SQL Malloy emits, so a new version whose extract is
             unchanged has the same address, and a host builds an address once
             and binds its tables to every version of the package that plans
@@ -6058,16 +6117,63 @@ components:
             `<address>__g<generation>` (`ExtractInstruction`).
         queryName:
           type: string
-          description: The extract query's name, as the model declares it.
+          description: >-
+            The target, when it is a named query: its name. Exactly one target
+            form is present: `queryName` (a named query), `sourceName` and
+            `viewName` (a view), or `sourceName` alone (a query-shaped source).
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
         modelPath:
           type: string
           description: Version-relative path of the `.malloy` file that declares it.
-        bytewise:
+        generatedFrom:
+          type: object
+          description: >-
+            Present exactly when the extract was generated at load from a
+            retired `storage=` declaration rather than written as
+            `#(extract)`: the declaration it was generated from. Its extract
+            query exists in no file; the build runs it from Publisher's
+            compiled model. A generated extract that cannot be derived fails
+            the package's load instead of being refused alone, so it is never
+            a `refusedSources` entry, and a host's empty-`fix` rejection never
+            applies to it.
+          required: [modelPath, annotation]
+          properties:
+            modelPath:
+              type: string
+              description: Version-relative path of the file that declares it.
+            annotation:
+              type: string
+              enum: [materialize, persist]
+              description: The retired declaration, `#(materialize) storage=` or `#@ persist storage=`.
+            queryName:
+              type: string
+              description: The declaration's target, when it is a named query.
+            sourceName:
+              type: string
+              description: The declaration's source, alone or with `viewName`.
+            viewName:
+              type: string
+              description: The declaration's view, when it is a view of `sourceName`.
+            joinName:
+              type: string
+              description: >-
+                Present when this extract is a joined source co-extracted for
+                an `inline=` join of the declaration's source: that join's
+                name. Absent on the declaration's own extract, so each
+                generated extract of one declaration is told apart.
+        exactCompare:
           type: array
           description: >-
-            The text columns `bytewise=` lists, each a column or a path into
-            one (`rec.field`, `tags[]`): the author accepts that, extracted,
-            they compare byte for byte. Empty when none.
+            The extract query's output columns declared `#(column)
+            compare="exact"`: the author accepts that the stored copy
+            compares them exactly (case-, accent- and padding-sensitive, in
+            codepoint order), where the origin may not. On a record or array
+            column it covers every text value in it. Empty when none.
           items:
             type: string
 
@@ -6083,21 +6189,103 @@ components:
         destination's `destinationSchema`, as every storage build's is), for
         the plan's `ExtractPlan.address`, and its `destinationName` the storage
         destination over the target connection's catalog; otherwise the
-        request answers 400. Tables are write-once: a generation whose table
-        already exists is never overwritten, and that source's build fails
-        (reported in `failures`). A failed extract build changes nothing that
+        request answers 400. Generations are write-once: a build is refused
+        when generation N is already recorded, as a table or a snapshot, and
+        that source's build fails (reported in `failures`). A failed extract build changes nothing that
         serves: the previous generation keeps serving. A standalone run in
         `auto` mode chooses 1 plus the highest generation of the address
         found in either its manifest store or a listing of the destination
         schema, whichever is higher, so a generation a crashed run wrote but
-        never recorded is skipped rather than written again.
+        never recorded is skipped rather than written again; it reads the
+        snapshots of its manifest store as well, since an incremental
+        generation adds no table. An incremental generation (`mode`
+        `incremental`) is the base generation's table plus one DuckLake
+        snapshot holding the delta: its table name is the base's
+        `<address>__g<base.generation>`, it takes the next generation
+        number. The host passes the base generation's manifest entry in
+        `base.entry`, and a chained extract's upstream generations' entries in
+        `upstreams`, each as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out); an upstream built in the same run is
+        read at its new generation instead. These carry a snapshot and a
+        generation the build must read, which `referenceManifest` (v0) and
+        `upstreamTables` (v1) cannot hold, so they are a second way to pass
+        upstreams, for extracts only.
+
+
+        An incremental build always extends the table's head: DuckLake
+        commits land on a table's current head, so inside the commit's
+        transaction the build checks that the base table's latest snapshot
+        equals `base.entry.extract.snapshot` (for a full base, the snapshot
+        that created the table), and otherwise fails, reported in
+        `failures`; the host then reseeds with a full generation. So the next
+        build after a rollback to an older generation is a full reseed. Two
+        incremental builds on one base must never both commit. The delta
+        starts from a high-water mark Publisher derives from the data,
+        `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
+        never from the echoed `watermark`, which is informational; a
+        chained extract's delta likewise reads its upstream's rows at or past
+        that mark, less `lookback=`, and trusts no echoed upstream snapshot
+        for where to start.
+
+
+        Each echoed entry is checked. A `400` (v0 `reason`
+        `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
+        `InvalidRequestDetails` naming the field) answers: `base.entry` whose
+        `extract.generation` is not `base.generation`, whose `extract.address`
+        or `extract.target` is not this version's plan's, whose table name
+        does not follow the name rule for that generation and its `base`, or
+        whose destination is not the one over the target's catalog; and an
+        `upstreams` entry whose `extract.target` is not one this extract
+        reads, whose `extract.address` is not that upstream's plan address in
+        this version, or whose name or destination breaks the same rules. A
+        `failures` entry answers what only the catalog can tell: a
+        `base.entry` snapshot that does not exist on that table, and a head
+        that is not that snapshot.
       required: [generation]
       properties:
         generation:
           type: integer
           format: int64
           minimum: 1
-          description: The generation this build writes, the suffix of its table's name.
+          description: >-
+            The generation this build writes: the suffix of its table's name
+            for a full generation, the next number of the address's one
+            sequence for an incremental one.
+        mode:
+          type: string
+          enum: [full, incremental]
+          default: full
+          description: >-
+            `full` writes a new table, `<address>__g<generation>`: the first
+            build, a reseed, or a changed address. `incremental` commits the
+            delta of an extract declared `refresh="incremental"` onto the base
+            generation's table as a new DuckLake snapshot.
+        base:
+          type: object
+          description: With `mode` `incremental`, the generation it extends. Refused (400) otherwise.
+          required: [generation, entry]
+          properties:
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: The base generation, whose table the delta is committed onto.
+            entry:
+              $ref: "#/components/schemas/ManifestEntry"
+              description: >-
+                The base generation's manifest entry, as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out): the
+                build reads the snapshot it extends, which must be the table's
+                head. Checked as the instruction's description says.
+        upstreams:
+          type: array
+          description: >-
+            For a chained extract: the manifest entry of each upstream
+            generation it reads, as the build that wrote it reported it (v0 the whole entry; v1 the external-manifest form, read-only fields left out), which the build reads at
+            that generation (and snapshot). Checked as the instruction's
+            description says. An upstream built in the same run is
+            read at the generation just written and needs no entry here. The
+            build records each in its own entry's `extract.upstreams`.
+          items:
+            $ref: "#/components/schemas/ManifestEntry"
 
     ExtractManifestFields:
       type: object
@@ -6108,7 +6296,8 @@ components:
         manifest it binds that names this generation, a later version's
         included (as it does `ledger`). The rest of the entry is the ordinary
         one: `sourceEntityId` from the extract query's plan entry; `tableName`,
-        the bare `<address>__g<generation>`; `destinationName`, the storage
+        the bare `<address>__g<generation>`, or `<address>__g<base.generation>`
+        when `snapshot` is present; `destinationName`, the storage
         destination over the target connection's catalog; and `dataAsOf`,
         which an extract's entry always carries and from which its age is
         measured. A host echoes `dataAsOf` with `extract`, unchanged, on
@@ -6120,20 +6309,53 @@ components:
         `PersistSourcePlan.freshness.maxSeconds`).
 
 
-        A manifest names at most one generation per target. A version's
+        A manifest with no entries (v0 `{"entries": {}}`, v1 an external
+        manifest `[]`) is a valid bind: it replaces the previous manifest, and
+        every target reports `not_built` (readers 409 `EXTRACT_NOT_BUILT`).
+        That is how a host unbinds a version's extracts.
+
+
+        A version declares one extract query per target
+        (`extract-target-duplicate`), so it plans one `address` per target; a
+        changed query has a new address only in a new version. A manifest
+        names at most one generation per target. A version's
         manifest may name a generation built for another version whose plan
         has the same `address`, with no build. An entry Publisher cannot
         accept (an `address` that is not this version's plan's, a name that
-        is not `<address>__g<generation>`, a destination that is not over the
+        is not `<address>__g<generation>`, or `<address>__g<base.generation>`
+        with `snapshot`, a `snapshot` without `base` or a `base` without
+        `snapshot`, a destination that is not over the
         target's catalog, two entries for one target, an extract entry with
-        no `dataAsOf`) binds nothing for its
+        no `dataAsOf`, a `dataAsOf` that is not an ISO 8601 timestamp with a
+        date, a time and a zone, or one more than five minutes ahead of the
+        server's clock) binds nothing for its
         target, which reports `not_built` on `/status` with `problem` saying
-        why; the rest of the manifest binds as usual.
+        why; the rest of the manifest binds as usual. Two entries for one
+        target, two generations or two addresses alike, bind neither:
+        Publisher never picks one. `dataAsOf` is read as an instant (RFC 3339,
+        compared by time to the millisecond), never byte for byte, so the same
+        instant echoed at another precision or offset is the same `dataAsOf`.
 
 
         A host may drop the table `<address>__g<n>` only when no stored
         manifest bound to a loaded version names it AND no serving replica's
-        `/status` reports it as an extract's `generation`.
+        `/status` reports it as an extract's `generation`, any generation on
+        that table included: an incremental generation shares its base's
+        table. Snapshot expiry never expires a snapshot a bound manifest or a
+        serving replica names: it expires an explicit list of snapshots,
+        never everything older than a cut-off. Publisher drops an
+        extract's tables only (a) a failed build's tables it created itself,
+        and (b) in `auto` mode, an archived or deleted version's own tables
+        that no other run names. Deleting a run is record-only. Every other
+        generation, including one a host instructed and never bound, is the
+        host's to drop, under the rule above. In v1, drop it with
+        `drop-table`, which refuses `TABLE_IN_USE` while a run or a loaded
+        copy still names it. In v0 no guarded route drops a
+        storage-destination table: a v0 host applies the rule above itself (no
+        stored manifest bound to a loaded version names the generation, and
+        no serving replica reports it), then drops it through the admin API's
+        catalog route (`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`),
+        which checks nothing.
       required: [target, address, generation]
       properties:
         target:
@@ -6151,6 +6373,50 @@ components:
             The generation, as the build instruction chose it. Publisher orders
             nothing by it: a host may bind an older generation again (a
             rollback to the last good table) by echoing its entry.
+        snapshot:
+          type: integer
+          format: int64
+          description: >-
+            The DuckLake snapshot holding an incremental generation, which
+            readers read at. Required on an incremental generation, whose
+            table is its base's; absent on a full one.
+        base:
+          type: object
+          description: >-
+            The generation an incremental generation extends, whose table it
+            shares. Present exactly when `snapshot` is.
+          required: [generation]
+          properties:
+            generation:
+              type: integer
+              format: int64
+              minimum: 1
+              description: The base generation.
+        watermark:
+          type: string
+          description: >-
+            For an extract declared `refresh="incremental"`: the high-water
+            mark of its watermark column this generation reached.
+            Informational: the next delta starts from `max(<watermark column>)`
+            read at the base snapshot, never from this. Publisher's own
+            rendering: a host echoes it unchanged and never parses it.
+        upstreams:
+          type: array
+          description: >-
+            For a chained extract, each upstream extract generation it read.
+            It is due once a newer upstream generation binds, and its
+            `dataAsOf` is the oldest of its upstreams'.
+          items:
+            type: object
+            required: [target, generation]
+            properties:
+              target:
+                type: string
+                description: The upstream's target.
+              generation:
+                type: integer
+                format: int64
+                description: The upstream generation read.
 
     ExtractStatus:
       type: object
@@ -6163,16 +6429,28 @@ components:
         until each serving replica's `/status` reports, for each of the
         version's targets, `state: bound` with `generation` equal to the
         generation the host built (so `manifestGeneration` equal to
-        `generation`), beside a `manifestBinding` whose digest confirms the
-        manifest the host wrote.
-      required: [target, queryName, modelPath, address, state]
+        `generation`), AND the version's bound-manifest digest (v0
+        `boundManifestDigest`, v1 `manifestBinding.digest`) equals the sha256
+        of the bytes the host wrote. The bound URI alone is not sufficient: a
+        host that rewrites one URI in place cannot tell two builds apart by
+        it.
+      required: [target, modelPath, address, state]
       properties:
         target:
           type: string
           description: The target, `<connection>.<name>` as `into=` names it.
         queryName:
           type: string
-          description: The extract query's name.
+          description: >-
+            The target, when it is a named query: its name. Exactly one target
+            form is present: `queryName` (a named query), `sourceName` and
+            `viewName` (a view), or `sourceName` alone (a query-shaped source).
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
         modelPath:
           type: string
           description: Version-relative path of the file that declares it.
@@ -6198,10 +6476,16 @@ components:
               was not accepted (`problem`). Readers fail 409
               `EXTRACT_NOT_BUILT`.
             * `refused`: the extract was refused when this version loaded,
-              by a load finding (`finding`), most often an origin that
-              changed underneath a published package. Readers fail 409
-              `EXTRACT_REFUSED`; the file's other sources still serve, and a
-              bound generation is not read.
+              by a load finding (`finding`), with no generation bound.
+              Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
+              still serve. Only a finding from the origin's state
+              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
+              bound at its current address in the manifest bound at (re)load,
+              does not refuse it: it stays `bound` and keeps serving that
+              generation, with `finding` set and a package warning naming it,
+              and the next build fails without changing what serves. Such an
+              extract is not a `refusedSources` entry. Any other finding
+              refuses the extract whatever is bound.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
@@ -6228,6 +6512,12 @@ components:
           description: >-
             The bound generation's `dataAsOf`, as its manifest entry carries
             it; its age is measured from it. Present with `tableName`.
+        snapshot:
+          type: integer
+          format: int64
+          description: >-
+            The DuckLake snapshot the bound generation is read at, for an
+            incremental generation. Absent for a full generation.
         manifestGeneration:
           type: integer
           format: int64
@@ -6246,7 +6536,10 @@ components:
             starts failing `EXTRACT_EXPIRED`. Present when both are.
         finding:
           $ref: "#/components/schemas/ExtractFinding"
-          description: Why the extract was refused. Present exactly when `state` is `refused`.
+          description: >-
+            Why the extract was refused: present when `state` is `refused`,
+            and on a `bound` extract kept serving past a finding from the
+            origin's state.
         problem:
           type: string
           description: >-
@@ -6259,40 +6552,42 @@ components:
       type: string
       enum:
         - extract-table-unqualified
+        - extract-file-outside-package
         - extract-connection-identity-incomplete
         - extract-type-unmapped
         - extract-numeric-unconstrained
         - extract-collation-unacknowledged
-        - extract-collation-order
+        - extract-collation-unsupported
+        - extract-precision-lost
+        - extract-caller-dependent
         - extract-origin-unreachable
         - extract-origin-unsupported
       description: |
         In development; not yet emitted by any release. The code of a
-        finding that refuses one extract alone (or, for an `info` one,
-        refuses nothing), as an `ExtractFinding` carries it. Each code's
-        class:
+        finding that refuses one extract alone, as an `ExtractFinding`
+        carries it. Every one is a refusal (`error`): the extract's readers
+        fail `EXTRACT_REFUSED`, and the rest of the package serves. One
+        exception: `extract-precision-lost` appears only on a build failure,
+        as that build's `SourceFailure` (with `extractFinding`), never at
+        load.
 
-        * refusal (`error`): `extract-table-unqualified`,
-          `extract-connection-identity-incomplete`, `extract-type-unmapped`,
-          `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
-          `extract-origin-unreachable`, `extract-origin-unsupported`. The
-          extract's readers fail `EXTRACT_REFUSED`; the rest of the package
-          serves.
-        * notice (`info`): `extract-collation-order`. Refuses nothing, and
-          is never a refusal's `finding`. It reaches the wire only as a
-          package load warning, the same line form as a declaration finding:
-          `<file>:<line>: [extract-collation-order] <message>`, 1-based line,
-          with `code` `extract-collation-order`, its file and the extract
-          query as subject (v0 a `Package.warnings` entry, v1 a
-          `VersionStatus.warnings` problem of severity `info`). It is never
-          an `ExtractFinding` object on any response.
+        `extract-collation-order` is not an `ExtractFindingCode`: it is a
+        notice, which refuses nothing and is never an `ExtractFinding`. It
+        reaches the wire only as a package load warning of severity `warn`,
+        in the same line form as a declaration finding:
+        `<file>:<line>: [extract-collation-order] <message>: <why>`, 1-based
+        line, its `why` appended to the message since a warning has no field
+        for it, with `code` `extract-collation-order`, its file and the extract query
+        as subject (v0 a `Package.warnings` entry, `PackageWarning.severity`
+        `warn`, its file in `model`; v1 a `VersionStatus.warnings` problem,
+        `Problem.severity` `warn`, its file in `modelPath`).
 
         A declaration finding (`extract-not-query` and the rest
         docs/extracts.md lists) is not an `ExtractFinding`: it fails the
         package's load, reported only as the line `<file>:<line>: [<code>]
         <message>`, 1-based line, under "The package's #(extract)
         declarations cannot be bound:". An open set: a host treats a code it
-        does not know by the finding's `severity`.
+        does not know as a refusal.
 
     ExtractFinding:
       type: object
@@ -6300,7 +6595,7 @@ components:
         In development; not yet emitted by any release. One finding about an
         extract, in model names, never a physical table. `fix` lists
         alternatives, first preferred, each an ordered list of edits; an
-        alternative that changes answers (a `bytewise` entry, a rounding
+        alternative that changes answers (a `compare="exact"` declaration, a rounding
         cast) has `requiresConfirmation`, and an agent applies only the
         unflagged ones and asks about the rest. A host rule, not Publisher's:
         a publish carrying a refusal whose `fix` is empty is rejected, and a
@@ -6312,8 +6607,8 @@ components:
           $ref: "#/components/schemas/ExtractFindingCode"
         severity:
           type: string
-          enum: [error, info]
-          description: "`error` refuses the extract; `info` refuses nothing."
+          enum: [error]
+          description: "Always `error`: every `ExtractFinding` refuses its extract. A notice is a package warning, never an `ExtractFinding`."
         location:
           type: object
           description: Where the finding is, in model names.
@@ -6323,10 +6618,21 @@ components:
               description: Version-relative path of the file.
             line:
               type: integer
-              description: 0-based line of the extract query's declaration, when known.
-            query:
+              description: >-
+                0-based line of the target's declaration (the query, view or
+                source, not its `#(extract)` annotation), when known.
+                Structured line fields are 0-based (LSP, as in Malloy,
+                `/compile`, `compile_model` and v1 `Range`); rendered
+                `<file>:<line>:` text is 1-based.
+            queryName:
               type: string
-              description: The extract query.
+              description: The target, when it is a named query.
+            sourceName:
+              type: string
+              description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+            viewName:
+              type: string
+              description: The target's view, when it is a view of `sourceName`.
             column:
               type: string
               description: The output column, or a path into it (`rec.field`, `tags[]`).
@@ -6368,63 +6674,88 @@ components:
     ExtractEdit:
       type: object
       description: |
-        One edit a fix makes to the model.
+        One edit a fix makes to the model, to the target its `queryName`,
+        or `sourceName` and `viewName`, or `sourceName` names. `kind` is an
+        open set: a client ignores a fix with an edit it does not know.
 
-        * `set_query_column`: sets output `column` of extract query `query` to
+        * `set_query_column`: sets output `column` of the target to
           `expression`, adding it if absent.
-        * `add_bytewise`: adds each path in `value` to the `bytewise=` list
-          of extract query `query`'s `#(extract)`, without duplicates.
+        * `set_column_compare`: sets `#(column) compare=` to `value` on
+          output `column` of the target, replacing one already there.
+          `value` is `exact` today, an open set. Always
+          `requiresConfirmation`.
       required: [kind]
       properties:
         kind:
           type: string
-          enum: [set_query_column, add_bytewise]
-        query:
+          enum: [set_query_column, set_column_compare]
+        queryName:
           type: string
-          description: The extract query the edit applies to.
+          description: The target the edit applies to, when it is a named query.
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
         column:
           type: string
-          description: With `set_query_column`.
+          description: With `set_query_column` and `set_column_compare`, the output column.
         expression:
           type: string
           description: With `set_query_column`, Malloy text.
         value:
-          type: array
-          description: With `add_bytewise`, the paths to add.
-          items:
-            type: string
+          type: string
+          description: >-
+            With `set_column_compare`, the compare value to declare: `exact`
+            today. An open set.
 
     ExtractUnavailableDetails:
       type: object
       description: >-
         In development; not yet emitted by any release. What a 409 with
         `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
-        or a 400 with `EXTRACT_QUERY_NOT_RUNNABLE`, says about the extract that refused the query (v0: the error body's
+        or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
-        writes it and the extract query, never a physical table. A router
+        writes it and the target's declaration (a query, a view or a
+        source), never a physical table. A router
         retries `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` once on another
         replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
-        version's own and is not retried, nor is `EXTRACT_QUERY_NOT_RUNNABLE`
-        (a 400, not a 409), which answers a query rooted at the extract query
-        itself (REST `queryName`, an ad-hoc `run:`, MCP): only the extract's
-        build runs that query. The body's `message` reads:
-        `<reason>: the extract into <target> (query <queryName> in
-        <modelPath>) cannot answer: <phrase>[ (<detail>)]. Its readers are
+        version's own and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED`
+        and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
+        refinement of the target that the stored copy cannot answer, and a
+        `timezone:` query over a stored truncation that cannot be carried. The body's `message` reads:
+        `<reason>: the extract into <target> (<what> in <modelPath>) cannot
+        answer: <phrase>[ (<detail>)]. Its readers are
         answered only from its own table, never from its origin or from
         another table of <connection>.`, where `<phrase>` is "it has no built
         table here yet", "it was refused when the package loaded" or "its
-        table is older than its freshness.max=" or "its query runs only in
-        its build; read it through its target's .table()", and `<detail>` is, for
-        `EXTRACT_REFUSED`, `<code>: <the finding's message>`, and for
-        `EXTRACT_EXPIRED`, `its rows are <n>s old; freshness.max="<max>"`.
-      required: [target, queryName, modelPath]
+        table is older than its freshness.max=", "a refinement of it cannot
+        be answered from its stored copy" or "a timezone: query reads a
+        stored truncation its copy holds in the build's zone"; `<what>` is `query <queryName>`,
+        `view <sourceName> -> <viewName>` or `source <sourceName>`; and
+        `<detail>` is, for `EXTRACT_REFUSED`, `<code>: <the finding's
+        message>`, for `EXTRACT_EXPIRED`, `its rows are <n>s old;
+        freshness.max="<max>"`, and for `EXTRACT_REFINEMENT_REFUSED`, what the
+        refinement needs, in the target's model names, and for
+        `EXTRACT_TIMEZONE_REFUSED`, the field (`field`).
+      required: [target, modelPath]
       properties:
         target:
           type: string
           description: The target, `<connection>.<name>` as `into=` names it.
         queryName:
           type: string
-          description: The extract query.
+          description: >-
+            The target, when it is a named query: its name. Exactly one target
+            form is present: `queryName` (a named query), `sourceName` and
+            `viewName` (a view), or `sourceName` alone (a query-shaped source).
+        sourceName:
+          type: string
+          description: The target's source, when it is a view (with `viewName`) or a query-shaped source (alone).
+        viewName:
+          type: string
+          description: The target's view, when it is a view of `sourceName`.
         modelPath:
           type: string
           description: Version-relative path of the file that declares it.
@@ -6439,6 +6770,11 @@ components:
           type: string
           format: date-time
           description: With `EXTRACT_EXPIRED`, the expired generation's `dataAsOf`. Absent otherwise.
+        field:
+          type: string
+          description: >-
+            With `EXTRACT_TIMEZONE_REFUSED`, the stored zone-dependent field
+            the query read, in the target's model names. Absent otherwise.
         freshnessMaxSeconds:
           type: integer
           format: int64
@@ -6464,6 +6800,10 @@ components:
           type: integer
           format: int64
           description: Its generation.
+        snapshot:
+          type: integer
+          format: int64
+          description: The DuckLake snapshot read, for an incremental generation. Absent for a full one.
         dataAsOf:
           type: string
           format: date-time
@@ -6797,11 +7137,13 @@ components:
                     - CONNECTION_AUTH_FAILED
                     - CONNECTION_FAILED
                     - CONNECTION_NOT_FOUND
+                    - CONNECTION_SETUP_CRASHED
                     - INTERNAL
                   description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
-                    the load reads refused its credentials, could not be reached or does not exist; `INTERNAL`, the
-                    stored content could not be read."
+                    the load reads refused its credentials, could not be reached or does not exist;
+                    `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
+                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -6815,7 +7157,7 @@ components:
         transient:
           type: boolean
           description: "The database refused: a transient database error (out of sessions, shutting down, a session
-            lost, a connect refused or timed out), not a fault in the version. Without `stale`, its load failed on every
+            lost, a connect refused or timed out, a DuckDB instance being replaced, a lost DuckLake catalog), not a fault in the version. Without `stale`, its load failed on every
             attempt for about 5 minutes, and the next read tries again. With `stale`, it still serves: its rebind from
             the store or its manifest bind failed for that window, or its stored tables (`sources`) serve over an
             upstream a transient error left unread, until a read succeeds. A wrong host or port reads as transient too,
@@ -7378,8 +7720,10 @@ components:
         - rollup
       description: "What a persisted source is: `persist`, a source the modeler persists with `#@ persist`; `materialize`,
         a source carrying `#(materialize)`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
-        server synthesized from `#(rollup)` annotations (or the deprecated `#@ preaggregate`). v0 reports this as a serve
-        verdict's or a refusal's `origin`; v1 calls it `kind`, keeping `origin` for provenance."
+        server synthesized from `#(rollup)` annotations (or the deprecated `#@ preaggregate`). An extract's entry reports
+        its target's kind: `query` for a named query, `view` for a view, and `persist` for a query-shaped source, so
+        `persist` also marks a query-shaped-source extract (`ExtractPlan` says which entry is an extract). v0 reports this
+        as a serve verdict's or a refusal's `origin`; v1 calls it `kind`, keeping `origin` for provenance."
 
     PersistSourcePlan:
       type: object
@@ -7400,7 +7744,7 @@ components:
           $ref: "#/components/schemas/ExtractPlan"
           description: >-
             In development; not yet emitted by any release. Present exactly when this entry is an extract's (a named
-            query annotated `#(extract) into=`): its target, content address
+            query, view or query-shaped source annotated `#(extract) into=`): its target, content address
             (its `freshness.max` is on the entry itself). Such an entry is never answered live, and carries
             `neverLive: true` once Publisher emits it.
         connectionName:
@@ -9369,12 +9713,18 @@ components:
               description: Why this source failed, in the words the warehouse or compiler reported, redacted against the source's
                 connection.
             reason:
-              description: "Present exactly when the eligibility check refused the source before any build ran, so
-                retrying returns the same answer until the model changes: the check's reason. One flat list: `RefusalReason`'s
+              description: "Present when the source was refused, or failed for a reason a client may branch on: the
+                eligibility check's codes, the two build-time shape codes, and `EXTRACT_PRECISION_LOST`, which the origin's
+                data decides, so a rebuild can succeed once the data changes. A refusal by the eligibility check, before
+                any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
                 compile-time codes, which it repeats and adds to as `RefusalReason` does, and two build-time ones: `NOT_DUCKDB_PORTABLE`
                 (the built table's captured shape does not compile in DuckDB, so a storage destination cannot serve it)
                 or `PUBLIC_SURFACE_UNKNOWN` (the source's public columns could not be determined, so a storage build
-                refuses rather than store columns the source hides)."
+                refuses rather than store columns the source hides), and, in development, `EXTRACT_PRECISION_LOST` (an
+                extract's build met a timestamp with a digit past the microsecond; `message` is the finding's message and
+                `extractFinding` carries it with its fix; previous generations keep serving, and with none bound the
+                extract stays `not_built`). An open set: a client treats a reason it does not know as a generic build
+                failure."
               type: string
               enum:
                 - FREE_PARAMETER
@@ -9388,6 +9738,14 @@ components:
                 - ADDRESS_UNRESOLVED
                 - NOT_DUCKDB_PORTABLE
                 - PUBLIC_SURFACE_UNKNOWN
+                - EXTRACT_PRECISION_LOST
+            extractFinding:
+              $ref: "#/components/schemas/ExtractFinding"
+              description: >-
+                In development; not yet emitted by any release. Present on an
+                extract's build failure that carries an `ExtractFinding` (today
+                `extract-precision-lost`), so its fix reaches an agent. Absent
+                otherwise.
             callerTableId:
               type: string
               description: The caller's own table id from the instruction, so an orchestrator can match the failure to what it
@@ -10123,6 +10481,12 @@ components:
           type: boolean
           description: True while the version serves a model older than its content because the newer content failed to
             compile; `status` stays `ready` and `error` says why. As `LoadError.stale` on `/status`.
+        unrecoverable:
+          type: boolean
+          description: "True while this version's own DuckDB sandbox answers 503 `CONNECTION_UNRECOVERABLE` and this
+            server will not reopen it until it restarts or is redeployed. Absent otherwise, as `stale` is. As
+            `WarehouseHandleStatus.unrecoverable` on a connection or destination; `GET /health/liveness?strict=true`
+            fails exactly while one is true."
         error:
           description: "Present when the last load or compile failed: with `status: failed`, why nothing answers; with `stale`,
             why the newer content did not compile while the last good compile keeps serving. Absent otherwise.
@@ -10146,11 +10510,13 @@ components:
                     - CONNECTION_AUTH_FAILED
                     - CONNECTION_FAILED
                     - CONNECTION_NOT_FOUND
+                    - CONNECTION_SETUP_CRASHED
                     - INTERNAL
                   description: "Why, in `ErrorReason`'s words: `COMPILE_ERROR`, a model did not compile (`problems`
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
-                    the load reads refused its credentials, could not be reached or does not exist; `INTERNAL`, the
-                    stored content could not be read."
+                    the load reads refused its credentials, could not be reached or does not exist;
+                    `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
+                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -10231,6 +10597,16 @@ components:
         configStamp:
           type: string
           description: The `configStamp` last pushed with the configuration, exactly as sent. Absent when the last write sent none.
+        unrecoverable:
+          type: boolean
+          description: "True while this connection or destination answers 503 `CONNECTION_UNRECOVERABLE` and this server
+            will not reopen it until it restarts or is redeployed: a DuckDB instance a fatal error invalidated could not
+            be closed safely. Absent otherwise, as `LoadError.stale` is. It clears on a restart, on an edit that opens
+            the handle under a new file or new settings (the same file stays refused), and, for a handle held only for a
+            dead instance still draining, when that instance closes. A connection whose own setup crashes DuckDB is
+            never true here: it answers 424 `CONNECTION_SETUP_CRASHED`, which a restart does not clear. `GET /health/liveness?strict=true` fails
+            exactly while a handle, or a version, is unrecoverable (or the server's own database is lost), and a
+            scope no live environment or package owns is neither."
       readOnly: true
 
     WithheldFields:

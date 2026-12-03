@@ -37,13 +37,28 @@ export interface CompiledExtractQuery {
    fields: readonly FieldDef[];
 }
 
+/**
+ * A notice the describe reports on one output column: refuses nothing, and
+ * is reported as a `warn` package load warning (`extract-collation-order`).
+ * A `#(column) compare="exact"` on the column acknowledges it, and it is not
+ * reported.
+ */
+export interface ExtractNotice {
+   code: string;
+   /** The output column it is on. */
+   column: string;
+   message: string;
+   why: string;
+}
+
 /** A prediction, or a refusal with the stand-in columns readers compile against. */
-export type ExtractColumnPrediction =
+export type ExtractColumnPrediction = (
    | { columns: ExtractColumn[] }
    | {
         refused: { code: string; message: string };
         standIn: ExtractColumn[];
-     };
+     }
+) & { notices?: ExtractNotice[] };
 
 /** Predicts an extract's table before its first build. */
 export interface ExtractColumnPredictor {

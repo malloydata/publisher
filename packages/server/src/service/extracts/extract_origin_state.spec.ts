@@ -2,8 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import type { ExtractFinding, ExtractFindingCode } from "./extract_findings";
-import { ORIGIN_STATE_CODES, originStateVerdict } from "./extract_origin_state";
+import type { components } from "../../api";
+import {
+   type ExtractFindingCode,
+   ORIGIN_STATE_CODES,
+   originStateVerdict,
+} from "./extract_origin_state";
+
+type ExtractFinding = components["schemas"]["ExtractFinding"];
 
 const finding = (code: ExtractFindingCode): ExtractFinding => ({
    code,
@@ -32,7 +38,9 @@ describe("originStateVerdict (settled 29)", () => {
             finding: finding(code),
             warning: `[${code}] q.c: ${code}: it keeps serving the generation it has, and its next build fails until this is fixed`,
          });
-         expect(originStateVerdict(finding(code), false).state).toBe("refused");
+         expect(originStateVerdict(finding(code), false).state).toBe(
+            "refused",
+         );
       }
    });
 
@@ -43,7 +51,7 @@ describe("originStateVerdict (settled 29)", () => {
          state: "refused",
          finding: finding("extract-origin-unsupported"),
       });
-      // A build failure is never a load finding (snowflake_extract_read.ts).
+      // A build failure is never a load finding.
       expect(ORIGIN_STATE_CODES.has("extract-precision-lost")).toBe(false);
    });
 });

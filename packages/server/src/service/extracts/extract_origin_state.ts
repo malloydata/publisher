@@ -15,17 +15,18 @@
  * that cannot be reached, a column retyped to a type no stored type holds, a
  * numeric that lost its fixed scale, and text recollated to compare
  * differently, acknowledgeably or not. `extract-precision-lost` is not
- * among them: it is a build failure, never a load finding
- * (snowflake_extract_read.ts).
+ * among them: it is a build failure, never a load finding.
  *
- * Owned by phase 1 (#2197), whose binder applies it at (re)load; it is here
- * only until #2197 carries it, and is the one implementation either should
- * call.
+ * Owned by phase 1 (#2197), whose binder applies it (extract_binding.ts);
+ * the one implementation every origin stream calls.
  *
  * Pure.
  */
 
-import type { ExtractFinding, ExtractFindingCode } from "./extract_findings";
+import type { components } from "../../api";
+
+/** The contract's finding codes (`ExtractFindingCode`). */
+export type ExtractFindingCode = components["schemas"]["ExtractFindingCode"];
 
 /** The load-time finding codes that can come from the origin's state. */
 export const ORIGIN_STATE_CODES: ReadonlySet<ExtractFindingCode> = new Set([
@@ -36,27 +37,37 @@ export const ORIGIN_STATE_CODES: ReadonlySet<ExtractFindingCode> = new Set([
    "extract-collation-unsupported",
 ]);
 
+/** The parts of a finding the rule reads. */
+export interface OriginStateFinding {
+   readonly code: string;
+   readonly message: string;
+}
+
 /** What an extract carrying a load-time `finding` does. */
-export type OriginStateVerdict =
+export type OriginStateVerdict<F extends OriginStateFinding> =
    /** Keeps serving its bound generation, `finding` set, with a package warning. */
    | {
         readonly state: "bound";
-        readonly finding: ExtractFinding;
+        readonly finding: F;
         readonly warning: string;
      }
    /** Refused: readers get 409 `EXTRACT_REFUSED`. */
-   | { readonly state: "refused"; readonly finding: ExtractFinding };
+   | { readonly state: "refused"; readonly finding: F };
 
 /**
  * What an extract carrying the load-time `finding` does, given whether a
  * generation is bound at its current address in the manifest bound at
- * (re)load.
+ * (re)load. `warning` is the package warning's text, after its
+ * `<file>:<line>: ` prefix.
  */
-export function originStateVerdict(
-   finding: ExtractFinding,
+export function originStateVerdict<F extends OriginStateFinding>(
+   finding: F,
    generationBound: boolean,
-): OriginStateVerdict {
-   if (generationBound && ORIGIN_STATE_CODES.has(finding.code)) {
+): OriginStateVerdict<F> {
+   if (
+      generationBound &&
+      ORIGIN_STATE_CODES.has(finding.code as ExtractFindingCode)
+   ) {
       return {
          state: "bound",
          finding,

@@ -49,6 +49,9 @@ export type PackageLoadStatus =
    | "policy_rejected"
    | "pool_unavailable"
    | "database_busy"
+   // A DuckDB instance a fatal error invalidated: being replaced (a retry passes), or lost until a restart.
+   | "connection_replacing"
+   | "connection_unrecoverable"
    | "error";
 
 /** Phase timings a single package load reports (subset of the total). */

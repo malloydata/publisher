@@ -68,7 +68,11 @@ import {
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
 import { createHash } from "crypto";
+import { promises as fsp } from "fs";
+import * as nodePath from "path";
+import { pathToFileURL } from "url";
 import { logger } from "../../logger";
+import { listPackageTree, readPackageURL } from "../../utils";
 import type { components } from "../../api";
 import {
    BadRequestError,
@@ -101,8 +105,10 @@ import {
    type CompiledExtractQuery,
    type ExtractColumn,
    type ExtractColumnPredictor,
+   type ExtractNotice,
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
+import { originStateVerdict } from "./extract_origin_state";
 import { extractPhysicalName } from "./extract_name";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import {
@@ -174,6 +180,11 @@ interface ServedGeneration {
    table: string;
    /** Its manifest entry's `dataAsOf`, which its age is measured from. */
    dataAsOf: string;
+   /**
+    * An incremental generation's DuckLake snapshot: it is read as its
+    * base's table at that version, `AT (VERSION => <snapshot>)`.
+    */
+   snapshot?: number;
 }
 
 /**
@@ -238,12 +249,23 @@ function partsRequired(type: string | undefined): {
             part: "project",
             prefixes: ["<project>", "<dataset>"],
          };
+      // SQL Server's `dbo` is never assumed.
       case "snowflake":
+      case "sqlserver":
          return {
             parts: 3,
             part: "database and schema",
             prefixes: ["<database>", "<schema>"],
          };
+      case "trino":
+      case "databricks":
+         return {
+            parts: 3,
+            part: "catalog and schema",
+            prefixes: ["<catalog>", "<schema>"],
+         };
+      case "mysql":
+         return { parts: 2, part: "database", prefixes: ["<database>"] };
       default:
          return { parts: 2, part: "schema", prefixes: ["<schema>"] };
    }
@@ -260,14 +282,15 @@ function unqualifiedRead(
    connection: string,
    path: string | undefined,
    type: string | undefined,
-): string | undefined {
+   packageRoot: string,
+): ExtractRefusal | { file: string } | undefined {
    // A Snowflake table is never a file, and its parts are split by its
    // identifier rules: `"my.db".orders` names two parts, not three, and a
    // quoted part may hold a `/`.
    const snowflake = type === "snowflake";
-   // A file names itself only in full: a URL, or an absolute path. A relative
-   // one resolves through the session's working directory and search path,
-   // which an extract's name does not cover.
+   // A file read by URL is named by its URL, which the address hashes with
+   // the query's text; the ETag a build reads is its provenance, never its
+   // name, so a load needs no network request.
    if (
       !snowflake &&
       path !== undefined &&
@@ -275,20 +298,33 @@ function unqualifiedRead(
    ) {
       return undefined;
    }
+   const outside = (): ExtractRefusal => ({
+      code: "extract-file-outside-package",
+      message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
+   });
+   // An absolute local path is the server's, never the package's: the same
+   // path can hold other data on another server, or tomorrow.
    if (
       !snowflake &&
       path !== undefined &&
-      /^(?:\/|[A-Za-z]:[\\/])/.test(path)
+      /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)
    ) {
-      return undefined;
+      return outside();
    }
    if (
       !snowflake &&
       path !== undefined &&
-      (/[/\\*]/.test(path) ||
+      (/[/\\*?]/.test(path) ||
          /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
    ) {
-      return `${queryName} reads ${path} on ${connection} without naming its absolute path: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('<absolute path or URL of ${path}>')`;
+      // A file inside the package is named by its package-relative path
+      // and its content (packageFilesIdentity).
+      const resolved = nodePath.resolve(packageRoot, path);
+      const relative = nodePath.relative(packageRoot, resolved);
+      if (relative.startsWith("..") || nodePath.isAbsolute(relative)) {
+         return outside();
+      }
+      return { file: relative.replace(/\\/g, "/") };
    }
    const { parts, part, prefixes } = partsRequired(type);
    const named =
@@ -302,7 +338,52 @@ function unqualifiedRead(
       ...prefixes.slice(0, Math.max(0, parts - Math.max(1, named.length))),
       shown,
    ].join(".");
-   return `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`;
+   return {
+      code: "extract-table-unqualified",
+      message: `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`,
+   };
+}
+
+/** `pattern` (a package-relative path, `*`, `?` and `**` allowed) as a regular expression. */
+function globRe(pattern: string): RegExp {
+   let re = "";
+   for (let i = 0; i < pattern.length; i++) {
+      const c = pattern[i];
+      if (c === "*" && pattern[i + 1] === "*") {
+         re += ".*";
+         i++;
+         if (pattern[i + 1] === "/") i++;
+      } else if (c === "*") re += "[^/]*";
+      else if (c === "?") re += "[^/]";
+      else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+   }
+   return new RegExp(`^${re}$`);
+}
+
+/**
+ * The identity of the package files `relative` matches: each file's
+ * package-relative path, size and sha256, sorted. A file of a version is
+ * immutable, so the caller caches it per version.
+ */
+async function packageFilesIdentity(
+   root: string,
+   relative: string,
+): Promise<string> {
+   const pattern = globRe(relative);
+   const files = (await listPackageTree(root))
+      .map((f) => nodePath.relative(root, f).replace(/\\/g, "/"))
+      .filter((f) => pattern.test(f))
+      .sort();
+   const out: [string, number, string][] = [];
+   for (const file of files) {
+      const bytes = await fsp.readFile(nodePath.join(root, file));
+      out.push([
+         file,
+         bytes.length,
+         createHash("sha256").update(bytes).digest("hex"),
+      ]);
+   }
+   return JSON.stringify(out);
 }
 
 /** A SQL string literal. */
@@ -332,7 +413,15 @@ export interface ExtractManifestEntry {
    physicalTableName?: string;
    storageDestinationName?: string;
    dataAsOf?: string;
-   extract?: { target?: string; address?: string; generation?: number };
+   extract?: {
+      target?: string;
+      address?: string;
+      generation?: number;
+      /** An incremental generation's DuckLake snapshot. */
+      snapshot?: number;
+      /** The generation an incremental one extends, whose table it shares. */
+      base?: { generation?: number };
+   };
 }
 
 /**
@@ -378,7 +467,32 @@ export function generationOf(
          problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
       };
    }
-   const table = `${target.address}__g${generation}`;
+   // An incremental generation is its base's table at a snapshot.
+   const snapshot = entry.extract?.snapshot;
+   const base = entry.extract?.base?.generation;
+   if ((snapshot === undefined) !== (entry.extract?.base === undefined)) {
+      return {
+         problem:
+            snapshot === undefined
+               ? "its entry has a base but no snapshot"
+               : "its entry has a snapshot but no base",
+      };
+   }
+   if (
+      snapshot !== undefined &&
+      (typeof snapshot !== "number" ||
+         !Number.isSafeInteger(snapshot) ||
+         snapshot < 0 ||
+         typeof base !== "number" ||
+         !Number.isSafeInteger(base) ||
+         base < 1 ||
+         base >= generation)
+   ) {
+      return {
+         problem: `its entry's snapshot ${String(snapshot)} or base generation ${String(base)} is not a whole number, or its base is not an earlier generation`,
+      };
+   }
+   const table = `${target.address}__g${snapshot === undefined ? generation : base}`;
    if (entry.physicalTableName !== table) {
       return {
          problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
@@ -407,7 +521,12 @@ export function generationOf(
          problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
       };
    }
-   return { generation, table, dataAsOf: entry.dataAsOf };
+   return {
+      generation,
+      table,
+      dataAsOf: entry.dataAsOf,
+      ...(snapshot !== undefined ? { snapshot } : {}),
+   };
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
@@ -438,24 +557,56 @@ function dateOf(text: string | undefined): Date | undefined {
 /**
  * `sql` with each identifier `names` maps (by its lower case) replaced by
  * the name it maps to, bare or as a whole double-quoted identifier, as the
- * last part of a qualified table path only, and never inside a string
+ * table of a path qualified by the extract schema only, and never inside a string
  * literal (an `E'…'` escape string included) or a comment. What it misses is not read in
  * its place: a statement is checked after it is renamed, and an address it
  * still names reads no table a binding admits.
  */
 export function renameIdentifiers(
    sql: string,
-   names: ReadonlyMap<string, string>,
+   names: ReadonlyMap<string, string | { table: string; snapshot?: number }>,
+   /** The extract schema, lower case: a name is renamed only as `<schema>.<name>`. */
+   schema: string,
 ): string {
    if (names.size === 0) return sql;
    let out = "";
-   /** The last character emitted that is not whitespace. */
-   let last = "";
-   const emit = (text: string) => {
-      out += text;
-      const trimmed = text.trimEnd();
-      if (trimmed.length > 0) last = trimmed[trimmed.length - 1];
+   /** Where in `out` the dotted path being read began. */
+   let pathStart = 0;
+   /**
+    * The renamed table, at its snapshot when it has one: an incremental
+    * generation's read is wrapped, `(SELECT * FROM <path> AT (VERSION =>
+    * <n>))`, since `<table> AT (…) AS a` does not parse and Malloy writes
+    * `FROM <path> as base`.
+    */
+   const renamed = (name: string, quoted: boolean): string | undefined => {
+      const to = names.get(name.toLowerCase());
+      if (to === undefined) return undefined;
+      const { table, snapshot } =
+         typeof to === "string" ? { table: to, snapshot: undefined } : to;
+      const written = quoted ? `"${table}"` : table;
+      if (snapshot === undefined) return written;
+      const path = out.slice(pathStart);
+      out = out.slice(0, pathStart);
+      return `(SELECT * FROM ${path}${written} AT (VERSION => ${snapshot}))`;
    };
+   /**
+    * The last two significant tokens emitted, newest last: an identifier's
+    * value (unquoted, lower case), or a punctuation character.
+    */
+   let previous: string | undefined;
+   let last: string | undefined;
+   const token = (text: string, value: string) => {
+      // An identifier not after a dot starts a path.
+      if (value.startsWith("id:") && last !== ".") pathStart = out.length;
+      out += text;
+      previous = last;
+      last = value;
+   };
+   // Under the extract schema's qualifier only: `<schema>.<address>`, as a
+   // reader's table path names it, never an alias, a column or a table of
+   // another schema spelled the same.
+   const underSchema = () =>
+      last === "." && previous !== undefined && previous === `id:${schema}`;
    let i = 0;
    const n = sql.length;
    while (i < n) {
@@ -482,7 +633,7 @@ export function renameIdentifiers(
             }
             j++;
          }
-         emit(sql.slice(i, j + 1));
+         token(sql.slice(i, j + 1), "'");
          i = j + 1;
          continue;
       }
@@ -500,10 +651,6 @@ export function renameIdentifiers(
          i = j;
          continue;
       }
-      // A name is renamed only as the last part of a qualified table path
-      // (`<catalog>.<schema>.<address>`), which is how a reader names it:
-      // never an alias or a column that happens to be spelled the same.
-      const qualified = last === ".";
       if (c === '"') {
          let j = i + 1;
          let inner = "";
@@ -519,8 +666,8 @@ export function renameIdentifiers(
             inner += sql[j];
             j++;
          }
-         const to = qualified ? names.get(inner.toLowerCase()) : undefined;
-         emit(to !== undefined ? `"${to}"` : sql.slice(i, j + 1));
+         const to = underSchema() ? renamed(inner, true) : undefined;
+         token(to ?? sql.slice(i, j + 1), `id:${inner.toLowerCase()}`);
          i = j + 1;
          continue;
       }
@@ -528,11 +675,17 @@ export function renameIdentifiers(
          let j = i + 1;
          while (j < n && /[A-Za-z0-9_$]/.test(sql[j])) j++;
          const word = sql.slice(i, j);
-         emit((qualified ? names.get(word.toLowerCase()) : undefined) ?? word);
+         const to = underSchema() ? renamed(word, false) : undefined;
+         token(to ?? word, `id:${word.toLowerCase()}`);
          i = j;
          continue;
       }
-      emit(c);
+      if (/\s/.test(c)) {
+         out += c;
+         i++;
+         continue;
+      }
+      token(c, c);
       i++;
    }
    return out;
@@ -576,6 +729,10 @@ export class ExtractBoundConnection implements Connection {
          compile: (d: ExtractDeclaration) => Promise<CompiledExtractQuery>;
          /** The bound manifest entries that name an extract's generation. */
          manifestEntries: () => readonly ExtractManifestEntry[];
+         /** Report what the describe noticed of a declaration's columns. */
+         notices: (d: ExtractDeclaration, notices: ExtractNotice[]) => void;
+         /** Report an origin-state finding a declaration's bound generation outlasts, or none. */
+         outlasted: (d: ExtractDeclaration, finding?: ExtractRefusal) => void;
       },
    ) {
       recordExtractBoundConnection(this, args.managed, () => this.scope());
@@ -885,6 +1042,16 @@ export class ExtractBoundConnection implements Connection {
          compiled,
          target.declaration,
       );
+      // A notice on a column declared compare="exact" is acknowledged.
+      const exact = new Set(
+         target.declaration.exactCompare.map((c) => c.toLowerCase()),
+      );
+      this.args.notices(
+         target.declaration,
+         (prediction.notices ?? []).filter(
+            (n) => !exact.has(n.column.toLowerCase()),
+         ),
+      );
       return "refused" in prediction
          ? { columns: prediction.standIn, refused: prediction.refused }
          : { columns: prediction.columns };
@@ -911,7 +1078,7 @@ export class ExtractBoundConnection implements Connection {
          sql.toLowerCase().includes(t.address),
       );
       const states = await this.targetStates(named, destination);
-      const renames = new Map<string, string>();
+      const renames = new Map<string, { table: string; snapshot?: number }>();
       for (const target of named) {
          const state = states.get(target.address)!;
          if (state.state === "refused") {
@@ -951,10 +1118,21 @@ export class ExtractBoundConnection implements Connection {
                );
             }
          }
-         renames.set(target.address, state.served.table);
+         renames.set(target.address, {
+            table: state.served.table,
+            ...(state.served.snapshot !== undefined
+               ? { snapshot: state.served.snapshot }
+               : {}),
+         });
       }
-      const renamed = renameIdentifiers(sql, renames);
-      const scope = this.scope(new Set(renames.values()))!;
+      const renamed = renameIdentifiers(
+         sql,
+         renames,
+         this.args.destination!.schema.toLowerCase(),
+      );
+      const scope = this.scope(
+         new Set([...renames.values()].map((r) => r.table)),
+      )!;
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
          const name = this.args.name;
@@ -998,11 +1176,26 @@ export class ExtractBoundConnection implements Connection {
          target: BoundTarget;
          named?: ServedGeneration;
          last?: ServedGeneration;
+         /** An origin-state finding a bound generation outlasts. */
+         outlasted?: ExtractRefusal;
       }[] = [];
       for (const target of targets) {
          const refusal =
             target.unaddressable ?? this.refusals.get(target.address);
-         if (refusal) {
+         // A finding from the origin's state, on an extract with a
+         // generation bound, leaves it serving that generation; any other
+         // refuses whatever is bound.
+         const outlasted =
+            refusal &&
+            !target.unaddressable &&
+            originStateVerdict(
+               refusal,
+               !!d && "table" in generationOf(entries, target, d.name),
+            ).state === "bound"
+               ? refusal
+               : undefined;
+         if (refusal && !outlasted) {
+            this.args.outlasted(target.declaration, undefined);
             states.set(target.address, { state: "refused", refusal });
             continue;
          }
@@ -1023,6 +1216,7 @@ export class ExtractBoundConnection implements Connection {
             target,
             named: found,
             last: this.lastServed.get(target.address),
+            ...(outlasted ? { outlasted } : {}),
          });
       }
       if (wanted.length === 0) return states;
@@ -1035,7 +1229,16 @@ export class ExtractBoundConnection implements Connection {
       );
       const holds = (g: ServedGeneration | undefined) =>
          g !== undefined && facts.get(g.table)?.baseTable === true;
-      for (const { target, named, last } of wanted) {
+      for (const { target, named, last, outlasted } of wanted) {
+         if (outlasted && !holds(named)) {
+            // Only the generation the manifest binds outlasts the finding.
+            states.set(target.address, {
+               state: "refused",
+               refusal: outlasted,
+            });
+            continue;
+         }
+         this.args.outlasted(target.declaration, outlasted);
          if (holds(named)) {
             this.lastServed.set(target.address, named!);
             states.set(target.address, { state: "bound", served: named! });
@@ -1065,7 +1268,13 @@ export class ExtractBoundConnection implements Connection {
     * address or a bound generation, and any other package's by no name.
     */
    private asWritten(text: string): string {
-      let shown = text;
+      // DuckDB echoes the statement it ran, renamed and cut at a width, as
+      // `LINE <n>: …` and a caret: never the caller's text, so never shown.
+      let shown = text
+         .replace(/^[ \t]*LINE \d+:.*$/gm, "")
+         .replace(/^[ \t]*\^[ \t]*$/gm, "")
+         .replace(/\n{3,}/g, "\n\n")
+         .trimEnd();
       for (const t of this.args.targets.values()) {
          shown = shown.replace(
             new RegExp(
@@ -1075,9 +1284,17 @@ export class ExtractBoundConnection implements Connection {
             t.declared,
          );
       }
-      return shown.replace(
-         /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x[0-9a-f]{16}(?:__g[0-9]+)?\b/g,
-         "a table that is not one of this package's extracts",
+      return (
+         shown
+            .replace(
+               /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x[0-9a-f]{16}(?:__g[0-9]+)?\b/g,
+               "a table that is not one of this package's extracts",
+            )
+            // A name cut short anywhere else still names no physical table.
+            .replace(
+               /[A-Za-z0-9_]*__x(?:[0-9a-f]+|refused)(?:__g[0-9]*)?/g,
+               "an extract's table",
+            )
       );
    }
 
@@ -1110,11 +1327,25 @@ export class ExtractBoundConnection implements Connection {
       await this.checkTables(admission.reads, destination, this.scope()!);
    }
 
+   /**
+    * Publisher's own SQL on the destination (a check, never the caller's):
+    * its errors name extract tables as the model writes them, as a
+    * statement's do.
+    */
+   private internalSQL(
+      destination: Connection,
+      sql: string,
+   ): Promise<MalloyQueryData> {
+      return runInternalSQL(destination, sql).catch((error: unknown) => {
+         throw this.namedAsWritten(error);
+      });
+   }
+
    /** The destination catalog's current snapshot id. */
    private async snapshotOf(destination: Connection): Promise<string> {
       const d = this.args.destination!;
       const rows = (
-         await runInternalSQL(
+         await this.internalSQL(
             destination,
             `SELECT id FROM "${d.name.replace(/"/g, '""')}".current_snapshot()`,
          )
@@ -1201,7 +1432,7 @@ export class ExtractBoundConnection implements Connection {
          `lower(database_name) = ${literal(d.name.toLowerCase())} ` +
          `AND lower(schema_name) = ${literal(d.schema.toLowerCase())} `;
       const rows = (
-         await runInternalSQL(
+         await this.internalSQL(
             destination,
             `SELECT lower(table_name) AS t, 'BASE TABLE' AS table_type FROM duckdb_tables() WHERE ${where}AND lower(table_name) IN (${names}) ` +
                `UNION ALL SELECT lower(view_name) AS t, 'VIEW' AS table_type FROM duckdb_views() WHERE ${where}AND lower(view_name) IN (${names})`,
@@ -1376,6 +1607,112 @@ export class ExtractBinder {
     * the package once it loads, read per statement.
     */
    private manifestEntries: () => readonly ExtractManifestEntry[] = () => [];
+
+   /** Package files' identities, by their pattern: immutable within a version. */
+   private readonly fileIdentities = new Map<string, Promise<string>>();
+
+   private packageFiles(relative: string): Promise<string> {
+      let found = this.fileIdentities.get(relative);
+      if (!found) {
+         found = packageFilesIdentity(
+            nodePath.resolve(this.pkg.packagePath),
+            relative,
+         );
+         this.fileIdentities.set(relative, found);
+         // A failed read is not kept: the next compile reads again.
+         found.catch(() => this.fileIdentities.delete(relative));
+      }
+      return found;
+   }
+
+   /** Each declaration's describe notices, by its file and line. */
+   private readonly noticed = new Map<
+      string,
+      { declaration: ExtractDeclaration; notices: ExtractNotice[] }
+   >();
+
+   /** Each declaration's origin-state finding its bound generation outlasts. */
+   private readonly outlastedBy = new Map<
+      string,
+      { declaration: ExtractDeclaration; finding: ExtractRefusal }
+   >();
+
+   private outlast(d: ExtractDeclaration, finding?: ExtractRefusal): void {
+      const key = `${d.modelPath}\u0000${d.at.line}`;
+      if (finding) this.outlastedBy.set(key, { declaration: d, finding });
+      else this.outlastedBy.delete(key);
+   }
+
+   private notice(d: ExtractDeclaration, notices: ExtractNotice[]): void {
+      const key = `${d.modelPath}\u0000${d.at.line}`;
+      if (notices.length === 0) this.noticed.delete(key);
+      else this.noticed.set(key, { declaration: d, notices });
+   }
+
+   /**
+    * The describe's notices on the served declarations' columns, each a
+    * `warn` package load warning line (docs/extracts.md, "Findings"):
+    * `<file>:<line>: [<code>] <message>: <why>`, 1-based.
+    */
+   noticeWarnings(): {
+      code: string;
+      modelPath: string;
+      subject: string;
+      message: string;
+   }[] {
+      const served = new Set(
+         (this.adopted?.declarations ?? []).map(
+            (d) => `${d.modelPath}\u0000${d.at.line}`,
+         ),
+      );
+      const out: {
+         code: string;
+         modelPath: string;
+         subject: string;
+         message: string;
+      }[] = [];
+      for (const [key, { declaration: d, finding }] of this.outlastedBy) {
+         if (!served.has(key)) continue;
+         out.push({
+            code: finding.code,
+            modelPath: d.modelPath,
+            subject: d.queryName,
+            message: `${d.modelPath}:${d.at.line + 1}: ${(originStateVerdict(finding, true) as { warning: string }).warning}`,
+         });
+      }
+      for (const [key, { declaration: d, notices }] of this.noticed) {
+         if (!served.has(key)) continue;
+         for (const n of notices) {
+            out.push({
+               code: n.code,
+               modelPath: d.modelPath,
+               subject: d.queryName,
+               message: `${d.modelPath}:${d.at.line + 1}: [${n.code}] ${n.message}: ${n.why}`,
+            });
+         }
+      }
+      return out;
+   }
+
+   /**
+    * The served scan's view targets: what a query's call of a view is
+    * re-rooted on (extract_reroot_query.ts). Empty before a scan is served.
+    */
+   viewTargets(): {
+      sourceName: string;
+      viewName: string;
+      declared: string;
+      modelPath: string;
+   }[] {
+      return (this.adopted?.declarations ?? [])
+         .filter((d) => d.targetKind === "view")
+         .map((d) => ({
+            sourceName: d.sourceName!,
+            viewName: d.viewName!,
+            declared: `${d.connection}.${d.target}`,
+            modelPath: d.modelPath,
+         }));
+   }
 
    /** Read the bound manifest's extract entries through `read`. */
    setManifestEntries(read: () => readonly ExtractManifestEntry[]): void {
@@ -1557,6 +1894,8 @@ export class ExtractBinder {
       for (const d of declared) {
          const identities: Record<string, string> = {};
          const refusals: ExtractRefusal[] = [];
+         /** The package files its query reads, each by path and content. */
+         const files: string[] = [];
          const configs = new Map<
             string,
             { config?: ApiConnection } | undefined
@@ -1583,11 +1922,19 @@ export class ExtractBinder {
             if (found && "unsupported" in found) {
                refusals.push({
                   code: "extract-origin-unsupported",
-                  message: `${c} is a MotherDuck connection; an extract reads from Postgres or BigQuery`,
+                  message: `${c} is a MotherDuck connection, which an extract cannot read from`,
                   why: found.unsupported,
                });
                break;
             }
+         }
+         // Built for no caller: a query that reads a given or a gated
+         // source is refused before its identity is asked.
+         if (refusals.length === 0 && d.callerDependent) {
+            refusals.push({
+               code: "extract-caller-dependent",
+               message: d.callerDependent,
+            });
          }
          for (const c of refusals.length > 0 ? [] : d.readsConnections) {
             // Its data identity, never a credential: a rotated password or
@@ -1611,17 +1958,17 @@ export class ExtractBinder {
             }
             for (const read of d.tableReads ?? []) {
                if (read.connection !== c) continue;
-               const unqualified = unqualifiedRead(
+               const verdict = unqualifiedRead(
                   d.queryName,
                   c,
                   read.path,
                   config?.config?.type,
+                  nodePath.resolve(this.pkg.packagePath),
                );
-               if (unqualified) {
-                  refusals.push({
-                     code: "extract-table-unqualified",
-                     message: unqualified,
-                  });
+               if (verdict && "file" in verdict) {
+                  files.push(await this.packageFiles(verdict.file));
+               } else if (verdict) {
+                  refusals.push(verdict);
                }
             }
          }
@@ -1635,6 +1982,7 @@ export class ExtractBinder {
                     packageName: this.pkg.packageName,
                     declaration: d,
                     connectionIdentities: identities,
+                    files,
                  });
          targets.set(d.target.toLowerCase(), {
             declaration: d,
@@ -1680,6 +2028,8 @@ export class ExtractBinder {
          predictor: this.predictor,
          compile: (d) => this.compile(d, s),
          manifestEntries: () => this.manifestEntries(),
+         notices: (d, notices) => this.notice(d, notices),
+         outlasted: (d, finding) => this.outlast(d, finding),
       });
       byKey.set(key, bound);
       // Addresses are computable from the model, so naming them leaks
@@ -1711,6 +2061,43 @@ export class ExtractBinder {
       return whatIf.run({ binder: this, scan }, fn);
    }
 
+   /**
+    * The files `scan` re-roots, as a compile reads them: each declaring
+    * file's text (from `overlay` when held there, else the disk) with every
+    * named query and query-shaped source target it declares answered from
+    * its target's table (`ExtractDeclaration.reroot`). Never written to disk.
+    */
+   async rerootedFiles(
+      scan: ExtractScan,
+      overlay: ReadonlyMap<string, string> = new Map(),
+   ): Promise<{ modelPath: string; source: string }[]> {
+      const byFile = new Map<
+         string,
+         NonNullable<ExtractDeclaration["reroot"]>[]
+      >();
+      for (const d of scan.declarations) {
+         if (!d.reroot) continue;
+         byFile.set(d.modelPath, [
+            ...(byFile.get(d.modelPath) ?? []),
+            d.reroot,
+         ]);
+      }
+      const out: { modelPath: string; source: string }[] = [];
+      for (const [modelPath, edits] of byFile) {
+         let text =
+            overlay.get(modelPath) ??
+            (await readPackageURL(
+               this.pkg.packagePath,
+               pathToFileURL(nodePath.join(this.pkg.packagePath, modelPath)),
+            ));
+         for (const e of [...edits].sort((a, b) => b.start - a.start)) {
+            text = text.slice(0, e.start) + e.text + text.slice(e.end);
+         }
+         out.push({ modelPath, source: text });
+      }
+      return out;
+   }
+
    /** A compile's connections under `scan`: its bound ones, else the package's own. */
    connectionsFor(scan: ExtractScan): LookupConnection<Connection> {
       return {
@@ -1736,7 +2123,7 @@ export class ExtractBinder {
       });
       const prepared = await runtime
          .loadModel(d.compileText)
-         .loadQueryByName(d.queryName)
+         .loadQueryByName(d.compileQueryName)
          .getPreparedResult();
       return {
          sql: prepared.sql,
