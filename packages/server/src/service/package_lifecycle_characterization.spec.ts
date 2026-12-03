@@ -65,9 +65,12 @@ describe("package lifecycle (characterization)", () => {
       const state = await env.describeServingState("pkg");
       expect(state.status).toEqual({ serving: false, loading: false });
 
-      const listed = await env.listPackages();
-      expect(listed.map((p) => p.name)).toEqual(["pkg"]);
+      // A listing describes it without loading it; the boot's explicit load does.
+      expect((await env.listPackages()).map((p) => p.name)).toEqual(["pkg"]);
+      expect(env.getLoadedPackages()).toHaveLength(0);
+      await env.loadRegisteredPackages();
       expect(env.getLoadedPackages()).toHaveLength(1);
+      expect((await env.listPackages()).map((p) => p.name)).toEqual(["pkg"]);
       expect(env.getPackageStatus("pkg")?.status).toBe(PackageStatus.SERVING);
    });
 
@@ -80,7 +83,7 @@ describe("package lifecycle (characterization)", () => {
       writePackageDir("plain", GOOD_MODEL);
       seed(env, "pkg");
       seed(env, "plain");
-      await env.listPackages();
+      await env.loadRegisteredPackages();
 
       const state = await env.describeServingState("pkg");
       expect(state.materializationSummary?.items.map((i) => i.name)).toEqual([
@@ -96,6 +99,7 @@ describe("package lifecycle (characterization)", () => {
       seed(env, "missing");
       expect(env.getServingPackageCount()).toBe(1);
 
+      await env.loadRegisteredPackages();
       expect(await env.listPackages()).toEqual([]);
 
       expect(env.getPackageStatus("missing")).toBeUndefined();
@@ -113,7 +117,7 @@ describe("package lifecycle (characterization)", () => {
       env.setPackageMountError("mount-only", "location does not exist");
       seed(env, "both");
       seed(env, "load-only");
-      await env.listPackages();
+      await env.loadRegisteredPackages();
       env.setPackageMountError("both", "both: never mounted");
 
       const failed = env.getFailedPackages();
@@ -239,7 +243,7 @@ describe("package lifecycle (characterization)", () => {
    it("deleting a failed package forgets its failure", async () => {
       const env = await Environment.create("e", envPath, []);
       seed(env, "missing");
-      await env.listPackages();
+      await env.loadRegisteredPackages();
       expect(env.getFailedPackages().size).toBe(1);
       await env.deletePackage("missing");
       expect(env.getFailedPackages().size).toBe(0);
@@ -267,7 +271,7 @@ describe("package lifecycle (characterization)", () => {
       const env = await Environment.create("e", envPath, []);
       const dir = writePackageDir("pkg", BROKEN_MODEL);
       seed(env, "pkg");
-      await env.listPackages();
+      await env.loadRegisteredPackages();
       expect(env.getFailedPackages().size).toBe(1);
       await env.deletePackage("pkg");
       expect(env.getFailedPackages().size).toBe(0);

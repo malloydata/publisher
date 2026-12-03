@@ -21,6 +21,10 @@ Give the heading a title — `## [Unreleased] — what changed`, with an em dash
 
 Two consequences worth knowing. A section merged to `main` ships in the **next** release, whenever that is, so do not write one for work that has not landed. And a heading already stamped with a version is history: a follow-up that changes that behaviour opens a **new** `[Unreleased]` section referencing the shipped version by number, rather than editing the old one.
 
+## [Unreleased] — a package write loads one package, and the package list route no longer loads
+
+**[fix] A package `POST` or `PATCH` now reads and syncs only that package's row and loads only that package (pre-existing, 0.18.10 and earlier).** It used to list every registered package to find the one it had written, which built metadata for all of them, loaded any that was not in memory, and could record a load error against a package the request never named. The package list route (`GET .../packages`) no longer loads packages either: a registered package that is not in memory is listed by `name`, `resource` and `status` (`serving: false`) rather than loaded to describe it. Resident packages are listed exactly as before. The boot still loads every package the database holds, now explicitly instead of through the listing.
+
 ## [Unreleased] — a fatal DuckDB error no longer breaks a connection until restart
 
 **[fix] A DuckDB `INTERNAL` or `FATAL` error now costs the statements in flight, not the connection (pre-existing, 0.18.10 and earlier).** The error invalidated the shared DuckDB instance, and every later query on that connection failed on that server until it restarted; its other connections were unaffected. Now the statement that crashed the instance answers a `400` (`reason: CONNECTION_CRASHED_BY_QUERY`, below). Every other statement in flight on that instance is interrupted, so a long query does not hold the replacement, and answers a retryable `503` (`reason: CONNECTION_REPLACING`, `Retry-After: 5`), since the same query succeeds on the fresh instance. The next lookup gets a fresh instance. What recovers:
