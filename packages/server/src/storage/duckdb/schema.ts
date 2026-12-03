@@ -6,8 +6,9 @@ import { dimensionValueReads } from "../migrations/0017_dimension_value_reads";
 import { entityEmbeddingsFacet } from "../migrations/0011_entity_embeddings_facet";
 import { keyphrasesAndSummaries } from "../migrations/0012_keyphrases_and_summaries";
 import { retrievalCatalog } from "../migrations/0014_retrieval_catalog";
-import { LEDGER_TABLE, migrate } from "../migrations/runner";
+import { declaredShape, LEDGER_TABLE, migrate } from "../migrations/runner";
 import { DuckDBConnection } from "./DuckDBConnection";
+import { readShape, shapeDifferences, tableShape } from "./schema_shape";
 
 export {
    type ColumnShape,
@@ -21,8 +22,8 @@ export {
  * migrations it has not recorded (src/storage/migrations, docs/migrations.md),
  * then refuse it unless it holds that schema.
  *
- * With `force` (`--init`), every table but the retrieval caches and the
- * migration ledger is dropped first, so the migrations rebuild the store.
+ * With `force` (`--init`), every table but the retrieval caches is dropped
+ * first, the migration ledger included, so the migrations rebuild the store.
  *
  * Throws `PUBLISHER_STORE_TOO_NEW` for a store an incompatible newer release
  * migrated, before changing it, and `PUBLISHER_STORE_SCHEMA_MISMATCH` for a
@@ -162,6 +163,32 @@ async function dropAllTables(db: DuckDBConnection): Promise<void> {
          throw lastError;
       }
       remaining = failed;
+   }
+   await dropDriftedRetrievalCaches(db);
+}
+
+/**
+ * Drop each kept retrieval cache table whose shape differs from what this
+ * release's migrations declare, so `--init` clears the drift there too (a
+ * table a newer release changed, say): the migrations then recreate it, and
+ * its rows are rebuilt from the models, which is all a cache costs.
+ */
+async function dropDriftedRetrievalCaches(db: DuckDBConnection): Promise<void> {
+   const declared = await declaredShape();
+   const onDisk = await readShape(db);
+   const present = new Set(onDisk.columns.map((c) => c.table_name));
+   for (const table of RETRIEVAL_CACHE_TABLES) {
+      if (!present.has(table)) continue;
+      const differences = shapeDifferences(
+         tableShape(declared, table),
+         tableShape(onDisk, table),
+      );
+      if (differences.length > 0) {
+         logger.info(
+            `--init: dropping the retrieval cache table ${table}, whose shape differs from this release's (${differences.join("; ")}); it is recreated and rebuilt from the models`,
+         );
+         await db.run(`DROP TABLE "${table}"`);
+      }
    }
 }
 

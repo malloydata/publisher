@@ -52,6 +52,59 @@ export function fileChecksums(): Record<string, string> {
    return out;
 }
 
+export interface ChecksumMerge {
+   /** What checksums.ts holds after the merge. */
+   merged: Record<string, string>;
+   added: string[];
+   rewritten: string[];
+   /** Recorded and changed since, not named in `rewrite`: kept as recorded. */
+   changed: string[];
+   /** Recorded with no file: kept. */
+   removed: string[];
+}
+
+/**
+ * Merge the files' current checksums into the recorded ones without moving a
+ * recorded checksum, except for the labels in `rewrite` (migrations that have
+ * not shipped). The generator writes `merged` and fails on `changed` or
+ * `removed`.
+ */
+export function mergeChecksums(
+   recorded: Readonly<Record<string, string>>,
+   current: Readonly<Record<string, string>>,
+   rewrite: ReadonlySet<string> = new Set(),
+): ChecksumMerge {
+   const out: ChecksumMerge = {
+      merged: {},
+      added: [],
+      rewritten: [],
+      changed: [],
+      removed: [],
+   };
+   for (const [label, checksum] of Object.entries(current)) {
+      const before = recorded[label];
+      if (before === undefined) {
+         out.merged[label] = checksum;
+         out.added.push(label);
+      } else if (before === checksum) {
+         out.merged[label] = before;
+      } else if (rewrite.has(label)) {
+         out.merged[label] = checksum;
+         out.rewritten.push(label);
+      } else {
+         out.merged[label] = before;
+         out.changed.push(label);
+      }
+   }
+   for (const label of Object.keys(recorded)) {
+      if (!(label in current)) {
+         out.merged[label] = recorded[label];
+         out.removed.push(label);
+      }
+   }
+   return out;
+}
+
 /** The text of checksums.ts for `checksums`. */
 export function checksumsModule(checksums: Record<string, string>): string {
    const lines = Object.entries(checksums).map(

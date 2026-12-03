@@ -11,6 +11,7 @@ import {
    readShape,
    shapeDifferences,
    shapeOfFreshStore,
+   type StoreShape,
 } from "../duckdb/schema_shape";
 import { MIGRATIONS } from "./index";
 import { type Migration, migrationChecksum, migrationLabel } from "./migration";
@@ -240,7 +241,20 @@ export async function assertDeclaredShape(
    db: DuckDBConnection,
    migrations: readonly Migration[] = MIGRATIONS,
 ): Promise<void> {
-   const declared = await shapeOfFreshStore(async (scratch) => {
+   const differences = shapeDifferences(
+      await declaredShape(migrations),
+      await readShape(db),
+   );
+   if (differences.length > 0) {
+      throw new StoreSchemaMismatchError(differences);
+   }
+}
+
+/** The shape `migrations` build in an empty in-memory database. */
+export async function declaredShape(
+   migrations: readonly Migration[] = MIGRATIONS,
+): Promise<StoreShape> {
+   return shapeOfFreshStore(async (scratch) => {
       for (const migration of migrations) {
          await scratch.transaction(async (tx) => {
             const applyStatements = async () => {
@@ -256,10 +270,6 @@ export async function assertDeclaredShape(
          });
       }
    });
-   const differences = shapeDifferences(declared, await readShape(db));
-   if (differences.length > 0) {
-      throw new StoreSchemaMismatchError(differences);
-   }
 }
 
 async function hasTable(db: DuckDBConnection, table: string): Promise<boolean> {

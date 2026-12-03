@@ -1,6 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+// Frozen. The checksum of every migration that imports this file covers its
+// text (file_checksums.ts), so any edit here, a new function or a comment
+// included, changes the checksums of 0001, 0009, 0010 and 0011, and every
+// store that applied them would refuse to start. A new helper goes in a new
+// module, which the migrations that need it import.
+//
 // Reads a migration's `run` uses to decide what a store with no ledger
 // already holds. Every migration up to 0019 must be idempotent, because a
 // store from a release before the ledger may already hold any prefix of the

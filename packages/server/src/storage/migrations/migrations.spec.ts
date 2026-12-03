@@ -15,7 +15,7 @@ import { DuckDBConnection } from "../duckdb/DuckDBConnection";
 import { initializeSchema, RETRIEVAL_CACHE_TABLES } from "../duckdb/schema";
 import { MIGRATIONS } from "./index";
 import { MIGRATION_CHECKSUMS } from "./checksums";
-import { fileChecksums } from "./file_checksums";
+import { fileChecksums, mergeChecksums } from "./file_checksums";
 import { type Migration, migrationChecksum, migrationLabel } from "./migration";
 import {
    LEDGER_TABLE,
@@ -496,6 +496,39 @@ describe("a migration changed after a store applied it", () => {
 });
 
 describe("--init", () => {
+   it("clears drift in a kept retrieval cache table: the table is dropped and recreated", async () => {
+      const db = await store();
+      await initializeSchema(db);
+      // As a newer release might leave it: one column fewer.
+      await db.run("DROP TABLE dimension_value_reads");
+      await db.run(`CREATE TABLE dimension_value_reads (
+         environment_name VARCHAR NOT NULL, package_name VARCHAR NOT NULL,
+         dimension_key VARCHAR NOT NULL, givens VARCHAR NOT NULL,
+         read_key VARCHAR NOT NULL, truncated BOOLEAN NOT NULL,
+         read_values VARCHAR NOT NULL,
+         PRIMARY KEY (environment_name, package_name, dimension_key, givens))`);
+      await expect(initializeSchema(db)).rejects.toThrow(
+         "dimension_value_reads.read_at",
+      );
+      await initializeSchema(db, true);
+      const columns = await db.all<{ column_name: string }>(
+         "SELECT column_name FROM duckdb_columns() WHERE table_name = 'dimension_value_reads'",
+      );
+      expect(columns.map((c) => c.column_name)).toContain("read_at");
+      // And a normal boot after it is no longer refused.
+      await initializeSchema(db);
+   });
+
+   it("keeps a retrieval cache table whose shape matches, with its rows", async () => {
+      const db = await store();
+      await initializeSchema(db);
+      await db.run(
+         `INSERT INTO catalog_edges VALUES ('e', 'p', 'k', 'a', 'b', '/')`,
+      );
+      await initializeSchema(db, true);
+      expect(await db.all("SELECT * FROM catalog_edges")).toHaveLength(1);
+   });
+
    it("drops every table but the retrieval caches, the relics included, and re-records the ledger", async () => {
       const db = await store();
       await initializeSchema(db);
@@ -529,7 +562,7 @@ describe("--init", () => {
 });
 
 describe("checksums.ts", () => {
-   it("holds every migration file's checksum (run `bun run generate-migration-checksums` after adding or changing one)", () => {
+   it("holds every migration file's checksum: a new migration adds its line with `bun run generate-migration-checksums`, and a recorded one never changes", () => {
       expect(MIGRATION_CHECKSUMS).toEqual(fileChecksums());
    });
 
@@ -537,5 +570,47 @@ describe("checksums.ts", () => {
       expect(Object.keys(MIGRATION_CHECKSUMS)).toEqual(
          MIGRATIONS.map((m) => migrationLabel(m)),
       );
+   });
+});
+
+describe("the checksum generator", () => {
+   const recorded = { "0001_a": "a1", "0002_b": "b1" };
+
+   it("adds a new migration and leaves the recorded ones as they are", () => {
+      const m = mergeChecksums(recorded, {
+         "0001_a": "a1",
+         "0002_b": "b1",
+         "0003_c": "c1",
+      });
+      expect(m.merged).toEqual({
+         "0001_a": "a1",
+         "0002_b": "b1",
+         "0003_c": "c1",
+      });
+      expect(m.added).toEqual(["0003_c"]);
+      expect([m.changed, m.removed, m.rewritten]).toEqual([[], [], []]);
+   });
+
+   it("never moves a recorded checksum whose file changed, and reports it", () => {
+      const m = mergeChecksums(recorded, { "0001_a": "a2", "0002_b": "b1" });
+      expect(m.merged["0001_a"]).toBe("a1");
+      expect(m.changed).toEqual(["0001_a"]);
+   });
+
+   it("replaces a recorded checksum only when the migration is named in --rewrite", () => {
+      const m = mergeChecksums(
+         recorded,
+         { "0001_a": "a2", "0002_b": "b1" },
+         new Set(["0001_a"]),
+      );
+      expect(m.merged["0001_a"]).toBe("a2");
+      expect(m.rewritten).toEqual(["0001_a"]);
+      expect(m.changed).toEqual([]);
+   });
+
+   it("keeps, and reports, a recorded migration whose file is gone", () => {
+      const m = mergeChecksums(recorded, { "0001_a": "a1" });
+      expect(m.merged["0002_b"]).toBe("b1");
+      expect(m.removed).toEqual(["0002_b"]);
    });
 });

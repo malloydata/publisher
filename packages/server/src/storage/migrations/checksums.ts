@@ -8,7 +8,7 @@
 
 export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0001_drop_projects_schema":
-      "53f4da5d65fba0bd7d0a33ade4eb05b9d692b8950dd0f8d444db4574a508e9c9",
+      "f6cfbd42403fcc7e2858f80f8e705bcb441e0ac90df54e5da5107986e0412d81",
    "0002_environments_packages_connections":
       "5a24aefea6c36e8a969874e017334ee34f963f9afdf3d93be00e004ea9ffd1fa",
    "0003_materializations":
@@ -24,11 +24,11 @@ export const MIGRATION_CHECKSUMS: Readonly<Record<string, string>> = {
    "0008_incremental_ledger":
       "82567a44789f9f9f3d938e77030aa4d855ba784cf10d0adc84e9d6a84596b9ca",
    "0009_incremental_ledger_by_table":
-      "06552ee615b7313bd073bdb66dc48759de1af3df8b8a71f36b6e0742d2e97ffa",
+      "58ebfd1a33748d3e966c6693b9afcb5d074f427da376942c0c7d38eebe4a7d92",
    "0010_incremental_ledger_by_destination":
-      "e2f72a5b7e51c7a1782ea85228c1fd98373490e4863fd094d59695c2ba7ae2c7",
+      "07a2f694e02f4be88f84a8c129ac958ffbf9c9562a7e1340d0121e37826a2bdf",
    "0011_entity_embeddings_facet":
-      "46cb5bb0e39e3a22b31dcaee7a2e6c1768106efcda7157766706f24b288319cc",
+      "c68bb8c019d434355627e75a42da08bc00bd83a82e05598f59dc415bc5a632d2",
    "0012_keyphrases_and_summaries":
       "c096dbb70498160159d28fb3beeb1674141089192223f7d7a12c2772c0ed9016",
    "0013_package_versions":

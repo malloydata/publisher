@@ -73,7 +73,7 @@ flowchart TD
 | No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, 0001–0019 are applied and recorded, and the shape check runs |
 | No `--initialize-storage`, `publisher.db` from 0.18.10 or earlier (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
 | No `--initialize-storage`, `publisher.db` with a ledger | Refuses a store migrated by an incompatible newer release (`PUBLISHER_STORE_TOO_NEW`) or one whose applied migrations changed (`PUBLISHER_STORE_MIGRATION_CHANGED`); otherwise applies only the unrecorded migrations, then the shape check |
-| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too; then applies 0001–0019 and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |
+| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too, and drops a retrieval cache table whose shape differs from what the migrations declare; then applies 0001–0019 and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |
 | `--initialize-storage`, no `publisher.db` | As a fresh root |
 
 In every case `--initialize-storage` also deletes `publisher_data/` and reloads environments, connections,
@@ -137,14 +137,19 @@ CREATE TABLE schema_migrations (
 `checksum` is the SHA-256 of the migration's file, `run` step included, followed by the text of each sibling
 module it imports other than `./migration` (today `guards.ts`), so an edit to the file, its `run` step, or a guard
 it calls changes it. CRLF is read as LF. The server does not hash its files at runtime: it ships as a Bun bundle,
-which rewrites a `run` step's source. It reads the committed `checksums.ts`, which
-`bun run generate-migration-checksums` writes from the files, so the bundle carries each file's own hash.
+which rewrites a `run` step's source. It reads the committed `checksums.ts`, so the bundle carries each file's own
+hash. `bun run generate-migration-checksums` adds the line of each new migration and never changes a recorded one:
+for a file that changed after its checksum was recorded it leaves the checksum as it was, names the migration and
+exits 1. `--rewrite <label>` replaces one, and is for a migration that has not shipped in a release.
 `migrations.spec.ts` fails while `checksums.ts` disagrees with the files.
+
+`guards.ts` is frozen. Its text is part of the checksums of 0001, 0009, 0010 and 0011, so any edit there, a new
+function or a comment included, would refuse every store that applied them. A new helper goes in a new module.
 
 ### When a shipped migration is edited anyway
 
-Say stores are at 0023 and a change edits 0020. Without regenerating `checksums.ts`, CI fails. With it, CI passes,
-and every store that applied the old 0020 is refused at its next boot, and every boot after, with
+Say stores are at 0023 and a change edits 0020. CI fails, and the generator will not take the new checksum unless
+0020 is named with `--rewrite`. If it is anyway, CI passes, and every store that applied the old 0020 is refused at its next boot, and every boot after, with
 `PUBLISHER_STORE_MIGRATION_CHANGED` naming 0020; nothing in the store is changed. A store that has not applied
 0020 yet, a fresh one included, runs the edited copy. So the edit splits the fleet in two, which is why a migration
 that has shipped is never edited: revert the edit, and put the fix in migration 0024, which every store runs once.
@@ -269,7 +274,8 @@ release tags by `generate_schema_history.ts` there.
    ```
 
    Append it to `MIGRATIONS` in `index.ts`, and run `bun run generate-migration-checksums` (in
-   `packages/server`) to add its line to `checksums.ts`.
+   `packages/server`) to add its line to `checksums.ts`. While the migration has not shipped, take a later
+   edit's checksum with `--rewrite <label>`.
 2. Use `statements` alone when the SQL is the same for every store. Add `run(tx, applyStatements)` only when
    a step depends on what the store holds (a guarded drop, a data move computed in code); it runs inside the
    migration's transaction and must issue every statement through `tx`. Everything a migration does is one
@@ -279,13 +285,23 @@ release tags by `generate_schema_history.ts` there.
    anything it would misread: a rename, a dropped or retyped column it reads, a constraint it would violate, a
    column it must write. The first `false` is the point of no return: from it on, rolling back means restoring a
    backup taken before the upgrade, and the release notes say so.
+
+   The flag speaks for the release immediately before this one, because a rollback is to the previous release:
+   that is the release the `downgrade` check runs, and the window `docs/publisher-v1.md` promises. The runner opens
+   a store for any older release when every migration it does not know says `true`, so a rollback of two or more
+   releases is not checked: the shape check still refuses a missing or retyped column, but a change in what data
+   means is not seen. The contract step of an expand/contract change is the usual case.
+
+   A backfill runs once, when its migration applies. Rows the previous release writes while rolled back are not
+   backfilled when you roll forward again, so code that reads a backfilled column must accept the value an older
+   release leaves there (usually NULL), or the backfill must also happen where rows are written. 0016 is the
+   example: a `versions.host_owned` of NULL reads as host-owned only when the row names a manifest.
 4. Forward-only. A mistake is fixed by a new migration, never by editing one that has shipped: every store
    that applied it refuses to start (see [When a shipped migration is edited anyway](#when-a-shipped-migration-is-edited-anyway)).
-   `guards.ts` is part of every checksum that imports it: a guard a shipped migration calls is changed by adding
-   a new one.
+   `guards.ts` is frozen (see [The ledger](#the-ledger)): a new helper goes in a new module.
 5. Keep it idempotent if it touches a retrieval cache table (`RETRIEVAL_CACHE_TABLES` in `schema.ts`):
-   `--initialize-storage` keeps those tables, drops the ledger with everything else, and runs every migration
-   again over them.
+   `--initialize-storage` keeps those tables whose shape matches, drops the ledger with everything else, and runs
+   every migration again over them.
 
 ### What DuckDB will not do in place
 
@@ -320,6 +336,9 @@ The embedded store's engine sets three limits worth knowing before writing the S
 
 Drops every table the store holds except the retrieval caches, the ledger and any relic included, then runs
 every migration again. The table list is read from the store, so a table no release declares any more goes too.
+A retrieval cache table is kept only while its shape matches what the migrations declare: one a newer release
+changed is dropped too, recreated by the migrations and rebuilt from the models, so `--initialize-storage` clears
+drift there as everywhere else.
 How it combines with a store that exists or not: [Startup with and without `--initialize-storage`](#startup-with-and-without---initialize-storage).
 
 ## Backends

@@ -3,9 +3,9 @@
 
 // The shape of a publisher.db (its tables, columns and the constraints on
 // them) as DuckDB's catalog reports it, and the comparison of two shapes.
-// Used by the baseline migration, which adds the columns a store from an
-// older release lacks, and by the boot-time check that the migrated store
-// matches what this build's migrations declare.
+// Used by the boot-time check that the migrated store matches what this
+// build's migrations declare, and by --initialize-storage to find a kept
+// retrieval cache table whose shape differs.
 
 import { DuckDBConnection } from "./DuckDBConnection";
 
@@ -80,8 +80,8 @@ export function constrainedColumnsOf(
  * Decide what to do about each difference between the declared shape and the
  * store, without touching either.
  *
- * `adds` are the declared columns the store lacks that `ALTER TABLE ... ADD
- * COLUMN` can add (unconstrained); `needsMigration` everything else that
+ * `adds` are the declared columns the store lacks that carry no constraint
+ * (what `ALTER TABLE ... ADD COLUMN` could add); `needsMigration` everything else that
  * differs; `undeclared` what the store holds beyond the declaration. Pure, so
  * tests reach the defaulted and UNIQUE branches with synthetic shapes.
  */
@@ -91,7 +91,7 @@ export function planColumnReconcile(
    constrainedColumns: Map<string, string[]>,
    diskConstrainedColumns: Map<string, string[]>,
 ): {
-   adds: Array<{ sql: string; description: string }>;
+   adds: Array<{ description: string }>;
    needsMigration: string[];
    undeclared: string[];
 } {
@@ -100,7 +100,7 @@ export function planColumnReconcile(
    const diskTables = new Set(onDisk.map((c) => c.table_name));
    const diskColumns = new Map(onDisk.map((c) => [columnKey(c), c]));
 
-   const adds: Array<{ sql: string; description: string }> = [];
+   const adds: Array<{ description: string }> = [];
    const needsMigration: string[] = [];
 
    for (const column of declared) {
@@ -123,15 +123,7 @@ export function planColumnReconcile(
          const withDefault = column.column_default
             ? ` DEFAULT ${column.column_default}`
             : "";
-         // Deliberately NOT `IF NOT EXISTS`: the catalog read already proves the
-         // column absent, and on DuckDB 1.5.0–1.5.3 (duckdb/duckdb#23209) `ADD
-         // COLUMN IF NOT EXISTS ... DEFAULT` on an existing fixed-width column
-         // (BOOLEAN, TIMESTAMP) overwrites every row with the default. Without
-         // the guard, a plan/catalog disagreement raises and is reported.
-         adds.push({
-            sql: `ALTER TABLE "${column.table_name}" ADD COLUMN "${column.column_name}" ${column.data_type}${withDefault}`,
-            description: `${key} ${column.data_type}${withDefault}`,
-         });
+         adds.push({ description: `${key} ${column.data_type}${withDefault}` });
          continue;
       }
 
@@ -253,4 +245,14 @@ export function shapeDifferences(
       ...plan.adds.map((add) => `${add.description} (column missing)`),
       ...plan.needsMigration,
    ];
+}
+
+/** `shape` limited to one table's columns and constraints. */
+export function tableShape(shape: StoreShape, table: string): StoreShape {
+   return {
+      columns: shape.columns.filter((c) => c.table_name === table),
+      constrained: new Map(
+         [...shape.constrained].filter(([key]) => key.startsWith(`${table}.`)),
+      ),
+   };
 }
