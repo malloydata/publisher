@@ -22,6 +22,7 @@ export function createMcpApp(services: McpServices): express.Express {
    const mcpApp = express();
    registerHealthEndpoints(mcpApp, {
       loadProblems: () => services.environmentStore.getLoadProblems(),
+      unrecoverable: () => services.environmentStore.getUnrecoverable(),
    });
 
    mcpApp.use(MCP_ENDPOINT, express.json());

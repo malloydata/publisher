@@ -11,7 +11,11 @@
 
 import bodyParser from "body-parser";
 import express from "express";
-import { type LoadProblem, registerHealthEndpoints } from "../health";
+import {
+   type LoadProblem,
+   registerHealthEndpoints,
+   type UnrecoverableProblem,
+} from "../health";
 import { httpMetricsMiddleware } from "../instrumentation";
 import { loggerMiddleware } from "../logger";
 import type { WatchModeController } from "../controller/watch-mode.controller";
@@ -289,17 +293,19 @@ export function registerWatchModeRoutes(
  * `watchMode` is null with serving off, which loads no environments to watch.
  * `metrics` serves `/metrics` when the admin listener is the process's only
  * one; in-process, the main API already serves the same registry.
- * `loadProblems` is what strict readiness fails on; the standalone admin
- * server loads no packages and passes none.
+ * `loadProblems` is what strict readiness fails on, and `unrecoverable` what
+ * strict liveness fails on; the standalone admin server loads no packages and
+ * passes neither.
  */
 export function createAdminApp(
    catalogs: CatalogAdmin | null,
    watchMode: WatchModeController | null,
    metrics?: express.RequestHandler,
    loadProblems?: () => readonly LoadProblem[],
+   unrecoverable?: () => readonly UnrecoverableProblem[],
 ): express.Express {
    const adminApp = express();
-   registerHealthEndpoints(adminApp, { loadProblems });
+   registerHealthEndpoints(adminApp, { loadProblems, unrecoverable });
    if (metrics) adminApp.get("/metrics", metrics);
    adminApp.use(loggerMiddleware);
    adminApp.use(httpMetricsMiddleware);

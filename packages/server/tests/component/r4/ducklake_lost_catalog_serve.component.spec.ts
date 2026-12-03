@@ -128,7 +128,7 @@ source: daily is orders -> {
                {
                   origin: "storage-destination",
                   // As the environment wires it.
-                  onDuckLakeReopened: () => {
+                  onDuckDBReopened: () => {
                      reopened++;
                      fixture.model.invalidateCompiledLegs();
                   },

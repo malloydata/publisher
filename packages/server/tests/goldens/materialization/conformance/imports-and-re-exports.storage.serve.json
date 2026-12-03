@@ -58,6 +58,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
           }
         ],
@@ -134,6 +135,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
           }
         ],
@@ -210,6 +212,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
           }
         ],
@@ -286,6 +289,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
           }
         ],
@@ -362,6 +366,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "daily",
             "tableId": "59d4ddddd6f5bab96fa706a9cfdc282e29caaf772da4c47b93b896997392a632"
           }
         ],

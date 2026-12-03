@@ -696,7 +696,7 @@ source: other is raw extend { where: amount < 0 }
                expect(coded(version, "materialize-not-built")).toEqual([]);
                expect(version.formatInvalidAnnotations()).toBe("");
             } finally {
-               await version.getMalloyConfig().shutdown("close");
+               await version.releaseConnections();
             }
          }, {});
       },

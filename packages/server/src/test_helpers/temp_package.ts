@@ -181,7 +181,7 @@ async function loadPackageDir(
          malloyConfig,
          duckdb,
          cleanup: async () => {
-            await pkg.getMalloyConfig().releaseConnections();
+            await pkg.releaseConnections();
             await cleanup();
          },
       };

@@ -2,8 +2,55 @@
 // SPDX-License-Identifier: MIT
 
 import { causeChain, hasDeterministicMarker } from "./driver_errors";
-import { ConnectionPoolExhaustedError, DatabaseBusyError } from "./errors";
+import {
+   ConnectionPoolExhaustedError,
+   DatabaseBusyError,
+   DuckDBInstanceUnrecoverableError,
+   duckDBRefusalOfMessage,
+   isDuckDBRefusal,
+} from "./errors";
+import { duckDBKillerOf, isKillerMessage } from "./service/duckdb_fatal";
 import type { ObservedColumns } from "./service/materialization/domain/types";
+
+export type DatabaseFailureClass = "fatal" | "unrecoverable" | "transient";
+
+/**
+ * The one order a database failure is read in; the first that applies wins:
+ * `fatal` (it killed its DuckDB instance: never retried, never a refusal),
+ * `unrecoverable` (an instance or the store is lost until a restart),
+ * `transient` (an instance being replaced, a lost DuckLake catalog, or what
+ * the driver's code, marker or message rules call transient), else undefined.
+ * A refusal or a killer is read by its type, anywhere in the cause chain, or
+ * its fixed text, before any driver code.
+ */
+export function databaseFailureClass(
+   failure: unknown,
+): DatabaseFailureClass | undefined {
+   const chain = failureChain(failure);
+   const texts =
+      typeof failure === "string" ? [failure] : chain.map((e) => e.message);
+   if (duckDBKillerOf(failure) || texts.some(isKillerMessage)) return "fatal";
+   const refusals = [
+      ...chain.filter(isDuckDBRefusal),
+      ...texts.map(duckDBRefusalOfMessage),
+   ];
+   if (refusals.some((r) => r instanceof DuckDBInstanceUnrecoverableError)) {
+      return "unrecoverable";
+   }
+   if (refusals.some((r) => r !== undefined)) return "transient";
+   return transientByRules(failure) ? "transient" : undefined;
+}
+
+/** The error and every error it wraps, a multi-address connect's members included. */
+function failureChain(failure: unknown): Error[] {
+   // A host name with several addresses (`localhost`) fails as an
+   // AggregateError with an empty message: its members say why.
+   return [...causeChain(failure)].flatMap((e) =>
+      e instanceof AggregateError
+         ? [e, ...e.errors.flatMap((member) => [...causeChain(member)])]
+         : [e],
+   );
+}
 
 /**
  * Whether a database error is transient: the database, or the path to it,
@@ -11,14 +58,7 @@ import type { ObservedColumns } from "./service/materialization/domain/types";
  * work is worth trying again in a moment. A load, a rebind or a bind that
  * fails this way is retried a bounded number of times, and never takes a
  * package or a version out of service; any other failure keeps its own
- * handling.
- *
- * Read from the driver's `code` first, on the error and every error it
- * wraps: a code that says the failure is permanent (a refused login, a
- * database that does not exist, a full disk, a statement timeout) wins over
- * anything its message says. Only an error with no telling code is read by
- * its message, which a schema read reports as text with the code dropped
- * (`Error fetching schema for <table>: <driver message>`).
+ * handling. {@link databaseFailureClass} is the order it reads a failure in.
  *
  * Some transient codes are also what a misconfiguration gives: a wrong port
  * is `ECONNREFUSED`, a host that resolves to nothing reachable times out.
@@ -27,14 +67,21 @@ import type { ObservedColumns } from "./service/materialization/domain/types";
  * port still surfaces.
  */
 export function isTransientDatabaseError(error: unknown): boolean {
-   if (typeof error === "string") return isTransientDatabaseMessage(error);
-   // A host name with several addresses (`localhost`) fails as an
-   // AggregateError with an empty message: its members say why.
-   const chain = [...causeChain(error)].flatMap((e) =>
-      e instanceof AggregateError
-         ? [e, ...e.errors.flatMap((member) => [...causeChain(member)])]
-         : [e],
-   );
+   return databaseFailureClass(error) === "transient";
+}
+
+/**
+ * The rules for a failure no fatal error or refusal explains. Read from the
+ * driver's `code` first, on the error and every error it wraps: a code that
+ * says the failure is permanent (a refused login, a database that does not
+ * exist, a full disk, a statement timeout) wins over anything its message
+ * says. Only an error with no telling code is read by its message, which a
+ * schema read reports as text with the code dropped
+ * (`Error fetching schema for <table>: <driver message>`).
+ */
+function transientByRules(error: unknown): boolean {
+   if (typeof error === "string") return transientMessage(error);
+   const chain = failureChain(error);
    for (const current of chain) {
       const verdict = verdictOfCode(current);
       if (verdict !== undefined) return verdict;
@@ -45,7 +92,7 @@ export function isTransientDatabaseError(error: unknown): boolean {
       if (current instanceof DatabaseBusyError) {
          return isTransientDatabaseMessage(current.detail);
       }
-      if (isTransientDatabaseMessage(current.message)) return true;
+      if (transientMessage(current.message)) return true;
    }
    return false;
 }
@@ -59,6 +106,10 @@ export function isTransientDatabaseError(error: unknown): boolean {
 export function isTransientDatabaseMessage(
    message: string | undefined,
 ): boolean {
+   return databaseFailureClass(message) === "transient";
+}
+
+function transientMessage(message: string | undefined): boolean {
    if (!message || hasDeterministicMarker(message)) return false;
    const driverMessage = message
       .replace(/^Error fetching schema for [^:]*: /, "")
