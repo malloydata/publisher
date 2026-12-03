@@ -129,6 +129,7 @@ describe("credentialStatus", () => {
          credentialStatus(file, "embedding", { fallbackKey: "env-key" }),
       ).toEqual({
          state: "live",
+         version: expect.any(String),
          apiKey: "env-key",
          baseUrl: undefined,
          headers: { "x-a": "1" },
@@ -139,6 +140,7 @@ describe("credentialStatus", () => {
       });
       expect(credentialStatus(file, "embedding", { keyless: true })).toEqual({
          state: "live",
+         version: expect.any(String),
          apiKey: undefined,
          baseUrl: undefined,
          headers: { "x-a": "1" },

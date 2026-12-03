@@ -1050,6 +1050,9 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
     "error", or None when the field is absent (no embedding provider).
     Detail depends on the mode: for "indexing" the progress as
     "embedded/total"; for "error" the `retrieval_reason`; otherwise None.
+    A "lexical" answer whose reason is "indexing" (a key arrived and the
+    vectors are being built behind the index that answered) reads as
+    "indexing", so the gate waits for it.
 
     Split from `retrieval_probe` so a payload that arrived through the CLI
     reads the same fields by the same rule as one fetched over raw HTTP.
@@ -1057,6 +1060,8 @@ def retrieval_of(payload: Any) -> tuple[str | None, str | None]:
     if not isinstance(payload, dict):
         return None, "get_context returned no object"
     mode = payload.get("retrieval")
+    if mode == "lexical" and payload.get("retrieval_reason") == "indexing":
+        mode = "indexing"
     if mode == "indexing":
         prog = payload.get("retrieval_progress")
         if isinstance(prog, dict):

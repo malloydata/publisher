@@ -16,7 +16,7 @@ import {
    defaultOpenAiBaseUrl,
    OpenAiCompatibleChat,
 } from "./openai_compatible";
-import type { RetryPolicy } from "../../service/http_retry";
+import { HttpRequestError, type RetryPolicy } from "../../service/http_retry";
 import {
    EMBEDDING_PROVIDER_NAMES,
    type ChatModel,
@@ -184,6 +184,32 @@ function withFileCredential<S extends LlmSettings | EmbeddingSettings>(
 }
 
 /**
+ * A refused key (401, 403) whose message points at the file the key came
+ * from, rather than at the variable a configured key would have come from.
+ * Any other error is returned as it is.
+ */
+function namingTheFile(error: unknown, label: "llm" | "embedding"): unknown {
+   if (
+      !(error instanceof HttpRequestError) ||
+      (error.status !== 401 && error.status !== 403)
+   ) {
+      return error;
+   }
+   const check = `authentication failed; check the key in the file named by retrieval.${label}.credentialFile`;
+   const point = (message: string) =>
+      message.replace(/authentication failed; check .*$/, check);
+   return new HttpRequestError(
+      point(error.message),
+      error.status,
+      error.retryable,
+      error.retryAfterMs,
+      error.publicMessage === undefined
+         ? undefined
+         : point(error.publicMessage),
+   );
+}
+
+/**
  * The client a credential file's current content builds, rebuilt only when
  * that content changes. Keyed on the resolved settings, held in memory only.
  */
@@ -219,7 +245,11 @@ class CredentialFileChat implements RawChat {
 
    async send(req: RawChatRequest): Promise<ChatResult> {
       const resolved = withFileCredential(this.settings, this.file, "llm");
-      return this.clients.for(resolved).send(req);
+      try {
+         return await this.clients.for(resolved).send(req);
+      } catch (error) {
+         throw namingTheFile(error, "llm");
+      }
    }
 }
 
@@ -277,7 +307,12 @@ class CredentialFileEmbeddingModel implements EmbeddingModel {
    }
 
    async embed(texts: string[], options?: EmbedOptions): Promise<number[][]> {
-      return this.client().embed(texts, options);
+      const client = this.client();
+      try {
+         return await client.embed(texts, options);
+      } catch (error) {
+         throw namingTheFile(error, "embedding");
+      }
    }
 
    async embedBatch(
@@ -285,7 +320,12 @@ class CredentialFileEmbeddingModel implements EmbeddingModel {
       timeoutMs: number,
       retry?: RetryPolicy,
    ): Promise<number[][]> {
-      return this.client().embedBatch(texts, timeoutMs, retry);
+      const client = this.client();
+      try {
+         return await client.embedBatch(texts, timeoutMs, retry);
+      } catch (error) {
+         throw namingTheFile(error, "embedding");
+      }
    }
 }
 

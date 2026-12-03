@@ -28,7 +28,8 @@ Two consequences worth knowing. A section merged to `main` ships in the **next**
 - At each embedding or chat call, Publisher checks the file's modification time, size and inode, and reads it again when one changed. A new key reaches the next call. It never embeds anything again: stored vectors are keyed by their text and model, not the key.
 - The file's `apiKey` and `baseUrl` win over the configured ones. Its `headers` are sent on every request, for a gateway that needs them; one the client already sends, such as `Authorization`, is never replaced. The key and every header value are masked in errors and logs.
 - `"apiKey": null` with a `reason` means no key for now: a `get_context` search answers `retrieval: "lexical"` with that `retrieval_reason`. A file that is missing, unreadable or holds no key answers `retrieval: "error"` with `retrieval_reason: "no-credential"`. With the LLM file holding no key, the search is answered without the judge.
-- A package whose index was built with no key is built again when the key arrives, at the next search or the next read of its `embedding-index`.
+- A key the provider refuses (401 or 403, as a gateway answers for a key it has deleted) also answers `retrieval: "lexical"`, with `retrieval_reason: "key-refused"`, and the error names the credential file rather than the key variable.
+- A package whose index was built with no key, or with a refused one, is built again when the file gains a new key, at the next search or the next read of its `embedding-index`. It keeps answering lexically, with `retrieval_reason: "indexing"`, until the vectors are built.
 
 Unset, nothing changes. See "Credentials from a file" in [configuration.md](docs/configuration.md).
 

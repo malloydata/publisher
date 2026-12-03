@@ -516,17 +516,21 @@ anything again. A file that is missing, cannot be read, or is not a JSON object 
 no key; the log says so once per change, naming the file and never quoting it. The key and every header
 value are masked in errors, as a key from a variable is.
 
-A package whose index was built while the embedding file held no key has no vectors. When the file
-gains a key, the next `get_context` search, or the next read of
-`GET …/packages/{pkg}/embedding-index`, starts the build again for every such package. The same
-happens for a package built while the LLM file held no key, whose index then lacked its
-index-time questions and summaries; that one keeps serving its index while the new one builds.
+A package whose index was built while the embedding file held no key has no vectors. So does one
+whose build the provider refused the file's key for (401 or 403, as a gateway answers for a key it
+has deleted). When the file gains a key, or for a refused key when the file changes, the next
+`get_context` search, or the next read of `GET …/packages/{pkg}/embedding-index`, starts the build
+again for every such package. The same happens for a package built while the LLM file held no key,
+whose index then lacked its index-time questions and summaries. Either way the package keeps
+answering from the index it has while the new one builds.
 
 What `get_context` answers with an embedding credential file configured:
 
 | The file                                    | `retrieval`                                      | `retrieval_reason`  |
 | ------------------------------------------- | ------------------------------------------------ | ------------------- |
 | holds a key                                 | `semantic`, or `indexing` with `retrieval_progress` | none             |
+| gained a key, and the vectors are building  | `lexical`, with `retrieval_progress` once embedding starts | `indexing` |
+| holds a key the provider refuses (401, 403) | `lexical`                                        | `key-refused`       |
 | says `"apiKey": null` with a `reason`       | `lexical`                                        | that reason         |
 | is missing, unreadable, or holds no key     | `error`                                          | `no-credential`     |
 | holds a key, and the provider call fails    | `error`                                          | `provider-error`    |

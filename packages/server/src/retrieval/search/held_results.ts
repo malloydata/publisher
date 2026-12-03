@@ -27,6 +27,11 @@ export interface HeldResult {
    retrieval: "semantic" | "lexical";
    /** Why a `lexical` result had no embedding: the credential file's reason. */
    retrieval_reason?: string;
+   /**
+    * Set when the judge was skipped because the provider refused the key in
+    * the LLM credential file: the answer reports `judge_model: "off"`.
+    */
+   judgeKeyRefused?: true;
    clusters: unknown[];
    coverage?: unknown[];
    unresolved_targets: unknown[];

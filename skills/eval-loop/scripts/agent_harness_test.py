@@ -515,6 +515,15 @@ class RetrievalOf(unittest.TestCase):
             {"retrieval": "lexical", "retrieval_reason": "turn-ended"}),
             ("lexical", "turn-ended"))
 
+    def test_lexical_while_vectors_build_reads_as_indexing(self):
+        self.assertEqual(rb.retrieval_of({
+            "retrieval": "lexical", "retrieval_reason": "indexing",
+            "retrieval_progress": {"embedded": 4, "total": 10}}),
+            ("indexing", "4/10"))
+        self.assertEqual(rb.retrieval_of(
+            {"retrieval": "lexical", "retrieval_reason": "indexing"}),
+            ("indexing", None))
+
 
 class RetrievalModels(unittest.TestCase):
     """The models each search reported, and the run's one value of each."""

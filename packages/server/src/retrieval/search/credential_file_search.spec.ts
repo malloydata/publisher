@@ -7,7 +7,8 @@
  * resolution, the real provider client and a real HTTP embedding endpoint on
  * loopback, the background index build, and the tool's payload. Pins what the
  * answer says for each state of the file, that a key appearing starts the
- * build for every package waiting on it, and that a rotated key embeds
+ * build for every package waiting on it while each keeps answering, that a
+ * key the provider refuses answers lexically, and that a rotated key embeds
  * nothing again.
  */
 
@@ -28,6 +29,7 @@ import path from "path";
 import { setRetrievalConfig } from "../config";
 import { _clearCredentialFileCacheForTests } from "../llm/credential_file";
 import { _clearEmbeddingProviderForTests } from "../llm/embedding_provider";
+import { createEmbeddingModel } from "../llm/registry";
 import type { Package } from "../../service/package";
 import { compileFcjFixture } from "../../test_helpers/fcj_fixture";
 import {
@@ -49,6 +51,8 @@ interface Seen {
 let server: http.Server;
 let base: string;
 const seen: Seen[] = [];
+/** Keys the endpoint answers 401 for, as a gateway does for a deleted key. */
+const refused = new Set<string>();
 
 beforeAll(async () => {
    server = http.createServer((req, res) => {
@@ -61,6 +65,12 @@ beforeAll(async () => {
             tags: req.headers["x-example-tags"] as string | undefined,
             inputs: input,
          });
+         const key = (req.headers.authorization ?? "").replace("Bearer ", "");
+         if (refused.has(key)) {
+            res.writeHead(401, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: { message: "invalid token" } }));
+            return;
+         }
          res.writeHead(200, { "content-type": "application/json" });
          res.end(
             JSON.stringify({
@@ -124,6 +134,7 @@ beforeEach(async () => {
    dir = fs.mkdtempSync(path.join(os.tmpdir(), "credential-search-"));
    file = path.join(dir, "retrieval.json");
    seen.length = 0;
+   refused.clear();
    _clearCredentialFileCacheForTests();
    _clearEmbeddingProviderForTests();
    setRetrievalConfig({
@@ -198,12 +209,13 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(harness.registry.awaitingCredential.size).toBe(2);
 
       writeCredential(live("key-one"));
-      // One search, on package A only.
+      // One search, on package A only. It answers from the index it has
+      // while the vectors are built.
       const first = await callPayload(handlerA, params("pkg-a"));
-      expect(first.payload.retrieval).toBe("indexing");
-      expect(first.payload.retrieval_progress).toEqual(
-         expect.objectContaining({ embedded: expect.any(Number) }),
-      );
+      expect(first.isError).toBe(false);
+      expect(first.payload.retrieval).toBe("lexical");
+      expect(first.payload.retrieval_reason).toBe("indexing");
+      expect(first.payload.sources.length).toBeGreaterThan(0);
       // Package B was rebuilt with the key without being asked.
       expect(
          await pollUntil(() => {
@@ -260,6 +272,120 @@ describe("get_context with the embedding key in a credential file", () => {
          seen.every((s) => s.inputs.length === 1 && s.inputs[0] === QUESTION),
       ).toBe(true);
       expect(await vectorRows()).toBe(rows);
+   });
+
+   it("a key the provider refuses during the build answers lexical, and a new key in the file builds the vectors", async () => {
+      refused.add("deleted-key");
+      writeCredential(live("deleted-key"));
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      const built = await untilBuilt(handler, "refused");
+      expect(built.isError).toBe(false);
+      expect(built.payload.retrieval).toBe("lexical");
+      expect(built.payload.retrieval_reason).toBe("key-refused");
+      expect(built.payload.sources.length).toBeGreaterThan(0);
+      expect(harness.registry.awaitingCredential.size).toBe(1);
+
+      // The same file does not start the build again.
+      const index = harness.registry.engineStates.get(pkg);
+      const again = await callPayload(handler, params("refused"));
+      expect(again.payload.retrieval_reason).toBe("key-refused");
+      expect(harness.registry.engineStates.get(pkg)).toBe(index);
+
+      // A new key does, and the package answers lexically until it lands.
+      writeCredential(live("key-one"));
+      const during = await callPayload(handler, params("refused"));
+      expect(during.isError).toBe(false);
+      expect(during.payload.retrieval).toBe("lexical");
+      expect(during.payload.sources.length).toBeGreaterThan(0);
+      expect(
+         await pollUntil(() => {
+            const state = harness.registry.engineStates.get(pkg);
+            return state?.status === "ready" && state.index.vectors.size > 0;
+         }, 10_000),
+      ).toBe(true);
+      const after = await callPayload(handler, params("refused"));
+      expect(after.payload.retrieval).toBe("semantic");
+      expect(after.payload.retrieval_reason).toBeUndefined();
+      expect(harness.registry.awaitingCredential.size).toBe(0);
+   });
+
+   it("a key the provider refuses after the build answers lexical, from the same index", async () => {
+      writeCredential(live("key-one"));
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      expect((await untilBuilt(handler, "deleted")).payload.retrieval).toBe(
+         "semantic",
+      );
+      // The gateway deleted the key; the file is not cleared yet.
+      refused.add("key-one");
+      const { isError, payload } = await callPayload(
+         handler,
+         params("deleted"),
+      );
+      expect(isError).toBe(false);
+      expect(payload.retrieval).toBe("lexical");
+      expect(payload.retrieval_reason).toBe("key-refused");
+      expect(payload.sources.length).toBeGreaterThan(0);
+   });
+
+   it("a refused key's error names the credential file, not the key variable", async () => {
+      refused.add("deleted-key");
+      writeCredential(live("deleted-key"));
+      const model = createEmbeddingModel({
+         // The file's baseUrl wins over this provider's own.
+         provider: "openai",
+         model: "text-embedding-3-small",
+         credentialFile: file,
+         queryPrefix: "",
+         documentPrefix: "",
+      } as Parameters<typeof createEmbeddingModel>[0]);
+      const error = await model.embedBatch(["x"], 5_000).catch((e) => e);
+      expect(String(error.message)).toContain(
+         "authentication failed; check the key in the file named by retrieval.embedding.credentialFile",
+      );
+      expect(String(error.message)).not.toContain("API_KEY");
+      expect(error.status).toBe(401);
+   });
+
+   it("an LLM key the provider refuses answers without the judge, not with an error", async () => {
+      const llmFile = path.join(dir, "llm.json");
+      fs.writeFileSync(
+         llmFile,
+         JSON.stringify({ baseUrl: base, apiKey: "deleted-llm-key" }),
+      );
+      refused.add("deleted-llm-key");
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         llm: {
+            provider: "openai-compatible",
+            model: "judge-model",
+            baseUrl: base,
+            credentialFile: llmFile,
+            timeoutMs: 5_000,
+            concurrency: 1,
+            maxCallsPerSync: 0,
+            maxCallsPerRequest: 10,
+         },
+         dimensionValues: { enabled: false },
+      });
+      writeCredential(live("key-one"));
+      const pkg = (await compileFcjFixture()).pkg as Package;
+      const { isError, payload } = await untilBuilt(
+         harness.handlerFor(pkg),
+         "judge-refused",
+      );
+      expect(isError).toBe(false);
+      expect(payload.retrieval).toBe("semantic");
+      expect(payload.judge_model).toBe("off");
+      expect(payload.sources.length).toBeGreaterThan(0);
+      expect(JSON.stringify(payload.warnings)).toContain(
+         "refused the key in the file named by retrieval.llm.credentialFile",
+      );
    });
 
    it("a key withdrawn after the build answers lexical with the reason, from the same index", async () => {

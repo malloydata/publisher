@@ -34,6 +34,7 @@ import {
 } from "../llm/embedding_provider";
 import {
    type CredentialStatus,
+   isKeyRefusal,
    NoCredentialError,
 } from "../llm/credential_file";
 import type {
@@ -286,7 +287,9 @@ function withModels(args: FcjQueryArgs, result: SearchResult): SearchResult {
    const judgeModel =
       payload.retrieval_stage === "judge"
          ? "failed"
-         : judgeModelInForce(args.registry, args.pkgIndex);
+         : typeof payload.judge_model === "string"
+           ? payload.judge_model
+           : judgeModelInForce(args.registry, args.pkgIndex);
    // Inserted after the retrieval fields, so key order stays readable.
    const out: Record<string, unknown> = {};
    const after = ["retrieval", "retrieval_reason", "retrieval_progress"];
@@ -449,18 +452,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
    startBuildsAwaitingCredential(registry);
    let credential = credentialAnswer(embeddingCredential());
    if (credential?.retrieval === "error") return noCredentialFailure();
-   let state = fcjStateOf(registry, pkg);
-   // An index built with no vectors while a credential file is configured,
-   // and the file holds a key now: build it again with the key.
-   if (
-      state?.status === "ready" &&
-      !state.rebuilding &&
-      state.index.provider === null &&
-      embeddingCredential()?.state === "live"
-   ) {
-      registry.engineStates.delete(pkg);
-      state = undefined;
-   }
+   const state = fcjStateOf(registry, pkg);
    // Starts a build when there is none, and on a ready index rebuilds one
    // whose value reads failed once its cool-down is over; otherwise a no-op.
    kickFcjBuild({
@@ -473,6 +465,27 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
    });
    if (state?.status !== "ready") return unreadyAnswer(args, state);
    const index = state.index;
+   // An index with no vectors while the file holds a key: built under a key
+   // the provider refused, or before the key arrived and being built again
+   // now. It answers lexically meanwhile, and says which.
+   if (
+      !credential &&
+      index.provider === null &&
+      embeddingCredential()?.state === "live"
+   ) {
+      credential = {
+         retrieval: "lexical",
+         reason: state.rebuilding ? "indexing" : "key-refused",
+      };
+   }
+   // How far the vectors being built behind this index have got.
+   const progress =
+      credential?.reason === "indexing" && state.rebuildProgress
+         ? {
+              embedded: state.rebuildProgress.embeddedRows,
+              total: state.rebuildProgress.totalRows,
+           }
+         : undefined;
    const held = registry.heldResults;
    const key = resultKey(request);
    const leading = [...args.warnings];
@@ -485,6 +498,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
             request,
             leading,
             traceMode,
+            ...(progress ? { progress } : {}),
          });
       }
       leading.push(
@@ -516,8 +530,18 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
          queries = await embedTargets(index, searched);
       }
    } catch (error) {
-      // The file lost its key between the check above and the call.
-      if (!(error instanceof NoCredentialError)) {
+      if (isKeyRefusal(error) && embeddingCredential() !== undefined) {
+         // The file lost its key between the check above and the call
+         // (NoCredentialError), or the provider refused the key it holds: a
+         // gateway that deletes a key answers 401 until the file is cleared.
+         // A file that says "no key for now" makes this search lexical, as
+         // the check above would have; any other change is the no-key error.
+         credential =
+            error instanceof NoCredentialError
+               ? credentialAnswer(error.status)
+               : { retrieval: "lexical", reason: "key-refused" };
+         if (credential?.retrieval !== "lexical") return noCredentialFailure();
+      } else {
          logger.warn(
             "[get_context fcj] The search text could not be embedded",
             { error: error instanceof Error ? error.message : String(error) },
@@ -534,10 +558,6 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
             },
          );
       }
-      // A file that says "no key for now" makes this search lexical, as the
-      // check above would have; any other change is the no-key error.
-      credential = credentialAnswer(error.status);
-      if (credential?.retrieval !== "lexical") return noCredentialFailure();
    }
    const callerKey = callerKeyOf(
       index.catalog,
@@ -611,6 +631,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
       stages,
    });
    if ("failure" in judged) return judged.failure;
+   const judgeKeyRefused = judged.keyRefused === true;
    const { chat } = judged;
    let verdicts = judged.verdicts;
 
@@ -678,11 +699,17 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
       retrieval:
          queries.size > 0 && index.vectors.size > 0 ? "semantic" : "lexical",
       ...(credential ? { retrieval_reason: credential.reason } : {}),
+      ...(judgeKeyRefused ? { judgeKeyRefused: true as const } : {}),
       clusters: answer.clusters,
       ...(answer.coverage ? { coverage: answer.coverage } : {}),
       unresolved_targets: answer.unresolved_targets,
       warnings: [
          ...(gatedWarning ? [gatedWarning] : []),
+         ...(judgeKeyRefused
+            ? [
+                 "The LLM provider refused the key in the file named by retrieval.llm.credentialFile, so this answer was not judged: every candidate is kept, ranked by search alone.",
+              ]
+            : []),
          ...answer.warnings,
          ...(answer.unresolved_targets.length > 0
             ? [
@@ -697,6 +724,7 @@ async function runFcjSearch(args: FcjQueryArgs): Promise<SearchResult> {
       request,
       leading,
       traceMode,
+      ...(progress ? { progress } : {}),
       stages,
       // Held only when there is a page to come back for.
       hold: (paged) => {
@@ -781,7 +809,7 @@ async function judgeStage(stage: {
    connectedAll: ConnectResult;
    stages: StageRow[];
 }): Promise<
-   | { verdicts: JudgeVerdict[]; chat: ChatModel | null }
+   | { verdicts: JudgeVerdict[]; chat: ChatModel | null; keyRefused?: true }
    | { failure: SearchResult }
 > {
    const {
@@ -836,6 +864,31 @@ async function judgeStage(stage: {
             ...(args.signal ? { signal: args.signal } : {}),
          });
       } catch (error) {
+         // The provider refused the LLM credential file's key (a gateway
+         // that deleted it answers 401 until the file is cleared), or the
+         // file lost it: answer unjudged, as with no key.
+         if (isKeyRefusal(error) && llm.settings()?.credentialFile) {
+            logger.warn(
+               "[get_context fcj] The LLM provider has no usable key from the credential file; answering without the judge",
+               {
+                  error: error instanceof Error ? error.message : String(error),
+               },
+            );
+            stages.push({
+               name: "judge",
+               status: "skipped",
+               ms: Math.round(performance.now() - started),
+               in: connectedAll.clusters.length,
+               out: 0,
+               llm_calls: 0,
+               tokens: { input: 0, output: 0 },
+            });
+            return {
+               verdicts: unjudged(connectedAll, searched),
+               chat: null,
+               keyRefused: true,
+            };
+         }
          logger.warn("[get_context fcj] The judge failed", {
             error: error instanceof Error ? error.message : String(error),
          });
@@ -992,6 +1045,8 @@ function pageResponse(args: {
    stages?: StageRow[];
    full?: unknown;
    hold?: (paged: boolean) => void;
+   /** For a lexical answer while vectors are built: how far they have got. */
+   progress?: { embedded: number; total: number };
 }): SearchResult {
    const { result, request, traceMode } = args;
    const started = performance.now();
@@ -1054,6 +1109,8 @@ function pageResponse(args: {
       ...(result.retrieval_reason
          ? { retrieval_reason: result.retrieval_reason }
          : {}),
+      ...(args.progress ? { retrieval_progress: args.progress } : {}),
+      ...(result.judgeKeyRefused ? { judge_model: "off" } : {}),
       engine: "fcj",
       clusters: result.clusters,
       ...(result.coverage ? { coverage: result.coverage } : {}),

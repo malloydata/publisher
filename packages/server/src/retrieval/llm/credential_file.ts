@@ -25,6 +25,7 @@
 import fs from "fs";
 
 import { logger } from "../../logger";
+import { HttpRequestError } from "../../service/http_retry";
 
 /** What the file holds, once it parsed and has the right shape. */
 export interface CredentialFileContent {
@@ -60,6 +61,12 @@ export type CredentialFileRead =
 export type CredentialStatus =
    | {
         state: "live";
+        /**
+         * The file's stat (modification time, size, inode) this came from. It
+         * changes whenever the file is replaced, so a key the provider refused
+         * is not tried again until the file changes.
+         */
+        version: string;
         apiKey: string | undefined;
         baseUrl: string | undefined;
         headers: Record<string, string>;
@@ -255,7 +262,8 @@ export function credentialStatus(
    }
    const key = apiKey ?? options.fallbackKey;
    if (!key && !options.keyless) return { state: "none", problem: "no-key" };
-   return { state: "live", apiKey: key, baseUrl, headers };
+   const version = cache.get(file)?.signature ?? "missing";
+   return { state: "live", version, apiKey: key, baseUrl, headers };
 }
 
 /**
@@ -275,6 +283,26 @@ export class NoCredentialError extends Error {
       );
       this.name = "NoCredentialError";
    }
+}
+
+/**
+ * Whether `error`, or an error it wraps, says the provider has no key a call
+ * can use: the credential file holds none ({@link NoCredentialError}), or the
+ * provider refused the key it holds (HTTP 401 or 403). A gateway that deletes
+ * a key before the file is cleared answers 401 in between.
+ */
+export function isKeyRefusal(error: unknown): boolean {
+   for (let e = error, depth = 0; e && depth < 8; depth++) {
+      if (e instanceof NoCredentialError) return true;
+      if (
+         e instanceof HttpRequestError &&
+         (e.status === 401 || e.status === 403)
+      ) {
+         return true;
+      }
+      e = (e as { cause?: unknown }).cause;
+   }
+   return false;
 }
 
 /** Test seam: forget every file read, so the next read parses again. */

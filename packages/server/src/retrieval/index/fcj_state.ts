@@ -20,6 +20,12 @@ import type { VectorProgress } from "./vectors";
 export interface CredentialLack {
    embedding: boolean;
    llm: boolean;
+   /**
+    * Set when the embedding file held a key and the provider refused it: the
+    * file's version then. That key is not tried again; a new version of the
+    * file is what starts the next build.
+    */
+   refusedEmbeddingVersion?: string;
 }
 
 /**
@@ -59,5 +65,10 @@ export type FcjState =
         valueFailures?: number;
         /** A rebuild for failed value reads is queued; this index serves until it lands. */
         rebuilding?: boolean;
+        /**
+         * Set while a rebuild for a key that arrived embeds: how far it has
+         * got. This index, with no vectors, serves lexically meanwhile.
+         */
+        rebuildProgress?: VectorProgress;
      }
    | { status: "error"; message: string; failedAt: number };
