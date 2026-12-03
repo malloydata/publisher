@@ -128,12 +128,15 @@ export async function taggedSnapshots(
 }
 
 /**
- * The statement every build that commits onto `table` runs in its
- * transaction: it writes the table's comment, so of two transactions that
- * commit onto one table from the same head, DuckLake refuses the second.
- * Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a Postgres catalog:
- * two appends alone both commit; two appends that each write the comment
- * commit once. The comment is a marker, never data, and nothing reads it.
+ * The statement every build of an address runs in its transaction, on the
+ * address's marker table ({@link addressMarkerTable}): it writes that
+ * table's comment, so of two transactions that build one address
+ * (whatever tables they write: two incremental builds on one head, a full
+ * and an incremental build of one generation number), DuckLake refuses the
+ * second commit. Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a
+ * Postgres catalog: two appends alone both commit; two that each write one
+ * table's comment commit once. The comment is a marker, never data, and
+ * nothing reads it.
  */
 export function markTableSql(
    qualifiedTable: string,
@@ -158,19 +161,41 @@ export async function tableHead(
    schema: string,
    table: string,
 ): Promise<number | undefined> {
+   const changes = await snapshotsChanging(run, catalog, schema, table);
+   return changes === undefined || changes.length === 0
+      ? undefined
+      : changes[changes.length - 1];
+}
+
+/**
+ * Each snapshot of catalog `catalog` that changed `schema.table`, oldest
+ * first; undefined when the catalog names no such table, or more than one.
+ * What tells a build's own commit apart from another tagged the same: the
+ * table it changed.
+ */
+export async function snapshotsChanging(
+   run: (sql: string) => Promise<readonly Record<string, unknown>[]>,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<number[] | undefined> {
    const ids = await run(
       `SELECT table_id FROM ducklake_table_info(${sqlString(catalog)}) WHERE table_name = ${sqlString(table)}`,
    );
    if (ids.length !== 1) return undefined;
    const id = String(ids[0].table_id);
    const rows = await run(
-      `SELECT max(snapshot_id) AS head FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${sqlString(catalog)})) ` +
-         `WHERE NOT starts_with(c.key, 'schemas_') AND (list_contains(c.value, ${sqlString(id)}) OR list_contains(c.value, ${sqlString(`${schema}.${table}`)}))`,
+      `SELECT DISTINCT snapshot_id FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${sqlString(catalog)})) ` +
+         `WHERE NOT starts_with(c.key, 'schemas_') AND (list_contains(c.value, ${sqlString(id)}) OR list_contains(c.value, ${sqlString(`${schema}.${table}`)})) ORDER BY snapshot_id`,
    );
-   const head = rows[0]?.head;
-   if (head === null || head === undefined) return undefined;
-   const n = Number(head);
-   return Number.isSafeInteger(n) ? n : undefined;
+   return rows
+      .map((r) => Number(r.snapshot_id))
+      .filter((n) => Number.isSafeInteger(n));
+}
+
+/** The per-address object every build of `address` writes in its transaction: `<address>__w`. */
+export function addressMarkerTable(address: string): string {
+   return `${address}__w`;
 }
 
 /**
