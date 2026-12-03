@@ -117,6 +117,11 @@ are the ones already stated rather than new ones:
   saying how the two differ. `verify --promote` runs it, records both, and
   promotes the key only when they agree (`eval-loop`'s
   `reference/setting-up-a-set.md`, step 6).
+  Two routes over the same raw parsing share its bugs: one deriver matched a
+  delete event by its text, missed one, and both of its queries agreed on a
+  wrong 4. Where an independent source exists, such as the model's own answer
+  (a check, never the key), compare with it, and find out why they disagree
+  before you promote.
 - Record the entities you used to get there as `expectedEntities.required`, in
   the `kind:source:name` form: the measures, dimensions and views the answer
   cannot be produced without. `reference/case-format.md` says to leave this
