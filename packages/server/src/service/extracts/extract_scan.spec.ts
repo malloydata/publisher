@@ -584,6 +584,46 @@ query: c_extract is accounts -> { select: id }
       });
    });
 
+   it("decides a gate as Malloy routes it: every spelling Publisher enforces, on the source or the model", async () => {
+      for (const route of ["authorize", "access_filter"]) {
+         for (const spelling of [
+            `#(${route}) "org = 'a'"`,
+            `#|(${route})\n  "org = 'a'"\n|#`,
+            `#[${route}] "org = 'a'"`,
+            `#<${route}> "org = 'a'"`,
+            `#{${route}} "org = 'a'"`,
+            `##(${route}) "org = 'a'"`,
+            `##|(${route})\n  "org = 'a'"\n|##`,
+         ]) {
+            const scan = await scanExtracts({
+               packagePath: pkg({
+                  "m.malloy": `${spelling}
+source: gated is pg.table('public.secret')
+#(extract) into="credible.a"
+query: a_extract is gated -> { select: id }
+`,
+               }),
+            });
+            expect([spelling, scan.findings]).toEqual([spelling, []]);
+            expect([spelling, scan.declarations[0]?.callerDependent]).toEqual([
+               spelling,
+               `a_extract reads gated, which is protected by an #(${route}) gate (its own, a joined source's, or inherited from a source it derives from), so its rows depend on the caller: read it where the extract is read, on a source over its target's .table(), not in the extract query`,
+            ]);
+         }
+      }
+      // A near miss is no gate, as Malloy routes it.
+      const near = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(authorized) "org = 'a'"
+source: open is pg.table('public.t')
+#(extract) into="credible.a"
+query: a_extract is open -> { select: id }
+`,
+         }),
+      });
+      expect(near.declarations[0].callerDependent).toBeUndefined();
+   });
+
    it("throws when the package's files cannot be listed, rather than declare nothing", async () => {
       await expect(
          scanExtracts({

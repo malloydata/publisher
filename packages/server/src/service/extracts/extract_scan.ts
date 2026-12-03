@@ -47,6 +47,7 @@ import {
    readPackageURL,
 } from "../../utils";
 import { EXTRACT_KEYS } from "../annotation_reader";
+import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
@@ -411,6 +412,8 @@ interface FileStatements {
    flags: string[];
    /** The model file's `## freshness.window=` (or `## materialization.freshness.window=`). */
    modelWindow?: string;
+   /** The access-gate routes its model-level (`##`) notes carry: every source it declares is gated. */
+   modelGates: string[];
    /** Each import: its resolved URL, and its selected names (local -> remote), if selective. */
    imports: { url: string; select?: Map<string, string> }[];
 }
@@ -457,7 +460,22 @@ function statementsOf(file: ParsedFile): FileStatements {
          call(statement, "docAnnotations"),
          "docAnnotation",
       )) {
-         const text = terminalText(call(note, "DOC_ANNOTATION"));
+         const plain = call<unknown>(note, "DOC_ANNOTATION");
+         let text: string;
+         if (plain) {
+            text = terminalText(plain);
+         } else {
+            // A `##|…|#` block, read as Malloy reads one.
+            const block = call<ParseNode>(note, "docBlockAnnotation") ?? note;
+            const begin = terminalText(
+               call(block, "DOC_BLOCK_ANNOTATION_BEGIN"),
+            );
+            const body = callList(block, "BLOCK_ANNOTATION_TEXT").map(
+               terminalText,
+            );
+            text = begin + dedentBlockLines(body);
+         }
+         text = text.replace(/\r\n/g, "\n");
          if (text.startsWith("##!")) flags.push(text.replace(/\r?\n$/, ""));
          else {
             modelNotes.push({
@@ -546,6 +564,7 @@ function statementsOf(file: ParsedFile): FileStatements {
       imports,
       flags,
       ...(modelWindow !== undefined ? { modelWindow } : {}),
+      modelGates: gateRoutesOf(file, [], modelNotes),
    };
 }
 
@@ -910,13 +929,37 @@ function referencesOf(
 export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
-function gateKindsOf(def: Definition): string[] {
-   const kinds: string[] = [];
-   for (const note of [...def.blockNotes, ...def.notes]) {
-      const m = /^#\((authorize|access_filter)\)/.exec(note.text);
-      if (m && !kinds.includes(m[1])) kinds.push(m[1]);
-   }
-   return kinds;
+function gateKindsOf(file: ParsedFile, def: Definition): string[] {
+   return gateRoutesOf(file, def.blockNotes, def.notes);
+}
+
+/**
+ * The access-gate routes `notes` carry, as Malloy routes them: every
+ * spelling Publisher enforces (`#(…)`, `#[…]`, `#<…>`, `#{…}`, a `#|(…)…|#`
+ * block, and their `##` model-level forms), never a text match.
+ */
+function gateRoutesOf(
+   file: ParsedFile,
+   blockNotes: { text: string; line: number }[],
+   notes: { text: string; line: number }[],
+): string[] {
+   const note = (n: { text: string; line: number }) => ({
+      text: n.text,
+      at: {
+         url: file.url,
+         range: {
+            start: { line: n.line, character: 0 },
+            end: { line: n.line, character: 0 },
+         },
+      },
+   });
+   const annotations = new Annotations({
+      blockNotes: blockNotes.map(note),
+      notes: notes.map(note),
+   } as unknown as ConstructorParameters<typeof Annotations>[0]);
+   return CANONICAL_AUTHORIZE_ROUTES.filter(
+      (route) => annotations.forRoute(route).length > 0,
+   );
 }
 
 /**
@@ -1179,7 +1222,10 @@ function declarationsOf(
                      text,
                   });
                   for (const flag of found.file.flags) flags.add(flag);
-                  for (const kind of gateKindsOf(found.def)) {
+                  for (const kind of [
+                     ...gateKindsOf(found.file.file, found.def),
+                     ...found.file.modelGates,
+                  ]) {
                      gated.push({ source: found.def.name, kind });
                   }
                   const refs = referencesOf(found.file.file, found.def.node);
@@ -1200,7 +1246,10 @@ function declarationsOf(
          if (target.kind === "view") visit([target.sourceName!], file);
          for (const r of own) visit(r.names, file);
          if (target.kind === "source") {
-            for (const kind of gateKindsOf(def)) {
+            for (const kind of [
+               ...gateKindsOf(file.file, def),
+               ...file.modelGates,
+            ]) {
                gated.push({ source: def.name, kind });
             }
          }

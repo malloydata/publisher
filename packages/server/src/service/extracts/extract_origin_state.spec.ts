@@ -38,9 +38,7 @@ describe("originStateVerdict (settled 29)", () => {
             finding: finding(code),
             warning: `[${code}] q.c: ${code}: it keeps serving the generation it has, and its next build fails until this is fixed`,
          });
-         expect(originStateVerdict(finding(code), false).state).toBe(
-            "refused",
-         );
+         expect(originStateVerdict(finding(code), false).state).toBe("refused");
       }
    });
 
