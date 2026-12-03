@@ -1,0 +1,11 @@
+##! experimental.access_modifiers
+
+source: tool_calls is duckdb.sql("""
+   select * from (values
+      ('s1', 'r1', 'x'),
+      ('s2', 'r2', 'y')
+   ) as t(session_id, request_id, request_payload)
+""") include {
+   public: session_id, request_id
+   internal: request_payload
+}

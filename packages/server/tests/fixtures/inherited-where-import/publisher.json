@@ -1,0 +1,4 @@
+{
+   "name": "inherited-where-import",
+   "description": "Fixture: a source built on a query source whose joined input declares its own where:, in a file the querying model imports by name only."
+}

@@ -3516,6 +3516,10 @@ export class QueryGovernor {
                queryLocation,
                virtualUrl:
                   callerRegion?.kind === "span" ? callerRegion.url : undefined,
+               savedUrl:
+                  callerRegion?.kind === "span"
+                     ? callerRegion.savedUrl
+                     : undefined,
             },
             this.siblingModelDefResolver,
             undefined,

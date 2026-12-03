@@ -1766,6 +1766,9 @@ export interface FreshnessContext {
    // The span of the query that built a query source's base; set only on that base's descent.
    enclosing?: DocumentLocationLike;
    virtualUrl?: string;
+   // `/compile` append: the saved model, whose text opens `virtualUrl`'s
+   // unchanged, up to `callerText.fromLine`.
+   savedUrl?: string;
 }
 
 /**
@@ -1952,7 +1955,7 @@ export function assertInheritedSourceFiltersBind(
          undefined,
          anchor && hop
             ? { declaration: anchor.declaration, hops: [...anchor.hops, hop] }
-            : undefined,
+            : hop && inlineExtendChildAnchor(struct, next, hop, modelDef),
          memo,
       );
    // No `fields` means not a real compiled struct (e.g. a test double):
@@ -1987,6 +1990,40 @@ export function assertInheritedSourceFiltersBind(
       stageJoins(own?.pipeline).forEach((join) => descend(join, undefined));
    }
    stageJoins(pipeline).forEach((join) => descend(join, undefined));
+}
+
+/**
+ * The anchor of `next`, `struct`'s child at `hop`, when `struct` has none of
+ * its own because it is a request's inline `X extend {...}` (no sourceID, X's
+ * location) and `next` is X's own child there, unmodified: the same object,
+ * or the same declaration ({@link isSameDeclaration}), the bar
+ * {@link declarationOf} holds a declaration to. A join or base the extend
+ * changed matches nothing and stays unanchored, so it is denied as before.
+ */
+function inlineExtendChildAnchor(
+   struct: SourceDef,
+   next: SourceDef,
+   hop: AnchorHop,
+   modelDef: ModelDef | undefined,
+): Anchor | undefined {
+   if (!modelDef || typeof struct.sourceID === "string" || !struct.location) {
+      return undefined;
+   }
+   for (const value of Object.values(modelDef.contents)) {
+      if (
+         !isSourceDef(value as SourceDef) ||
+         typeof (value as SourceDef).sourceID !== "string" ||
+         !sameLocation((value as SourceDef).location, struct.location)
+      ) {
+         continue;
+      }
+      const declaration = value as SourceDef;
+      const theirs = followHops(declaration, [hop], modelDef)?.struct;
+      if (theirs && (theirs === next || isSameDeclaration(theirs, next))) {
+         return { declaration, hops: [hop] };
+      }
+   }
+   return undefined;
 }
 
 /** A query source's own query: where it was written, and its stages. */
@@ -2288,16 +2325,51 @@ function ownCompileOf(
    anchor: Anchor,
    proof: ConditionProof,
 ): { compile: ModelDef; own: SourceDef; sourceID: string } | undefined {
-   const sourceID = anchor.declaration.sourceID;
-   const url = anchor.declaration.location?.url;
+   const saved = savedDeclarationOf(anchor.declaration, proof.freshness);
+   const sourceID = saved ? saved.sourceID : anchor.declaration.sourceID;
+   const url = saved ? saved.url : anchor.declaration.location?.url;
    if (typeof sourceID !== "string" || !url) return undefined;
    if (proof.proving.has(sourceID)) return undefined;
    if (proof.proving.size >= MAX_OWN_COMPILE_PROOFS) return undefined;
    const compile = proof.resolveSibling?.(canonicalUrl(url));
    const own = Object.values(compile?.contents ?? {}).find(
-      (v): v is SourceDef => isSourceDef(v) && v.sourceID === sourceID,
+      (v): v is SourceDef =>
+         isSourceDef(v) &&
+         v.sourceID === sourceID &&
+         (!saved ||
+            JSON.stringify(v.location?.range) ===
+               JSON.stringify(anchor.declaration.location?.range)),
    );
    return compile && own ? { compile, own, sourceID } : undefined;
+}
+
+/**
+ * A declaration of `/compile` append's virtual file, addressed in the saved
+ * model it was copied from: that file opens the virtual one unchanged, so a
+ * declaration that ends before the caller's text is the saved model's, at the
+ * same position, under its name and the saved file's URL. Undefined for
+ * anything else, including a declaration in the caller's text.
+ */
+function savedDeclarationOf(
+   declaration: SourceDef,
+   freshness: FreshnessContext,
+): { url: string; sourceID: string } | undefined {
+   const { virtualUrl, savedUrl, callerText } = freshness;
+   const { sourceID, location } = declaration as {
+      sourceID?: unknown;
+      location?: DocumentLocationLike;
+   };
+   if (!virtualUrl || !savedUrl || !callerText || !location) return undefined;
+   if (typeof sourceID !== "string") return undefined;
+   if (canonicalUrl(location.url) !== canonicalUrl(virtualUrl))
+      return undefined;
+   if (location.range.end.line >= callerText.fromLine) return undefined;
+   const suffix = `@${location.url}`;
+   if (!sourceID.endsWith(suffix)) return undefined;
+   return {
+      url: savedUrl,
+      sourceID: `${sourceID.slice(0, -suffix.length)}@${savedUrl}`,
+   };
 }
 
 /** The struct `hops` reach from `declaration`, as the walk descends to it. */
