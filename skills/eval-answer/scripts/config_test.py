@@ -206,5 +206,26 @@ class TourSet(unittest.TestCase):
         self.assertNotEqual(cfg.model_publisher(), cfg.truth_publisher())
 
 
+
+
+class MalloyFiles(unittest.TestCase):
+    """A host's dev command writes AGENTS.md, CLAUDE.md, .mcp.json and a
+    `.<host>/` server root (with its own copy of every package) into the
+    folder it serves. A package's model files are never read from those."""
+
+    def test_a_host_server_root_and_agent_files_are_not_models(self):
+        import tempfile, shutil
+        d = pathlib.Path(tempfile.mkdtemp())
+        try:
+            for f in ("m.malloy", "sub/n.malloy", ".host/publisher_data/e/p/1.0.0/m.malloy",
+                      "node_modules/x/y.malloy", "AGENTS.md", "CLAUDE.md", ".mcp.json"):
+                (d / f).parent.mkdir(parents=True, exist_ok=True)
+                (d / f).write_text("x")
+            self.assertEqual([str(f.relative_to(d)) for f in config.malloy_files(d)],
+                             ["m.malloy", "sub/n.malloy"])
+            self.assertEqual([f.name for f in config.malloy_files(d, recursive=False)], ["m.malloy"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 if __name__ == "__main__":
     unittest.main()

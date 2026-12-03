@@ -44,16 +44,16 @@
                "size": 9253
             },
             "scripts/config.py": {
-               "digest": "sha256:4ce57463d9e900c7901311c801b70db5828f7804b78c36aff9a18f7c12a8a679",
-               "size": 26031
+               "digest": "sha256:10e6b8f8fe986e6bc2a118b0e295114cf13d0f5b87ebde764ed3af650ec98607",
+               "size": 26704
             },
             "scripts/golden_rows.py": {
                "digest": "sha256:a8841e76fdb71600f88d6533f59db1d2f48428435b8b6c7e5d1c43fe16fd37d7",
                "size": 6456
             },
             "scripts/init_truth_package.py": {
-               "digest": "sha256:3e51c04a4b74fdc60426c1d13c185708284c9d7bad99c2ff2165803718d51e30",
-               "size": 14978
+               "digest": "sha256:e34ac80ecbba788996b9591dae9a81b2993ffd0d6890398b60e2542c23b57ab2",
+               "size": 14973
             },
             "scripts/json_scan.py": {
                "digest": "sha256:e979175703d027d1f0bebc720c19f49956cadf9a53f83530a35256112398379b",
@@ -92,8 +92,8 @@
                "size": 36726
             },
             "scripts/verify_goldens.py": {
-               "digest": "sha256:964b7e82dc377b6bd923e41cf96d9bd6a485a266196938bd963578fb509ead2b",
-               "size": 104953
+               "digest": "sha256:ef8d51d679f423c85a59d201ce6fd68afd5ad75542b231c51b5b4c1064683b9a",
+               "size": 104883
             }
          },
          "bodies": {
@@ -495,8 +495,8 @@
                "size": 13197
             },
             "scripts/simulate.py": {
-               "digest": "sha256:5d436a34e4c6fcbc812a15c13c51c941f58b60b833d04fdfe70d49946f901a55",
-               "size": 107397
+               "digest": "sha256:fc24b86b03ecf1b9749edb23c11919a28b661b53a4f31db70ec96c470602e5a1",
+               "size": 107377
             },
             "scripts/truth_query.py": {
                "digest": "sha256:f295b8e0ac69ae8411efc1c9387c5823c37f848ade4134a233ffa8af9b41b618",

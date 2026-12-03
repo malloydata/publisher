@@ -219,7 +219,7 @@ def distinct_needs(repo: pathlib.Path | None) -> dict[str, set[str] | None]:
     out of reach (an average, a distinct count of an expression)."""
     if not repo or not repo.is_dir():
         return {}
-    text = "\n".join(f.read_text() for f in sorted(repo.rglob("*.malloy")))
+    text = "\n".join(f.read_text() for f in config.malloy_files(repo))
     defs: dict[str, str] = {}
     for m in MEASURE.finditer(text):
         for part in re.split(r",\s*\n", m.group(1)):
@@ -264,7 +264,7 @@ def measure_kinds(repo: pathlib.Path | None) -> dict[str, str | None]:
     build are the router's own answer. Empty when there is no repo to read."""
     if not repo or not repo.is_dir():
         return {}
-    text = "\n".join(f.read_text() for f in sorted(repo.rglob("*.malloy")))
+    text = "\n".join(f.read_text() for f in config.malloy_files(repo))
     # Measures are keyed by name, not by source, so two sources may define one
     # name differently (a distinct count on the raw table, count() on a
     # table one row per thing counted). Every definition is kept, and the name
@@ -308,7 +308,7 @@ def model_joins(repo: pathlib.Path | None) -> dict[str, set[str]]:
     an estimate; the dry run is the router's own word."""
     if not repo or not repo.is_dir():
         return {}
-    text = "\n".join(f.read_text() for f in sorted(repo.rglob("*.malloy")))
+    text = "\n".join(f.read_text() for f in config.malloy_files(repo))
     starts = [(m.start(), m.group(1), m.group(2)) for m in SOURCE_DEF.finditer(text)]
     own: dict[str, set[str]] = {}
     base: dict[str, str | None] = {}
@@ -335,7 +335,7 @@ def join_aliases(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
     the source that name reads. Read from the .malloy files, so an estimate."""
     if not repo or not repo.is_dir():
         return {}
-    text = "\n".join(f.read_text() for f in sorted(repo.rglob("*.malloy")))
+    text = "\n".join(f.read_text() for f in config.malloy_files(repo))
     starts = [(m.start(), m.group(1), m.group(2)) for m in SOURCE_DEF.finditer(text)]
     own: dict[str, dict[str, str]] = {}
     base: dict[str, str | None] = {}

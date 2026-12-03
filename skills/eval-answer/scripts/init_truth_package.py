@@ -71,7 +71,7 @@ TABLE_REF = re.compile(r"""(?P<conn>[A-Za-z_][\w]*)\.table\(\s*['"](?P<ref>[^'"]
 def table_refs(package: pathlib.Path) -> list[tuple[str, str, pathlib.Path]]:
     """(connection, table ref, the file it is in) for every distinct table read."""
     seen: dict[tuple[str, str], pathlib.Path] = {}
-    for f in sorted(package.rglob("*.malloy")):
+    for f in config.malloy_files(package):
         text = f.read_text()
         # Strip comments so a commented-out table does not become a source.
         text = re.sub(r"//[^\n]*", "", text)

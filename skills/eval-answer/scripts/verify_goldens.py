@@ -1048,8 +1048,7 @@ def parse_definitions(model_path: pathlib.Path | None,
     # rather than a decision -- but changing it here would quietly move an
     # existing check, so the ledger opts in and the inconsistency stays visible.
     files = ([model_path] if model_path.is_file()
-             else sorted(model_path.rglob("*.malloy") if recursive
-                         else model_path.glob("*.malloy")))
+             else config.malloy_files(model_path, recursive))
     out: list[dict[str, Any]] = []
     for f in files:
         source, kind = None, None
@@ -1124,7 +1123,7 @@ def model_text(model_path: pathlib.Path | None) -> str:
     """
     if not model_path or not model_path.exists():
         return ""
-    files = [model_path] if model_path.is_file() else sorted(model_path.rglob("*.malloy"))
+    files = [model_path] if model_path.is_file() else config.malloy_files(model_path)
     return "\n".join(f.read_text() for f in files)
 
 

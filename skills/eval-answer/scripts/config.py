@@ -207,6 +207,18 @@ def table_storage(cfg: Any) -> str:
     return v
 
 
+def malloy_files(root: pathlib.Path, recursive: bool = True) -> list[pathlib.Path]:
+    """The model files of a package folder, never a copy of them. A folder
+    whose name starts with "." (a host's dev command writes its server root,
+    with its own copy of every package, into `.<host>/` in the folder it
+    serves) and `node_modules` are skipped, as are AGENTS.md, CLAUDE.md and
+    .mcp.json, which are not models."""
+    found = root.rglob("*.malloy") if recursive else root.glob("*.malloy")
+    return sorted(f for f in found
+                  if not any(p.startswith(".") or p == "node_modules"
+                             for p in f.relative_to(root).parts))
+
+
 def within(path: pathlib.Path, directory: pathlib.Path) -> bool:
     """`path` is `directory` itself or anywhere under it, both resolved first.
 
