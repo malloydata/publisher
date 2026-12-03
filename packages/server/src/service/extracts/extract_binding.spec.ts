@@ -727,7 +727,7 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
             modelPath: "r.malloy",
             subject: "tagged_extract",
             message:
-               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg; no DuckDB type holds it exactly: its bound generation keeps serving, and its next build fails until this is fixed",
+               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
          },
       ]);
    });

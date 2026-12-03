@@ -108,6 +108,7 @@ import {
    type ExtractNotice,
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
+import { originStateVerdict } from "./extract_origin_state";
 import { extractPhysicalName } from "./extract_name";
 import {
    EXTRACT_DECLARATIONS_HEADER,
@@ -145,18 +146,6 @@ export class ExtractDeclarationError extends BadRequestError {
       );
    }
 }
-
-/**
- * The findings that come from the origin's state, not the author's text:
- * on an extract with a generation bound, each leaves it serving that
- * generation, with a package warning (docs/extracts.md, `/status`).
- */
-const ORIGIN_STATE_CODES: ReadonlySet<string> = new Set([
-   "extract-origin-unreachable",
-   "extract-type-unmapped",
-   "extract-numeric-unconstrained",
-   "extract-collation-unacknowledged",
-]);
 
 /** A refusal of one extract at load: its finding's code, message and, when known, why. */
 interface ExtractRefusal {
@@ -1181,9 +1170,10 @@ export class ExtractBoundConnection implements Connection {
          const outlasted =
             refusal &&
             !target.unaddressable &&
-            ORIGIN_STATE_CODES.has(refusal.code) &&
-            d &&
-            "table" in generationOf(entries, target, d.name)
+            originStateVerdict(
+               refusal,
+               !!d && "table" in generationOf(entries, target, d.name),
+            ).state === "bound"
                ? refusal
                : undefined;
          if (refusal && !outlasted) {
@@ -1669,7 +1659,7 @@ export class ExtractBinder {
             code: finding.code,
             modelPath: d.modelPath,
             subject: d.queryName,
-            message: `${d.modelPath}:${d.at.line + 1}: [${finding.code}] ${finding.message}: its bound generation keeps serving, and its next build fails until this is fixed`,
+            message: `${d.modelPath}:${d.at.line + 1}: ${(originStateVerdict(finding, true) as { warning: string }).warning}`,
          });
       }
       for (const [key, { declaration: d, notices }] of this.noticed) {
