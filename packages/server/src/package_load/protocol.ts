@@ -170,6 +170,14 @@ export interface LoadPackageRequest {
     * overlay), read the same way as `replacement`.
     */
    overlay?: { modelPath: string; source: string }[];
+   /**
+    * The text each named file compiles as, in place of the text it is read
+    * as (the disk's, or the replacement's and overlay's): extract targets
+    * answered from their stored copies (extracts/extract_binding.ts,
+    * `rerootedFiles`). Below the text a load records, so a model's source
+    * text and its files' digests stay the file's own.
+    */
+   rewrites?: { modelPath: string; source: string }[];
    /** Include non-fatal compiler diagnostics in SerializedModel results. */
    collectProblems?: boolean;
    /**

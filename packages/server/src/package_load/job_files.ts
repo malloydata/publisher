@@ -30,7 +30,11 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { MODEL_FILE_SUFFIX } from "../constants";
 import { dataStylesForFile } from "../data_styles";
 
-type TextReader = { readURL: (url: URL) => Promise<string> };
+type TextReader = {
+   readURL: (url: URL) => Promise<string>;
+   /** The text a url was read as before a rewrite: what the load records. */
+   original?: (url: URL) => string | undefined;
+};
 
 /**
  * A model whose imports come from the cache never reads them, so what a
@@ -73,7 +77,8 @@ export function jobFiles(inner: TextReader): JobFiles {
          if (!read) {
             read = (async () => {
                const contents = await inner.readURL(url);
-               texts.set(key, contents);
+               // The file's own text, never a rewrite of it.
+               texts.set(key, inner.original?.(url) ?? contents);
                stylesByUrl.set(
                   key,
                   await dataStylesForFile(key, contents, inner as URLReader),

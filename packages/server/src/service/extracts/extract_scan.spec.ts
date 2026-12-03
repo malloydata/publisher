@@ -468,6 +468,91 @@ source: flat is pg.table('public.orders')
       ]);
    });
 
+   it("re-roots a model's call of a view target at a definition's head, and refuses every other use of it", async () => {
+      const text = `source: base is pg.table('public.orders') extend {
+  #(extract) into="credible.by_acct"
+  view: by_acct is { group_by: account_id }
+}
+source: pnarrow is base extend { where: account_id = 1 }
+source: pother is pg.table('public.orders') extend {
+  view: by_acct is { group_by: name }
+  view: nests_own is { nest: by_acct }
+}
+query: r_head is base -> by_acct
+source: s_head is base -> by_acct
+query: r_more is base -> by_acct -> { aggregate: c is count() }
+query: other_head is pother -> by_acct
+query: r_narrow is pnarrow -> by_acct
+query: r_paren is (base) -> by_acct
+query: r_extended is base extend { dimension: z is 1 } -> by_acct
+query: r_nest is base -> { nest: \`by_acct\` }
+`;
+      const scan = await scanExtracts({
+         packagePath: pkg({ "m.malloy": text }),
+      });
+      expect(
+         scan.findings.map((f) => [f.code, f.message.split(" ")[0]]),
+      ).toEqual([
+         ["extract-refined", "r_narrow"],
+         ["extract-refined", "r_paren"],
+         ["extract-refined", "r_extended"],
+         ["extract-refined", "r_nest"],
+      ]);
+      // Each head call reads the generated query, defined after the
+      // source's statement on its own last line: no line moves.
+      const edits = scan.rewrites?.get("m.malloy") ?? [];
+      let compiled = text;
+      for (const e of [...edits].sort((a, b) => b.start - a.start)) {
+         compiled = compiled.slice(0, e.start) + e.text + compiled.slice(e.end);
+      }
+      expect(compiled.split("\n").length).toBe(text.split("\n").length);
+      expect(compiled).toContain(
+         "} query: __publisher_extract__credible__by_acct is credible.table('by_acct') -> { select: * }",
+      );
+      for (const head of ["r_head", "s_head", "r_more"]) {
+         expect(compiled).toMatch(
+            new RegExp(`${head} is __publisher_extract__credible__by_acct\\b`),
+         );
+      }
+      expect(compiled).toContain("other_head is pother -> by_acct");
+   });
+
+   it("refuses an author's definition named with the extracts compile's prefix", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: __publisher_extract_mine is pg.table('public.t')
+#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> { select: * }
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => f.code)).toEqual(["extract-invalid"]);
+   });
+
+   it("scopes a file to its own definitions and its imports' own, never what they import", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "a.malloy": `source: deep is pg.table('public.deep')`,
+            "b.malloy": `import "a.malloy"\nsource: mid is deep extend {}`,
+            "c.malloy": `import "b.malloy"
+#(extract) into="credible.a"
+query: a_extract is mid -> { select: * }
+#(extract) into="credible.b"
+query: b_extract is deep -> { select: * }
+`,
+         }),
+      });
+      const byName = Object.fromEntries(
+         scan.declarations.map((d) => [
+            d.queryName,
+            d.ancestors.map((a) => a.name),
+         ]),
+      );
+      // mid reaches deep through b's own import; c does not see deep at all.
+      expect(byName.a_extract).toEqual(["deep", "mid"]);
+      expect(byName.b_extract).toEqual([]);
+   });
+
    it("reads #(column) compare= on the extract query's outputs: exact, and nothing else", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

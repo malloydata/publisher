@@ -620,6 +620,36 @@ function serializeFetchOptions(options: FetchSchemaOptions): {
 function makeWorkerUrlReader(
    job: Pick<
       LoadPackageRequest,
+      "packagePath" | "requestId" | "overlay" | "replacement" | "rewrites"
+   >,
+): {
+   readURL: (url: URL) => Promise<string>;
+   /** The text `url` was read as before a rewrite: what a load records. */
+   original?: (url: URL) => string | undefined;
+} {
+   const rewrites = new Map<string, string>();
+   for (const file of job.rewrites ?? []) {
+      rewrites.set(path.resolve(job.packagePath, file.modelPath), file.source);
+   }
+   const originals = new Map<string, string>();
+   const inner = makeUnrewrittenReader(job);
+   if (rewrites.size === 0) return inner;
+   return {
+      readURL: async (url: URL): Promise<string> => {
+         const contents = await inner.readURL(url);
+         if (url.protocol !== "file:") return contents;
+         const rewritten = rewrites.get(path.resolve(fileURLToPath(url)));
+         if (rewritten === undefined) return contents;
+         originals.set(url.toString(), contents);
+         return rewritten;
+      },
+      original: (url: URL) => originals.get(url.toString()),
+   };
+}
+
+function makeUnrewrittenReader(
+   job: Pick<
+      LoadPackageRequest,
       "packagePath" | "requestId" | "overlay" | "replacement"
    >,
 ): {
@@ -993,7 +1023,10 @@ function filterModelPaths(allRelative: string[]): string[] {
  * the only copy of the bytes the IR was built from (see
  * `SerializedModel.modelSourceText`). First read wins.
  */
-function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
+function captureReadText(inner: {
+   readURL: (url: URL) => Promise<string>;
+   original?: (url: URL) => string | undefined;
+}): {
    reader: { readURL: (url: URL) => Promise<string> };
    textFor: (url: URL) => string | undefined;
    /** Every `file:` text read so far, by absolute path. */
@@ -1005,7 +1038,10 @@ function captureReadText(inner: { readURL: (url: URL) => Promise<string> }): {
          readURL: async (url: URL): Promise<string> => {
             const contents = await inner.readURL(url);
             const key = url.toString();
-            if (!texts.has(key)) texts.set(key, contents);
+            // The file's own text, never a rewrite of it.
+            if (!texts.has(key)) {
+               texts.set(key, inner.original?.(url) ?? contents);
+            }
             return contents;
          },
       },

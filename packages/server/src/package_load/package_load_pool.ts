@@ -337,6 +337,8 @@ export interface LoadPackageJob {
    replacement?: { modelPath: string; source: string };
    /** More in-memory files for a package compile dry-run (a request's `files` overlay). */
    overlay?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.rewrites}. */
+   rewrites?: { modelPath: string; source: string }[];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -747,6 +749,7 @@ export class PackageLoadPool {
          buildManifest: qj.request.buildManifest,
          replacement: qj.request.replacement,
          overlay: qj.request.overlay,
+         ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
@@ -1826,32 +1829,11 @@ async function compileConnections(request: LoadPackageJob): Promise<{
    // Running an extract's target answers from its stored copy, never live:
    // the compile reads each declaring file with its targets re-rooted on
    // their tables (extracts/extract_binding.ts, rerootedFiles).
-   const rerooted = await binder.rerootedFiles(scan, overlay);
-   const byPath = new Map(rerooted.map((f) => [f.modelPath, f.source]));
-   const replacement = request.replacement;
-   // A replacement stays the replacement (its file's text re-rooted), so a
-   // dry run still reports whether it named an existing file.
-   const replaced = replacement && byPath.get(replacement.modelPath);
-   if (replacement) byPath.delete(replacement.modelPath);
+   // Applied below the text a compile records (`rewrites`), so a model's
+   // source text and file digests stay the file's own.
+   const rewrites = await binder.rerootedFiles(scan);
    return {
-      request:
-         rerooted.length === 0
-            ? request
-            : {
-                 ...request,
-                 ...(replacement && replaced !== undefined
-                    ? { replacement: { ...replacement, source: replaced } }
-                    : {}),
-                 overlay: [
-                    ...(request.overlay ?? []).filter(
-                       (f) => !byPath.has(f.modelPath),
-                    ),
-                    ...[...byPath].map(([modelPath, source]) => ({
-                       modelPath,
-                       source,
-                    })),
-                 ],
-              },
+      request: rewrites.length === 0 ? request : { ...request, rewrites },
       connections: binder.connectionsFor(scan),
       ...(request.adoptExtracts && overlay.size === 0
          ? { adopt: () => binder.adopt(scan) }

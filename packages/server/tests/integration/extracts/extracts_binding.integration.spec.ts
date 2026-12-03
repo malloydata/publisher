@@ -145,6 +145,20 @@ source: big is pg.table('public.orders') -> { select: id, amount; where: amount 
 }
 
 source: reads_q is q_names extend { measure: c is count() }
+
+// An extension of the view's source, with its own row scope, and an
+// unrelated source with a view of the same name.
+source: pnarrow is base extend { where: account_id = 1 }
+source: pother is pg.table('public.orders') extend {
+  view: by_acct is { group_by: name }
+}
+
+// A model-level call of the view target at a definition's head: re-rooted.
+query: r_head is base -> by_acct
+
+// A gate in the model: every target here is ungated, and reads its copy.
+#(authorize) false
+source: locked is big extend {}
 `;
 
 type Answer = { status: number; body: Record<string, unknown> };
@@ -798,6 +812,71 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             200,
             [{ total: 1000 }],
          ]);
+
+         // A model-level call at a definition's head reads the copy, by
+         // ad-hoc text and by REST queryName.
+         const head = await run("shapes", "shapes.malloy", "run: r_head");
+         expect([head.status, rows(head)]).toEqual([
+            200,
+            [{ account_id: 7, n: 40 }],
+         ]);
+         const headRest = await query("shapes", "shapes.malloy", {
+            queryName: "r_head",
+         });
+         expect(rows(headRest)).toEqual([{ account_id: 7, n: 40 }]);
+
+         // An unrelated source's own view of that name runs as it runs.
+         const other = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: pother -> by_acct",
+         );
+         expect([other.status, rows(other).length]).toEqual([200, 3]);
+
+         // Every other use of the view target is refused, never live and
+         // never the copy under another row scope.
+         for (const malloy of [
+            "run: pnarrow -> by_acct",
+            "run: base -> { nest: by_acct }",
+            "run: base -> { nest: `by_acct` }",
+            "run: (base) -> by_acct",
+            "run: base extend { dimension: z is 1 } -> by_acct",
+            "query: t is base -> by_acct\nrun: t",
+            "run: __publisher_extract__credible__by_acct",
+         ]) {
+            const answer = await run("shapes", "shapes.malloy", malloy);
+            expect([malloy, answer.status, answer.body.reason]).toEqual([
+               malloy,
+               400,
+               "EXTRACT_REFINEMENT_REFUSED",
+            ]);
+            expect(JSON.stringify(answer.body)).not.toMatch(/__x[0-9a-f]/);
+         }
+         const narrowRest = await query("shapes", "shapes.malloy", {
+            sourceName: "pnarrow",
+            queryName: "by_acct",
+         });
+         expect([narrowRest.status, narrowRest.body.reason]).toEqual([
+            400,
+            "EXTRACT_REFINEMENT_REFUSED",
+         ]);
+
+         // The generated query is not discovered.
+         const model = (await (
+            await fetch(
+               `${server!.baseUrl}/api/v0/environments/${ENV}/packages/shapes/models/shapes.malloy`,
+            )
+         ).json()) as Record<string, unknown>;
+         expect(JSON.stringify(model)).not.toContain("__publisher_extract");
+         expect(JSON.stringify(model)).not.toMatch(/__x[0-9a-f]{16}/);
+
+         // A gated extension of a re-rooted source is still gated.
+         const gated = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: locked -> { aggregate: total }",
+         );
+         expect(gated.status).toBe(403);
       });
 
       it("binds a compile_model what-if to the targets its own text declares", async () => {

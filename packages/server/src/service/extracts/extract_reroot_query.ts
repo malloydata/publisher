@@ -2,25 +2,38 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Running a view target answers from its stored copy, never live
- * (docs/extracts.md, "Targets, and running them"). A view cannot be made to
- * read another table, so a call of it is re-rooted per query, as a rewrite
- * of the query's text: `run: s -> v` (and `s -> v -> { … }`, `s -> v + { … }`,
- * and the REST form, `sourceName: s` with `queryName: v`) runs the named
- * query the compile adds over its target's table
- * (`viewRerootQueryName`), with the rest of the query kept: a caller's
- * query may not read a table itself. A named query and a query-shaped
- * source are re-rooted in the model's text when it compiles
- * (extract_binding.ts, `rerootedFiles`).
+ * A view target is never run live (docs/extracts.md, "Targets, and running
+ * them"). A view cannot be made to read another table, so a caller's call of
+ * one is re-rooted per query, as a rewrite of the query's text: `run: s -> v`
+ * (and `s -> v -> { … }`, `s -> v + { … }`, and the REST form, `sourceName:
+ * s` with `queryName: v`) runs the generated named query the compile defines
+ * over its target's table, with the rest of the query kept. A named query and
+ * a query-shaped source are re-rooted in the model's text when it compiles
+ * (extract_binding.ts, `rerootedFiles`), as is a model's own call of a view
+ * target at the head of a definition (extract_scan.ts).
  *
- * The rewrite is checked by reading the rewritten text again: a text that
- * still calls the view is refused, never run live.
+ * Which view a call names is decided from the model the query compiles
+ * against, never by name: the called source's view must be the target view
+ * itself (its IR `location` is the declaration's), and the called source the
+ * target's source itself, never an extension of it, whose row scope (a
+ * tenant `where:`) the copy does not hold. Anything else that uses the view
+ * (a call through an extension, a nest, a parenthesised or extended head, a
+ * query that defines one) is refused with 400 `EXTRACT_REFINEMENT_REFUSED`,
+ * never run live. A caller may not name a generated query itself.
  */
 
 import { ExtractRefinementRefusedError } from "../../errors";
+import { stripMalloyCommentsAndLiterals } from "../malloy_lexer_core";
 import { quotedIdentifier } from "../malloy_text";
-import { extractRunViewCall } from "../query_text";
-import { viewRerootQueryName } from "./extract_scan";
+import { extractRunViewCall, malloyIdentifiers } from "../query_text";
+import { GENERATED_PREFIX } from "./extract_scan";
+
+/** Where a name is, as Malloy's IR records a definition's `location`. */
+export interface NameAt {
+   url: string;
+   line: number;
+   character: number;
+}
 
 /** A view target, as the served scan declares it. */
 export interface ViewTarget {
@@ -28,13 +41,71 @@ export interface ViewTarget {
    viewName: string;
    /** `<connection>.<name>`, as `into=` names it. */
    declared: string;
+   /** The generated named query its calls are re-rooted on. */
+   generatedQuery: string;
+   sourceAt: NameAt;
+   viewAt: NameAt;
 }
 
-/** The re-root a view target's call reads in place of `<source> -> <view>`. */
-export function rerootOf(target: ViewTarget): string {
-   return quotedIdentifier(
-      viewRerootQueryName(target.sourceName, target.viewName),
+/** What a model says of its sources: the compiled `contents`. */
+type Contents = Readonly<
+   Record<
+      string,
+      | {
+           location?: {
+              url?: string;
+              range?: { start?: { line?: number; character?: number } };
+           };
+           fields?: readonly {
+              name?: string;
+              as?: string;
+              type?: string;
+              location?: {
+                 url?: string;
+                 range?: { start?: { line?: number; character?: number } };
+              };
+           }[];
+        }
+      | undefined
+   >
+>;
+
+/** Whether IR `location` names `at`. */
+function isAt(
+   location:
+      | {
+           url?: string;
+           range?: { start?: { line?: number; character?: number } };
+        }
+      | undefined,
+   at: NameAt,
+): boolean {
+   return (
+      location?.url === at.url &&
+      location.range?.start?.line === at.line &&
+      location.range?.start?.character === at.character
    );
+}
+
+/**
+ * The view target `<source> -> <view>` calls in `contents`, and whether
+ * `<source>` is the target's source itself; undefined when its view is no
+ * target (an unrelated source's own view of that name).
+ */
+function targetCalled(
+   contents: Contents,
+   targets: readonly ViewTarget[],
+   source: string,
+   view: string,
+): { target: ViewTarget; itself: boolean } | undefined {
+   const def = contents[source];
+   const field = def?.fields?.find(
+      (f) => (f.as ?? f.name) === view && f.type === "turtle",
+   );
+   if (!field) return undefined;
+   const target = targets.find((t) => isAt(field.location, t.viewAt));
+   if (!target) return undefined;
+   return { target, itself: isAt(def?.location, target.sourceAt) };
 }
 
 /** `name` as a regular expression, backticked or not. */
@@ -43,14 +114,28 @@ function nameRe(name: string): string {
    return `(?:\`${escaped}\`|(?<![\\w\`])${escaped}(?![\\w\`]))`;
 }
 
+function refused(message: string): ExtractRefinementRefusedError {
+   return new ExtractRefinementRefusedError(message);
+}
+
+function notThroughExtension(t: ViewTarget, called: string) {
+   return refused(
+      // malloy-text: a message naming the author's own source and view, never compiled
+      `${called} -> ${t.viewName} calls ${t.sourceName}.${t.viewName}, an extract's target, through ${called}, which is not ${t.sourceName}: its stored copy holds ${t.sourceName}'s rows, not ${called}'s, and the view is never run live. Call it as run: ${t.sourceName} -> ${t.viewName}, or read the extract through its target's .table()`,
+   );
+}
+
 /**
- * `request` with a call of a view target re-rooted on its copy, and the
- * target it calls; undefined when it calls none. `isTarget` says whether
- * `<source>.<view>`, as this model compiles it, is a view target.
+ * `request` with a call of a view target re-rooted on its stored copy, and
+ * the target it calls; undefined when it uses none. Throws
+ * {@link ExtractRefinementRefusedError} for any use of a view target that is
+ * not a call at the head of the query, and for a caller naming a generated
+ * query.
  */
 export function rerootViewCall(
    request: { sourceName?: string; queryName?: string; query?: string },
-   targetOf: (source: string, view: string) => ViewTarget | undefined,
+   contents: Contents,
+   targets: readonly ViewTarget[],
 ):
    | {
         request: { sourceName?: string; queryName?: string; query?: string };
@@ -58,47 +143,93 @@ export function rerootViewCall(
         refined: boolean;
      }
    | undefined {
+   const names = [
+      request.sourceName,
+      request.queryName,
+      ...(request.query !== undefined ? malloyIdentifiers(request.query) : []),
+   ];
+   if (names.some((n) => n?.toLowerCase().startsWith(GENERATED_PREFIX))) {
+      throw refused(
+         `A query may not name ${GENERATED_PREFIX}…: those names are the extracts compile's own`,
+      );
+   }
+   if (targets.length === 0) return undefined;
+   const inScope = (t: ViewTarget) => {
+      if (!contents[t.generatedQuery]) {
+         throw refused(
+            `${t.sourceName} -> ${t.viewName} is an extract's target, answered only from its stored copy, which this model does not import: import the file that declares ${t.sourceName} whole, or run the query in it`,
+         );
+      }
+   };
    if (request.query === undefined) {
       if (!request.sourceName || !request.queryName) return undefined;
-      const target = targetOf(request.sourceName, request.queryName);
-      if (!target) return undefined;
+      const called = targetCalled(
+         contents,
+         targets,
+         request.sourceName,
+         request.queryName,
+      );
+      if (!called) return undefined;
+      if (!called.itself) {
+         throw notThroughExtension(called.target, request.sourceName);
+      }
+      inScope(called.target);
       return {
          request: {
             ...request,
             sourceName: undefined,
             queryName: undefined,
-            query: `run: ${rerootOf(target)}`,
+            query: `run: ${quotedIdentifier(called.target.generatedQuery)}`,
          },
-         target,
+         target: called.target,
          refined: false,
       };
    }
-   const call = extractRunViewCall(request.query);
-   if (!call) return undefined;
-   const target = targetOf(call.source, call.view);
-   if (!target) return undefined;
-   const head = new RegExp(
-      `${nameRe(call.source)}\\s*->\\s*${nameRe(call.view)}`,
-      "g",
-   );
-   const matches = [...request.query.matchAll(head)];
-   const last = matches.at(-1);
-   const refused = () =>
-      new ExtractRefinementRefusedError(
-         `${quotedIdentifier(call.source)} -> ${quotedIdentifier(call.view)} is an extract's target, answered only from its stored copy, and this query's call of it could not be read as one: write it as run: ${quotedIdentifier(call.source)} -> ${quotedIdentifier(call.view)}, with any refinement or later stage after it`,
+   let query = request.query;
+   let rerooted: { target: ViewTarget; refined: boolean } | undefined;
+   const call = extractRunViewCall(query);
+   const called =
+      call && targetCalled(contents, targets, call.source, call.view);
+   if (call && called) {
+      if (!called.itself) throw notThroughExtension(called.target, call.source);
+      inScope(called.target);
+      const head = new RegExp(
+         `${nameRe(call.source)}\\s*->\\s*${nameRe(call.view)}`,
+         "g",
       );
-   if (!last || last.index === undefined) throw refused();
-   const query =
-      request.query.slice(0, last.index) +
-      rerootOf(target) +
-      request.query.slice(last.index + last[0].length);
-   const again = extractRunViewCall(query);
-   if (again && again.source === call.source && again.view === call.view) {
-      throw refused();
+      const last = [...query.matchAll(head)].at(-1);
+      if (!last || last.index === undefined) {
+         throw refused(
+            `${call.source} -> ${call.view} is an extract's target, and this query's call of it could not be read as one: write it as run: ${call.source} -> ${call.view}, with any refinement or later stage after it`,
+         );
+      }
+      query =
+         query.slice(0, last.index) +
+         quotedIdentifier(called.target.generatedQuery) +
+         query.slice(last.index + last[0].length);
+      rerooted = { target: called.target, refined: call.refined };
    }
+   // Any other use of a view target (a nest of it, a call through an
+   // extension, a parenthesised or extended head, a query defining a call):
+   // refused, never run live.
+   const stripped = stripMalloyCommentsAndLiterals(query);
+   const identifiers = new Set(malloyIdentifiers(query));
+   for (const t of targets) {
+      if (!new RegExp(nameRe(t.viewName)).test(stripped)) continue;
+      for (const name of identifiers) {
+         if (!targetCalled(contents, targets, name, t.viewName)) continue;
+         if (targetCalled(contents, targets, name, t.viewName)!.target !== t) {
+            continue;
+         }
+         throw refused(
+            `This query uses ${t.sourceName}.${t.viewName}, an extract's target, other than as a call at its head (a nest, a call through another source or an extended or parenthesised head, or a definition calling it): it is answered only from its stored copy, never live. Call it as run: ${t.sourceName} -> ${t.viewName}, with any refinement or later stage after it`,
+         );
+      }
+   }
+   if (!rerooted) return undefined;
    return {
       request: { ...request, query },
-      target,
-      refined: call.refined,
+      target: rerooted.target,
+      refined: rerooted.refined,
    };
 }

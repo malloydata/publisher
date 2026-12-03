@@ -72,7 +72,7 @@ import { promises as fsp } from "fs";
 import * as nodePath from "path";
 import { pathToFileURL } from "url";
 import { logger } from "../../logger";
-import { listPackageTree, readPackageURL } from "../../utils";
+import { listPackageTree } from "../../utils";
 import type { components } from "../../api";
 import {
    BadRequestError,
@@ -109,6 +109,7 @@ import {
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { originStateVerdict } from "./extract_origin_state";
+import type { ViewTarget } from "./extract_reroot_query";
 import { extractPhysicalName } from "./extract_name";
 import {
    EXTRACT_DECLARATIONS_HEADER,
@@ -931,6 +932,8 @@ export class ExtractBoundConnection implements Connection {
                return {
                   schema: {
                      ...schemaOf,
+                     // Named as the reader wrote it, as a prediction is.
+                     name: `${this.args.name}:${path}`,
                      connection: this.args.name,
                      tablePath: target.qualified,
                   },
@@ -1680,20 +1683,67 @@ export class ExtractBinder {
     * The served scan's view targets: what a query's call of a view is
     * re-rooted on (extract_reroot_query.ts). Empty before a scan is served.
     */
-   viewTargets(): {
-      sourceName: string;
-      viewName: string;
-      declared: string;
-      modelPath: string;
-   }[] {
+   viewTargets(): ViewTarget[] {
       return (this.adopted?.declarations ?? [])
-         .filter((d) => d.targetKind === "view")
-         .map((d) => ({
-            sourceName: d.sourceName!,
-            viewName: d.viewName!,
-            declared: `${d.connection}.${d.target}`,
-            modelPath: d.modelPath,
-         }));
+         .filter(
+            (d) =>
+               d.targetKind === "view" &&
+               d.generatedQuery &&
+               d.sourceAt &&
+               d.viewAt,
+         )
+         .map((d) => {
+            // The URL the package's compile names the file by: its path
+            // under the package as configured, which a scan of the real
+            // directory (a watched package's link) need not spell alike.
+            const url = pathToFileURL(
+               nodePath.join(this.pkg.packagePath, d.modelPath),
+            ).href;
+            return {
+               sourceName: d.sourceName!,
+               viewName: d.viewName!,
+               declared: `${d.connection}.${d.target}`,
+               generatedQuery: d.generatedQuery!,
+               sourceAt: { ...d.sourceAt!, url },
+               viewAt: { ...d.viewAt!, url },
+            };
+         });
+   }
+
+   /**
+    * Whether `name` (a compiled table source's `<connection>:<path>`) is a
+    * target the served scan binds: `<target>`, `main.<target>` or
+    * `<connection>.main.<target>`, as `.table()` names one.
+    */
+   isTargetTable(name: string): boolean {
+      const colon = name.indexOf(":");
+      if (colon < 0) return false;
+      const connection = name.slice(0, colon);
+      const parts = name
+         .slice(colon + 1)
+         .split(".")
+         .map((p) => p.replace(/^"|"$/g, "").toLowerCase());
+      const table = parts.at(-1);
+      const qualifier = parts.slice(0, -1);
+      if (
+         !(
+            qualifier.length === 0 ||
+            (qualifier.length === 1 && qualifier[0] === "main") ||
+            (qualifier.length === 2 &&
+               qualifier[0] === connection.toLowerCase() &&
+               qualifier[1] === "main")
+         )
+      ) {
+         return false;
+      }
+      return (this.adopted?.declarations ?? []).some(
+         (d) => d.connection === connection && d.target.toLowerCase() === table,
+      );
+   }
+
+   /** The package files the served scan re-roots (extract targets answered from their copies). */
+   rerootedModelPaths(): string[] {
+      return [...(this.adopted?.rewrites?.keys() ?? [])];
    }
 
    /** Read the bound manifest's extract entries through `read`. */
@@ -2051,27 +2101,12 @@ export class ExtractBinder {
     */
    async rerootedFiles(
       scan: ExtractScan,
-      overlay: ReadonlyMap<string, string> = new Map(),
    ): Promise<{ modelPath: string; source: string }[]> {
-      const byFile = new Map<
-         string,
-         NonNullable<ExtractDeclaration["reroot"]>[]
-      >();
-      for (const d of scan.declarations) {
-         if (!d.reroot) continue;
-         byFile.set(d.modelPath, [
-            ...(byFile.get(d.modelPath) ?? []),
-            d.reroot,
-         ]);
-      }
       const out: { modelPath: string; source: string }[] = [];
-      for (const [modelPath, edits] of byFile) {
-         let text =
-            overlay.get(modelPath) ??
-            (await readPackageURL(
-               this.pkg.packagePath,
-               pathToFileURL(nodePath.join(this.pkg.packagePath, modelPath)),
-            ));
+      for (const [modelPath, edits] of scan.rewrites ?? []) {
+         // The text the scan read, so what is re-rooted is what was scanned.
+         let text = scan.texts?.get(modelPath);
+         if (text === undefined || edits.length === 0) continue;
          for (const e of [...edits].sort((a, b) => b.start - a.start)) {
             text = text.slice(0, e.start) + e.text + text.slice(e.end);
          }
