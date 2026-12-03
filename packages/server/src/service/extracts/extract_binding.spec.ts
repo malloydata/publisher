@@ -883,6 +883,30 @@ query: noticed_extract is pg.table('main.src_orders') -> {
       ]);
    });
 
+   it("lets an extract read another extract of its package, through the upstream's target", async () => {
+      const binder = binderFor(
+         "chained",
+         writePackage("chained", {
+            "c.malloy": `#(extract) into="credible.up"
+query: up_extract is pg.table('main.src_orders') -> { select: id, name }
+#(extract) into="credible.down"
+query: down_extract is credible.table('up') -> { group_by: name; aggregate: n is count() }
+`,
+         }),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { schemas, errors } = await bound.fetchSchemaForTables(
+         { down: "down" },
+         {},
+      );
+      expect(errors).toEqual({});
+      expect(schemas.down.fields.map((f) => f.name)).toEqual(["name", "n"]);
+      expect([...bound.addresses].sort()).toEqual([
+         expect.stringMatching(/^down__x/),
+         expect.stringMatching(/^up__x/),
+      ]);
+   });
+
    it("fails a declaration it cannot bind, with every finding", async () => {
       const dir = writePackage("bad", {
          "b.malloy": `#(extract) into="credible" freshness.window="1h"\nquery: a is pg.table('t') -> { select: * }`,
@@ -931,6 +955,51 @@ query: ${name}_extract is pg.table('main.src_orders') -> { select: id }
       );
       manifest.push(undated);
       expect(await reason()).toBe("EXTRACT_NOT_BUILT");
+   });
+
+   it("reads an incremental generation as its base's table at its snapshot, aliased as Malloy writes it", async () => {
+      const { manifest, address, bound } = await setUp("incremental");
+      const table = `credible.extracts.${address}__g1`;
+      const snapshotNow = async () =>
+         Number(
+            (
+               await lakeSQL(
+                  "SELECT max(snapshot_id) AS s FROM ducklake_snapshots('credible')",
+               )
+            )[0].s,
+         );
+      await lakeSQL(`INSERT INTO ${table} VALUES (2)`);
+      const second = await snapshotNow();
+      await lakeSQL(`INSERT INTO ${table} VALUES (3)`);
+      const entry = entryOf("credible.incremental", address, 2);
+      manifest.push({
+         ...entry,
+         physicalTableName: `${address}__g1`,
+         extract: {
+            ...entry.extract,
+            snapshot: second,
+            base: { generation: 1 },
+         },
+      });
+      const count = async () =>
+         (
+            await bound.runSQL(
+               `SELECT count(*)::INTEGER AS n FROM credible.extracts.${address} as base`,
+            )
+         ).rows;
+      expect(await count()).toEqual([{ n: 2 }]);
+      // A snapshot with no base, or a base with no snapshot, binds nothing.
+      manifest.splice(0, manifest.length, {
+         ...entry,
+         physicalTableName: `${address}__g1`,
+         extract: { ...entry.extract, snapshot: second },
+      });
+      expect(errorReason(await failureOf(count()))).toBe("EXTRACT_NOT_BUILT");
+      manifest.splice(0, manifest.length, {
+         ...entry,
+         extract: { ...entry.extract, base: { generation: 1 } },
+      });
+      expect(errorReason(await failureOf(count()))).toBe("EXTRACT_NOT_BUILT");
    });
 
    it("binds nothing when it does not match this version's extract", async () => {

@@ -87,6 +87,16 @@ source: s is credible.sql("SELECT 1 AS n") extend {
       expect(
          await read("SELECT * FROM credible.extracts.orders__xaaaa"),
       ).toEqual({ reads: { moved: [], extracts: ["orders__xaaaa"] } });
+      // An incremental generation's read: aliased, or in a subquery.
+      for (const sql of [
+         "SELECT * FROM credible.extracts.orders__xaaaa AS a AT (VERSION => 3)",
+         "SELECT * FROM (SELECT * FROM credible.extracts.orders__xaaaa AT (VERSION => 3)) AS base",
+      ]) {
+         expect([sql, await read(sql)]).toEqual([
+            sql,
+            { reads: { moved: [], extracts: ["orders__xaaaa"] } },
+         ]);
+      }
       expect(await read("SELECT * FROM credible.main.customers")).toEqual({
          reads: { moved: [["main", "customers"]], extracts: [] },
       });

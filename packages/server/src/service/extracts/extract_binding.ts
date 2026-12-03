@@ -190,6 +190,11 @@ interface ServedGeneration {
    table: string;
    /** Its manifest entry's `dataAsOf`, which its age is measured from. */
    dataAsOf: string;
+   /**
+    * An incremental generation's DuckLake snapshot: it is read as its
+    * base's table at that version, `AT (VERSION => <snapshot>)`.
+    */
+   snapshot?: number;
 }
 
 /**
@@ -401,7 +406,15 @@ export interface ExtractManifestEntry {
    physicalTableName?: string;
    storageDestinationName?: string;
    dataAsOf?: string;
-   extract?: { target?: string; address?: string; generation?: number };
+   extract?: {
+      target?: string;
+      address?: string;
+      generation?: number;
+      /** An incremental generation's DuckLake snapshot. */
+      snapshot?: number;
+      /** The generation an incremental one extends, whose table it shares. */
+      base?: { generation?: number };
+   };
 }
 
 /**
@@ -447,7 +460,32 @@ export function generationOf(
          problem: `its entry's generation ${String(generation)} is not an integer of 1 or more, at most ${Number.MAX_SAFE_INTEGER}`,
       };
    }
-   const table = `${target.address}__g${generation}`;
+   // An incremental generation is its base's table at a snapshot.
+   const snapshot = entry.extract?.snapshot;
+   const base = entry.extract?.base?.generation;
+   if ((snapshot === undefined) !== (entry.extract?.base === undefined)) {
+      return {
+         problem:
+            snapshot === undefined
+               ? "its entry has a base but no snapshot"
+               : "its entry has a snapshot but no base",
+      };
+   }
+   if (
+      snapshot !== undefined &&
+      (typeof snapshot !== "number" ||
+         !Number.isSafeInteger(snapshot) ||
+         snapshot < 0 ||
+         typeof base !== "number" ||
+         !Number.isSafeInteger(base) ||
+         base < 1 ||
+         base >= generation)
+   ) {
+      return {
+         problem: `its entry's snapshot ${String(snapshot)} or base generation ${String(base)} is not a whole number, or its base is not an earlier generation`,
+      };
+   }
+   const table = `${target.address}__g${snapshot === undefined ? generation : base}`;
    if (entry.physicalTableName !== table) {
       return {
          problem: `its entry names the table ${String(entry.physicalTableName)}, not ${table}`,
@@ -476,7 +514,12 @@ export function generationOf(
          problem: `its entry's dataAsOf ${entry.dataAsOf} is more than ${DATA_AS_OF_SKEW_MS / 1000}s ahead of this server's clock`,
       };
    }
-   return { generation, table, dataAsOf: entry.dataAsOf };
+   return {
+      generation,
+      table,
+      dataAsOf: entry.dataAsOf,
+      ...(snapshot !== undefined ? { snapshot } : {}),
+   };
 }
 
 /** An ISO 8601 timestamp with a date, a time and a zone, as a build writes `dataAsOf`. */
@@ -514,12 +557,31 @@ function dateOf(text: string | undefined): Date | undefined {
  */
 export function renameIdentifiers(
    sql: string,
-   names: ReadonlyMap<string, string>,
+   names: ReadonlyMap<string, string | { table: string; snapshot?: number }>,
    /** The extract schema, lower case: a name is renamed only as `<schema>.<name>`. */
    schema: string,
 ): string {
    if (names.size === 0) return sql;
    let out = "";
+   /** Where in `out` the dotted path being read began. */
+   let pathStart = 0;
+   /**
+    * The renamed table, at its snapshot when it has one: an incremental
+    * generation's read is wrapped, `(SELECT * FROM <path> AT (VERSION =>
+    * <n>))`, since `<table> AT (…) AS a` does not parse and Malloy writes
+    * `FROM <path> as base`.
+    */
+   const renamed = (name: string, quoted: boolean): string | undefined => {
+      const to = names.get(name.toLowerCase());
+      if (to === undefined) return undefined;
+      const { table, snapshot } =
+         typeof to === "string" ? { table: to, snapshot: undefined } : to;
+      const written = quoted ? `"${table}"` : table;
+      if (snapshot === undefined) return written;
+      const path = out.slice(pathStart);
+      out = out.slice(0, pathStart);
+      return `(SELECT * FROM ${path}${written} AT (VERSION => ${snapshot}))`;
+   };
    /**
     * The last two significant tokens emitted, newest last: an identifier's
     * value (unquoted, lower case), or a punctuation character.
@@ -527,6 +589,8 @@ export function renameIdentifiers(
    let previous: string | undefined;
    let last: string | undefined;
    const token = (text: string, value: string) => {
+      // An identifier not after a dot starts a path.
+      if (value.startsWith("id:") && last !== ".") pathStart = out.length;
       out += text;
       previous = last;
       last = value;
@@ -595,11 +659,8 @@ export function renameIdentifiers(
             inner += sql[j];
             j++;
          }
-         const to = underSchema() ? names.get(inner.toLowerCase()) : undefined;
-         token(
-            to !== undefined ? `"${to}"` : sql.slice(i, j + 1),
-            `id:${inner.toLowerCase()}`,
-         );
+         const to = underSchema() ? renamed(inner, true) : undefined;
+         token(to ?? sql.slice(i, j + 1), `id:${inner.toLowerCase()}`);
          i = j + 1;
          continue;
       }
@@ -607,7 +668,7 @@ export function renameIdentifiers(
          let j = i + 1;
          while (j < n && /[A-Za-z0-9_$]/.test(sql[j])) j++;
          const word = sql.slice(i, j);
-         const to = underSchema() ? names.get(word.toLowerCase()) : undefined;
+         const to = underSchema() ? renamed(word, false) : undefined;
          token(to ?? word, `id:${word.toLowerCase()}`);
          i = j;
          continue;
@@ -1010,7 +1071,7 @@ export class ExtractBoundConnection implements Connection {
          sql.toLowerCase().includes(t.address),
       );
       const states = await this.targetStates(named, destination);
-      const renames = new Map<string, string>();
+      const renames = new Map<string, { table: string; snapshot?: number }>();
       for (const target of named) {
          const state = states.get(target.address)!;
          if (state.state === "refused") {
@@ -1050,14 +1111,21 @@ export class ExtractBoundConnection implements Connection {
                );
             }
          }
-         renames.set(target.address, state.served.table);
+         renames.set(target.address, {
+            table: state.served.table,
+            ...(state.served.snapshot !== undefined
+               ? { snapshot: state.served.snapshot }
+               : {}),
+         });
       }
       const renamed = renameIdentifiers(
          sql,
          renames,
          this.args.destination!.schema.toLowerCase(),
       );
-      const scope = this.scope(new Set(renames.values()))!;
+      const scope = this.scope(
+         new Set([...renames.values()].map((r) => r.table)),
+      )!;
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
          const name = this.args.name;
