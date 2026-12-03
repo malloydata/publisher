@@ -25,11 +25,18 @@
  * messages, `ducklake_table_changes`, and `ducklake_expire_snapshots(versions
  * => [...])` sparing every snapshot it does not list, files cleaned up after.
  *
- * Pure but for {@link taggedSnapshots}, which reads a catalog.
+ * - Two incremental builds on one base never both commit: DuckLake lets two
+ *   transactions append to one table from the same head and commits both,
+ *   so each build also writes the table's comment ({@link markTableSql}),
+ *   which DuckLake does conflict on, and the second commit fails. The
+ *   comment is a concurrency marker, never data: nothing reads it.
+ *
+ * Pure: {@link taggedSnapshots} and {@link tableHead} read through the
+ * runner they are given.
  */
 
 /** The author every build's commit names. */
-export const SNAPSHOT_AUTHOR = "publisher";
+export const SNAPSHOT_AUTHOR = "malloy-publisher";
 
 /** The tag of a generation's snapshot: its commit's `commit_extra_info`. */
 export function snapshotTag(address: string, generation: number): string {
@@ -93,24 +100,77 @@ export interface TaggedSnapshot {
 export async function taggedSnapshots(
    run: (sql: string) => Promise<readonly Record<string, unknown>[]>,
    catalog: string,
-   addresses: readonly string[],
+   /** The addresses wanted; undefined for every extract's. */
+   addresses: readonly string[] | undefined,
 ): Promise<TaggedSnapshot[]> {
-   if (addresses.length === 0) return [];
-   const wanted = new Set(addresses.map((a) => a.toLowerCase()));
+   if (addresses?.length === 0) return [];
+   const wanted = addresses
+      ? new Set(addresses.map((a) => a.toLowerCase()))
+      : undefined;
    const rows = await run(
-      `SELECT snapshot_id, commit_extra_info FROM ${sqlIdent(catalog)}.snapshots() ` +
+      `SELECT snapshot_id, commit_extra_info FROM ducklake_snapshots(${sqlString(catalog)}) ` +
          `WHERE author = ${sqlString(SNAPSHOT_AUTHOR)} ORDER BY snapshot_id`,
    );
    const tagged: TaggedSnapshot[] = [];
    for (const row of rows) {
       const tag = readSnapshotTag(row.commit_extra_info);
       const snapshot = Number(row.snapshot_id);
-      if (!tag || !wanted.has(tag.address) || !Number.isSafeInteger(snapshot)) {
+      if (
+         !tag ||
+         (wanted && !wanted.has(tag.address)) ||
+         !Number.isSafeInteger(snapshot)
+      ) {
          continue;
       }
       tagged.push({ ...tag, snapshot });
    }
    return tagged;
+}
+
+/**
+ * The statement every build that commits onto `table` runs in its
+ * transaction: it writes the table's comment, so of two transactions that
+ * commit onto one table from the same head, DuckLake refuses the second.
+ * Verified on DuckDB 1.5.5 with DuckLake d8a1881e over a Postgres catalog:
+ * two appends alone both commit; two appends that each write the comment
+ * commit once. The comment is a marker, never data, and nothing reads it.
+ */
+export function markTableSql(
+   qualifiedTable: string,
+   address: string,
+   generation: number,
+): string {
+   return `COMMENT ON TABLE ${qualifiedTable} IS ${sqlString(`publisher extract ${address} generation ${generation}: a concurrency marker, not data`)}`;
+}
+
+/**
+ * The newest snapshot of catalog `catalog` that changed `schema.table` (it
+ * created the table, or inserted into, deleted from or altered it): the
+ * table's head, which an incremental build checks is the snapshot it
+ * extends. Undefined when the catalog names no such table, or more than
+ * one. A snapshot that touched the table without changing its rows (a
+ * compaction) is a head too, which fails safe: the build fails and the host
+ * reseeds.
+ */
+export async function tableHead(
+   run: (sql: string) => Promise<readonly Record<string, unknown>[]>,
+   catalog: string,
+   schema: string,
+   table: string,
+): Promise<number | undefined> {
+   const ids = await run(
+      `SELECT table_id FROM ducklake_table_info(${sqlString(catalog)}) WHERE table_name = ${sqlString(table)}`,
+   );
+   if (ids.length !== 1) return undefined;
+   const id = String(ids[0].table_id);
+   const rows = await run(
+      `SELECT max(snapshot_id) AS head FROM (SELECT snapshot_id, unnest(map_entries(changes)) AS c FROM ducklake_snapshots(${sqlString(catalog)})) ` +
+         `WHERE NOT starts_with(c.key, 'schemas_') AND (list_contains(c.value, ${sqlString(id)}) OR list_contains(c.value, ${sqlString(`${schema}.${table}`)}))`,
+   );
+   const head = rows[0]?.head;
+   if (head === null || head === undefined) return undefined;
+   const n = Number(head);
+   return Number.isSafeInteger(n) ? n : undefined;
 }
 
 /**

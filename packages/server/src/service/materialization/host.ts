@@ -19,6 +19,7 @@ import type { ServingReader } from "../versions/materialization_scope";
 import type { BuildPlanPackage } from "./domain/plan_input";
 import type { ChainBuildRequest, ChainBuildText } from "./domain/chain_build";
 import type { ColumnContract } from "./domain/column_contract";
+import type { PlannedExtract } from "./domain/extract_generation";
 import type { KeptTable, LateRows } from "./domain/types";
 import type {
    IncrementalCheckFinding,
@@ -93,6 +94,12 @@ interface MaterializationPackage extends BuildPlanPackage {
    /** The published version this package is; undefined for an unversioned one. */
    getVersionId(): string | undefined;
    getBuildPlan(): BuildPlan | null;
+   /**
+    * The extracts the package declares, as its binding plans them
+    * (`PlannedExtract`): what an extract instruction is checked against and
+    * a standalone run builds. Absent, or empty, it declares none.
+    */
+   getExtractPlan?(): readonly PlannedExtract[];
    /**
     * Resolves once the plan reflects the current connections (a connection
     * edit re-derives it).

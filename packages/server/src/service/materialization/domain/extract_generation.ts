@@ -280,9 +280,8 @@ export function checkExtractInstructions(
    const seen = new Set<string>();
    for (const instruction of instructions) {
       const p = byEntity.get(instruction.sourceEntityId);
-      const extract = instruction.extract;
       if (!p) {
-         if (extract !== undefined) {
+         if (instruction.extract !== undefined) {
             problems.push(
                `buildInstructions for '${instruction.sourceEntityId}' carry extract, which only an extract's instruction takes: it is not an extract's plan entry`,
             );
@@ -298,173 +297,154 @@ export function checkExtractInstructions(
          continue;
       }
       seen.add(p.sourceEntityId);
-      if (p.refusal) {
-         problems.push(
-            `${at} name an extract refused when the package loaded (${p.refusal.code}): it is never built`,
-         );
-         continue;
-      }
-      if (extract === undefined) {
-         problems.push(
-            `${at} carry no extract: an extract's instruction names the generation it builds, as extract: {generation: <n>}`,
-         );
-         continue;
-      }
-      if (!isGeneration(extract.generation)) {
-         problems.push(
-            `${at} name generation ${String(extract.generation)}, which is not an integer of 1 or more`,
-         );
-         continue;
-      }
-      const generation = extract.generation;
-      const mode = extract.mode ?? "full";
-      if (mode !== "full" && mode !== "incremental") {
-         problems.push(
-            `${at} name mode ${String(mode)}, where an extract's build is full or incremental`,
-         );
-         continue;
-      }
-      let base: number | undefined;
-      if (mode === "incremental") {
-         if (!p.incremental) {
-            problems.push(
-               `${at} ask for an incremental generation of an extract that does not declare refresh="incremental"`,
-            );
-            continue;
-         }
-         if (instruction.reseed === true) {
-            problems.push(
-               `${at} ask for an incremental generation and a reseed: a reseed builds a full generation`,
-            );
-            continue;
-         }
-         if (!isGeneration(extract.base?.generation)) {
-            problems.push(
-               `${at} ask for an incremental generation with no base generation: name the generation whose table it commits onto, as base: {generation: <n>}`,
-            );
-            continue;
-         }
-         base = extract.base!.generation;
-         if (base >= generation) {
-            problems.push(
-               `${at} name base generation ${base}, which is not before generation ${generation}`,
-            );
-            continue;
-         }
-      } else if (extract.base !== undefined) {
-         problems.push(
-            `${at} name a base generation for a full generation: only an incremental one has a base`,
-         );
-         continue;
-      }
-      // An incremental generation's table is its base entry's, checked below.
-      const table =
-         mode === "incremental"
-            ? instruction.physicalTableName
-            : generationTable(p.address, generation);
-      if (instruction.physicalTableName !== table) {
-         problems.push(
-            `${at} name the table ${instruction.physicalTableName}, where ${mode === "incremental" ? `an incremental generation commits onto its base's table, ${table}` : `generation ${generation} is written to ${table}`}, bare: it is written in the destination's destinationSchema`,
-         );
-         continue;
-      }
-      if (!p.destination) {
-         problems.push(
-            `${at} cannot build: no storage destination builds extracts for ${p.connection}`,
-         );
-         continue;
-      }
-      if (
-         (instruction.destination ?? "").toLowerCase() !==
-         p.destination.name.toLowerCase()
-      ) {
-         problems.push(
-            `${at} name destination ${String(instruction.destination)}, where it is built in ${p.destination.name}, the storage destination over ${p.connection}'s catalog`,
-         );
-         continue;
-      }
-      if (
-         instruction.realization !== undefined &&
-         instruction.realization !== "COPY"
-      ) {
-         problems.push(`${at} name realization ${instruction.realization}`);
-         continue;
-      }
-      // Where it starts from: the base generation's entry, and each upstream
-      // generation's, as the host echoes them, held to this version's plan.
-      let baseEntry: EchoedGeneration | undefined;
-      if (mode === "incremental") {
-         const read = readEchoedGeneration(extract.base?.entry, {
-            target: p.target,
-            address: p.address,
-            destination: p.destination.name,
-         });
-         if ("problem" in read) {
-            problems.push(
-               `${at} carry a base.entry that does not hold: ${read.problem}`,
-            );
-            continue;
-         }
-         if (read.generation !== base) {
-            problems.push(
-               `${at} carry a base.entry of generation ${read.generation}, not base generation ${base}`,
-            );
-            continue;
-         }
-         if (instruction.physicalTableName !== read.table) {
-            problems.push(
-               `${at} name the table ${instruction.physicalTableName}, where an incremental generation commits onto its base's table, ${read.table}, bare: it is written in the destination's destinationSchema`,
-            );
-            continue;
-         }
-         baseEntry = read;
-      }
-      const upstreamEntries: Record<string, EchoedGeneration> = {};
-      let upstreamProblem: string | undefined;
-      for (const entry of extract.upstreams ?? []) {
-         const target = String(entry?.extract?.target ?? "").toLowerCase();
-         const upstream = planned.find(
-            (u) => u.target.toLowerCase() === target,
-         );
-         if (!p.upstreams.includes(target) || !upstream) {
-            upstreamProblem = `carry an upstreams entry for ${String(entry?.extract?.target)}, which ${p.target} does not read`;
-            break;
-         }
-         if (upstreamEntries[target]) {
-            upstreamProblem = `carry two upstreams entries for ${upstream.target}`;
-            break;
-         }
-         if (!upstream.destination) {
-            upstreamProblem = `carry an upstreams entry for ${upstream.target}, which no storage destination builds`;
-            break;
-         }
-         const read = readEchoedGeneration(entry, {
-            target: upstream.target,
-            address: upstream.address,
-            destination: upstream.destination.name,
-         });
-         if ("problem" in read) {
-            upstreamProblem = `carry an upstreams entry for ${upstream.target} that does not hold: ${read.problem}`;
-            break;
-         }
-         upstreamEntries[target] = read;
-      }
-      if (upstreamProblem) {
-         problems.push(`${at} ${upstreamProblem}`);
-         continue;
-      }
-      extracts.push({
-         instruction,
-         planned: p,
-         generation,
-         mode,
-         ...(base !== undefined ? { base } : {}),
-         table,
-         ...(baseEntry ? { baseEntry } : {}),
-         upstreamEntries,
-      });
+      const checked = checkExtractInstruction(instruction, p, planned);
+      if (typeof checked === "string") problems.push(`${at} ${checked}`);
+      else extracts.push(checked);
    }
    return { extracts, others, problems };
+}
+
+/** One extract's instruction as an order, or what is wrong with it. */
+function checkExtractInstruction(
+   instruction: BuildInstruction,
+   p: PlannedExtract,
+   planned: readonly PlannedExtract[],
+): ExtractBuildOrder | string {
+   const extract = instruction.extract;
+   if (p.refusal) {
+      return `name an extract refused when the package loaded (${p.refusal.code}): it is never built`;
+   }
+   if (extract === undefined) {
+      return "carry no extract: an extract's instruction names the generation it builds, as extract: {generation: <n>}";
+   }
+   if (!isGeneration(extract.generation)) {
+      return `name generation ${String(extract.generation)}, which is not an integer of 1 or more`;
+   }
+   const generation = extract.generation;
+   const mode = extract.mode ?? "full";
+   if (mode !== "full" && mode !== "incremental") {
+      return `name mode ${String(mode)}, where an extract's build is full or incremental`;
+   }
+   const base = checkMode(instruction, p, mode);
+   if (typeof base === "string") return base;
+   // An incremental generation's table is its base entry's, checked below.
+   if (
+      mode === "full" &&
+      instruction.physicalTableName !== generationTable(p.address, generation)
+   ) {
+      return `name the table ${instruction.physicalTableName}, where generation ${generation} is written to ${generationTable(p.address, generation)}, bare: it is written in the destination's destinationSchema`;
+   }
+   if (!p.destination) {
+      return `cannot build: no storage destination builds extracts for ${p.connection}`;
+   }
+   if (
+      (instruction.destination ?? "").toLowerCase() !==
+      p.destination.name.toLowerCase()
+   ) {
+      return `name destination ${String(instruction.destination)}, where it is built in ${p.destination.name}, the storage destination over ${p.connection}'s catalog`;
+   }
+   if (
+      instruction.realization !== undefined &&
+      instruction.realization !== "COPY"
+   ) {
+      return `name realization ${instruction.realization}`;
+   }
+   // Where it starts from: the base generation's entry, and each upstream
+   // generation's, as the host echoes them, held to this version's plan.
+   let baseEntry: EchoedGeneration | undefined;
+   if (mode === "incremental") {
+      const read = readEchoedGeneration(extract.base?.entry, {
+         target: p.target,
+         address: p.address,
+         destination: p.destination.name,
+      });
+      if ("problem" in read) {
+         return `carry a base.entry that does not hold: ${read.problem}`;
+      }
+      if (read.generation !== base) {
+         return `carry a base.entry of generation ${read.generation}, not base generation ${String(base)}`;
+      }
+      if (instruction.physicalTableName !== read.table) {
+         return `name the table ${instruction.physicalTableName}, where an incremental generation commits onto its base's table, ${read.table}, bare: it is written in the destination's destinationSchema`;
+      }
+      baseEntry = read;
+   }
+   const upstreamEntries = checkUpstreamEntries(
+      extract.upstreams ?? [],
+      p,
+      planned,
+   );
+   if (typeof upstreamEntries === "string") return upstreamEntries;
+   return {
+      instruction,
+      planned: p,
+      generation,
+      mode,
+      ...(base !== undefined ? { base } : {}),
+      table: instruction.physicalTableName,
+      ...(baseEntry ? { baseEntry } : {}),
+      upstreamEntries,
+   };
+}
+
+/** An incremental instruction's base generation, undefined for a full one, or what is wrong. */
+function checkMode(
+   instruction: BuildInstruction,
+   p: PlannedExtract,
+   mode: "full" | "incremental",
+): number | undefined | string {
+   const extract = instruction.extract!;
+   if (mode === "full") {
+      return extract.base !== undefined
+         ? "name a base generation for a full generation: only an incremental one has a base"
+         : undefined;
+   }
+   if (!p.incremental) {
+      return 'ask for an incremental generation of an extract that does not declare refresh="incremental"';
+   }
+   if (instruction.reseed === true) {
+      return "ask for an incremental generation and a reseed: a reseed builds a full generation";
+   }
+   if (!isGeneration(extract.base?.generation)) {
+      return "ask for an incremental generation with no base generation: name the generation whose table it commits onto, as base: {generation: <n>}";
+   }
+   const base = extract.base!.generation;
+   if (base >= extract.generation) {
+      return `name base generation ${base}, which is not before generation ${extract.generation}`;
+   }
+   return base;
+}
+
+/** A chained extract's echoed upstream entries, by upstream target (lower case), or what is wrong. */
+function checkUpstreamEntries(
+   entries: readonly ManifestEntry[],
+   p: PlannedExtract,
+   planned: readonly PlannedExtract[],
+): Record<string, EchoedGeneration> | string {
+   const out: Record<string, EchoedGeneration> = {};
+   for (const entry of entries) {
+      const target = String(entry?.extract?.target ?? "").toLowerCase();
+      const upstream = planned.find((u) => u.target.toLowerCase() === target);
+      if (!p.upstreams.includes(target) || !upstream) {
+         return `carry an upstreams entry for ${String(entry?.extract?.target)}, which ${p.target} does not read`;
+      }
+      if (out[target]) {
+         return `carry two upstreams entries for ${upstream.target}`;
+      }
+      if (!upstream.destination) {
+         return `carry an upstreams entry for ${upstream.target}, which no storage destination builds`;
+      }
+      const read = readEchoedGeneration(entry, {
+         target: upstream.target,
+         address: upstream.address,
+         destination: upstream.destination.name,
+      });
+      if ("problem" in read) {
+         return `carry an upstreams entry for ${upstream.target} that does not hold: ${read.problem}`;
+      }
+      out[target] = read;
+   }
+   return out;
 }
 
 /**

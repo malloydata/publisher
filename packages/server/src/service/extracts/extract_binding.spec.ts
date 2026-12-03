@@ -51,7 +51,10 @@ import {
    type ExtractManifestEntry,
    DATA_AS_OF_SKEW_MS,
 } from "./extract_binding";
-import { tagCommitSql, taggedSnapshots } from "./extract_snapshots";
+import {
+   tagCommitSql,
+   taggedSnapshots,
+} from "../materialization/domain/extract_snapshots";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";

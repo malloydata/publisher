@@ -117,6 +117,12 @@ import { authorSqlRefusals, sandboxedDuckDBOptions } from "./duckdb_lockdown";
 import { closeMalloyConfig, ownDuckDBConnection } from "./duckdb_hard_close";
 import { withDuckDBIsolationScope } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
+import { errorCodeOf } from "../error_code";
+import { withExtractPlan } from "./extracts/extract_plan";
+import type { PlannedExtract } from "./materialization/domain/extract_generation";
+
+/** How old `/status`'s extract states may be before a poll reads them again. */
+const EXTRACT_STATUS_STALE_MS = 1000;
 import {
    recordReportDiscovery,
    recordReportDiscoveryDuration,
@@ -2005,6 +2011,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          extractBinderOf(malloyConfig)?.setManifestEntries(() =>
             pkg.mz.boundTables().boundExtractEntries(),
          );
+         // What the build plan and `/status` say of each extract.
+         await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
 
          await applyLoadGates(pkg);
@@ -2187,9 +2195,107 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      return this.mz.withIndexUpstreams(
-         this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+      return withExtractPlan(
+         this.mz.withIndexUpstreams(
+            this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
+         ),
+         this.extractPlan,
       );
+   }
+
+   /** The extracts the served models declare, as their binding plans them. */
+   private extractPlan: readonly PlannedExtract[] = [];
+
+   /** See {@link extractStatusesNow}. */
+   private extractStatusCache:
+      | {
+           at: number;
+           /** The bound entries the states were read under. */
+           bound: string;
+           statuses: components["schemas"]["ExtractStatus"][];
+        }
+      | undefined;
+   private extractStatusRefresh: Promise<void> | undefined;
+
+   /** The extracts the package declares (`PlannedExtract`), as its load planned them. */
+   public getExtractPlan(): readonly PlannedExtract[] {
+      return this.extractPlan;
+   }
+
+   /**
+    * Plan the extracts the served models declare again (each one's address,
+    * destination, compiled query and refusal), and read their states again.
+    * Never fails the load: an extract that cannot be planned is left out of
+    * the plan, and one whose status cannot be read reports none.
+    */
+   public async refreshExtracts(): Promise<void> {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder) return;
+      try {
+         this.extractPlan = await binder.planExtracts();
+      } catch (error) {
+         logger.warn("Could not plan the package's extracts", {
+            packageName: this.packageName,
+            code: errorCodeOf(error),
+         });
+      }
+      await this.refreshExtractStatuses();
+   }
+
+   /** Read each extract's state on this replica again, for `/status`. */
+   public async refreshExtractStatuses(bound?: string): Promise<void> {
+      const binder = extractBinderOf(this.malloyConfig);
+      if (!binder) return;
+      this.extractStatusRefresh ??= binder
+         .statuses()
+         .then(
+            (statuses) => {
+               this.extractStatusCache = {
+                  at: Date.now(),
+                  bound: bound ?? this.extractStatusCache?.bound ?? "",
+                  statuses,
+               };
+            },
+            (error: unknown) => {
+               logger.warn("Could not read the package's extract states", {
+                  packageName: this.packageName,
+                  code: errorCodeOf(error),
+               });
+            },
+         )
+         .finally(() => {
+            this.extractStatusRefresh = undefined;
+         });
+      return this.extractStatusRefresh;
+   }
+
+   /**
+    * Each extract target's state on this replica, for `/status`
+    * (`ExtractStatus`), or undefined when the package declares none. `/status`
+    * is answered from memory, so this is the state last read, read again in
+    * the background once it is a second old: a bind or a build refreshes it
+    * at once, and a poll converges within one more.
+    */
+   public extractStatusesNow():
+      | components["schemas"]["ExtractStatus"][]
+      | undefined {
+      if (!extractBinderOf(this.malloyConfig)) return undefined;
+      const cache = this.extractStatusCache;
+      // A bind that changed the entries is read again at once.
+      const bound = JSON.stringify(
+         this.mz
+            .boundTables()
+            .boundExtractEntries()
+            .map((e) => [e.physicalTableName, e.dataAsOf, e.extract]),
+      );
+      if (
+         !cache ||
+         cache.bound !== bound ||
+         Date.now() - cache.at > EXTRACT_STATUS_STALE_MS
+      ) {
+         void this.refreshExtractStatuses(bound);
+      }
+      return cache && cache.statuses.length > 0 ? cache.statuses : undefined;
    }
 
    /** The plan of a package that declares no persist source. */

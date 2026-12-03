@@ -247,6 +247,18 @@ function committedAt(m: Materialization): number {
  * without them the reclaim would delete the run's record and leave its tables
  * with nothing that names them.
  */
+/**
+ * Whether an entry is an extract's generation: its `extract`, or a table
+ * named as one (`<name>__x<16 hex>__g<n>`), as a run's write targets name
+ * it without the entry.
+ */
+function isExtractTableEntry(entry: ManifestEntry): boolean {
+   return (
+      entry.extract !== undefined ||
+      /__x[0-9a-f]{16}__g[1-9][0-9]*$/i.test(entry.physicalTableName ?? "")
+   );
+}
+
 function reclaimableEntries(m: Materialization): ManifestEntry[] {
    const entries = Object.values(m.manifest?.entries ?? {});
    const named = new Set(entries.map((e) => recordedTableKey(e)));
@@ -1515,9 +1527,20 @@ export class Reclaimer {
       // referenced, another package's now, or in an unloaded version's
       // in-memory duckdb), for a caller that must not read them as dropped.
       skipped?: ManifestEntry[],
+      // Whether an extract's generation may be dropped: only an archived or
+      // deleted version's own auto-run tables (docs/extracts.md, "Garbage
+      // collection"). Every other reclaim keeps them: deleting a run is
+      // record-only for an extract, a host's generations are the host's,
+      // and an incremental generation's table is an earlier one's.
+      dropsExtracts = false,
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
+      if (!dropsExtracts) {
+         const kept = entries.filter(isExtractTableEntry);
+         skipped?.push(...kept);
+         entries = entries.filter((e) => !isExtractTableEntry(e));
+      }
       const reach = dropReach(
          environment,
          environmentName,
@@ -2347,6 +2370,9 @@ export class Reclaimer {
             reclaimableEntries(m),
             stillReferenced,
             connectionFor,
+            undefined,
+            // An archived or deleted version's own auto-run generations.
+            true,
          );
          await this.repository.deleteMaterialization(m.id);
          if (owed.length > 0) {

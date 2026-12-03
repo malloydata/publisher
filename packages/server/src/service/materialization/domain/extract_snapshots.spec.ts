@@ -29,19 +29,19 @@ describe("pinning a generation's table to its snapshot", () => {
    it("replaces the qualified path with a subquery read at the snapshot, keeping Malloy's alias", () => {
       expect(
          pinSnapshots(
-            'SELECT base."id" FROM "lake"."extracts"."orders__x0123456789abcdef__g1" as base',
+            'SELECT base."id" FROM "xsnaplake"."extracts"."orders__x0123456789abcdef__g1" as base',
             pins,
          ),
       ).toBe(
-         'SELECT base."id" FROM (SELECT * FROM "lake"."extracts"."orders__x0123456789abcdef__g1" AT (VERSION => 7)) as base',
+         'SELECT base."id" FROM (SELECT * FROM "xsnaplake"."extracts"."orders__x0123456789abcdef__g1" AT (VERSION => 7)) as base',
       );
       expect(
          pinSnapshots(
-            "SELECT 1 FROM lake.extracts.ORDERS__X0123456789ABCDEF__G1 b JOIN lake.extracts.orders__x0123456789abcdef__g1 c ON true",
+            "SELECT 1 FROM xsnaplake.extracts.ORDERS__X0123456789ABCDEF__G1 b JOIN xsnaplake.extracts.orders__x0123456789abcdef__g1 c ON true",
             pins,
          ),
       ).toBe(
-         "SELECT 1 FROM (SELECT * FROM lake.extracts.ORDERS__X0123456789ABCDEF__G1 AT (VERSION => 7)) b JOIN (SELECT * FROM lake.extracts.orders__x0123456789abcdef__g1 AT (VERSION => 7)) c ON true",
+         "SELECT 1 FROM (SELECT * FROM xsnaplake.extracts.ORDERS__X0123456789ABCDEF__G1 AT (VERSION => 7)) b JOIN (SELECT * FROM xsnaplake.extracts.orders__x0123456789abcdef__g1 AT (VERSION => 7)) c ON true",
       );
    });
 
@@ -49,10 +49,10 @@ describe("pinning a generation's table to its snapshot", () => {
       for (const sql of [
          "SELECT orders__x0123456789abcdef__g1 FROM t",
          "SELECT a.orders__x0123456789abcdef__g1.x FROM t a",
-         "SELECT 'lake.extracts.orders__x0123456789abcdef__g1' FROM t",
-         "SELECT 1 -- lake.extracts.orders__x0123456789abcdef__g1\nFROM t",
-         "SELECT 1 /* lake.extracts.orders__x0123456789abcdef__g1 */ FROM t",
-         "SELECT E'\\' lake.extracts.orders__x0123456789abcdef__g1' FROM t",
+         "SELECT 'xsnaplake.extracts.orders__x0123456789abcdef__g1' FROM t",
+         "SELECT 1 -- xsnaplake.extracts.orders__x0123456789abcdef__g1\nFROM t",
+         "SELECT 1 /* xsnaplake.extracts.orders__x0123456789abcdef__g1 */ FROM t",
+         "SELECT E'\\' xsnaplake.extracts.orders__x0123456789abcdef__g1' FROM t",
       ]) {
          expect(pinSnapshots(sql, pins)).toBe(sql);
       }
@@ -85,11 +85,11 @@ describe("expiring snapshots", () => {
          0, 1, 3,
       ]);
       expect(expirableSnapshots([], new Set())).toEqual([]);
-      expect(expireSnapshotsSql("lake", [])).toBeUndefined();
-      expect(expireSnapshotsSql("lake", [0, 3])).toBe(
-         "CALL ducklake_expire_snapshots('lake', versions => [0, 3])",
+      expect(expireSnapshotsSql("xsnaplake", [])).toBeUndefined();
+      expect(expireSnapshotsSql("xsnaplake", [0, 3])).toBe(
+         "CALL ducklake_expire_snapshots('xsnaplake', versions => [0, 3])",
       );
-      expect(() => expireSnapshotsSql("lake", [1.5])).toThrow();
+      expect(() => expireSnapshotsSql("xsnaplake", [1.5])).toThrow();
    });
 });
 
@@ -99,7 +99,7 @@ describe("generations as snapshots of a DuckLake catalog", () => {
    const rows = async (sql: string) =>
       (await lake.runSQL(sql)).rows as Record<string, unknown>[];
    const address = "orders__x0123456789abcdef";
-   const table = `lake.extracts.${address}__g1`;
+   const table = `xsnaplake.extracts.${address}__g1`;
    const snapshots: Record<number, number> = {};
 
    beforeAll(async () => {
@@ -107,25 +107,27 @@ describe("generations as snapshots of a DuckLake catalog", () => {
       await lake.runSQL("INSTALL ducklake");
       await lake.runSQL("LOAD ducklake");
       await lake.runSQL(
-         `ATTACH 'ducklake:${path.join(tmp, "meta.ducklake")}' AS lake (DATA_PATH '${path.join(tmp, "data")}/')`,
+         `ATTACH 'ducklake:${path.join(tmp, "meta.ducklake")}' AS xsnaplake (DATA_PATH '${path.join(tmp, "data")}/')`,
       );
-      await lake.runSQL("CREATE SCHEMA lake.extracts");
+      await lake.runSQL("CREATE SCHEMA xsnaplake.extracts");
       // Generation 1, full; an unrelated commit; generations 2 and 3, each
       // a delta on generation 1's table in one tagged transaction.
       const commit = async (generation: number, body: string[]) => {
          await lake.runSQL("BEGIN TRANSACTION");
          for (const sql of body) await lake.runSQL(sql);
-         await lake.runSQL(tagCommitSql("lake", address, generation));
+         await lake.runSQL(tagCommitSql("xsnaplake", address, generation));
          await lake.runSQL("COMMIT");
       };
       await commit(1, [`CREATE TABLE ${table} AS SELECT * FROM range(3) r(i)`]);
-      await lake.runSQL("CREATE TABLE lake.extracts.other AS SELECT 1 AS a");
+      await lake.runSQL(
+         "CREATE TABLE xsnaplake.extracts.other AS SELECT 1 AS a",
+      );
       await commit(2, [
          `DELETE FROM ${table} WHERE i = 0`,
          `INSERT INTO ${table} SELECT * FROM range(10, 12)`,
       ]);
       await commit(3, [`INSERT INTO ${table} VALUES (99)`]);
-      for (const t of await taggedSnapshots(rows, "lake", [address])) {
+      for (const t of await taggedSnapshots(rows, "xsnaplake", [address])) {
          snapshots[t.generation] = t.snapshot;
       }
    });
@@ -148,7 +150,7 @@ describe("generations as snapshots of a DuckLake catalog", () => {
    it("finds each generation's snapshot by its tag, and no one else's", async () => {
       expect(Object.keys(snapshots).map(Number)).toEqual([1, 2, 3]);
       expect(
-         await taggedSnapshots(rows, "lake", ["other__x0000000000000000"]),
+         await taggedSnapshots(rows, "xsnaplake", ["other__x0000000000000000"]),
       ).toEqual([]);
    });
 
@@ -160,14 +162,14 @@ describe("generations as snapshots of a DuckLake catalog", () => {
 
    it("expires only the snapshots it lists, so a kept generation still reads after its files are cleaned up", async () => {
       const all = (
-         await rows("SELECT snapshot_id FROM lake.snapshots() ORDER BY 1")
+         await rows("SELECT snapshot_id FROM xsnaplake.snapshots() ORDER BY 1")
       ).map((r) => Number(r.snapshot_id));
       const keep = new Set([snapshots[1], snapshots[3]]);
       await lake.runSQL(
-         expireSnapshotsSql("lake", expirableSnapshots(all, keep))!,
+         expireSnapshotsSql("xsnaplake", expirableSnapshots(all, keep))!,
       );
       await lake.runSQL(
-         "CALL ducklake_cleanup_old_files('lake', cleanup_all => true)",
+         "CALL ducklake_cleanup_old_files('xsnaplake', cleanup_all => true)",
       );
       expect((await read(1)) as unknown[]).toEqual([0, 1, 2]);
       expect((await read(3)) as unknown[]).toEqual([1, 2, 10, 11, 99]);

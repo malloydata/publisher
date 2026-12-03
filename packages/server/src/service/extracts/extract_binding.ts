@@ -108,7 +108,10 @@ import {
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
-import { pinSnapshots, taggedSnapshots } from "./extract_snapshots";
+import {
+   pinSnapshots,
+   taggedSnapshots,
+} from "../materialization/domain/extract_snapshots";
 import {
    EXTRACT_DECLARATIONS_HEADER,
    extractRawSqlMessage,

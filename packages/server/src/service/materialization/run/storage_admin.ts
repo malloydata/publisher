@@ -36,6 +36,11 @@ import {
 } from "../domain/storage_table_path";
 import { resultRows } from "./build_read_cost";
 import {
+   expirableSnapshots,
+   expireSnapshotsSql,
+   taggedSnapshots,
+} from "../domain/extract_snapshots";
+import {
    assertSupportedDestination,
    destinationAllowlist,
    lockDownDestinationSession,
@@ -241,12 +246,34 @@ export async function cleanupStorageFiles(params: {
       const dataPath = cfg.storage?.bucketUrl;
       await lockDownDestinationSession(session, dataPath ? [dataPath] : []);
       const catalog = escapeSQL(destinationName);
-      const expired = resultRows(
+      // An explicit list, never a cut-off: every snapshot older than it but
+      // an extract generation's, which a bound manifest or a serving replica
+      // may read `AT (VERSION => …)` (domain/extract_snapshots.ts). This
+      // server cannot see every replica's binding, so it keeps them all; a
+      // host expires a generation's snapshot itself, by version list, once
+      // nothing names it.
+      const older = resultRows(
          await session.runSQL(
-            `CALL ducklake_expire_snapshots('${catalog}', older_than => ` +
-               `TIMESTAMPTZ '${snapshotsOlderThan.toISOString()}')`,
+            `SELECT snapshot_id FROM ducklake_snapshots('${catalog}') ` +
+               `WHERE snapshot_time < TIMESTAMPTZ '${snapshotsOlderThan.toISOString()}'`,
          ),
+      ).map((r) => Number(r.snapshot_id));
+      const all = resultRows(
+         await session.runSQL(
+            `SELECT max(snapshot_id) AS head FROM ducklake_snapshots('${catalog}')`,
+         ),
+      ).map((r) => Number(r.head));
+      const tagged = await taggedSnapshots(
+         async (sql) => resultRows(await session.runSQL(sql)),
+         destinationName,
+         undefined,
       );
+      const expire = expirableSnapshots(
+         [...older, ...all],
+         new Set(tagged.map((t) => t.snapshot)),
+      );
+      const call = expireSnapshotsSql(destinationName, expire);
+      const expired = call ? resultRows(await session.runSQL(call)) : [];
       const deleted = resultRows(
          await session.runSQL(
             `CALL ducklake_cleanup_old_files('${catalog}', older_than => ` +
