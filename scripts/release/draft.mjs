@@ -99,7 +99,8 @@ export function shippedOf(record, { onNpm, imageExists }) {
   return shipped;
 }
 
-function onNpm(name, version) {
+/** Whether npm has `name@version`; any answer but E404 is an error. */
+export function onNpm(name, version) {
   try {
     execFileSync("npm", ["view", `${name}@${version}`, "version"], {
       encoding: "utf8",

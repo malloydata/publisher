@@ -18,7 +18,9 @@
 // (record.mjs, finishedTags), never because its GitHub Release is published:
 // anyone with push access can publish a draft by hand. In order:
 //  1. A draft whose tag does not exist is a staging that never reached its
-//     tag. It claimed nothing, so it is deleted.
+//     tag. It claimed nothing, so it is deleted. A tag that carries a record,
+//     did not finish and has no release left was abandoned, unless part of it
+//     is on npm: then its release was deleted by hand, and the run fails.
 //  2. A release, draft or published, whose tag carries a record and is not
 //     finished was tagged but not finished. Everything it publishes was built,
 //     checked and staged before the tag, so it is finished first. Its draft is
@@ -45,7 +47,9 @@ import {
   downloadAssets,
   INTERNAL_FILES,
   listReleases,
+  onNpm,
   RELEASE_BOT,
+  shippedOf,
 } from "./draft.mjs";
 import { lastRelease } from "./git.mjs";
 import { repo, request } from "./github.mjs";
@@ -60,6 +64,7 @@ import {
   checkTarballs,
   finishedTags,
   localRecord,
+  unfinishedTags,
   verifyRecord,
 } from "./record.mjs";
 import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
@@ -159,6 +164,25 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     firstTagOf: (tag) => localRecord(tag)?.tags[0] ?? null,
     finished,
   });
+
+  // A release tagged but not finished is resumed from its GitHub Release. One
+  // with no release left was abandoned when nothing of it shipped. When part
+  // of it shipped, its release was deleted by hand, and nothing here can
+  // finish it: say so, rather than move past a version npm already has.
+  const ours = new Set(
+    releases.filter((r) => r.author === RELEASE_BOT).map((r) => r.tag),
+  );
+  for (const tag of unfinishedTags(finished)) {
+    const record = localRecord(tag);
+    if (record.tags[0] !== tag || ours.has(tag)) continue;
+    const shipped = shippedOf(record, { onNpm, imageExists: () => false });
+    if (shipped.length) {
+      console.error(
+        `::error title=Release record::${tag} is tagged, not finished and partly shipped (${shipped.join("; ")}), but its GitHub Release is gone, so it cannot be resumed. A person has to finish it; nothing is released until then.`,
+      );
+      process.exit(1);
+    }
+  }
 
   for (const draft of stale) {
     await request(
