@@ -14449,10 +14449,6 @@ components:
             `reason`'s prose: `table-owned-elsewhere` (the build's `name=` is
             held by a table this package does not own),
             `table-ownership-unverified` (who holds it could not be read), or
-            `extract-precision-lost` (an extract's build met a timestamp with a
-            digit past the microsecond; `reason` is the finding's message and
-            `extractFinding` carries it with its fix; previous generations keep
-            serving, and with none bound the extract stays `not_built`),
             `contract_capture_failed` (the build wrote its table but could not
             read back its column contract, `ManifestEntry.contract`, which a
             table must carry to be served from). `contract_capture_failed` is
@@ -14510,7 +14506,13 @@ components:
             `retryable: true`, and `refused` and `refusalReason` absent.
             `instruction_unresolved` (an instruction no source in the run's
             build plan resolves to, so nothing was built for it; not
-            `retryable` until the caller reads the plan again). Every
+            `retryable` until the caller reads the plan again).
+            `extract-precision-lost` (in development: an extract's build met a
+            timestamp with a digit past the microsecond; `reason` is the
+            finding's message and `extractFinding` carries it with its fix;
+            previous generations keep serving, and with none bound the extract
+            stays `not_built`). It is not `retryable`: a rebuild fails the same
+            way until the origin's data or the model changes. Every
             instructed source ends in `entries` or `failures`: one the run's
             plan refused since the caller read it is a refusal carrying the
             plan's reason, and any other unmatched instruction fails with this

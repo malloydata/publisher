@@ -9694,15 +9694,18 @@ components:
               description: Why this source failed, in the words the warehouse or compiler reported, redacted against the source's
                 connection.
             reason:
-              description: "Present exactly when the eligibility check refused the source before any build ran, so
-                retrying returns the same answer until the model changes: the check's reason. One flat list: `RefusalReason`'s
+              description: "Present when the source was refused, or failed for a reason a client may branch on: the
+                eligibility check's codes, the two build-time shape codes, and `EXTRACT_PRECISION_LOST`, which the origin's
+                data decides, so a rebuild can succeed once the data changes. A refusal by the eligibility check, before
+                any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
                 compile-time codes, which it repeats and adds to as `RefusalReason` does, and two build-time ones: `NOT_DUCKDB_PORTABLE`
                 (the built table's captured shape does not compile in DuckDB, so a storage destination cannot serve it)
                 or `PUBLIC_SURFACE_UNKNOWN` (the source's public columns could not be determined, so a storage build
                 refuses rather than store columns the source hides), and, in development, `EXTRACT_PRECISION_LOST` (an
                 extract's build met a timestamp with a digit past the microsecond; `message` is the finding's message and
                 `extractFinding` carries it with its fix; previous generations keep serving, and with none bound the
-                extract stays `not_built`)."
+                extract stays `not_built`). An open set: a client treats a reason it does not know as a generic build
+                failure."
               type: string
               enum:
                 - FREE_PARAMETER

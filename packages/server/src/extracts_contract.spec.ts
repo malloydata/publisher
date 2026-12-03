@@ -1233,8 +1233,27 @@ describe("the extracts contract", () => {
       expect(propertyOf(v1.SourceFailure, "reason")?.enum).toContain(
          "EXTRACT_PRECISION_LOST",
       );
-      expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(
-         "`extract-precision-lost` (an extract's build met a timestamp",
+      const v0Code = flat(propertyOf(v0.SourceFailure, "code")?.description);
+      expect(v0Code).toContain(
+         "`table-ownership-unverified` (who holds it could not be read), or `contract_capture_failed`",
+      );
+      expect(v0Code).toContain(
+         "`extract-precision-lost` (in development: an extract's build met a timestamp",
+      );
+      expect(v0Code).toContain(
+         "It is not `retryable`: a rebuild fails the same way until the origin's data or the model changes.",
+      );
+      expect(v0Code.indexOf("`extract-precision-lost`")).toBeGreaterThan(
+         v0Code.indexOf("`instruction_unresolved`"),
+      );
+      const v1Reason = flat(
+         propertyOf(v1.SourceFailure, "reason")?.description,
+      );
+      expect(v1Reason).toContain(
+         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, and `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes.",
+      );
+      expect(v1Reason).toContain(
+         "a client treats a reason it does not know as a generic build failure",
       );
       for (const phrase of [
          "a column that compares punctuation-insensitively (`extract-collation-unsupported`), which no inferred `compare=` can acknowledge",
