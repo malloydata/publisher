@@ -1,0 +1,154 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Release-to-release checks on publisher.db, run on a pull request that can
+# change what the store holds or how it is migrated (docs/migrations.md):
+#
+# upgrade: the last released server (`@malloy-publisher/server@latest`)
+# builds materializations, then this pull request's build starts on the same
+# server root and data and must keep serving them (hammer/upgrade/run.ts,
+# also nightly). Needs Docker for a throwaway Postgres.
+#
+# downgrade: this pull request's build writes a store, then the last released
+# server starts on it without re-initializing and must list and serve the
+# same; then this build reopens it, applies no migration and serves the same
+# (hammer/store/downgrade.ts). This is what makes "rollback is running the
+# previous release" true, and what a migration marked compatibleWithPrior
+# promises. No Docker and no warehouse.
+#
+# The in-process tier runs on every pull request in test:unit and
+# test:integration: each migration against every release's declared schema,
+# and the stores 0.10.7, 0.17.1 and 0.18.10 wrote, upgraded by a second
+# process (src/storage/migrations/migrations.spec.ts,
+# tests/integration/store_migrations/).
+
+name: store migrations
+
+on:
+  pull_request:
+    paths:
+      - "packages/server/src/storage/**"
+      - "packages/server/tests/fixtures/stores/**"
+      - "packages/server/tests/integration/store_migrations/**"
+      - "hammer/store/**"
+      - "hammer/upgrade/**"
+      - "hammer/lib/**"
+      - ".github/workflows/store-migrations.yml"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Release to upgrade from and downgrade to (x.y.z); empty means npm's latest"
+        required: false
+        default: ""
+
+env:
+  BUN_VERSION: 1.4.4
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  upgrade:
+    name: upgrade (latest release -> this PR)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the server
+        run: bun run build:server-only
+        working-directory: packages/server
+      - name: Run the upgrade test
+        env:
+          HAMMER_LOG_DIR: ${{ runner.temp }}/upgrade-logs
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -o pipefail
+          mkdir -p "$HAMMER_LOG_DIR"
+          args=()
+          if [ -n "$RELEASE" ]; then
+            if ! [[ "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::release must be a release version (x.y.z or x.y.z-pre)"
+              exit 1
+            fi
+            args+=(--from "$RELEASE")
+          fi
+          bun hammer/upgrade/run.ts "${args[@]}" 2>&1 | tee "$HAMMER_LOG_DIR/upgrade.log"
+      - name: Job summary
+        if: always()
+        env:
+          REPORT: ${{ runner.temp }}/upgrade-logs/upgrade-report.json
+        run: bun hammer/upgrade/summary.ts "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report and logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-logs
+          path: ${{ runner.temp }}/upgrade-logs
+          if-no-files-found: warn
+          retention-days: 14
+
+  downgrade:
+    name: downgrade (this PR -> latest release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Build the server
+        run: bun run build:server-only
+        working-directory: packages/server
+      - name: Run the downgrade test
+        env:
+          HAMMER_LOG_DIR: ${{ runner.temp }}/downgrade-logs
+          HAMMER_STORE_WORK_DIR: ${{ runner.temp }}/downgrade-work
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -o pipefail
+          mkdir -p "$HAMMER_LOG_DIR"
+          args=(--built)
+          if [ -n "$RELEASE" ]; then
+            if ! [[ "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::release must be a release version (x.y.z or x.y.z-pre)"
+              exit 1
+            fi
+            args+=(--to "$RELEASE")
+          fi
+          bun hammer/store/downgrade.ts "${args[@]}" 2>&1 | tee "$HAMMER_LOG_DIR/downgrade.log"
+      - name: Upload the report and logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: downgrade-logs
+          path: |
+            ${{ runner.temp }}/downgrade-logs
+            ${{ runner.temp }}/downgrade-work/**/*.log
+          if-no-files-found: warn
+          retention-days: 14

@@ -12,6 +12,7 @@ import { DuckDBConnection, isUniqueViolation } from "./DuckDBConnection";
 import { createDuckDBRepository } from "./DuckDBRepository";
 import type { ResourceRepository } from "../DatabaseInterface";
 import { initializeSchema } from "./schema";
+import { forgetMigrationLedger } from "../../test_helpers/pre_ledger_store";
 
 const ENV_ID = "env-1";
 const PKG = "sales";
@@ -932,8 +933,10 @@ describe("versions schema upgrade", () => {
          await repo.commitPublish(newVersion(v), never);
       }
       await repo.setVersionManifestPath(ENV_ID, PKG, "2.0.0", "s3://m.json");
-      // As the reconcile leaves a store that predates the column: added, NULL.
+      // As a store that predates the column holds it once it is added: NULL,
+      // and with no ledger, so the next boot runs migration 0016's backfill.
       await db.run("UPDATE versions SET host_owned = NULL");
+      await forgetMigrationLedger(db);
       // 3.0.0 a host built (and cleared, so it names no manifest); 4.0.0
       // only this server did.
       for (const [id, version, mode] of [

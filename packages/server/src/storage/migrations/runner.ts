@@ -1,0 +1,248 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The migration runner (docs/migrations.md): applies the migrations this
+// build knows that the store has not recorded, in id order, one transaction
+// each, and records each in `schema_migrations` inside its transaction.
+
+import { logger } from "../../logger";
+import type { DuckDBConnection } from "../duckdb/DuckDBConnection";
+import {
+   readShape,
+   shapeDifferences,
+   shapeOfFreshStore,
+} from "../duckdb/schema_shape";
+import { MIGRATIONS } from "./index";
+import { type Migration, migrationChecksum, migrationLabel } from "./migration";
+
+export const LEDGER_TABLE = "schema_migrations";
+
+/** The ledger, in the plan's portable DDL (publisher-v1.md, "Catalog records"). */
+const LEDGER_DDL = `
+   CREATE TABLE IF NOT EXISTS ${LEDGER_TABLE} (
+      version INTEGER PRIMARY KEY,
+      name VARCHAR NOT NULL,
+      checksum VARCHAR NOT NULL,
+      compatible_with_prior BOOLEAN NOT NULL,
+      applied_at TIMESTAMP NOT NULL
+   )
+`;
+
+export interface LedgerRow {
+   version: number;
+   name: string;
+   checksum: string;
+   compatible_with_prior: boolean;
+   applied_at: Date | string;
+}
+
+/**
+ * The store recorded a migration this build does not know and that says the
+ * release before it cannot read the store. Thrown before anything is
+ * written, so the store is left as it was.
+ */
+export class StoreTooNewError extends Error {
+   readonly code = "PUBLISHER_STORE_TOO_NEW";
+   constructor(readonly unknown: LedgerRow[]) {
+      super(
+         `PUBLISHER_STORE_TOO_NEW: publisher.db was migrated by a newer release ` +
+            `(${unknown.map((row) => migrationLabel({ id: row.version, name: row.name })).join(", ")}) ` +
+            `that this release cannot read. Run that release or a newer one; publisher.db was not changed.`,
+      );
+      this.name = "StoreTooNewError";
+   }
+}
+
+/**
+ * After every migration, the store still differs from the shape this build's
+ * migrations declare. Nothing this build runs can repair it: it was changed
+ * by hand, by an unreleased build, or by an older release's `--init` that
+ * left the ledger behind.
+ */
+export class StoreSchemaMismatchError extends Error {
+   readonly code = "PUBLISHER_STORE_SCHEMA_MISMATCH";
+   constructor(readonly differences: string[]) {
+      super(
+         `PUBLISHER_STORE_SCHEMA_MISMATCH: publisher.db does not match the schema this release's migrations declare: ` +
+            `${differences.join("; ")}. Restore a backup of publisher.db, or start with --initialize-storage, ` +
+            `which rebuilds the store from the config and discards what was created through the API.`,
+      );
+      this.name = "StoreSchemaMismatchError";
+   }
+}
+
+export interface MigrateResult {
+   /** Labels of the migrations this call applied, in order. */
+   applied: string[];
+   /** Recorded migrations this build does not know, all compatible with it. */
+   newer: string[];
+}
+
+/**
+ * Bring the store up to `migrations`, then refuse it unless it holds the
+ * shape they declare.
+ *
+ * Refuses, before writing anything, a store that recorded a migration this
+ * build does not know whose `compatible_with_prior` is false
+ * (`PUBLISHER_STORE_TOO_NEW`). A recorded migration whose checksum differs
+ * from this build's is logged, not refused: the shape check after it is what
+ * decides whether the store is usable.
+ */
+export async function migrate(
+   db: DuckDBConnection,
+   migrations: readonly Migration[] = MIGRATIONS,
+): Promise<MigrateResult> {
+   assertWellFormed(migrations);
+   await db.run(LEDGER_DDL);
+   const recorded = await db.all<LedgerRow>(
+      `SELECT version, name, checksum, compatible_with_prior, applied_at FROM ${LEDGER_TABLE} ORDER BY version`,
+   );
+   const known = new Map(migrations.map((m) => [m.id, m]));
+   const latestKnown = migrations.length
+      ? migrations[migrations.length - 1].id
+      : 0;
+
+   const newer = recorded.filter((row) => row.version > latestKnown);
+   const incompatible = newer.filter((row) => !row.compatible_with_prior);
+   if (incompatible.length > 0) {
+      throw new StoreTooNewError(incompatible);
+   }
+   if (newer.length > 0) {
+      logger.info(
+         "publisher.db was migrated by a newer release; every migration this release does not know says it can still be read, so it is opened as is",
+         {
+            newer: newer.map((row) =>
+               migrationLabel({ id: row.version, name: row.name }),
+            ),
+         },
+      );
+   }
+
+   const applied = new Set(recorded.map((row) => row.version));
+   for (const row of recorded) {
+      const migration = known.get(row.version);
+      if (migration && row.checksum !== migrationChecksum(migration)) {
+         logger.error(
+            "A migration publisher.db recorded differs from this release's copy of it; the schema check that follows decides whether the store can be used",
+            {
+               code: "store_migration_checksum_mismatch",
+               migration: migrationLabel(migration),
+               recorded: row.checksum,
+               expected: migrationChecksum(migration),
+            },
+         );
+      }
+   }
+
+   const result: MigrateResult = {
+      applied: [],
+      newer: newer.map((row) =>
+         migrationLabel({ id: row.version, name: row.name }),
+      ),
+   };
+   const startedAll = Date.now();
+   for (const migration of migrations) {
+      if (applied.has(migration.id)) {
+         continue;
+      }
+      const label = migrationLabel(migration);
+      const started = Date.now();
+      await db.transaction(async (tx) => {
+         const applyStatements = async () => {
+            for (const statement of migration.statements) {
+               await tx.run(statement);
+            }
+         };
+         if (migration.run) {
+            await migration.run(tx, applyStatements);
+         } else {
+            await applyStatements();
+         }
+         await tx.run(
+            `INSERT INTO ${LEDGER_TABLE} (version, name, checksum, compatible_with_prior, applied_at) VALUES (?, ?, ?, ?, ?)`,
+            [
+               migration.id,
+               migration.name,
+               migrationChecksum(migration),
+               migration.compatibleWithPrior,
+               new Date().toISOString(),
+            ],
+         );
+      });
+      result.applied.push(label);
+      logger.debug(`publisher.db: applied migration ${label}`, {
+         durationMs: Date.now() - started,
+      });
+   }
+   if (result.applied.length > 0) {
+      logger.info(
+         `publisher.db: applied ${result.applied.length} migration(s), ${result.applied[0]} to ${result.applied[result.applied.length - 1]}`,
+         { durationMs: Date.now() - startedAll },
+      );
+   }
+
+   await assertDeclaredShape(db, migrations);
+   return result;
+}
+
+/**
+ * Refuse the store unless it holds every table and column `migrations`
+ * declare, at the declared type, nullability, default and constraints. The
+ * declared shape is what the same migrations build in an empty in-memory
+ * database, so it has no second definition to drift from.
+ */
+export async function assertDeclaredShape(
+   db: DuckDBConnection,
+   migrations: readonly Migration[] = MIGRATIONS,
+): Promise<void> {
+   const declared = await shapeOfFreshStore(async (scratch) => {
+      for (const migration of migrations) {
+         await scratch.transaction(async (tx) => {
+            const applyStatements = async () => {
+               for (const statement of migration.statements) {
+                  await tx.run(statement);
+               }
+            };
+            if (migration.run) {
+               await migration.run(tx, applyStatements);
+            } else {
+               await applyStatements();
+            }
+         });
+      }
+   });
+   const differences = shapeDifferences(declared, await readShape(db));
+   if (differences.length > 0) {
+      throw new StoreSchemaMismatchError(differences);
+   }
+}
+
+/** The ledger, oldest first; [] when the store has none. */
+export async function readLedger(db: DuckDBConnection): Promise<LedgerRow[]> {
+   const present = await db.all<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+      [LEDGER_TABLE],
+   );
+   if (present.length === 0) {
+      return [];
+   }
+   return db.all<LedgerRow>(
+      `SELECT version, name, checksum, compatible_with_prior, applied_at FROM ${LEDGER_TABLE} ORDER BY version`,
+   );
+}
+
+/** Ids 1, 2, 3, … with no gap or repeat, and names a label can carry. */
+function assertWellFormed(migrations: readonly Migration[]): void {
+   migrations.forEach((migration, index) => {
+      if (migration.id !== index + 1) {
+         throw new Error(
+            `Migration ${migrationLabel(migration)} is at position ${index + 1}: ids run 1, 2, 3, … in order`,
+         );
+      }
+      if (!/^[a-z0-9_]+$/.test(migration.name)) {
+         throw new Error(
+            `Migration ${migration.id} has name "${migration.name}": use snake_case`,
+         );
+      }
+   });
+}
