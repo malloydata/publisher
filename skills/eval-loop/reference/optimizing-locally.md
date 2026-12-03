@@ -16,9 +16,10 @@ affected: it reloads the watched package.
 
 ## The commands, start to finish
 
-`E` is `python3 skills/eval-loop/scripts/eval.py` and `R` is
-`python3 skills/eval-loop/scripts/record.py --set <set> --out <work>/opt`,
-both run from a clone of this repository.
+`E` is `python3 skills/eval-loop/scripts/eval.py`. `R <verb>` is
+`python3 skills/eval-loop/scripts/record.py <verb> --set <set> --out <work>/opt`:
+the verb comes first, then the flags. Both run from a clone of this
+repository.
 
     # 1. a truth package for the target, outside the target's folder
     python3 skills/eval-answer/scripts/init_truth_package.py \
@@ -42,7 +43,8 @@ Then start Claude Code in the clone and say, for example:
 > Read skills/eval-loop/workflows/concepts.md and
 > skills/eval-loop/reference/optimizing-locally.md, then run
 > skills/eval-loop/workflows/measure-quality.md on `<target>`. The set is
-> `<set>`. R is `python3 skills/eval-loop/scripts/record.py --set <set> --out <work>/opt`.
+> `<set>`. `R <verb>` is `python3 skills/eval-loop/scripts/record.py <verb> --set <set> --out <work>/opt`
+> (the verb first, then the flags).
 
 Use `improve-quality.md` to improve the model, `measure-latency.md` and
 `improve-latency.md` for speed, `review-set.md` to accept or reject keys.

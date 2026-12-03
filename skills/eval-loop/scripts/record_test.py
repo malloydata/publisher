@@ -2594,6 +2594,16 @@ class VocabularyTest(unittest.TestCase):
             for w in HOST_WORDS:
                 self.assertFalse(w in text, f"{f.relative_to(PKG)} says {w!r}")
 
+    def test_no_doc_puts_a_flag_before_the_verb(self):
+        # record.py takes its verb first: `record.py --set S set-rows` fails
+        # with "invalid choice". A doc that defines R that way breaks every
+        # command a reader builds from it.
+        docs = sorted((HERE.parent).rglob("*.md"))
+        for f in docs:
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                self.assertNotRegex(line, r"record\.py --(set|out|workdir|env-file)\b",
+                                    f"{f.relative_to(PKG)}:{n} puts a flag before record.py's verb")
+
     def test_every_R_verb_in_markdown_exists(self):
         verbs = set(record.VERBS)
         docs = [*(PKG / "workflows").rglob("*.md"), *(PKG / "skill_sets").rglob("*.md"),
