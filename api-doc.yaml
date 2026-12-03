@@ -5281,7 +5281,7 @@ components:
             dead instance was still draining, when that instance closes. A
             connection whose own setup crashes DuckDB is not listed: it
             answers 424 `CONNECTION_SETUP_CRASHED`, which a restart would
-            rerun, so it is not listed. A connection or destination the environment's
+            usually rerun, so it is not listed. A connection or destination the environment's
             current config no longer names drops out. Names only, never paths. Present only when
             something is down, so a healthy server omits the field.
             `GET /health/liveness?strict=true` reads this same list: it answers
@@ -11668,7 +11668,7 @@ components:
             configuration, so no request reruns the setup and a retry fails
             the same way and a server restart reruns the same setup, so a
             restart helps only when the cause was outside the configuration
-            (a file the setup SQL reads, say). Fix the connection; an edit of
+            (a file the setup reads, say). Fix the connection; an edit of
             that connection clears the latch, and an unrelated edit does not.
             A file connection whose attach crashed also keeps its file refused
             until a restart: a lookup of the edited connection that meets that
