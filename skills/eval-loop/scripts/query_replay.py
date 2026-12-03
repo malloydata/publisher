@@ -14,9 +14,12 @@ No answering agent and no judge run. The queries come from `--from`:
                   time the same work
 
 or from `--queries <file>`, a workload file: one JSON object per line with
-`query` and optionally `count`, `modelPath`, `givens`, `qid`. That is for the
-queries people ran, from a host's logs. Each query's `count` weighs it in
-`weighted_ms`, the total by how often each query ran.
+`query` and optionally `count`, `modelPath`, `givens`, `qid` and `surface`. That
+is for the queries people ran, from a host's logs. Each query's `count` weighs
+it in `weighted_ms`, the total by how often each query ran, and `surface`
+splits it by what asked (reference/query-performance.md has the format). A
+notebook `modelPath` resolves to the model it imports; a model the package no
+longer serves is left out, counted.
 
 Each query is sent over REST once as a warm-up and then `--repeats` times. The
 warm-up is not counted: the first call after a load compiles the model. The
@@ -80,10 +83,11 @@ import argparse
 import hashlib
 import json
 import pathlib
+import posixpath
 import re
 import statistics
 import sys
-from typing import Any
+from typing import Any, Callable
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
@@ -154,13 +158,68 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
         if not isinstance(count, int) or isinstance(count, bool) or count < 1:
             raise SystemExit(f"Invalid count on {path}:{n}: expected a whole number of 1 or "
                              f"more, got {count!r}. Fix: leave it out for a query that ran once")
+        surface = r.get("surface")
+        if surface is not None and (not isinstance(surface, str) or not surface.strip()):
+            raise SystemExit(f"Invalid surface on {path}:{n}: expected a short text such as "
+                             f'"dashboard" or "ai", got {surface!r}. Fix: leave it out when unknown')
         if qid in merged:
             merged[qid]["count"] += count
         else:
             merged[qid] = {"qid": qid, "tags": r.get("tags") or [], "query": r["query"],
                            "givens": r.get("givens"), "modelPath": model, "count": count,
                            "source": source_of(r["query"])}
+        if surface:
+            # One query asked from two surfaces is still one query to time;
+            # its runs are kept per surface, so the time splits by them.
+            sc = merged[qid].setdefault("surfaces", {})
+            sc[surface.strip()] = sc.get(surface.strip(), 0) + count
+    for q in merged.values():
+        if q.get("surfaces"):
+            named = sum(q["surfaces"].values())
+            if named < q["count"]:
+                q["surfaces"][rules.UNNAMED_SURFACE] = q["count"] - named
     return sorted(merged.values(), key=lambda q: q["qid"])
+
+
+NOTEBOOK_IMPORT = re.compile(r"""^\s*import\s+(?:\{[^}]*\}\s+from\s+)?["']([^"']+\.malloy)["']""", re.M)
+
+
+def notebook_model(path: str, text: str | None) -> str | None:
+    """The model a `.malloynb` imports, as a path in the package, or None
+    when it imports none, or more than one (which model a query used is then
+    not known)."""
+    found = sorted(set(NOTEBOOK_IMPORT.findall(text or "")))
+    if len(found) != 1:
+        return None
+    return posixpath.normpath(posixpath.join(posixpath.dirname(path), found[0]))
+
+
+def resolve_models(queries: list[dict[str, Any]], served: set[str] | None,
+                   read: Callable[[str], str | None]) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """The queries that can be replayed, and those left out, by why.
+
+    A `modelPath` ending `.malloynb` is replaced by the model the notebook
+    imports: the compile route refuses a notebook path, and the query reads
+    that model's sources. A notebook that imports no model, or several, is
+    left out. A query whose model the server no longer serves (`served`, the
+    package's model paths) is left out too: the model was renamed or deleted
+    since the log was written. `served` None (the list could not be read)
+    keeps every model."""
+    kept, out = [], {"notebook": [], "gone": []}
+    for q in queries:
+        model = q.get("modelPath")
+        if model and model.endswith(".malloynb"):
+            resolved = notebook_model(model, read(model))
+            if not resolved:
+                out["notebook"].append(q["qid"])
+                continue
+            q = {**q, "modelPath": resolved, "notebook": model}
+            model = resolved
+        if served is not None and model and model not in served:
+            out["gone"].append(q["qid"])
+            continue
+        kept.append(q)
+    return kept, out
 
 
 def queries_from(run: pathlib.Path, default_model: str | None) -> list[dict[str, Any]]:
@@ -282,6 +341,9 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     calls += [call(i, bust) for i in range(1, a.repeats + 1)]
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
+    for k in ("surfaces", "notebook"):
+        if q.get(k):
+            row[k] = q[k]
     row["count"] = q.get("count") or 1
     errors = [c["error"] for c in calls if c["error"]]
     if errors:
@@ -402,6 +464,8 @@ def bytes_total(rows: list[dict[str, Any]], weighted: bool) -> float | None:
     return sum(b * (c if weighted else 1) for b, c in got) if got else None
 
 
+
+
 def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, Any]:
     ok = [r for r in rows if not r.get("error")]
     med = [r["median_ms"] for r in ok]
@@ -454,6 +518,9 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         # result cache answers repeats.
         "weighted_cost_bytes": bytes_total(ok, weighted=True),
         "cost_bytes_unreported": sum(1 for r in ok if r.get("query_cost_bytes") is None),
+        # Each query's time by how often each surface ran it, when the
+        # workload says which surface (a dashboard, an agent) asked.
+        "by_surface": rules.by_surface(ok),
         "by_source": dict(sorted(by_source.items(), key=lambda kv: -kv[1]["total_ms"])),
     }
 
@@ -717,6 +784,28 @@ def pin_version(a: argparse.Namespace) -> dict[str, Any] | None:
             "latest": bool(v.get("latest")), "served": "publisher", "pinned": True}
 
 
+def served_models(a: argparse.Namespace) -> set[str] | None:
+    """The model paths the server serves for the package, or None when the
+    list cannot be read (then no query is left out for its model)."""
+    try:
+        return set(publisher_rest.model_paths(a.publisher, a.environment, a.package,
+                                              getattr(a, "target_version", None)))
+    except Exception:  # noqa: BLE001 -- unknown is not "gone"
+        return None
+
+
+def notebook_text(a: argparse.Namespace, cfg: config.Config, path: str) -> str | None:
+    """A notebook's text: from the model's directory on disk when the set
+    names one, else as the server serves it."""
+    repo = cfg.get("model", "repo")
+    if repo and (pathlib.Path(repo) / path).is_file():
+        return (pathlib.Path(repo) / path).read_text()
+    try:
+        return publisher_rest.package_models(a.publisher, a.environment, a.package, [path]).get(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     held = [f for f in ("run.json", "results.jsonl") if (a.out / f).exists()]
     if held:
@@ -726,6 +815,15 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         default_model = a.model_path or cfg.set_meta.get("targetModelPath")
         queries = workload(a.queries, default_model)
         origin = a.queries
+        queries, dropped = resolve_models(queries, served_models(a), lambda p: notebook_text(a, cfg, p))
+        if dropped["notebook"]:
+            print(f"! left out {len(dropped['notebook'])} queries logged against a notebook that imports no "
+                  f"one model, so the model they read is not known: {', '.join(dropped['notebook'][:8])}",
+                  flush=True)
+        if dropped["gone"]:
+            print(f"! left out {len(dropped['gone'])} queries whose model {a.package} no longer serves "
+                  f"(renamed or deleted since they were logged): {', '.join(dropped['gone'][:8])}",
+                  flush=True)
     else:
         src_meta = json.loads((a.from_run / "run.json").read_text())
         default_model = (a.model_path or src_meta.get("modelPath")
@@ -836,6 +934,9 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     for src, v in list(s["by_source"].items())[:8]:
         print(f"  source {src:30s} {v['queries']:3d} queries  {v['total_ms']:>10.1f} ms"
               + (f"  {v['slow']} slow" if v["slow"] else ""))
+    for name, v in (s.get("by_surface") or {}).items():
+        print(f"  surface {name:29s} {v['queries']:3d} queries  {v['runs']:6d} runs  "
+              f"{v['weighted_ms']:>12.1f} ms weighted")
     if s["live_fallback"]:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")
     if s["materialization_mode"] == "simulated":

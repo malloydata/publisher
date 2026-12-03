@@ -8,7 +8,7 @@
 Step 2 of the optimization loop (reference/optimization-loop.md), for speed:
 the queries people actually ran, each with how often it ran, in the format
 `query-replay --queries` reads (one JSON object per line: `query`, `count`,
-`modelPath`, `givens`).
+`modelPath`, `givens`, and `surface` when the rows name one).
 
 Two inputs:
 
@@ -18,10 +18,12 @@ Two inputs:
   model path in the URL. Only at debug level: at info the body is left out,
   and the access record, which is logged at info, never holds the query text.
 - **`--rows`**: a JSONL file of executed queries from anywhere else, such as
-  Credible's request logs (the `query_executions` source of the logs
+  a host's request logs (the `query_executions` source of its logs
   package). Each line needs `query` (or `queryName` with an optional
   `sourceName`), `modelPath` and `package`, and may carry `givens`,
-  `givenKeys` (given names without values) and `count`.
+  `givenKeys` (given names without values), `count` and `surface` (what
+  asked it: `dashboard`, `ai`; the same query from two surfaces stays two
+  lines, so a replay can split its time by surface).
 
 A query that names givens without their values cannot be replayed as it ran:
 it is left out and counted, never guessed. Failed queries (status not 2xx)
@@ -85,13 +87,14 @@ def from_rows(lines: Iterable[str], package: str) -> Iterable[dict[str, Any]]:
             yield {"skip": "names givens without their values"}
             continue
         yield {"query": query_text(r), "modelPath": r.get("modelPath"),
-               "givens": r.get("givens") or None, "count": int(r.get("count") or 1)}
+               "givens": r.get("givens") or None, "count": int(r.get("count") or 1),
+               "surface": r.get("surface") or None}
 
 
 def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """(one line per distinct query with its count, most frequent first;
     how many of each kind were left out)."""
-    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    merged: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     skipped: dict[str, int] = {}
     for it in items:
         if "skip" in it:
@@ -100,7 +103,8 @@ def workload(items: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
         if not it.get("query") or not it.get("modelPath"):
             skipped["no query text or model path"] = skipped.get("no query text or model path", 0) + 1
             continue
-        key = (it["query"], it["modelPath"], json.dumps(it.get("givens"), sort_keys=True))
+        key = (it["query"], it["modelPath"], json.dumps(it.get("givens"), sort_keys=True),
+               it.get("surface") or "")
         if key in merged:
             merged[key]["count"] += it["count"]
         else:

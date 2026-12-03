@@ -1856,6 +1856,9 @@ def main(argv: list[str] | None = None) -> int:
            "served": a.served,
            "unmergeable": sim_stuck,
            "weighted_ms": sum(r["median_ms"] * (r.get("count") or 1) for r in rows),
+           # The replay's time split by the surface that asked each query,
+           # when its workload named one (rules.by_surface).
+           "weighted_ms_by_surface": rules.by_surface(rows),
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),
            "packageErrors": errors, "options": opts, "predictions": preds}
     write(sims / label, sim)

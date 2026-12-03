@@ -676,5 +676,56 @@ class Replay(unittest.TestCase):
         self.assertEqual(names[:2], ["1.2.0 (unpublished)", "1.1.0 (unpublished)"])
 
 
+
+
+class WorkloadRows(unittest.TestCase):
+    """What a workload line may say beyond the query: the surface that asked
+    it, and a model path a notebook or a rename has left behind."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def wl(self, *rows):
+        p = self.tmp / "w.jsonl"
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return qr.workload(p, "m.malloy")
+
+    def test_runs_are_kept_per_surface_and_the_time_splits_by_them(self):
+        qs = self.wl({"query": "run: a -> b", "count": 4, "surface": "dashboard"},
+                     {"query": "run: a -> b", "count": 1, "surface": "ai"},
+                     {"query": "run: c -> d", "count": 2})
+        one = next(q for q in qs if q["query"] == "run: a -> b")
+        self.assertEqual((one["count"], one["surfaces"]), (5, {"dashboard": 4, "ai": 1}))
+        rows = [{**q, "median_ms": 10.0, "error": None, "served_from": ["none"]} for q in qs]
+        by = qr.summarize(rows, None)["by_surface"]
+        self.assertEqual(by["dashboard"], {"queries": 1, "runs": 4, "weighted_ms": 40.0})
+        self.assertEqual(by["ai"]["weighted_ms"], 10.0)
+        self.assertEqual(by[qr.rules.UNNAMED_SURFACE]["runs"], 2)
+        self.assertIsNone(qr.summarize([{**rows[1], "surfaces": None}], None)["by_surface"])
+
+    def test_a_surface_that_is_not_text_is_refused_with_the_fix(self):
+        with self.assertRaises(SystemExit) as e:
+            self.wl({"query": "run: a -> b", "surface": 3})
+        self.assertIn("Fix:", str(e.exception))
+
+    def test_a_notebook_resolves_to_the_model_it_imports_and_gone_models_drop(self):
+        qs = self.wl({"query": "run: a -> b", "modelPath": "nb/story.malloynb"},
+                     {"query": "run: a -> c", "modelPath": "two.malloynb"},
+                     {"query": "run: a -> d", "modelPath": "old.malloy"},
+                     {"query": "run: a -> e", "modelPath": "m.malloy"})
+        texts = {"nb/story.malloynb": '>>>malloy\nimport "../m.malloy"\nrun: a -> b',
+                 "two.malloynb": 'import "m.malloy"\nimport "x.malloy"'}
+        kept, out = qr.resolve_models(qs, {"m.malloy", "x.malloy"}, texts.get)
+        self.assertEqual(sorted(q["query"] for q in kept), ["run: a -> b", "run: a -> e"])
+        nb = next(q for q in kept if q["query"] == "run: a -> b")
+        self.assertEqual((nb["modelPath"], nb["notebook"]), ("m.malloy", "nb/story.malloynb"))
+        self.assertEqual((len(out["notebook"]), len(out["gone"])), (1, 1))
+        # The served list unknown: nothing is dropped for its model.
+        kept, out = qr.resolve_models(qs, None, texts.get)
+        self.assertEqual((len(kept), out["gone"]), (3, []))
+
 if __name__ == "__main__":
     unittest.main()

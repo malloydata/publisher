@@ -63,6 +63,14 @@ class Rows(unittest.TestCase):
         self.assertEqual(got, [{"query": "run: a -> b", "modelPath": "m.malloy", "count": 40}])
         self.assertEqual(skipped, {"names givens without their values": 1})
 
+    def test_a_surface_is_kept_and_keeps_its_runs_apart(self):
+        rows = [json.dumps(r) for r in (
+            {"package": "p", "modelPath": "m.malloy", "query": "run: a -> b", "count": 3, "surface": "dashboard"},
+            {"package": "p", "modelPath": "m.malloy", "query": "run: a -> b", "count": 1, "surface": "ai"},
+            {"package": "p", "modelPath": "m.malloy", "query": "run: a -> b", "count": 2, "surface": "ai"})]
+        got, _ = wl.workload(wl.from_rows(rows, "p"))
+        self.assertEqual(sorted((g["surface"], g["count"]) for g in got), [("ai", 3), ("dashboard", 3)])
+
 
 if __name__ == "__main__":
     unittest.main()

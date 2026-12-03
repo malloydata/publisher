@@ -78,3 +78,26 @@ def weighted_percentile(pairs: list[tuple[float, int]], p: float) -> float | Non
         if seen >= p * total:
             return v
     return xs[-1][0]
+
+
+# The surface of a workload run that named none (`surface` on a workload line).
+UNNAMED_SURFACE = "(not named)"
+
+
+def by_surface(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]] | None:
+    """Per surface a workload names (`surface` on its lines): the queries it
+    ran, how many runs, and their time weighted by those runs. None when no
+    line named one."""
+    if not any(r.get("surfaces") for r in rows):
+        return None
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        if r.get("median_ms") is None:
+            continue  # not timed: no time to split
+        counts = r.get("surfaces") or {UNNAMED_SURFACE: r.get("count") or 1}
+        for name, n in counts.items():
+            s = out.setdefault(name, {"queries": 0, "runs": 0, "weighted_ms": 0.0})
+            s["queries"] += 1
+            s["runs"] += n
+            s["weighted_ms"] = round(s["weighted_ms"] + r["median_ms"] * n, 1)
+    return dict(sorted(out.items(), key=lambda kv: -kv[1]["weighted_ms"]))

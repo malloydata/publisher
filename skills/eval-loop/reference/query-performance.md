@@ -87,8 +87,20 @@ run, and how often. `--queries <file>` replays a workload file in place of
 ```
 
 `query` is the Malloy. `count` is how many times it ran (default 1), and
-`modelPath`, `givens` and `qid` are optional. The same query on two lines is
-one query whose counts add. A query with no `qid` is named by a hash of its
+`modelPath`, `givens`, `qid` and `surface` are optional. The same query on two
+lines is one query whose counts add.
+
+- `surface` is a short free text naming what asked the query, such as
+  `dashboard` or `ai`. When any line has one, `weighted_ms` and the replay's
+  summary also split by surface (`by_surface`), and runs with no surface are
+  counted under `(not named)`. One query asked from two surfaces is still
+  timed once.
+- A `modelPath` ending `.malloynb` is replaced by the one model that notebook
+  imports, since the compile route refuses a notebook path. A notebook that
+  imports no model, or several, cannot be resolved: its queries are left out,
+  and the replay prints how many.
+- A query whose `modelPath` the package no longer serves (renamed or deleted
+  since it was logged) is left out, and the replay prints how many. A query with no `qid` is named by a hash of its
 text, givens and model, so it has the same name in tomorrow's file and two
 days' replays compare query by query. A host's logs are the usual source:
 `scripts/workload_from_logs.py` writes the file from a Publisher log at debug
