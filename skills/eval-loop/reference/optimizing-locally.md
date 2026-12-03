@@ -97,6 +97,18 @@ Put it in `<set>`, the folder a run works on. Paths resolve from the file.
 `[storage]` out and the conductor asks you whether you want local files or a
 loader command, and writes your answer here.
 
+Leave `[published]` out on a local run: it names a host that holds the
+target's published version, and a laptop has none. Each measurement then
+prints "no [published] in eval.toml: the served model is not compared with
+the published version". That line is expected. Do not add `[published]` to
+silence it.
+
+**Run improve from a different session than the one that wrote the set.**
+An agent that authored or derived the keys has seen them, and the improve
+loop's conductor must never see a golden (the blind rule in
+`workflows/concepts.md`). Write or import the set in one Claude Code
+session, then start a new one to run `improve-quality`.
+
 ## Which skills the answerer holds
 
 The answerer holds the skills of one manifest group, so a run measures the
