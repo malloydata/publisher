@@ -1676,11 +1676,32 @@ class SetRowsTest(Base):
                                                    "golden": {"kind": "scalar", "value": {"n": 1},
                                                               "status": "verified"}}) + "\n")
         self.assertEqual(self.R("set-rows", "--from", str(d))[0], 0)
-        self.assertEqual(self.tables(), [f"opt_case__{record.slug(TARGET)}_seed",
-                                         f"opt_golden__{record.slug(TARGET)}_seed",
-                                         f"opt_set_meta__{record.slug(TARGET)}_seed"])
+        names = self.tables()
+        self.assertEqual([n.rsplit("_", 1)[0] for n in names],
+                         [f"opt_{t}__{record.slug(TARGET)}_seed" for t in ("case", "golden", "set_meta")])
+        self.assertEqual(len({n.rsplit("_", 1)[1] for n in names}), 1)  # one batch, named by its content
         (g,) = self.rows("opt_golden__")
         self.assertEqual((g["key"], g["revision"], g["status"]), (f"{TARGET}|a", "1", "verified"))
+
+    def a_set(self, status="provisional", value=1):
+        d = self.tmp / "s"
+        (d / "gold").mkdir(parents=True, exist_ok=True)
+        (d / "set.json").write_text(json.dumps({"targetPackage": TARGET}))
+        (d / "cases.jsonl").write_text(json.dumps({"qid": "a", "question": "q", "split": "dev",
+                                                   "golden": {"kind": "scalar", "value": {"n": value},
+                                                              "status": status}}) + "\n")
+        return d
+
+    def test_push_refuses_a_loaded_batch_whose_rows_changed_and_names_it(self):
+        (self.set / "eval.toml").write_text(f'[storage]\nkind = "local"\ndir = "{self.tmp / "store"}"\n')
+        d = self.a_set()
+        self.R("set-rows", "--from", str(d), "--batch", "fixed")
+        self.assertEqual(self.R("push")[0], 0)
+        self.a_set(value=2)
+        self.R("set-rows", "--from", str(d), "--batch", "fixed")
+        msg = self.refused("push")
+        self.assertIn("opt_golden__fixed.csv", msg)
+        self.assertIn("still holds the old rows", msg)
 
 
 class ReviewTest(Base):
@@ -1947,7 +1968,7 @@ class NamesTest(unittest.TestCase):
                   record.table_name("log_sample", f"{wf}_ask_20261231")]
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
-        names += [record.table_name(t, f"{record.slug(TARGET)}_seed") for t in ("case", "golden", "set_meta")]
+        names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))

@@ -41,7 +41,9 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R sample-logs keys [--minutes 7]
   R set-rows --from DIR [--batch NAME]
                     store a set directory as case, golden and set_meta rows
-                    (a first set for a target, or a migration)
+                    (a first set for a target, or a migration). With no
+                    --batch the batch is named by a hash of its rows, so a
+                    changed set is a new batch
   R review [--accept QIDS] [--reject QIDS] [--retire QIDS] [--select QIDS]
            [--reviewer WHO]
                     a person's decisions on the set, as rows: accept or reject
@@ -2583,11 +2585,17 @@ def cmd_set_rows(a) -> int:
         raise Refused("set.json names no targetPackage.", "--target <package>")
     st = State.load(a.out)
     wf = st.get("workflow") or ""
-    batch = a.batch or f"{slug(target)}_seed"
     rows = set_store.rows_from_set(src, target, wf, now())
+    # The default batch name carries a hash of what it holds, so storing a
+    # changed set again is a new batch, never the old name with new content.
+    content = {t: [{k: v for k, v in r.items() if k not in ("at", "workflow_run_id")} for r in rs]
+               for t, rs in rows.items()}
+    digest = hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()[:8]
+    batch = a.batch or f"{slug(target)}_seed_{digest}"
     for t in ("case", "golden", "set_meta"):
         write(a.out, t, batch, rows[t])
-    print(f"# {target}: {len(rows['case'])} case(s), {len(rows['golden'])} golden(s), set.json", file=sys.stderr)
+    print(f"# {target}: {len(rows['case'])} case(s), {len(rows['golden'])} golden(s), set.json "
+          f"(batch {batch})", file=sys.stderr)
     return 0
 
 
@@ -2937,7 +2945,7 @@ def storage(a) -> dict:
             raise Refused("[storage] kind = \"command\" names neither append nor create.",
                           "append = \"<loader> {database} {table} {parquet} --key {key}\", "
                           "create = \"<loader> {database} {name} {csv}\"")
-        if a.database:
+        if getattr(a, "database", None):
             st["database"] = a.database
         if not st.get("database"):
             raise Refused("[storage] kind = \"command\" names no database.", "database = \"<name>\"")
@@ -3032,6 +3040,16 @@ def cmd_push(a) -> int:
     done = a.out / ".loaded"
     loaded = [l.split("\t") for l in done.read_text().splitlines() if l.strip()] if done.is_file() else []
     seen = {r[0] for r in loaded}
+    # A batch is loaded once, by name. One whose CSV changed after it was
+    # loaded would never reach storage, so refuse before loading anything.
+    shas = {r[0]: r[2] for r in loaded if len(r) > 2}
+    stale = sorted(f.name for f in a.out.glob(f"{PREFIX}*.csv")
+                   if f.name in shas and digests(f)[0] != shas[f.name])
+    if stale:
+        raise Refused(f"{len(stale)} batch(es) were loaded before and have changed since, so storage still "
+                      f"holds the old rows: {', '.join(stale)}.",
+                      "store the new rows under a new batch name (R set-rows without --batch names it "
+                      "by its content; else --batch <new name>), then R push")
     failed = 0
     if st["kind"] == "local":
         init_local_store(st["dir"])
@@ -3046,7 +3064,7 @@ def cmd_push(a) -> int:
         loaded.append([f.name, name])
         seen.add(f.name)
         with done.open("a") as m:
-            m.write(f"{f.name}\t{name}\n")
+            m.write(f"{f.name}\t{name}\t{digests(f)[0]}\n")
     if st["kind"] == "local":
         print(f"# history_model.py reads it with --local {st['dir']}", file=sys.stderr)
     else:
