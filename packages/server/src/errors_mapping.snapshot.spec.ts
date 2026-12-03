@@ -25,6 +25,7 @@ import {
    CompileRefusedError,
    ConflictError,
    ConnectionAuthError,
+   ConnectionSetupCrashedError,
    ConnectionError,
    ConnectionFailedError,
    ConnectionNotFoundError,
@@ -37,6 +38,10 @@ import {
    ContainerNotFoundError,
    DatabaseBusyError,
    DryRunCapacityError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   StoreUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    EnvironmentNotFoundError,
    FrozenConfigError,
    SimulationActiveError,
@@ -51,6 +56,7 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   DuckDBQueryCrashedError,
    MaterializationNotFoundError,
    ModelCompilationError,
    ModelNotFoundError,
@@ -362,6 +368,11 @@ const CASES: Array<[string, () => unknown]> = [
       "ConnectionPoolExhaustedError",
       () => new ConnectionPoolExhaustedError("The connection pool is full."),
    ],
+   [
+      "DuckDBInstanceUnrecoverableError",
+      () => new DuckDBInstanceUnrecoverableError(),
+   ],
+   ["StoreUnrecoverableError", () => new StoreUnrecoverableError()],
    ["ResultTruncatedError", () => new ResultTruncatedError(50000, 99000)],
    ["ResultShapeError", () => new ResultShapeError()],
    [
@@ -504,6 +515,17 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ConnectionSetupCrashedError",
+      () => new ConnectionSetupCrashedError("INTERNAL"),
+   ],
+   [
+      "DuckDBQueryCrashedError",
+      () =>
+         new DuckDBQueryCrashedError(
+            "Query execution failed: this request crashed the connection's database engine (a DuckDB INTERNAL error); do not resend it unchanged.",
+         ),
+   ],
+   [
       "TableOwnershipError owned elsewhere",
       () =>
          new TableOwnershipError(
@@ -635,6 +657,17 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
+      "ManifestBindFailedError (transient)",
+      () =>
+         new ManifestBindFailedError(
+            "s3://bucket/manifest.json",
+            new Error("sorry, too many clients already"),
+            false,
+            undefined,
+            true,
+         ),
+   ],
+   [
       "ManifestBindFailedError (invalid)",
       () =>
          new ManifestBindFailedError(
@@ -676,6 +709,11 @@ const CASES: Array<[string, () => unknown]> = [
             "pg",
             "Connection 'pg' has no free database session: this server opens at most 10 at a time for it, and none came free within 30 s. Retry once fewer queries are running on this connection.",
          ),
+   ],
+   ["DuckDBInstanceReplacingError", () => new DuckDBInstanceReplacingError()],
+   [
+      "DuckLakeCatalogUnavailableError",
+      () => new DuckLakeCatalogUnavailableError("lake"),
    ],
    [
       "DryRunCapacityError",

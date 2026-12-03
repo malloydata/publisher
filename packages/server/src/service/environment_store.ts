@@ -56,11 +56,18 @@ import {
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
 import {
+   storageDestinationRoot,
    validateConnectionSqlFields,
    validateReservedAttachNames,
 } from "./connection_config";
+import {
+   type HeldDownConnection,
+   heldDownConnections,
+} from "./duckdb_instance_sharing";
 import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
+import { isTransientDatabaseError } from "../transient_database_errors";
+import { errMessage } from "../utils";
 import {
    Environment,
    STAGING_DIR_NAME,
@@ -108,6 +115,75 @@ function codesField(message: string): { codes?: string[] } {
 type LoadError = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
 >[number];
+
+export type UnrecoverableEntry = NonNullable<
+   components["schemas"]["ServerStatus"]["unrecoverable"]
+>[number];
+
+/**
+ * The held-down scopes a live environment owns, by environment, kind and
+ * name, each once: its connection (the scope's root is the environment's
+ * path) or storage destination (the destination root) that its current
+ * config still names, or its package's sandbox (the package's directory,
+ * with the `versionId` of a loaded version). The roots the sharing module
+ * records are mapped here and never leave it. A scope nothing live owns (a
+ * deleted environment, a connection or destination the config no longer
+ * names, a package version not loaded, a connection test's temp root, a
+ * build session's work directory, a connection built outside any scope) is
+ * in neither this list nor the probe; the log names it.
+ */
+export function unrecoverableEntries(
+   held: readonly HeldDownConnection[],
+   environments: Iterable<
+      [
+         string,
+         Pick<
+            Environment,
+            | "getEnvironmentPath"
+            | "hasStorageDestination"
+            | "listApiConnections"
+            | "loadedPackageAt"
+         >,
+      ]
+   >,
+): UnrecoverableEntry[] {
+   const listed = new Map<string, UnrecoverableEntry>();
+   for (const { owner, root, connection } of held) {
+      if (
+         owner !== "environment" &&
+         owner !== "destination" &&
+         owner !== "package"
+      ) {
+         continue;
+      }
+      for (const [environment, loaded] of environments) {
+         const environmentPath = loaded.getEnvironmentPath();
+         let entry: UnrecoverableEntry | undefined;
+         if (
+            owner === "environment" &&
+            root === environmentPath &&
+            loaded.listApiConnections().some((c) => c.name === connection)
+         ) {
+            entry = { environment, kind: "connection", name: connection };
+         } else if (
+            owner === "destination" &&
+            root === storageDestinationRoot(environmentPath) &&
+            loaded.hasStorageDestination(connection)
+         ) {
+            entry = { environment, kind: "destination", name: connection };
+         } else if (owner === "package") {
+            const found = loaded.loadedPackageAt(root);
+            if (found) {
+               entry = { environment, kind: "package", ...found };
+            }
+         }
+         if (!entry) continue;
+         listed.set(JSON.stringify(entry), entry);
+         break;
+      }
+   }
+   return [...listed.values()];
+}
 
 /**
  * One environment's packages under `/status` `loadErrors`.
@@ -855,14 +931,14 @@ export class EnvironmentStore
                const fetchFrom = local
                   ? sourceLocation
                   : safeJoinUnderRoot(mountRoot, configured.name);
-               const publish = () =>
+               const publishFrom = (from: string) => () =>
                   versions.publish(
                      configured.name,
                      (stagingPath) =>
                         this.downloadPackageInto(
                            environmentName,
                            configured.name,
-                           fetchFrom,
+                           from,
                            stagingPath,
                         ),
                      {
@@ -871,19 +947,42 @@ export class EnvironmentStore
                         validate: (loaded) => formatPublishRejections(loaded),
                      },
                   );
+               const publish = publishFrom(fetchFrom);
                try {
                   await publish();
                } catch (error) {
                   // A refused publish places nothing. A local location can be
                   // read again, so the package's next access publishes it
-                  // again (Environment.setConfiguredPublishRetry); a remote
+                  // again (Environment.setConfiguredPublishRetry). A remote
                   // one's mount is removed below, so its reads answer this
-                  // error until the next --init.
+                  // error until the next --init, unless the database was
+                  // only busy: then the copy boot fetched is kept, and the
+                  // package is published again from it, as a local one is,
+                  // without fetching the location again.
+                  const kept =
+                     !local && isTransientDatabaseError(error)
+                        ? await this.keepConfiguredMount(
+                             environment,
+                             configured.name,
+                             fetchFrom,
+                          )
+                        : undefined;
                   if (local) {
                      environment.setConfiguredPublishRetry(
                         configured.name,
                         publish,
                         () => localPackageFingerprint(sourceLocation),
+                     );
+                  } else if (kept) {
+                     environment.setConfiguredPublishRetry(
+                        configured.name,
+                        publishFrom(kept),
+                        undefined,
+                        () =>
+                           fs.promises.rm(kept, {
+                              recursive: true,
+                              force: true,
+                           }),
                      );
                   } else {
                      environment.setConfiguredPublishRefused(
@@ -927,6 +1026,43 @@ export class EnvironmentStore
                   error,
                }),
             );
+      }
+   }
+
+   /**
+    * Move a remote package's boot mount (`mount`, inside the boot's staging
+    * folder, which is removed after the boot publish) to a folder of its own
+    * under the environment's `.staging`, so a publish retried after a
+    * transient database error reads what boot fetched without fetching the
+    * location again. Returns the new folder, or undefined when it could not
+    * be moved (the package is then refused, as before). A server stopped
+    * while it is kept leaves it behind, and the next boot's sweep of
+    * `.staging` removes it.
+    */
+   private async keepConfiguredMount(
+      environment: Environment,
+      packageName: string,
+      mount: string,
+   ): Promise<string | undefined> {
+      // Dot-prefixed, so no package's own staging (`<pkg>-<uuid>`) shares it.
+      const kept = safeJoinUnderRoot(
+         environment.getEnvironmentPath(),
+         STAGING_DIR_NAME,
+         `.configured-retry-${crypto.randomUUID()}`,
+      );
+      try {
+         await fs.promises.rename(mount, kept);
+         return kept;
+      } catch (error) {
+         logger.warn(
+            "Could not keep a remote package's boot copy to publish it again; it is refused until the next --init",
+            {
+               environmentName: environment.getEnvironmentName(),
+               packageName,
+               error: errMessage(error),
+            },
+         );
+         return undefined;
       }
    }
 
@@ -2123,6 +2259,10 @@ export class EnvironmentStore
       if (loadErrors.length > 0) {
          status.loadErrors = loadErrors;
       }
+      const unrecoverable = this.getUnrecoverable();
+      if (unrecoverable.length > 0) {
+         status.unrecoverable = unrecoverable;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2159,6 +2299,16 @@ export class EnvironmentStore
             ? { message: redactStorageUrls(e.message) }
             : {}),
       }));
+   }
+
+   /**
+    * What `/status`, `get_status` and the strict liveness probe all read as
+    * `unrecoverable`, from memory alone: the connections, storage
+    * destinations and package sandboxes of a live environment that no lookup
+    * reopens until a restart ({@link unrecoverableEntries}).
+    */
+   public getUnrecoverable(): UnrecoverableEntry[] {
+      return unrecoverableEntries(heldDownConnections(), this.environments);
    }
 
    /**

@@ -983,6 +983,20 @@ Freshness windows still apply at serve time. The cost is that a column change ma
 upstream could not be read is served across until a read sees it. A busy reload that keeps its
 models does the same.
 
+A manifest bind reads the columns of every table it binds. When that read fails on a transient
+database error for a table at an address the package serves from a stored table now, the bind
+stops before it applies anything: the tables bound before keep serving, `manifestBindingStatus`
+reads `bind_failed`, and `boundManifestUri` and `boundManifestDigest` still name the manifest bound
+before, so a host that checks the digest sees the new build has not landed. The bind is tried again
+in the background with the same backoff and window as other transient work (a new bind of a
+different manifest, not a retry, starts a window of its own), and once the window passes `/status` reports it with `stale: true`,
+`transient: true`, `attempts` and `lastError`; the previous binding serves until a bind succeeds. A
+refusable bind (a version's `PUT …/manifest`, or a `PATCH` naming a `manifestLocation`) answers 503
+`MANIFEST_BIND_FAILED` with `Retry-After`, and applies nothing. The manifest bound now, named again,
+stays `bound`, serving its tables as last read. A table at an address served live now (nothing bound
+yet, a new source, a table unread before), and a read that fails for any other reason, bind as
+before: that table answers live and is read again.
+
 A stored table is still withdrawn on an unread upstream when the read fails for a permanent reason
 (a refused login, a revoked grant), and when a rebind kept a file whose recompile failed (most often
 a table it reads was dropped) and cannot read that file's upstream.
@@ -2194,9 +2208,11 @@ each query would be answered from one, and what only the host can say. The desig
 Start the server with `PUBLISHER_MATERIALIZE_SIMULATE=true` (or `--materialize-simulate`) and
 `--watch-env <environment>`. A workspace `create-malloy-package` scaffolds does both: its `npm start`
 and `reset` scripts carry `--materialize-simulate` beside `--watch-env`, and
-`npm start -- --no-materialize-simulate` starts it without (see [scaffolding.md](scaffolding.md)). This release simulates **direct connections** (DuckDB, Postgres,
-BigQuery and the rest, read with your own credentials). Predicting a host's plan through a
-`publisher` proxy, and its DuckLake lake, comes later: those facts are `not_knowable_locally`.
+`npm start -- --no-materialize-simulate` starts it without (see [scaffolding.md](scaffolding.md)). A source on a **direct connection** (DuckDB, Postgres,
+BigQuery and the rest) is read with your own credentials. A source on a `publisher` proxy is planned
+as the type of the host connection the proxy stands for (see **A proxy's remote type**
+below), and its stats come from the host. Reading the host's DuckLake lake, and the facts only the
+host's configuration decides, come later: those facts are `not_knowable_locally`.
 
 **What a simulated build makes.** On each load, reload and save that compiles, the package's plan is
 compiled as a run compiles it and the run's instructions derived as an auto-run derives them, so each
@@ -2390,7 +2406,15 @@ simulation it is rejected, as before.
 **A proxy's remote type.** Every `publisher` proxy under `connections` is now recorded with the type
 of the connection it proxies (`duckdb`, `ducklake`, `postgres`, ...), read from its remote's
 `getConnection` answer. Planning against a host needs the type: the proxy's dialect is the remote's,
-and a dialect does not tell DuckDB from DuckLake. A `publisher` destination entry's type is not
+and a dialect does not tell DuckDB from DuckLake. Under simulation, an unversioned package plans a
+`storage=` source on a proxy as that type: a Postgres, BigQuery or Snowflake source is admitted, a
+DuckLake source is refused for author SQL as on the host, and any other type is refused with a message
+that says the host would refuse it too. A proxy whose host named no type is refused as a proxy. Its
+simulated stats are the host's (`method: "host"`), except for a table named without a schema on a
+host other than DuckLake: the host would read a bare name in a schema this server does not know, so
+that table's catalog is read through the proxy instead. When the destination `storage=` names is not
+declared on this server, the table is still simulated, its queries are answered live, and a
+`destination` fact says so. A `publisher` destination entry's type is not
 recorded yet: no destination connection is built for it, so the coming simulation reads the lake's
 type itself.
 

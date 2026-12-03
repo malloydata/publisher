@@ -19,7 +19,7 @@ import {
    AccessDeniedError,
    BadRequestError,
    CompileRefusedError,
-   DatabaseBusyError,
+   isLoadRefusal,
    ModelCompilationError,
    NotQueryableError,
    PackageManifestError,
@@ -84,6 +84,7 @@ import {
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
+import { explainUnresolvedTables } from "./unresolved_table_problem";
 import {
    PARAMETER_DEFAULT_NOT_LITERAL_CODE,
    undescribableParameterDefaults,
@@ -244,6 +245,8 @@ interface CompileContext extends CompileRequest {
       PackageMaterialization["getBuildManifestEntries"]
    >;
    runtime: Runtime;
+   /** The text the compile reads at `url`, or undefined when it cannot. */
+   readText: (url: string) => Promise<string | undefined>;
    /** Append-scope text that may be a document, gated cell by cell. */
    documentCandidate: boolean;
    runEarlyGate: () => Promise<void>;
@@ -575,6 +578,14 @@ async function openCompileContext(
       hasExactGateModel,
       boundManifestEntries,
       runtime,
+      readText: async (url: string) => {
+         try {
+            const raw = await interceptingReader.readURL(new URL(url));
+            return typeof raw === "string" ? raw : raw.contents;
+         } catch {
+            return undefined;
+         }
+      },
       documentCandidate,
       runEarlyGate,
       tagProblems,
@@ -759,7 +770,7 @@ async function compileFile(ctx: CompileContext): Promise<CompileSourceResult> {
             ...result.problems,
             ...ctx.tagProblems([
                materializationCheckSkipped(
-                  error instanceof ServiceUnavailableError
+                  isLoadRefusal(error)
                      ? error.message
                      : "the package did not compile with this file in it",
                ),
@@ -932,7 +943,12 @@ async function loadAppendBase(
       const appendBase = runtime.loadModel(pathToFileURL(modelPath));
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
-   } catch (error) {
+   } catch (thrown) {
+      const error = await explainUnresolvedTables(
+         thrown,
+         (name) => runtime.connections.lookupConnection(name),
+         ctx.readText,
+      );
       // The detail stays server-side: returning the absolute `modelPath`
       // would answer "does this file exist and is it readable" for any path
       // a caller names. `warn`, not `error`: a caller typo reaches here, and
@@ -1228,7 +1244,13 @@ async function compileVirtualFile(
       };
    } catch (thrown) {
       // The translator's plain Error is a compile problem, not a server fault.
-      const error = translatorMalloyError(thrown) ?? thrown;
+      const error =
+         translatorMalloyError(thrown) ??
+         (await explainUnresolvedTables(
+            thrown,
+            (name) => runtime.connections.lookupConnection(name),
+            ctx.readText,
+         ));
       if (error instanceof MalloyError) {
          return {
             problems: tagProblems([
@@ -1551,13 +1573,13 @@ async function loadPackageInWorker(ctx: CompileContext) {
    } catch (error) {
       // Same split as Package.loadViaWorker: compile errors and an
       // unusable publisher.json keep their 4xx mapping, and only an
-      // infrastructure failure reads as a worker outage. A busy database
-      // keeps its own 503 kind, which names the connection.
+      // infrastructure failure reads as a worker outage. A refusal (a busy
+      // database, a DuckDB instance being replaced) keeps its own 503 kind.
       if (
          error instanceof MalloyError ||
          error instanceof ModelCompilationError ||
          error instanceof PackageManifestError ||
-         error instanceof DatabaseBusyError
+         isLoadRefusal(error)
       ) {
          throw error;
       }
