@@ -1,0 +1,291 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * An extract whose origin is a `publisher` proxy is described by the
+ * remote: the proxy resolves to the connection it proxies, and that
+ * connection's own describe (Postgres, BigQuery, DuckDB, as its type
+ * decides) runs there, through the remote's
+ * `POST {connectionUri}/extractDescribe`. The answer is the remote's
+ * `ExtractDescription`, judged there under the same options, relayed with
+ * its documented fields only, each checked and bounded, so a remote cannot
+ * hand this server a finding, edit or type it would not produce itself.
+ *
+ * On a host the proxy is the remote connection itself, so a local plan
+ * that describes through it describes exactly as the host does.
+ */
+
+import type { Connection } from "@malloydata/malloy";
+import type { components } from "../../api";
+import { connectionConfigOf } from "../connection_type";
+import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { DescribeDeadline } from "./describe_timeout";
+import type {
+   ExtractEdit,
+   ExtractFinding,
+   ExtractFindingCode,
+   ExtractFix,
+   ExtractNotice,
+} from "./extract_findings";
+import type {
+   DescribedExtractColumn,
+   ExtractDescription,
+   ExtractStringPath,
+   TextComparison,
+} from "./extract_types";
+
+type ApiConnection = components["schemas"]["Connection"];
+
+/** The body of the remote describe route. */
+export interface ExtractDescribeRequest {
+   sql: string;
+   columns: readonly ExtractColumnShape[];
+   query?: string;
+   file?: string;
+   exactCompare?: readonly string[];
+   timeoutMs?: number;
+}
+
+/** Most bytes of a remote's answer read. */
+const ANSWER_MAX_BYTES = 4_000_000;
+/** Most entries of any list, and characters of any string, relayed. */
+const MAX_ITEMS = 10_000;
+const MAX_STRING = 4_000;
+
+const FINDING_CODES = new Set<ExtractFindingCode>([
+   "extract-type-unmapped",
+   "extract-numeric-unconstrained",
+   "extract-collation-unacknowledged",
+   "extract-origin-unreachable",
+   "extract-origin-unsupported",
+]);
+
+class BadAnswer extends Error {}
+
+function str(v: unknown, what: string): string {
+   if (typeof v !== "string") throw new BadAnswer(`${what} is not a string`);
+   return v.slice(0, MAX_STRING);
+}
+
+function optStr(v: unknown, what: string): string | undefined {
+   return v === undefined ? undefined : str(v, what);
+}
+
+function list(v: unknown, what: string): unknown[] {
+   if (!Array.isArray(v)) throw new BadAnswer(`${what} is not a list`);
+   if (v.length > MAX_ITEMS) throw new BadAnswer(`${what} is too long`);
+   return v;
+}
+
+function obj(v: unknown, what: string): Record<string, unknown> {
+   if (!v || typeof v !== "object" || Array.isArray(v)) {
+      throw new BadAnswer(`${what} is not an object`);
+   }
+   return v as Record<string, unknown>;
+}
+
+function comparison(v: unknown): TextComparison {
+   const c = obj(v, "a comparison");
+   switch (c.kind) {
+      case "bytewise":
+         return { kind: "bytewise" };
+      case "kept":
+         return { kind: "kept", collation: str(c.collation, "a collation") };
+      case "order":
+         return { kind: "order", collation: str(c.collation, "a collation") };
+      case "equality":
+      case "unknown":
+         return { kind: c.kind, reason: str(c.reason, "a reason") };
+      default:
+         throw new BadAnswer("a comparison of an unknown kind");
+   }
+}
+
+function column(v: unknown): DescribedExtractColumn {
+   const c = obj(v, "a column");
+   const duckdbType = optStr(c.duckdbType, "a DuckDB type");
+   const collation = optStr(c.collation, "a collation");
+   return {
+      name: str(c.name, "a column name"),
+      originType: str(c.originType, "an origin type"),
+      ...(duckdbType !== undefined ? { duckdbType } : {}),
+      ...(collation !== undefined ? { collation } : {}),
+      strings: list(c.strings, "a column's strings").map(
+         (s): ExtractStringPath => {
+            const p = obj(s, "a string path");
+            if (typeof p.acknowledged !== "boolean") {
+               throw new BadAnswer("acknowledged is not a boolean");
+            }
+            return {
+               path: str(p.path, "a path"),
+               comparison: comparison(p.comparison),
+               acknowledged: p.acknowledged,
+            };
+         },
+      ),
+   };
+}
+
+function edit(v: unknown): ExtractEdit {
+   const e = obj(v, "an edit");
+   const query = optStr(e.query, "a query");
+   if (e.kind === "set_query_column") {
+      return {
+         kind: "set_query_column",
+         ...(query !== undefined ? { query } : {}),
+         column: str(e.column, "a column"),
+         expression: str(e.expression, "an expression"),
+      };
+   }
+   if (e.kind === "set_column_compare" && e.value === "exact") {
+      return {
+         kind: "set_column_compare",
+         ...(query !== undefined ? { query } : {}),
+         column: str(e.column, "a column"),
+         value: "exact",
+      };
+   }
+   throw new BadAnswer("an edit of an unknown kind");
+}
+
+function fix(v: unknown): ExtractFix {
+   const f = obj(v, "a fix");
+   if (typeof f.requiresConfirmation !== "boolean") {
+      throw new BadAnswer("requiresConfirmation is not a boolean");
+   }
+   const edits = list(f.edits, "a fix's edits").map(edit);
+   if (edits.length === 0) throw new BadAnswer("a fix with no edit");
+   const note = optStr(f.note, "a note");
+   return {
+      requiresConfirmation: f.requiresConfirmation,
+      ...(note !== undefined ? { note } : {}),
+      edits,
+   };
+}
+
+function finding(v: unknown): ExtractFinding {
+   const f = obj(v, "a finding");
+   if (!FINDING_CODES.has(f.code as ExtractFindingCode)) {
+      throw new BadAnswer("a finding with an unknown code");
+   }
+   if (f.severity !== "error") throw new BadAnswer("a finding not an error");
+   const l = obj(f.location, "a location");
+   const file = optStr(l.file, "a file");
+   const query = optStr(l.query, "a query");
+   const col = optStr(l.column, "a column");
+   return {
+      code: f.code as ExtractFindingCode,
+      severity: "error",
+      location: {
+         ...(file !== undefined ? { file } : {}),
+         ...(query !== undefined ? { query } : {}),
+         ...(col !== undefined ? { column: col } : {}),
+      },
+      message: str(f.message, "a message"),
+      why: str(f.why, "a why"),
+      fix: list(f.fix, "a finding's fix").map(fix),
+   };
+}
+
+function notice(v: unknown): ExtractNotice {
+   const n = obj(v, "a notice");
+   if (n.code !== "extract-collation-order") {
+      throw new BadAnswer("a notice with an unknown code");
+   }
+   const query = optStr(n.query, "a query");
+   return {
+      code: "extract-collation-order",
+      message: str(n.message, "a message"),
+      why: str(n.why, "a why"),
+      ...(query !== undefined ? { query } : {}),
+      path: str(n.path, "a path"),
+   };
+}
+
+/** A remote's answer, read as an {@link ExtractDescription}; throws when it is not one. */
+export function relayedDescription(answer: unknown): ExtractDescription {
+   const a = obj(answer, "the answer");
+   return {
+      columns: list(a.columns, "columns").map(column),
+      findings: list(a.findings, "findings").map(finding),
+      notices: list(a.notices, "notices").map(notice),
+   };
+}
+
+/** `url` with any userinfo dropped, for a message. */
+function redacted(url: string): string {
+   try {
+      const u = new URL(url);
+      u.username = "";
+      u.password = "";
+      return u.toString();
+   } catch {
+      return "the remote";
+   }
+}
+
+/** Whether `connection` was resolved as a `publisher` proxy, with its config. */
+export function proxyConfigOf(
+   connection: Connection,
+): ApiConnection["publisherConnection"] | undefined {
+   const config = connectionConfigOf(connection) as ApiConnection | undefined;
+   return config?.type === "publisher" ? config.publisherConnection : undefined;
+}
+
+/**
+ * The remote's describe of `request`, through proxy `connection`. Throws
+ * when the remote cannot be asked, answers an error, does not serve the
+ * route, or answers something that is not a description.
+ */
+export async function describeThroughProxy(
+   connection: Connection,
+   request: ExtractDescribeRequest,
+   deadline: DescribeDeadline,
+): Promise<ExtractDescription> {
+   const publisher = proxyConfigOf(connection);
+   if (!publisher?.connectionUri) {
+      throw new Error("the proxy names no remote connection");
+   }
+   const url = `${publisher.connectionUri.replace(/\/+$/, "")}/extractDescribe`;
+   const headers: Record<string, string> = {
+      "content-type": "application/json",
+   };
+   if (publisher.accessToken) {
+      headers.Authorization = `Bearer ${publisher.accessToken}`;
+   }
+   const controller = new AbortController();
+   const work = (async () => {
+      const response = await fetch(url, {
+         method: "POST",
+         headers,
+         body: JSON.stringify(request),
+         signal: controller.signal,
+      });
+      const text = await response.text();
+      if (text.length > ANSWER_MAX_BYTES) {
+         throw new Error(`${redacted(url)} answered more than it may`);
+      }
+      if (response.status === 404) {
+         throw new Error(
+            `${redacted(url)} does not describe extracts (404): the remote predates extracts`,
+         );
+      }
+      if (!response.ok) {
+         throw new Error(
+            `${redacted(url)} answered ${response.status}: ${text.slice(0, 200)}`,
+         );
+      }
+      try {
+         return relayedDescription(JSON.parse(text));
+      } catch (err) {
+         throw new Error(
+            `${redacted(url)} answered something other than a description: ${err instanceof Error ? err.message : String(err)}`,
+         );
+      }
+   })();
+   try {
+      return await deadline.bound("the remote's describe", work);
+   } finally {
+      controller.abort();
+   }
+}

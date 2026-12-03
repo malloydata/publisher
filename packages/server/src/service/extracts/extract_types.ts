@@ -30,6 +30,12 @@ import {
 export type TextComparison =
    /** Byte for byte, as DuckDB compares: nothing changes. */
    | { readonly kind: "bytewise" }
+   /**
+    * Compares under `collation`, which the copy keeps: a DuckDB origin's
+    * `NOCASE` column is a DuckDB `NOCASE` column in the copy, so nothing
+    * changes and nothing is inferred.
+    */
+   | { readonly kind: "kept"; readonly collation: string }
    /** Equality unchanged, sort order differs: `collation` orders it at the origin. */
    | { readonly kind: "order"; readonly collation: string }
    /** Equality changes: `reason` says how (a collation, a type). */
@@ -85,6 +91,8 @@ export type OriginType =
         readonly kind: "list";
         readonly origin: string;
         readonly element: OriginType;
+        /** A fixed-size array's length (DuckDB `INTEGER[3]`). */
+        readonly size?: number;
      }
    | {
         readonly kind: "struct";
@@ -116,6 +124,12 @@ export interface DescribedExtractColumn {
    readonly duckdbType?: string;
    /** Each text leaf of the column and how it compares at the origin. */
    readonly strings: readonly ExtractStringPath[];
+   /**
+    * The collation the copy declares the column with (`NOCASE`), when its
+    * origin's comparison is kept; absent for a column that compares
+    * exactly, and for one declared `#(column) compare="exact"`.
+    */
+   readonly collation?: string;
 }
 
 /** What the describe says of an extract query: its columns, and its findings. */
@@ -158,7 +172,8 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
          return t.duckdb;
       case "list": {
          const element = duckdbTypeOf(t.element);
-         return element === undefined ? undefined : `${element}[]`;
+         if (element === undefined) return undefined;
+         return t.size !== undefined ? `${element}[${t.size}]` : `${element}[]`;
       }
       case "struct": {
          const members: string[] = [];
@@ -359,10 +374,17 @@ export function judgeExtractColumns(
          }
       }
       const duckdbType = refused ? undefined : duckdbTypeOf(column.type);
+      const keptCollation =
+         column.type.kind === "scalar" &&
+         column.type.text?.kind === "kept" &&
+         !exact.has(column.name)
+            ? column.type.text.collation
+            : undefined;
       out.push({
          name: column.name,
          originType: column.type.origin,
          ...(duckdbType !== undefined ? { duckdbType } : {}),
+         ...(keptCollation !== undefined ? { collation: keptCollation } : {}),
          strings,
       });
    }

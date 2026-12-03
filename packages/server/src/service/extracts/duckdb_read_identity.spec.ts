@@ -1,0 +1,154 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { createHash } from "crypto";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { testFileURL } from "../../test_helpers/test_file_url";
+import {
+   duckdbReadIdentity,
+   type FileDigestCache,
+   globRegExp,
+} from "./duckdb_read_identity";
+
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+describe("duckdbReadIdentity", () => {
+   let root: string;
+   let outside: string;
+
+   beforeAll(() => {
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), "extract-ident-"));
+      root = path.join(base, "pkg");
+      outside = path.join(base, "elsewhere");
+      fs.mkdirSync(path.join(root, "data", "2026"), { recursive: true });
+      fs.mkdirSync(outside);
+      fs.writeFileSync(path.join(root, "data", "a.parquet"), "aaa");
+      fs.writeFileSync(path.join(root, "data", "b.parquet"), "bb");
+      fs.writeFileSync(path.join(root, "data", "2026", "c.parquet"), "c");
+      fs.writeFileSync(path.join(root, "data", "notes.txt"), "n");
+      fs.writeFileSync(path.join(outside, "secret.parquet"), "s");
+      fs.symlinkSync(
+         path.join(outside, "secret.parquet"),
+         path.join(root, "data", "link.parquet"),
+      );
+   });
+
+   afterAll(() => {
+      fs.rmSync(path.dirname(root), { recursive: true, force: true });
+   });
+
+   it("names a package file by its relative path, size and SHA-256", async () => {
+      expect(await duckdbReadIdentity("data/a.parquet", root)).toEqual({
+         kind: "file",
+         path: "data/a.parquet",
+         files: [{ path: "data/a.parquet", size: 3, sha256: sha("aaa") }],
+      });
+      // `./` and a redundant segment name the same path.
+      expect(
+         await duckdbReadIdentity("./data/../data/b.parquet", root),
+      ).toEqual({
+         kind: "file",
+         path: "data/b.parquet",
+         files: [{ path: "data/b.parquet", size: 2, sha256: sha("bb") }],
+      });
+   });
+
+   it("names every file a glob matches, and refuses one that reaches out through a link", async () => {
+      expect(await duckdbReadIdentity("data/2026/*.parquet", root)).toEqual({
+         kind: "file",
+         path: "data/2026/*.parquet",
+         files: [{ path: "data/2026/c.parquet", size: 1, sha256: sha("c") }],
+      });
+      expect(await duckdbReadIdentity("data/**/*.parquet", root)).toEqual({
+         refused: "outside_package",
+         part: "path inside the package",
+      });
+      expect(await duckdbReadIdentity("data/[ab].parquet", root)).toMatchObject(
+         {
+            kind: "file",
+            files: [{ path: "data/a.parquet" }, { path: "data/b.parquet" }],
+         },
+      );
+   });
+
+   it("hashes a version's files once, and again when a file changes", async () => {
+      const cache: FileDigestCache = new Map();
+      await duckdbReadIdentity("data/a.parquet", root, cache);
+      expect(cache.size).toBe(1);
+      await duckdbReadIdentity("data/a.parquet", root, cache);
+      expect(cache.size).toBe(1);
+      fs.writeFileSync(path.join(root, "data", "a.parquet"), "changed");
+      const after = await duckdbReadIdentity("data/a.parquet", root, cache);
+      expect(after).toMatchObject({
+         files: [{ size: 7, sha256: sha("changed") }],
+      });
+      fs.writeFileSync(path.join(root, "data", "a.parquet"), "aaa");
+   });
+
+   it("refuses an absolute path, one that leaves the package, a link out, and one that matches nothing", async () => {
+      expect(
+         await duckdbReadIdentity(path.join(outside, "secret.parquet"), root),
+      ).toEqual({ refused: "absolute_path", part: "path inside the package" });
+      expect(
+         await duckdbReadIdentity("../elsewhere/secret.parquet", root),
+      ).toEqual({
+         refused: "outside_package",
+         part: "path inside the package",
+      });
+      expect(await duckdbReadIdentity("data/link.parquet", root)).toEqual({
+         refused: "outside_package",
+         part: "path inside the package",
+      });
+      expect(await duckdbReadIdentity("data/none.parquet", root)).toEqual({
+         refused: "no_file",
+         part: "path inside the package",
+      });
+      expect(
+         await duckdbReadIdentity(testFileURL("etc", "passwd"), root),
+      ).toEqual({
+         refused: "absolute_path",
+         part: "path inside the package",
+      });
+   });
+
+   it("names a URL by the URL alone", async () => {
+      expect(
+         await duckdbReadIdentity("https://example.com/d/rows.parquet", root),
+      ).toEqual({ kind: "url", url: "https://example.com/d/rows.parquet" });
+      expect(await duckdbReadIdentity("s3://bucket/d/*.parquet", root)).toEqual(
+         {
+            kind: "url",
+            url: "s3://bucket/d/*.parquet",
+         },
+      );
+   });
+
+   it("requires a table to name its database and schema", async () => {
+      expect(await duckdbReadIdentity("db.main.orders", root)).toEqual({
+         kind: "table",
+         table: "db.main.orders",
+      });
+      expect(await duckdbReadIdentity("main.orders", root)).toEqual({
+         refused: "unqualified_table",
+         part: "database",
+      });
+      expect(await duckdbReadIdentity("orders", root)).toEqual({
+         refused: "unqualified_table",
+         part: "database and schema",
+      });
+   });
+});
+
+describe("globRegExp", () => {
+   it("reads DuckDB's glob syntax", () => {
+      expect(globRegExp("data/*.csv").test("data/a.csv")).toBe(true);
+      expect(globRegExp("data/*.csv").test("data/x/a.csv")).toBe(false);
+      expect(globRegExp("data/**/*.csv").test("data/x/y/a.csv")).toBe(true);
+      expect(globRegExp("data/**/*.csv").test("data/a.csv")).toBe(true);
+      expect(globRegExp("d/{a,b}.csv").test("d/b.csv")).toBe(true);
+      expect(globRegExp("d/?.csv").test("d/ab.csv")).toBe(false);
+   });
+});

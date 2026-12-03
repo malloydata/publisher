@@ -118,6 +118,18 @@ function unfiltered(e: unknown): IrNode | undefined {
 }
 
 /**
+ * Whether `field` is an array or record column of its own source (a list or
+ * struct the table holds), which the IR keeps as a joined struct with no
+ * expression: a column, not a join.
+ */
+function isNestedColumn(field: IrField): boolean {
+   return (
+      (field.type === "array" || field.type === "record") &&
+      field.e === undefined
+   );
+}
+
+/**
  * The column `path` names in `struct`, followed through joins and through
  * fields that are plain references to another field.
  */
@@ -133,6 +145,11 @@ function columnAt(
    if (rest.length > 0) {
       return field.join !== undefined
          ? columnAt(field, rest, hops + 1)
+         : undefined;
+   }
+   if (isNestedColumn(field)) {
+      return typeof field.name === "string"
+         ? originOf(struct, field.name)
          : undefined;
    }
    if (field.join !== undefined || Array.isArray(field.fields))
@@ -184,6 +201,13 @@ function shapeOfPath(
    if (!field) return {};
    if (rest.length > 0) {
       return field.join !== undefined ? shapeOfPath(field, rest, hops + 1) : {};
+   }
+   if (isNestedColumn(field)) {
+      const column =
+         typeof field.name === "string"
+            ? originOf(struct, field.name)
+            : undefined;
+      return column ? { projection: column } : {};
    }
    if (field.join !== undefined || Array.isArray(field.fields)) return {};
    if (field.e === undefined) {

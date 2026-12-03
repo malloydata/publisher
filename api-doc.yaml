@@ -912,6 +912,95 @@ paths:
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
 
+  /environments/{environmentName}/connections/{connectionName}/extractDescribe:
+    post:
+      tags:
+        - connections
+      operationId: post-extractdescribe
+      summary: Describe an extract query's columns on this connection
+      description: |
+        In development; not yet used by any release. Describes an extract
+        query's result columns on this connection, the extract's origin, with
+        no row read: each column's origin type, the DuckDB type an extract
+        stores it as, how each text value compares, and the findings and
+        notices docs/extracts.md defines. A `publisher` proxy connection on
+        another server calls it on its remote, so an extract whose origin is a
+        proxy is described by the connection it proxies.
+
+        The SQL is held to what `sqlSource` holds it to. Of `columns` (the
+        query's shape) only a column's Malloy text and the table columns a
+        projection or an aggregate reads are used.
+      parameters:
+        - name: environmentName
+          in: path
+          description: Name of the environment
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+        - name: connectionName
+          in: path
+          description: Name of the connection
+          required: true
+          schema:
+            $ref: "#/components/schemas/IdentifierPattern"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sql, columns]
+              properties:
+                sql:
+                  type: string
+                  description: The extract query's SQL, as Malloy compiled it for this connection.
+                columns:
+                  type: array
+                  description: >-
+                    The query's output columns: each `name`, its Malloy `code`, the
+                    table column it is a plain `projection` of, and its `aggregate`
+                    (`fn`, `operand`).
+                  items:
+                    type: object
+                    additionalProperties: true
+                query:
+                  type: string
+                  description: The extract query's name, for findings.
+                file:
+                  type: string
+                  description: The file that declares it, for findings.
+                exactCompare:
+                  type: array
+                  description: The output columns declared `#(column) compare="exact"`.
+                  items:
+                    type: string
+                timeoutMs:
+                  type: number
+                  description: The most the describe waits on the database, at most 120000.
+      responses:
+        "200":
+          description: >-
+            The description: `columns`, `findings` (each an ExtractFinding) and
+            `notices`. A database the describe cannot reach is the
+            `extract-origin-unreachable` finding, not an error status.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "424":
+          $ref: "#/components/responses/ConnectionUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
   /environments/{environmentName}/connections/{connectionName}/sqlSource:
     post:
       tags:

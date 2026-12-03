@@ -62,6 +62,11 @@ import {
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
 import {
+   describeExtractColumns,
+   type ExtractDescription,
+} from "../service/extracts/describe_extract";
+import { extractDescribeRequestOf } from "../service/extracts/describe_request";
+import {
    meterStatement,
    responseBytes,
    usageCatalog,
@@ -1050,6 +1055,58 @@ export class ConnectionController {
          // 502 and a thrown string keeps its message.
          throw classifyDriverFailure(error);
       }
+   }
+
+   /**
+    * An extract query's columns described on this server's connection, for
+    * a `publisher` proxy whose remote it is (service/extracts/
+    * proxy_describe.ts): the connection's own describe, judged under the
+    * caller's options. The caller's SQL is held to what `sqlSource` holds
+    * it to (one SELECT on a locked or managed connection, in scope), and the
+    * query's shape is read only for its table columns, named as tables are.
+    */
+   public async describeExtract(
+      environmentName: string,
+      connectionName: string,
+      body: unknown,
+   ): Promise<ExtractDescription> {
+      let request;
+      try {
+         request = extractDescribeRequestOf(body);
+      } catch (error) {
+         throw new BadRequestError((error as Error).message);
+      }
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const singleSelect = this.singleSelectKind(environment, connectionName);
+      if (singleSelect) {
+         await assertSingleSelect(connectionName, request.sql, singleSelect);
+      }
+      if (singleSelect === "managed database") {
+         await assertManagedCatalogScope(
+            connectionName,
+            request.sql,
+            this.configuredManagedSchemas(environment, connectionName),
+         );
+      }
+      const malloyConnection = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+      );
+      return describeExtractColumns(
+         malloyConnection,
+         { sql: request.sql, columns: request.columns },
+         {
+            ...(request.query !== undefined ? { query: request.query } : {}),
+            ...(request.file !== undefined ? { file: request.file } : {}),
+            exactCompare: request.exactCompare ?? [],
+            ...(request.timeoutMs !== undefined
+               ? { timeoutMs: request.timeoutMs }
+               : {}),
+         },
+      );
    }
 
    /**

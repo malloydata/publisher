@@ -9,10 +9,11 @@
  * numeric with no fixed scale, or text whose equality changes once it
  * compares exactly and that `#(column) compare="exact"` does not acknowledge.
  *
- * Postgres and BigQuery describe; any other origin is refused with
- * `extract-origin-unsupported`, and an origin that cannot describe the query
- * with `extract-origin-unreachable`, so an extract never falls back to
- * Malloy's own types.
+ * Postgres, BigQuery and DuckDB describe; a `publisher` proxy is described
+ * by its remote (`proxy_describe.ts`); MotherDuck and any other origin is
+ * refused with `extract-origin-unsupported`, and an origin that cannot
+ * describe the query with `extract-origin-unreachable`, so an extract never
+ * falls back to Malloy's own types.
  *
  * The one entry is {@link describeExtractColumns}; {@link extractQueryOf}
  * reads what it needs from a compiled query.
@@ -25,6 +26,9 @@ import {
    extractColumnShapes,
 } from "../governance/ir/extract_query_shape";
 import { describeBigQueryColumns } from "./bigquery_describe";
+import { connectionTypeOf } from "../connection_type";
+import { describeDuckdbColumns } from "./duckdb_describe";
+import { describeThroughProxy, proxyConfigOf } from "./proxy_describe";
 import {
    DEFAULT_DESCRIBE_TIMEOUT_MS,
    DescribeDeadline,
@@ -52,6 +56,10 @@ export type {
    ExtractFix,
    ExtractNotice,
 } from "./extract_findings";
+
+/** The contract's `why` of `extract-origin-unsupported` for MotherDuck. */
+const MOTHERDUCK_UNSUPPORTED =
+   "MotherDuck cannot be an extract origin yet: Publisher cannot tell which organization its token reaches, and an extract's table name hashes the dataset it reads";
 
 /** An extract query, compiled against its origin connection. */
 export interface ExtractQuery {
@@ -165,9 +173,46 @@ export async function describeExtractColumns(
    const deadline = new DescribeDeadline(
       options.timeoutMs ?? DEFAULT_DESCRIBE_TIMEOUT_MS,
    );
+   const unsupported = (why: string): ExtractDescription => ({
+      columns: [],
+      notices: [],
+      findings: [
+         {
+            code: "extract-origin-unsupported",
+            severity: "error",
+            location,
+            message: `${connection.name} is a ${dialect} connection; an extract reads from Postgres, BigQuery or DuckDB`,
+            why,
+            fix: [],
+         },
+      ],
+   });
+   const type = connectionTypeOf(connection);
    let described: OriginColumn[];
    try {
-      if (dialect === "postgres") {
+      if (proxyConfigOf(connection)) {
+         return await describeThroughProxy(
+            connection,
+            {
+               sql: query.sql,
+               columns: query.columns,
+               ...(options.query !== undefined ? { query: options.query } : {}),
+               ...(options.file !== undefined ? { file: options.file } : {}),
+               exactCompare: ctx.exactCompare,
+               timeoutMs: deadline.ms,
+            },
+            deadline,
+         );
+      } else if (type === "motherduck") {
+         return unsupported(MOTHERDUCK_UNSUPPORTED);
+      } else if (dialect === "duckdb") {
+         described = await describeDuckdbColumns(
+            connection,
+            query.sql,
+            shapes,
+            deadline,
+         );
+      } else if (dialect === "postgres") {
          const statement = `extract_describe_${crypto.randomBytes(6).toString("hex")}`;
          described = await withPostgresSession(
             connection,
@@ -189,20 +234,9 @@ export async function describeExtractColumns(
             deadline,
          );
       } else {
-         return {
-            columns: [],
-            notices: [],
-            findings: [
-               {
-                  code: "extract-origin-unsupported",
-                  severity: "error",
-                  location,
-                  message: `${connection.name} is a ${dialect} connection; an extract reads from Postgres or BigQuery`,
-                  why: "an extract's columns are described from its origin, which this dialect cannot do yet",
-                  fix: [],
-               },
-            ],
-         };
+         return unsupported(
+            "an extract's columns are described from its origin, which this dialect cannot do yet",
+         );
       }
    } catch (err) {
       return {
