@@ -266,8 +266,11 @@ was staged).
 - **`plan`** stops if the "Next release" issue carries `hold-release`. Otherwise
   `release-candidate.mjs` reconciles what the last run left, then plans. A draft release whose tag
   does not exist is a staging that never reached its tag, and is deleted. A draft whose tag exists is
-  a release tagged but not finished, and is resumed: its plan, notes and tarballs are downloaded
-  from the draft and nothing is staged again. Otherwise it takes the newest of `main`'s last 200
+  a release tagged but not finished, and is resumed, trusting the draft only as far as the tag's
+  record (`record.mjs`): the record must be on every tag it lists, on one commit on `main`, and each
+  tarball downloaded from the draft must match its recorded integrity. The commit, tags and image
+  digest come from the record alone; nothing is staged again. Only drafts the release App created
+  count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
   first-parent commits since the newest release tag whose gate marks are both successes, and plans it
   with `next-release.mjs`, counting the notes from the last published release (so an abandoned
   version's changes are listed) and the version past the newest tag. Only a token that can write
@@ -277,16 +280,19 @@ was staged).
   them (`pack-npm.mjs`). It holds no key at all.
 - **`stage-docker`** calls `docker-image.yml` with a `stage-<version>` staging tag and no other
   tags: it builds, pushes, signs and verifies the image, and returns the signed digest.
-- **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan, the notes and the
-  image digest (`image.txt`) as assets.
-- **`tag`** reads the commit's gate marks again and creates its tags; an existing tag on the same
-  commit is fine, on another commit fails the job. Everything that can fail because of the commit
-  has run by now.
+- **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan and the notes as
+  assets, and outputs its id.
+- **`tag`** reads the commit's gate marks again, every time. A fresh release creates its tags,
+  annotated with the record (`record.mjs tag`): the commit, each staged tarball's integrity and the
+  signed image's digest. A tag that already exists with the same record is fine; any other fails
+  the job. A resumed release creates no tag; its tags must already carry the record, on the commit
+  the plan resumes. Everything that can fail because of the commit has run by now.
 - **`publish-npm`** publishes the staged tarballs (`publish-npm.mjs`). It installs nothing.
 - **`publish-docker`** verifies the staged digest again and points the version tag, and the floating
   ones `forward.mjs` allows, at it (`tag-image.sh`).
-- **`github-release`** deletes the draft's internal assets (`plan.json`, `notes.md`, `image.txt`;
-  the tarballs stay), publishes the draft, adds the released line to each PR's comment, and
+- **`github-release`** checks the draft's files against the record (a tarball must match its
+  recorded integrity; anything the release did not stage is removed, with `plan.json` and
+  `notes.md`) and publishes the draft, by its id, adds the released line to each PR's comment, and
   rewrites the "Next release" issue.
 - **`mark-release`** marks the commit `publisher/npm` and `publisher/docker` for the steps that
   finished, and `publisher/release` success, or failure with the run's link when the release is
@@ -412,8 +418,9 @@ names any other digest. Things that are not obvious from the YAML:
   included, fails at once, and the step never re-signs: a second `cosign sign` adds a second
   signature rather than repairing the first.
 - **The ref in the identity is the branch that published.** `release.yml` publishes only from
-  `main`, so a release image carries `@refs/heads/main`. The in-workflow verify accepts any ref and
-  prints the identity it found.
+  `main`, so a release image carries `@refs/heads/main`, and `verify-image.sh` accepts exactly that
+  identity. A signature proves who built an image, not which release it is, so every check also
+  names the exact digest: from `stage-docker` in the same run, or from the tag's record on a resume.
 
 ### Adding a published package
 

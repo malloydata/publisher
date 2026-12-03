@@ -65,8 +65,6 @@ env:
   DOCKER_IMAGE: ms2data/malloy-publisher
   # The one account whose commit statuses count as marks (statuses.mjs).
   EVIDENCE_BOT: "malloy-publisher-ci-evidence[bot]"
-  # The repository `gh release` acts on, whatever the job checked out.
-  GH_REPO: ${{ github.repository }}
 
 permissions: {}
 
@@ -344,6 +342,8 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
+      # The preview names the newest commit that passed the gates.
+      statuses: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -358,7 +358,8 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/release/next-release.mjs --out preview >/dev/null
-          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md
+          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
+            --creator "$EVIDENCE_BOT"
 
   # The release, in three phases (RELEASING.md, "How a release happens"):
   # stage (build, pack, check, sign; nothing public, everything in a draft
@@ -387,7 +388,9 @@ jobs:
       publisher_version: ${{ steps.plan.outputs.publisher_version }}
       dist_tag: ${{ steps.plan.outputs.dist_tag }}
       latest: ${{ steps.plan.outputs.latest }}
+      tags: ${{ steps.plan.outputs.tags }}
       digest: ${{ steps.plan.outputs.digest }}
+      draft_id: ${{ steps.plan.outputs.draft_id }}
     steps:
       - name: Release App token
         id: app
@@ -521,6 +524,8 @@ jobs:
   stage-draft:
     name: Stage the draft release
     needs: [plan, stage-npm, stage-docker]
+    outputs:
+      draft_id: ${{ steps.draft.outputs.draft_id }}
     if: >-
       !cancelled() && needs.plan.outputs.action == 'release'
       && needs.stage-npm.result == 'success'
@@ -558,33 +563,29 @@ jobs:
           path: staged-npm
 
       # The draft holds everything the publish needs, so the run that publishes
-      # it, this one or a later one, builds nothing. Its plan, notes and image
-      # digest are removed before it is published; the tarballs stay as assets.
+      # it, this one or a later one, builds nothing. Its plan and notes are
+      # removed before it is published; the tarballs stay as assets. A later
+      # run trusts none of it unchecked: the tag's record holds what was staged.
       - name: Create the draft
+        id: draft
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ needs.plan.outputs.primary }}
           SHA: ${{ needs.plan.outputs.sha }}
-          DIGEST: ${{ needs.stage-docker.outputs.digest }}
         run: |
           set -euo pipefail
           eval "$(node scripts/release/release-body.mjs --plan release-plan/plan.json \
             --notes release-plan/notes.md --out body.md)"
           assets=(release-plan/plan.json release-plan/notes.md staged-npm/*.tgz)
-          if [ -n "$DIGEST" ]; then
-            echo "$DIGEST" > image.txt
-            assets+=(image.txt)
-          fi
           if [ "$cut" = "true" ]; then
             cp release-plan/notes.md RELEASE-NOTES.md
             assets+=(RELEASE-NOTES.md)
           fi
-          gh release create "$TAG" --draft --target "$SHA" --title "$TAG" \
-            --notes-file body.md "${assets[@]}"
+          node scripts/release/draft.mjs create --tag "$TAG" --sha "$SHA" --body body.md "${assets[@]}"
 
   tag:
     name: Tag the release
-    needs: [plan, stage-draft]
+    needs: [plan, stage-docker, stage-draft]
     if: >-
       !cancelled() && (needs.plan.outputs.action == 'resume'
       || (needs.plan.outputs.action == 'release' && needs.stage-draft.result == 'success'))
@@ -605,47 +606,56 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-plan
-          path: release-plan
-
       # The plan chose this commit by its marks; the job that tags reads them
-      # again. A resumed release was tagged already.
+      # again, for a resumed release too.
       - name: The commit carries its gate marks
-        if: needs.plan.outputs.action == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ needs.plan.outputs.sha }}
         run: node scripts/release/statuses.mjs require --sha "$SHA" --creator "$EVIDENCE_BOT"
 
-      # The point of no return: everything is staged, and a tag claims its
-      # version. Before anything publishes, since the published server fetches
-      # its bundled examples at the release's tag.
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.action == 'release'
+        with:
+          name: staged-npm
+          path: staged-npm
+
+      # The point of no return: everything is staged, and the tags claim their
+      # versions. Each is annotated with the release's record (record.mjs): the
+      # commit, each staged tarball's integrity and the signed image's digest,
+      # the account a resumed release is checked against. Before anything
+      # publishes, since the published server fetches its bundled examples at
+      # the release's tag.
       - name: Tags
+        if: needs.plan.outputs.action == 'release'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           SHA: ${{ needs.plan.outputs.sha }}
+          TAGS: ${{ needs.plan.outputs.tags }}
+          DIGEST: ${{ needs.stage-docker.outputs.digest }}
+        run: node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" staged-npm/*.tgz
+
+      # A resumed release creates no tag: its tags must already carry its
+      # record, on the commit the plan resumes, on main.
+      - name: The resumed release's record
+        if: needs.plan.outputs.action == 'resume'
+        env:
+          TAG: ${{ needs.plan.outputs.primary }}
+          SHA: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
-          for tag in $(jq -r '.releases[].tag' release-plan/plan.json); do
-            existing="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha 2>/dev/null || true)"
-            if [ -z "$existing" ]; then
-              gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$tag" -f "sha=$SHA" >/dev/null
-              echo "tagged $tag"
-            elif [ "$existing" = "$SHA" ]; then
-              echo "$tag exists"
-            else
-              echo "::error title=Release::$tag already names $existing, not $SHA. Another run released this version; nothing is published here."
-              exit 1
-            fi
-          done
+          node scripts/release/record.mjs verify --tag "$TAG" --head origin/main
+          if [ "$(git rev-list -n 1 "refs/tags/$TAG")" != "$SHA" ]; then
+            echo "::error title=Release record::$TAG does not name $SHA"
+            exit 1
+          fi
 
   publish-npm:
     name: Publish to npm
@@ -733,7 +743,7 @@ jobs:
 
   github-release:
     name: GitHub Release
-    needs: [plan, publish-npm, publish-docker]
+    needs: [plan, stage-draft, publish-npm, publish-docker]
     if: >-
       !cancelled() && needs.publish-npm.result == 'success'
       && (needs.publish-docker.result == 'success' || needs.publish-docker.result == 'skipped')
@@ -744,6 +754,8 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
+      # The preview names the newest commit that passed the gates.
+      statuses: read
     steps:
       - name: Release App token
         id: app
@@ -769,10 +781,12 @@ jobs:
           path: release-plan
 
       # The last step of a release: the draft becomes the release, marked
-      # GitHub's latest only when nothing newer is tagged (forward.mjs).
+      # GitHub's latest only when nothing newer is tagged (forward.mjs). The
+      # draft is addressed by its id, never by its tag's name.
       - name: Publish the draft
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          DRAFT_ID: ${{ needs.plan.outputs.draft_id || needs.stage-draft.outputs.draft_id }}
           TAG: ${{ needs.plan.outputs.primary }}
           LATEST: ${{ needs.plan.outputs.latest }}
           VERSION: ${{ needs.plan.outputs.publisher_version }}
@@ -782,10 +796,7 @@ jobs:
             eval "$(node scripts/release/forward.mjs --version "$VERSION")"
             LATEST="$latest"
           fi
-          for asset in plan.json notes.md image.txt; do
-            gh release delete-asset "$TAG" "$asset" --yes 2>/dev/null || true
-          done
-          gh release edit "$TAG" --draft=false --latest="$LATEST"
+          node scripts/release/draft.mjs publish --id "$DRAFT_ID" --tag "$TAG" --latest "$LATEST"
 
       - name: Comment on every included PR
         env:
@@ -806,7 +817,8 @@ jobs:
           git fetch --tags --force origin >/dev/null
           git checkout -q origin/main
           node scripts/release/next-release.mjs --out preview >/dev/null
-          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md
+          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
+            --creator "$EVIDENCE_BOT"
 
   mark-release:
     name: Mark the release
@@ -888,18 +900,16 @@ jobs:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          draft="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
-          if [ "$draft" != true ]; then
-            echo "::error title=Abandon::$TAG has no draft release to abandon (it is published, or was never staged)"
-            exit 1
-          fi
-          gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
-          echo "::notice title=Abandon::$TAG abandoned; the next release moves past it and lists its changes"
+        run: node scripts/release/draft.mjs abandon --tag "$TAG"
 
   docker-canary-plan:
     name: Canary image plan
@@ -956,10 +966,11 @@ jobs:
       id-token: write
     uses: ./.github/workflows/docker-image.yml
     secrets: inherit
-    # The exact version's tag is the staging tag; `canary` moves to it only
-    # once it is signed, so the floating tag never names an unsigned image.
+    # Staged under one rolling tag (canaries build one at a time); the exact
+    # version and `canary` name it only once it is signed. So an unsigned
+    # canary leaves its version untagged, and the next hour builds it again.
     with:
       current_version: ${{ needs.docker-canary-plan.outputs.version }}
       ref: ${{ needs.docker-canary-plan.outputs.sha }}
-      stage_tag: ${{ needs.docker-canary-plan.outputs.version }}
-      tags: canary
+      stage_tag: stage-canary
+      tags: ${{ needs.docker-canary-plan.outputs.version }} canary

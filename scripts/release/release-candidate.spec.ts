@@ -5,10 +5,12 @@
 // that never reached its tag, or take the newest commit whose marks pass.
 
 import { describe, expect, it } from "bun:test";
+import { RELEASE_BOT } from "./draft.mjs";
 import {
   destinations,
   newestPassing,
   reconcile,
+  releasesOfTags,
 } from "./release-candidate.mjs";
 import { GATES, latestByContext, passed } from "./statuses.mjs";
 
@@ -79,6 +81,19 @@ describe("where a release goes", () => {
     });
   });
 
+  it("reads a resumed release's destinations from its tags alone", () => {
+    expect(
+      destinations(
+        releasesOfTags(["v0.19.5", "@malloy-publisher/skills@0.2.0"]),
+      ),
+    ).toEqual({
+      dist_tag: "latest",
+      docker_tags: "latest 0.19",
+      publisher_version: "0.19.5",
+      latest: "true",
+    });
+  });
+
   it("a skills-only release: no image, and not GitHub's latest release", () => {
     expect(destinations(plan("skills", "0.1.66"))).toEqual({
       dist_tag: "latest",
@@ -90,8 +105,18 @@ describe("where a release goes", () => {
 });
 
 describe("reconcile", () => {
-  const draft = (tag: string, id = 1) => ({ id, tag, draft: true });
-  const published = (tag: string) => ({ id: 9, tag, draft: false });
+  const draft = (tag: string, id = 1, author = RELEASE_BOT) => ({
+    id,
+    tag,
+    draft: true,
+    author,
+  });
+  const published = (tag: string) => ({
+    id: 9,
+    tag,
+    draft: false,
+    author: RELEASE_BOT,
+  });
 
   it("finishes a draft whose tag exists, and deletes one whose tag does not", () => {
     const tags = new Set(["v0.19.4", "v0.19.5"]);
@@ -109,6 +134,18 @@ describe("reconcile", () => {
       () => true,
     );
     expect(resume?.tag).toBe("@malloy-publisher/skills@0.2.0");
+  });
+
+  it("leaves a draft someone else made alone, even one named for a release tag", () => {
+    const { resume, stale } = reconcile(
+      [
+        draft("v0.19.5", 4, "a-maintainer"),
+        draft("v0.19.6", 5, "a-maintainer"),
+      ],
+      (tag: string) => tag === "v0.19.5",
+    );
+    expect(resume).toBeNull();
+    expect(stale).toEqual([]);
   });
 
   it("leaves a draft that is not named for a release tag alone", () => {

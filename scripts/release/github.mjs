@@ -73,6 +73,45 @@ export async function request(method, path, body, options = {}) {
   return response.status === 204 ? null : response.json();
 }
 
+/** Upload a file as an asset of a release, by the release's id. */
+export async function uploadAsset(releaseId, name, bytes, options = {}) {
+  const response = await fetch(
+    `https://uploads.github.com/repos/${repo()}/releases/${releaseId}/assets?name=${encodeURIComponent(name)}`,
+    {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${options.token ?? token()}`,
+        accept: "application/vnd.github+json",
+        "content-type": "application/octet-stream",
+      },
+      body: bytes,
+    },
+  );
+  if (!response.ok) {
+    throw new Error(
+      `upload ${name}: ${response.status} ${await response.text()}`,
+    );
+  }
+  return response.json();
+}
+
+/** A release asset's bytes, by the asset's id. */
+export async function downloadAsset(assetId, options = {}) {
+  const response = await fetch(
+    `${API}/repos/${repo()}/releases/assets/${assetId}`,
+    {
+      headers: {
+        authorization: `Bearer ${options.token ?? token()}`,
+        accept: "application/octet-stream",
+      },
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`download asset ${assetId}: ${response.status}`);
+  }
+  return Buffer.from(await response.arrayBuffer());
+}
+
 /** The GitHub login of each PR's author, by PR number. */
 export async function authorsOf(prs) {
   const authors = new Map();

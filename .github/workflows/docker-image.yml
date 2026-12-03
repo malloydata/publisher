@@ -5,9 +5,11 @@ name: Publish Docker Image to Docker Hub
 
 # Builds the image for each platform, pushes it as a manifest list under
 # `stage_tag`, signs that digest and verifies the signature, and only then
-# points `tags` at it. A failed signature leaves the staging tag alone pointing
+# points `tags` at it. A failed signature leaves only the staging tag pointing
 # at unsigned bytes; no version or floating tag ever does. The signed digest is
-# the `digest` output, which a release records in its draft and tags later.
+# the `digest` output, which a release records in its tags' record and tags
+# once the release is tagged. Staging tags stay on Docker Hub: `stage-canary`,
+# moved by every canary, and one `stage-<version>` per release.
 
 on:
   workflow_call:
