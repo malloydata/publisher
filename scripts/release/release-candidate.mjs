@@ -150,6 +150,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const creator = option("creator");
   const out = option("out");
   const staged = option("staged");
+  // Break-glass: main's newest commit, whatever its gate marks say. The
+  // workflow allows it only for a repository admin's dispatch.
+  const skipGates = process.argv.includes("--skip-gates");
+  const actor = option("actor");
   const head = git("rev-parse", "origin/main");
 
   const releases = await listReleases({ token: RELEASE_TOKEN });
@@ -245,9 +249,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     )
       .split("\n")
       .filter(Boolean);
-    const candidate = await newestPassing(shas, async (sha) =>
-      latestByContext(await readStatuses(sha), creator),
-    );
+    const candidate = skipGates
+      ? (shas[0] ?? null)
+      : await newestPassing(shas, async (sha) =>
+          latestByContext(await readStatuses(sha), creator),
+        );
     let plan = null;
     if (!candidate) {
       console.error(
@@ -266,10 +272,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         plan = null;
       }
     }
+    if (plan && skipGates) {
+      plan.notes = `> [!WARNING]\n> Released without its release gates: a break-glass dispatch by @${actor}.\n\n${plan.notes ?? ""}`;
+    }
     if (plan) {
       writePlan(out, plan);
       output({
         action: "release",
+        skipped_gates: skipGates,
         sha: plan.sha,
         primary: plan.primary.tag,
         tags: plan.releases.map((r) => r.tag).join(","),

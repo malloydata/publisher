@@ -15,8 +15,8 @@ acting. This skill is the short list of what an agent is asked to do and how.
 
 ## The model in five lines
 
-- Every merge that changes shipped code publishes an npm `canary` within minutes and is in the next
-  release. Nothing has to be remembered for a change to ship.
+- Every merge that changes shipped code is in the next hourly `canary` (npm and Docker, one version)
+  and in the next release. Nothing has to be remembered for a change to ship.
 - A release is tags on a commit already on `main`. The gates (macOS/Windows, the main-thread check)
   run on `main` as it moves, one run at a time on the newest commit (`release-gates.yml`), and mark
   each commit they test with commit statuses; on its schedule (`release.yml`) the release tags the

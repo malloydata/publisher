@@ -345,7 +345,7 @@ docker run -d \
   Publisher is pre-1.0, a new `0.N` is a breaking release).
 - `:latest`: the newest release.
 - `:canary`, and an exact `0.N.M-canary.<time>.g<hash>` per build: `main` as it stands, rebuilt at most
-  hourly. For trying a change before it is released, not for production.
+  hourly, the same version as the npm `canary`. For trying a change before it is released, not for production.
 
 [RELEASING.md](../RELEASING.md) describes the channels and when each moves. Images are signed; its
 Permissions section shows how to verify one. The old `*-dev` tags (e.g. `:0.0.198-dev`) are frozen at

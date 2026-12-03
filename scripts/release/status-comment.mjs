@@ -5,16 +5,15 @@
 // The release-status comment: one comment per merged PR, kept up to date with
 // its canary and, later, the release that includes it.
 //
-//   status-comment.mjs building     --prs <n,n,...> --run-url <url>
+//   status-comment.mjs queued       --prs <n,n,...>
 //   status-comment.mjs published    --prs <n,n,...> --package <name> --version <v>
 //   status-comment.mjs failed       --prs <n,n,...> --run-url <url>
 //   status-comment.mjs not-shipped  --prs <n,n,...>
 //   status-comment.mjs released     --prs <n,n,...> --release <tag> --release-url <url>
 //
-// A push can carry several PRs when the merge queue lands them together; each
-// gets the same canary, which contains all of them. A canary run writes only
-// the comments of the PRs its push carries, and a release only adds its
-// released line, so two runs never write the same state of one comment.
+// A push writes `queued` (or `not-shipped`) on the PRs it carries; the hourly
+// canary then writes `published` (or `failed`) on every shipping PR since the
+// canary before it, and a release only adds its released line.
 
 import { fileURLToPath } from "node:url";
 import { readComment, upsertComment } from "./github.mjs";
@@ -32,8 +31,8 @@ export function canaryText(
   { name = "@malloy-publisher/server", version, runUrl },
 ) {
   switch (state) {
-    case "building":
-      return `⏳ Building the canary that contains this PR ([run](${runUrl})).`;
+    case "queued":
+      return "⏳ The next canary contains this PR. Canaries publish hourly when `main` has moved.";
     case "published":
       return [
         `📦 Canary: \`${version}\``,
@@ -44,13 +43,13 @@ export function canaryText(
         ...(name === "@malloy-publisher/server"
           ? [
               "",
-              "The Docker image of this commit, or of a later one, follows within the hour.",
+              `The Docker image \`ms2data/malloy-publisher:${version}\` is built in the same run.`,
             ]
           : []),
       ].join("\n");
     case "failed":
       return [
-        `⚠️ The canary containing this PR did not publish ([run](${runUrl})). Re-running the run publishes it.`,
+        `⚠️ The canary containing this PR did not publish ([run](${runUrl})). The next hourly run tries again.`,
         "",
         "Every canary built after this merge contains the change: `npm view @malloy-publisher/server@canary version` shows the newest.",
       ].join("\n");

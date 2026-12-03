@@ -15,9 +15,9 @@ one can give it.
 
 The short version:
 
-- **Every push to `main` that changes shipped code publishes its own `canary` prerelease** to npm
-  within minutes. A push is one PR, or the few the merge queue landed together, so a broken `canary`
-  names the push that broke it. The `canary` Docker image follows at most hourly.
+- **Every hour that `main` has moved and changed shipped code, its newest commit publishes as a
+  `canary` prerelease**, to npm and as the Docker image, under one version. The comment on each PR
+  says when the canary that contains it is out.
 - **Every merged change to shipped code is in the next release, and in its notes.** A release is a
   patch unless it is a breaking release, and the PR's conventional title (`feat:`, `fix:`, …) says
   where its entry goes in the notes.
@@ -74,7 +74,7 @@ it was tested with. A canary fetches `main`'s, which is what it is built from.
 
 | Channel | npm dist-tag | Docker tags | GitHub Release | Published when | Version looks like |
 |---|---|---|---|---|---|
-| Canary | `canary` | `canary`, plus the exact version, at most hourly | No | npm: a merge to `main` changes shipped code. Docker: hourly, when `main` has moved | `0.19.5-canary.20261215183012.g3f2a9c1` |
+| Canary | `canary` | `canary`, plus the exact version | No | Hourly, when `main` has moved and its shipped code changed | `0.19.5-canary.20261215183012.g3f2a9c1` |
 | Latest | `latest` | `latest`, `0.19`, `0.19.4` | Yes, `v0.19.4` | On the release schedule, from the newest commit whose release gates passed | `0.19.4` |
 
 A prerelease version is the version the next release will have, then the commit's merge time and its
@@ -82,16 +82,14 @@ short hash. It sorts below the release it leads to, and prereleases sort in the 
 merged. Merges do not wait for one another's prereleases, and a tag only moves forward: a prerelease
 that finishes after a newer one is published without moving the tag, under the `build` dist-tag,
 since npm sets a tag on every publish. A release publishes no canary,
-so after a release `@canary` keeps naming the last canary until the next push publishes a newer one.
+so after a release `@canary` keeps naming the last canary until the next hour publishes a newer one.
 
-The npm canary is published for every push; the Docker canary is the expensive part, a multi-arch
-build and a signature, so an hourly job publishes the newest `main` commit when it has changed since
-the last image. A canary image's tag is the same version string as the npm canary built from that
-commit.
-
-Every version on npm is permanent; npm allows an unpublish only within 72 hours. Prereleases are
-cheap to publish and harmless to leave behind, because nothing installs them unless it asks for the
-`canary` tag or names an exact prerelease version.
+The canary is hourly rather than per push because every npm version is permanent (npm allows an
+unpublish only within 72 hours) and every install reads a package's whole version list, and because
+the image, a multi-arch build and a signature, is the expensive part. One run publishes both, so the
+npm canary and the image share one version string, and the image's `canary` tag moves only when
+npm's has moved to the same version, so it only moves forward too. Nothing installs a prerelease
+unless it asks for the `canary` tag or names an exact prerelease version.
 
 ## Titles, levels and changesets
 
@@ -203,10 +201,10 @@ changes nothing about what ships.
 ## How a release happens
 
 ```text
- your PR ──merge queue──▶ main ──┬──▶ canary job ──▶ npm @canary, mark publisher/canary,
-  (title sets level,             │                   status comment on every PR in the push
-   changeset optional)           ├──▶ "Next release" issue rewritten
-                                 │    hourly ──▶ Docker :canary
+ your PR ──merge queue──▶ main ──┬──▶ status comment on every PR in the push: queued
+  (title sets level,             ├──▶ "Next release" issue rewritten
+   changeset optional)           ├──▶ hourly, when main moved ──▶ npm @canary and Docker :canary,
+                                 │       one version; mark publisher/canary; comment on its PRs
                                  │
                                  └──▶ gates, one run at a time ──▶ mark publisher/cross-platform,
                                       on the newest commit         publisher/main-thread
@@ -226,11 +224,12 @@ changes nothing about what ships.
 PRs reach `main` through a merge queue, which may land several PRs in one push. The jobs live in
 `.github/workflows/release.yml`, and the gates in `.github/workflows/release-gates.yml`.
 
-1. **On every push**, the `canary` job publishes the npm `canary` at the version the next release
-   would give it, and marks the commit `publisher/canary`. It keeps a release-status comment on every
-   PR the push carries up to date: building when it starts, then the version it published, or the
-   failure and its run link. The "Next release" issue is rewritten from the same plan. An hourly job
-   publishes the `canary` Docker image of the newest commit when `main` has moved.
+1. **On every push**, each PR the push carries gets a release-status comment saying the next canary
+   contains it (or that it ships nothing), and the "Next release" issue is rewritten. **Every hour**
+   that `main` has moved and changed shipped code, the canary publishes its newest commit to npm
+   under `canary`, at the version the next release would give it, and builds and signs its image
+   under the same version, then marks the commit `publisher/canary`. Each shipping PR since the last
+   canary gets the version it published, or the failure and its run link.
 2. **As `main` moves**, the gates run on it: the whole test suite on macOS and Windows (pull
    requests run it on Linux only) and the main-thread regression check against the anchor release.
    Each marks the commit it tested with a commit status, `publisher/cross-platform` and
@@ -400,23 +399,22 @@ nobody move or delete one:
 ## FAQ
 
 **My PR merged. When can I use it?**
-If it changed shipped code, the npm `canary` of the push that landed it publishes a few minutes
-later. The release bot keeps one comment on your PR up to date with that run: building, then the
-exact version with the `npm i` line to install it. That is the first canary containing your change;
-when the merge queue lands several PRs together, they share it. The Docker image of it, or of a
-later commit, follows within the hour. If your PR changed nothing that ships, the comment says so
-instead. When the release that includes your PR ships, the same comment gains a `Released in
+If it changed shipped code, the next hourly canary contains it. The release bot keeps one comment
+on your PR up to date: queued at the merge, then the canary's exact version with the `npm i` line to
+install it, and the Docker image of the same version. Every PR merged in that hour shares it. If
+your PR changed nothing that ships, the comment says so instead. When the release that includes your PR ships, the same comment gains a `Released in
 vX.Y.Z` line.
 
 **My PR's canary failed.**
-The comment links the failed run, and re-running it (by a maintainer or an agent) moves the comment
-back to building, then to the version. You don't have to wait for that, though: every canary built
-after your merge contains your change too. `npm view @malloy-publisher/server@canary version` shows
+The comment links the failed run, and the next hourly run tries again; re-running the failed run
+(by a maintainer or an agent) does the same sooner. Every canary built after your merge contains your
+change. `npm view @malloy-publisher/server@canary version` shows
 the newest one.
 
 **`canary` broke. Which change did it?**
-The push in the version: each npm prerelease is one push to `main`, and its version ends in that
-commit's hash. Its status comment names every PR the push carried.
+Its version ends in the hash of the commit it was built from, and the canary before it names the
+last good one: the change is among the PRs merged between the two, each of which has a comment
+naming that canary's version.
 
 **I need a release now.**
 Run the `Release` workflow by hand with the task `release`: it releases the newest commit that
@@ -455,8 +453,8 @@ not abandoned.
 **A fix has to ship today.**
 Merge it; its push runs the release gates on it. Once they pass, run the `Release` workflow with the
 task `release`, which releases the newest passing commit now, as the schedule would. A dispatch
-before the gates pass releases the newest earlier commit that passed, without the fix. If the
-workflow itself is what is broken, fix it with a PR the same way: there is no path around it, since
+before the gates pass releases the newest earlier commit that passed, without the fix. If the gates
+cannot pass for reasons that are not the code, an admin can skip them ("A gate keeps failing", below). If the workflow itself is what is broken, fix it with a PR the same way: there is no path around it, since
 a version published by hand carries no tag or record, and the next release would choose it again.
 
 **What about the nightly stress and upgrade tests?**
@@ -481,7 +479,11 @@ of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
 Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds
-releases until it ends. There is no way to release past the gates, on purpose.
+releases until it ends. If a fix cannot wait, a repository admin can release past the gates: run the
+`Release` workflow with the task `release` and `skip_gates` checked. It releases `main`'s newest
+commit without its gate marks, and the release notes say so and name who dispatched it. Everything
+else runs as always: the hold, staging, signing, the record. Anyone else's `skip_gates` dispatch
+fails.
 
 **I didn't write a changeset.**
 Nothing is lost: the change ships in the next release, listed by its PR title. If it deserves a
