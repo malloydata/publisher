@@ -256,9 +256,9 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    package that changed). This is the release's point of no return: the tag claims the version. Each
    tag is annotated with the release's record: the commit, each staged tarball's integrity hash and
    the signed image's digest.
-6. **It publishes only what was staged.** The tarballs go to npm with trusted publishing and
-   provenance, the version and floating tags are pointed at the signed image digest, and the draft
-   becomes the GitHub Release. It adds `Released in v0.19.4` to the release-status comment on every
+6. **It publishes only what was staged,** in order: the tarballs go to npm with trusted publishing
+   and provenance, then the version and floating tags are pointed at the signed image digest, then
+   the draft becomes the GitHub Release. It adds `Released in v0.19.4` to the release-status comment on every
    PR the release includes. Each step marks the commit as it finishes: `publisher/npm`,
    `publisher/docker`, `publisher/release`. Last, the "Next release" issue is rewritten.
 
@@ -271,8 +271,12 @@ workflows on `main` can use that App, and it can do nothing else.
 **A failed release either claimed nothing or is finished from its draft.** A run that fails while
 staging (step 4) made nothing public; the next run deletes its draft and stages afresh, from the
 newest passing commit. A run that fails after tagging left a draft that holds everything already
-built and checked, and marks the commit `publisher/release` failed. The next release run finishes
-that release from its draft before anything new. It trusts the draft only as far as the tag's
+built and checked, and marks the commit `publisher/release` failed. A release is finished only when
+its last step marks the commit `publisher/release` with its tag, not when its GitHub Release is
+published, so leave the draft alone: publishing or editing it by hand changes nothing about what
+the release publishes, and the next release run still finishes it. That run finishes the release
+from its draft, or from its published release, before anything new; a tag it has not created yet is
+created then. It trusts the draft only as far as the tag's
 record: anyone with push access can edit a draft, so every tarball has to match its recorded hash,
 the image is the recorded digest, and the commit has to be the tag's, on `main`, with its gates
 passed. The steps it repeats skip what already
@@ -436,10 +440,12 @@ work around it.
 
 **A tagged release keeps failing to finish.**
 After a tag, only the registries and GitHub can fail a release, since everything was built and
-checked before it. If one keeps refusing it anyway, run the `Release` workflow with the task
-`abandon` and that tag. It deletes the release's draft and keeps the tag, so the version is never
-reused: the next release takes the version after it, and its notes list the abandoned version's
-changes.
+checked before it. If one keeps refusing it anyway, and nothing of the release shipped, run the
+`Release` workflow with the task `abandon` and that tag. It deletes the release's draft and keeps
+the tag, so the version is never reused: the next release takes the version after it, and its notes
+list the abandoned version's changes. It refuses a release that finished, and one that shipped
+anything (a version on npm, or the image's version tag), naming what shipped: that one is finished,
+not abandoned.
 
 **A release is bad.**
 Fix forward: the fix ships in the next release, and a dispatched `release` ships it as soon as its

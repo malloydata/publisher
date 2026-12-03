@@ -9,10 +9,14 @@
 //        [--digest <image digest>] <tarball>...
 //        creates each tag, annotated with the record (GH_TOKEN: the release
 //        App's); a tag that already exists with the same record is fine
+//   node scripts/release/record.mjs tag --from-tag <tag>
+//        creates any tag <tag>'s record lists that does not exist yet
 //   node scripts/release/record.mjs verify --tag <tag> --head <ref>
 //        reads <tag>'s record from git and checks it can be resumed: every tag
-//        it lists carries the same record on the same commit, which is on
-//        <head>'s history; prints sha=, digest= and tags= (GitHub outputs)
+//        it lists that exists carries the same record on the same commit,
+//        which is on <head>'s history (a listed tag that does not exist yet is
+//        one a failed run did not get to; resuming creates it); prints sha=,
+//        digest= and tags= (GitHub outputs)
 //
 // Only the release App creates release tags, and the tag ruleset lets nobody
 // move or delete one, so the record is the one account of a staged release
@@ -93,19 +97,33 @@ export function localRecord(tag, cwd = process.cwd()) {
 
 /**
  * The problems with resuming the release `tag` names, from local git: its
- * record must exist, every tag it lists must carry the same record and name
- * its commit, and that commit must be on `head`'s history.
+ * record must exist, every tag it lists that exists must carry the same record
+ * and name its commit, and that commit must be on `head`'s history. `missing`
+ * lists the tags the record names that do not exist yet: tags are created one
+ * at a time, so a run can stop partway, and resuming creates the rest.
  */
 export function verifyRecord(tag, head, cwd = process.cwd()) {
   const git = (...args) =>
     execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   const record = localRecord(tag, cwd);
-  if (!record)
-    return { record: null, problems: [`${tag} carries no release record`] };
+  if (!record) {
+    return {
+      record: null,
+      problems: [`${tag} carries no release record`],
+      missing: [],
+    };
+  }
   const problems = [];
+  const missing = [];
   if (!record.tags.includes(tag))
     problems.push(`${tag}'s record does not list it`);
   for (const listed of record.tags) {
+    try {
+      git("rev-parse", "--verify", "--quiet", `refs/tags/${listed}`);
+    } catch {
+      missing.push(listed);
+      continue;
+    }
     const other = localRecord(listed, cwd);
     if (!other || formatRecord(other) !== formatRecord(record)) {
       problems.push(`${listed} does not carry ${tag}'s record`);
@@ -120,7 +138,52 @@ export function verifyRecord(tag, head, cwd = process.cwd()) {
   } catch {
     problems.push(`${record.sha} is not on ${head}`);
   }
-  return { record, problems };
+  return { record, problems, missing };
+}
+
+/**
+ * The release tags whose releases finished. A tag a release made (it carries
+ * a record) is finished only when its commit carries the `publisher/release`
+ * success mark naming the release's first tag, which only the release run's
+ * last job posts, through the CI evidence App: a GitHub Release someone
+ * published by hand does not count. A tag the old process made has no record,
+ * and is finished when its GitHub Release is published. `marksOf(sha)`
+ * resolves to the CI evidence App's latest status per context.
+ */
+export async function finishedTags({ releases, marksOf, cwd = process.cwd() }) {
+  const published = new Set(releases.filter((r) => !r.draft).map((r) => r.tag));
+  const refs = execFileSync(
+    "git",
+    [
+      "for-each-ref",
+      "--format=%(refname:short)%09%(objecttype)",
+      "refs/tags/v*",
+      "refs/tags/@malloy-publisher/",
+    ],
+    { cwd, encoding: "utf8" },
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split("\t"));
+  const finished = new Set();
+  const byRelease = new Map();
+  for (const [tag, type] of refs) {
+    const record = type === "tag" ? localRecord(tag, cwd) : null;
+    if (!record) {
+      if (published.has(tag)) finished.add(tag);
+      continue;
+    }
+    const first = record.tags[0];
+    if (!byRelease.has(first)) {
+      const mark = (await marksOf(record.sha)).get("publisher/release");
+      byRelease.set(
+        first,
+        mark?.state === "success" && mark.description === first,
+      );
+    }
+    if (byRelease.get(first)) finished.add(tag);
+  }
+  return finished;
 }
 
 /** Create a release's tags, annotated with its record, through the API. */
@@ -181,7 +244,14 @@ function output(values) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const command = process.argv[2];
-  if (command === "tag") {
+  if (command === "tag" && option("from-tag")) {
+    const record = localRecord(option("from-tag"));
+    if (!record) {
+      console.error(`${option("from-tag")} carries no release record`);
+      process.exit(1);
+    }
+    await createTags(record);
+  } else if (command === "tag") {
     const args = process.argv.slice(3);
     const valued = new Set(["--sha", "--tags", "--digest"]);
     const tarballs = args.filter(

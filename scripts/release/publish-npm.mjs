@@ -39,12 +39,20 @@ function npm(args, options = {}) {
   });
 }
 
-function distTag(name, tag) {
+/**
+ * The version a dist-tag names now, or null when the package or the tag does
+ * not exist. Any other error fails: read as "no tag", a registry hiccup would
+ * let an older version take the tag.
+ */
+export function distTag(name, tag, run = npm) {
+  let out;
   try {
-    return JSON.parse(npm(["view", name, "dist-tags", "--json"]))[tag] ?? null;
-  } catch {
-    return null;
+    out = run(["view", name, "dist-tags", "--json"]);
+  } catch (error) {
+    if (String(error.stderr).includes("E404")) return null;
+    throw new Error(`could not read ${name}'s dist-tags: ${error.stderr}`);
   }
+  return JSON.parse(out)[tag] ?? null;
 }
 
 /**

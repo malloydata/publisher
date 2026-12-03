@@ -105,51 +105,71 @@ describe("where a release goes", () => {
 });
 
 describe("reconcile", () => {
-  const draft = (tag: string, id = 1, author = RELEASE_BOT) => ({
-    id,
-    tag,
-    draft: true,
-    author,
-  });
-  const published = (tag: string) => ({
-    id: 9,
-    tag,
-    draft: false,
-    author: RELEASE_BOT,
+  const release = (
+    tag: string,
+    id = 1,
+    { draft = true, author = RELEASE_BOT } = {},
+  ) => ({ id, tag, draft, author });
+  const state = (
+    tags: string[],
+    { finished = [] as string[], recorded = tags } = {},
+  ) => ({
+    tagExists: (tag: string) => tags.includes(tag),
+    firstTagOf: (tag: string) => (recorded.includes(tag) ? tag : null),
+    finished: new Set(finished),
   });
 
-  it("finishes a draft whose tag exists, and deletes one whose tag does not", () => {
-    const tags = new Set(["v0.19.4", "v0.19.5"]);
+  it("finishes a tagged draft, and deletes one whose tag does not exist", () => {
     const { resume, stale } = reconcile(
-      [draft("v0.19.6", 3), draft("v0.19.5", 2), published("v0.19.4")],
-      (tag: string) => tags.has(tag),
+      [release("v0.19.6", 3), release("v0.19.5", 2)],
+      state(["v0.19.5"]),
     );
     expect(resume?.tag).toBe("v0.19.5");
     expect(stale.map((d) => d.tag)).toEqual(["v0.19.6"]);
   });
 
-  it("finishes the draft created first, when there are several", () => {
+  it("finishes a release someone published by hand, since its mark is missing", () => {
     const { resume } = reconcile(
-      [draft("v0.19.10", 7), draft("@malloy-publisher/skills@0.2.0", 5)],
-      () => true,
+      [release("v0.19.5", 2, { draft: false })],
+      state(["v0.19.5"]),
+    );
+    expect(resume?.tag).toBe("v0.19.5");
+  });
+
+  it("leaves a finished release, and one whose tag carries no record, alone", () => {
+    expect(
+      reconcile(
+        [release("v0.19.5", 2, { draft: false }), release("v0.18.10", 1)],
+        state(["v0.19.5", "v0.18.10"], {
+          finished: ["v0.19.5"],
+          recorded: ["v0.19.5"],
+        }),
+      ),
+    ).toEqual({ resume: null, stale: [] });
+  });
+
+  it("finishes the release created first, when there are several", () => {
+    const { resume } = reconcile(
+      [release("v0.19.10", 7), release("@malloy-publisher/skills@0.2.0", 5)],
+      state(["v0.19.10", "@malloy-publisher/skills@0.2.0"]),
     );
     expect(resume?.tag).toBe("@malloy-publisher/skills@0.2.0");
   });
 
-  it("leaves a draft someone else made alone, even one named for a release tag", () => {
+  it("leaves someone else's draft alone, even one named for a release tag", () => {
     const { resume, stale } = reconcile(
       [
-        draft("v0.19.5", 4, "a-maintainer"),
-        draft("v0.19.6", 5, "a-maintainer"),
+        release("v0.19.5", 4, { author: "a-maintainer" }),
+        release("v0.19.6", 5, { author: "a-maintainer" }),
       ],
-      (tag: string) => tag === "v0.19.5",
+      state(["v0.19.5"]),
     );
     expect(resume).toBeNull();
     expect(stale).toEqual([]);
   });
 
   it("leaves a draft that is not named for a release tag alone", () => {
-    const { resume, stale } = reconcile([draft("notes-draft")], () => false);
+    const { resume, stale } = reconcile([release("notes-draft")], state([]));
     expect(resume).toBeNull();
     expect(stale).toEqual([]);
   });

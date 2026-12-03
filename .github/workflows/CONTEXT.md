@@ -258,21 +258,23 @@ it is the merge base and not the tag.
   | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
   | schedule (`0 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `docker-canary-plan`, `docker-canary` |
-  | `workflow_dispatch` | `release` (the scheduled chain, now), `docker-canary`, or `abandon` (delete a tagged release's draft so the next release moves past it) |
+  | `workflow_dispatch` | `release` (the scheduled chain, now), `docker-canary`, or `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
 
 - **`plan`** stops if the "Next release" issue carries `hold-release`. Otherwise
-  `release-candidate.mjs` reconciles what the last run left, then plans. A draft release whose tag
-  does not exist is a staging that never reached its tag, and is deleted. A draft whose tag exists is
-  a release tagged but not finished, and is resumed, trusting the draft only as far as the tag's
-  record (`record.mjs`): the record must be on every tag it lists, on one commit on `main`, and each
-  tarball downloaded from the draft must match its recorded integrity. The commit, tags and image
+  `release-candidate.mjs` reconciles what the last run left, then plans. A tag is finished only when
+  its commit carries the `publisher/release` success mark naming it, which only `mark-release`
+  posts (`record.mjs`, `finishedTags`); a GitHub Release published by hand does not count. A draft
+  release whose tag does not exist is a staging that never reached its tag, and is deleted. A
+  release, draft or published, whose tag carries a record and is not finished is resumed, trusting the draft only as far as the tag's
+  record (`record.mjs`): every tag it lists that exists must carry the record, on one commit on
+  `main`, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
   digest come from the record alone; nothing is staged again. Only drafts the release App created
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
   first-parent commits since the newest release tag whose gate marks are both successes, and plans it
-  with `next-release.mjs`, counting the notes from the last published release (so an abandoned
+  with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
   version's changes are listed) and the version past the newest tag. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
 - **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
@@ -284,11 +286,13 @@ was staged).
   assets, and outputs its id.
 - **`tag`** reads the commit's gate marks again, every time. A fresh release creates its tags,
   annotated with the record (`record.mjs tag`): the commit, each staged tarball's integrity and the
-  signed image's digest. A tag that already exists with the same record is fine; any other fails
-  the job. A resumed release creates no tag; its tags must already carry the record, on the commit
-  the plan resumes. Everything that can fail because of the commit has run by now.
+  signed image's digest, the first tag first. A tag that already exists with the same record is
+  fine; any other fails the job. A resumed release's tags must already carry the record, on the
+  commit the plan resumes, and any tag the record lists that a failed run did not create is created
+  from the record (`record.mjs tag --from-tag`). Everything that can fail because of the commit has run by now.
 - **`publish-npm`** publishes the staged tarballs (`publish-npm.mjs`). It installs nothing.
-- **`publish-docker`** verifies the staged digest again and points the version tag, and the floating
+- **`publish-docker`** runs only after `publish-npm` succeeds, so a release whose npm publish fails
+  moves no Docker tag. It verifies the staged digest again and points the version tag, and the floating
   ones `forward.mjs` allows, at it (`tag-image.sh`).
 - **`github-release`** checks the draft's files against the record (a tarball must match its
   recorded integrity; anything the release did not stage is removed, with `plan.json` and

@@ -10,23 +10,27 @@
 // RELEASE_TOKEN (the release App's) reads, downloads and deletes drafts, which
 // only a token that can write contents sees.
 // A release stages everything in a draft GitHub Release before it tags
-// (RELEASING.md), so the drafts and tags this run finds say where the last run
-// stopped. The release workflow runs one release at a time, so this run is the
-// only one reading or changing them. Only drafts the release App created count;
-// any other draft is left alone. In order:
+// (RELEASING.md), so the releases and tags this run finds say where the last
+// run stopped. The release workflow runs one release at a time, so this run is
+// the only one reading or changing them. Only releases the release App created
+// count; any other is left alone. A release tag is finished only when its
+// commit carries the release run's own `publisher/release` mark for it
+// (record.mjs, finishedTags), never because its GitHub Release is published:
+// anyone with push access can publish a draft by hand. In order:
 //  1. A draft whose tag does not exist is a staging that never reached its
 //     tag. It claimed nothing, so it is deleted.
-//  2. A draft whose tag exists is a release that was tagged but not finished.
-//     Everything it publishes was built, checked and staged before the tag, so
-//     it is finished first. The draft is not trusted: anyone with push access
-//     can edit one. The tag's record (record.mjs) gives the commit, the tags
-//     and the image digest, and every tarball taken from the draft has to
-//     match the integrity the record holds. Its plan and notes go to --out (for
-//     the notes and PR comments only), its tarballs to --staged.
+//  2. A release, draft or published, whose tag carries a record and is not
+//     finished was tagged but not finished. Everything it publishes was built,
+//     checked and staged before the tag, so it is finished first. Its draft is
+//     not trusted: anyone with push access can edit one. The tag's record
+//     (record.mjs) gives the commit, the tags and the image digest, and every
+//     tarball taken from the release has to match the integrity the record
+//     holds. Its plan and notes go to --out (for the notes and PR comments
+//     only), its tarballs to --staged.
 //  3. Otherwise the candidate is the newest commit on main since the newest
 //     release tag that carries every gate mark (statuses.mjs) from the CI
 //     evidence App, and it is planned (next-release.mjs). Its notes count from
-//     the last published release, so the changes of a version that was tagged
+//     the last finished release, so the changes of a version that was tagged
 //     and abandoned are in them.
 //
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
@@ -52,27 +56,35 @@ import {
   writePlan,
 } from "./next-release.mjs";
 import { LINES } from "./paths.mjs";
-import { checkTarballs, verifyRecord } from "./record.mjs";
+import {
+  checkTarballs,
+  finishedTags,
+  localRecord,
+  verifyRecord,
+} from "./record.mjs";
 import { GATES, latestByContext, passed, readStatuses } from "./statuses.mjs";
 
 const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
 
 /**
- * What the last run left: `resume`, the draft to finish (the one created
- * first, when there are several), and `stale`, the drafts to delete. Only
- * the release App's drafts named for a release tag count; `tagExists` says
- * whether a git tag exists.
+ * What the last run left: `resume`, the release to finish (the one created
+ * first, when there are several), and `stale`, the drafts to delete. Only the
+ * release App's releases named for a release tag count. `tagExists` says
+ * whether a git tag exists, `firstTagOf` names the first tag of the record a
+ * tag carries (null for none), and `finished` holds the finished tags.
  */
-export function reconcile(releases, tagExists) {
-  const drafts = releases.filter(
+export function reconcile(releases, { tagExists, firstTagOf, finished }) {
+  const ours = releases.filter(
     (r) =>
-      r.draft &&
       r.author === RELEASE_BOT &&
       LINES.some((line) => r.tag.startsWith(line.tagPrefix)),
   );
-  const stale = drafts.filter((r) => !tagExists(r.tag));
-  const resumable = drafts
-    .filter((r) => tagExists(r.tag))
+  const stale = ours.filter((r) => r.draft && !tagExists(r.tag));
+  const resumable = ours
+    .filter(
+      (r) =>
+        tagExists(r.tag) && firstTagOf(r.tag) === r.tag && !finished.has(r.tag),
+    )
     .sort((a, b) => a.id - b.id);
   return { resume: resumable[0] ?? null, stale };
 }
@@ -138,7 +150,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
   const releases = await listReleases({ token: RELEASE_TOKEN });
   const tags = new Set(git("tag", "--list").split("\n").filter(Boolean));
-  const { resume, stale } = reconcile(releases, (tag) => tags.has(tag));
+  const finished = await finishedTags({
+    releases,
+    marksOf: async (sha) => latestByContext(await readStatuses(sha), creator),
+  });
+  const { resume, stale } = reconcile(releases, {
+    tagExists: (tag) => tags.has(tag),
+    firstTagOf: (tag) => localRecord(tag)?.tags[0] ?? null,
+    finished,
+  });
 
   for (const draft of stale) {
     await request(
@@ -170,7 +190,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         console.error(`::error title=Release record::${problem}`);
       }
       console.error(
-        `${resume.tag} cannot be finished from its draft. If it should not be, run the Release workflow's abandon task with this tag.`,
+        `${resume.tag} cannot be finished from its release. If it should not be, run the Release workflow's abandon task with this tag.`,
       );
       process.exit(1);
     }
@@ -192,9 +212,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       ...destinations(releasesOfTags(record.tags)),
     });
   } else {
-    const finished = new Set(
-      releases.filter((r) => !r.draft).map((r) => r.tag),
-    );
     const newest = lastRelease(PUBLISHER_LINE, { ref: head });
     if (!newest) throw new Error("no release tag to count from on main");
     const shas = git(

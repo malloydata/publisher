@@ -642,11 +642,14 @@ jobs:
           DIGEST: ${{ needs.stage-docker.outputs.digest }}
         run: node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" staged-npm/*.tgz
 
-      # A resumed release creates no tag: its tags must already carry its
-      # record, on the commit the plan resumes, on main.
+      # A resumed release's tags must already carry its record, on the commit
+      # the plan resumes, on main. Tags are created one at a time, so a run can
+      # stop partway: any tag the record lists that does not exist yet is
+      # created now, from the record alone.
       - name: The resumed release's record
         if: needs.plan.outputs.action == 'resume'
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ needs.plan.outputs.primary }}
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
@@ -656,6 +659,7 @@ jobs:
             echo "::error title=Release record::$TAG does not name $SHA"
             exit 1
           fi
+          node scripts/release/record.mjs tag --from-tag "$TAG"
 
   publish-npm:
     name: Publish to npm
@@ -689,11 +693,13 @@ jobs:
           DIST_TAG: ${{ needs.plan.outputs.dist_tag }}
         run: node scripts/release/publish-npm.mjs --tag "$DIST_TAG" --forward-only staged-npm/*.tgz
 
+  # After npm, so a release whose npm publish fails has moved no Docker tag,
+  # and nothing of it shipped: abandoning it leaves nothing behind.
   publish-docker:
     name: Tag the release image
-    needs: [plan, stage-docker, tag]
+    needs: [plan, stage-docker, tag, publish-npm]
     if: >-
-      !cancelled() && needs.tag.result == 'success' && needs.plan.outputs.publisher_version != ''
+      !cancelled() && needs.publish-npm.result == 'success' && needs.plan.outputs.publisher_version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -880,9 +886,10 @@ jobs:
               --description "$TAG is tagged but not finished; the next release run finishes it" --url "$RUN_URL"
           fi
 
-  # Gives up on a release that was tagged but cannot be finished: its draft is
-  # deleted, so the next release moves past its version and lists its changes.
-  # Only for a release the next runs keep failing to finish (RELEASING.md).
+  # Gives up on a release that was tagged but cannot be finished, and of which
+  # nothing shipped: its releases are deleted, so the next release moves past
+  # its version and lists its changes. Only for a release the next runs keep
+  # failing to finish (RELEASING.md).
   abandon:
     name: Abandon a release
     needs: route
@@ -892,6 +899,7 @@ jobs:
     environment: release
     permissions:
       contents: read
+      statuses: read
     steps:
       - name: Release App token
         id: app
@@ -902,14 +910,17 @@ jobs:
           permission-contents: write
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      # Refused once the release finished, or once any of it shipped.
       - env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           TAG: ${{ inputs.tag }}
-        run: node scripts/release/draft.mjs abandon --tag "$TAG"
+        run: node scripts/release/draft.mjs abandon --tag "$TAG" --creator "$EVIDENCE_BOT"
 
   docker-canary-plan:
     name: Canary image plan

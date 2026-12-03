@@ -99,9 +99,12 @@ a failure.
 - npm can lag a publish by minutes in either direction; `publish-npm.mjs` compares npm's integrity
   for the version with the staged tarball, so a re-run is safe whatever a read said, and a publish
   npm took though the run saw it fail counts as done.
-- A tagged release that keeps failing to finish: run the `Release` workflow with task `abandon` and
-  the tag. Its draft is deleted and the tag kept; the next release takes the next version and lists
-  the abandoned one's changes.
+- Never publish or edit the draft by hand: a release is finished only by its own last step's
+  `publisher/release` mark, so the next run finishes it regardless.
+- A tagged release that keeps failing to finish, of which nothing shipped: run the `Release`
+  workflow with task `abandon` and the tag. Its draft is deleted and the tag kept; the next release
+  takes the next version and lists the abandoned one's changes. `abandon` refuses a release that
+  shipped anything; finish that one instead.
 - A gate failing holds nothing: the release takes the newest commit that passed. Fix the cause on
   `main`; the gate run the fix's push starts marks it. To gate a commit now, run `release-gates.yml`
   by hand.
