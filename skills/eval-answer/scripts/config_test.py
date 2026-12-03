@@ -199,6 +199,7 @@ class Formats(unittest.TestCase):
 
 class TourSet(unittest.TestCase):
     @unittest.skipIf(config.tomllib is None, "reading eval.toml needs 3.11+")
+    @unittest.skipUnless(TOUR.is_dir(), "the example set lives in a Publisher checkout, not in a copy of the skills")
     def test_the_tour_config_points_at_things_that_exist(self):
         cfg = config.load(TOUR)
         self.assertTrue((cfg.get("model", "repo") / "publisher.json").exists())

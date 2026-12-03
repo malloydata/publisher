@@ -36,6 +36,12 @@ class RoleSkillsTest(unittest.TestCase):
             skills = tmp / "project" / ".claude" / "skills"
             shutil.copytree(agent_harness.HERE_SKILLS, skills,
                             ignore=shutil.ignore_patterns("__pycache__"))
+            # A package that keeps its malloy-* skills in publisher-skills/
+            # beside skills/ installs them there too (agent_harness.skills_roots).
+            beside = agent_harness.HERE_SKILLS.parent / "publisher-skills"
+            if beside.is_dir():
+                shutil.copytree(beside, skills.parent / "publisher-skills",
+                                ignore=shutil.ignore_patterns("__pycache__"))
             self.assertFalse(any(p.name == "manifests" for p in tmp.rglob("manifests")))
             probe = (
                 "import json, pathlib, shutil, agent_harness as h\n"
