@@ -71,7 +71,12 @@
 // query waits up to 5 s from start for the bind; on a 401 it retries once, at once if a newer token arrived,
 // else after auth.token.request (10 s from its post), which is only posted on a bound link. Page → host:
 // handles.changed, givens.changed, query.ran, version.unavailable, auth.token.request, hello.seen, app.*.
-// Host → page: givens.set (applies once the page has called onGivensChange, which also advertises it) and app.*.
+// Host → page: givens.set and app.*. The host puts what it holds in every bind { givens }. Until the page has a givens
+// handler (onGivensChange or on("givens.set")) the bind's givens and each givens.set, which is still answered
+// "unhandled", wait in a seed, merged in arrival order and kept across a link replacement; the first handler applies the
+// seed at once, after telling the host its handles, and the host hears the store only if that differs from what it was told.
+// The host's held givens are its givens.set sends merged, replaced whole by a givens.changed from a page that handles
+// givens.set (what a page reported before it did becomes held then); the page never reports a store it did not set.
 // An unknown event is ignored; an unknown request gets error "unhandled".
 //
 // When loaded inside an iframe served from /environments/<env>/packages/<pkg>/...,
@@ -321,11 +326,13 @@
    var handlers = new Map();
    var givensStore = {};
    var givensSet = false; // setGivens has changed the store: only then is the store the page's to report
+   var seed = {}; // the host's givens patches (a null stays a tombstone) while no handler takes them, applied at the first one
    var givensListeners = [];
    var handlesScheduled = false;
    var unscopedWarned = false;
    var tokenWait = null;
    var tokenSettle = null;
+   var tokenTimer = null;
    var tokenRequestId = null;
    var requestSeq = 0;
    var versionUnavailableSent = false;
@@ -566,6 +573,7 @@
       var list = handlers.get(type);
       if (!list) handlers.set(type, (list = []));
       list.push(fn);
+      if (type === "givens.set") applySeed();
       scheduleHandlesChanged();
       return function () {
          var i = list.indexOf(fn);
@@ -635,6 +643,7 @@
          );
       }
       givensListeners.push(fn);
+      applySeed();
       scheduleHandlesChanged();
       return function () {
          var i = givensListeners.indexOf(fn);
@@ -646,6 +655,44 @@
    function applyGivensSet(payload) {
       setGivens(payload && payload.givens);
       return { applied: true, givens: cloneGivens(givensStore) };
+   }
+   function hasGivensHandler() {
+      return handleTypes().indexOf("givens.set") !== -1;
+   }
+   function ownGivensHandler() {
+      return (
+         handlers.has("givens.set") && handlers.get("givens.set").length > 0
+      );
+   }
+   function seedGivens(patch) {
+      try {
+         Object.assign(seed, cloneGivens(patch));
+      } catch (_e) {
+         /* a patch that is not JSON would not have applied either */
+      }
+   }
+   function deliverGivens(patch) {
+      dispatchMessage(
+         handlersFor("givens.set"),
+         { type: "givens.set", payload: { givens: patch } },
+         { type: "givens.set", origin: link.origin },
+         function () {},
+      );
+   }
+   // The bind's givens: to the handlers, or into the seed while there are none.
+   function receiveGivens(patch) {
+      if (hasGivensHandler()) deliverGivens(patch);
+      else seedGivens(patch);
+   }
+   // At the first givens handler, synchronously: the host hears the handles before any report, the seed goes through the
+   // handlers, and the host hears the store if it differs from what it was told (told.givens is not reset: no repeat).
+   function applySeed() {
+      if (Object.keys(seed).length === 0) return;
+      var patch = seed;
+      seed = {};
+      tellHandles();
+      deliverGivens(patch);
+      if (!ownGivensHandler()) tellGivens();
    }
 
    // --- Bind, and the bearer token over the bus --------------------------
@@ -659,8 +706,8 @@
       return { applied: true };
    }
    // The bind, the one reply to the proof: the token applies first; what was held goes; the page tells the host the handles that
-   // changed since the proof; its givens apply (through the givens.set handlers, so they beat the page's startup defaults) and
-   // the host hears the store if that differs from them; and the waiting queries go.
+   // changed since the proof; its givens apply (through the givens.set handlers, so they beat the page's startup defaults, or
+   // wait in the seed) and the host hears the store if that differs from them; and the waiting queries go.
    function onBind(state) {
       if (isString(state.token) && state.token) applyAuthToken(state);
       link.bound = true;
@@ -668,28 +715,16 @@
       clearTimeout(link.timer);
       link.settle(true);
       // A request asked of a link that has since been replaced goes to this one, unless the bind brought the token.
-      if (tokenRequestId !== null) {
-         portPost(link.port, "auth.token.request", undefined, {
-            id: tokenRequestId,
-         });
-      }
+      if (tokenRequestId !== null) postTokenRequest();
       flushOutbox();
       tellHandles();
       var carried = isPlainObject(state.givens) ? state.givens : {};
       // Set before they apply, so applying them is not reported back to the host that sent them.
       link.told.givens = cloneGivens(carried);
-      var own =
-         handlers.has("givens.set") && handlers.get("givens.set").length > 0;
-      if (Object.keys(carried).length > 0) {
-         dispatchMessage(
-            handlersFor("givens.set"),
-            { type: "givens.set", payload: { givens: carried } },
-            { type: "givens.set", origin: link.origin },
-            function () {},
-         );
-      }
+      var any = Object.keys(carried).length > 0;
+      if (any) receiveGivens(carried);
       // A page's own handler reports through setGivens, when it has set what it took from the host.
-      if (!own || Object.keys(carried).length === 0) tellGivens();
+      if (!any || !ownGivensHandler()) tellGivens();
       if (!bound) {
          bound = true;
          clearTimeout(bindExpiryTimer);
@@ -733,28 +768,32 @@
    function awaitToken() {
       if (!tokenWait) {
          var done = false;
-         var timer = null;
          tokenWait = new Promise(function (resolve) {
             tokenSettle = function (ok) {
                if (done) return;
                done = true;
-               clearTimeout(timer);
+               clearTimeout(tokenTimer);
                tokenWait = null;
                tokenSettle = null;
                tokenRequestId = null;
                resolve(ok);
             };
          });
-         var settle = tokenSettle;
-         timer = setTimeout(function () {
-            settle(false);
-         }, TOKEN_WAIT_MS);
          tokenRequestId = "p" + ++requestSeq;
-         portPost(link.port, "auth.token.request", undefined, {
-            id: tokenRequestId,
-         });
+         postTokenRequest();
       }
       return tokenWait;
+   }
+   // The outstanding request goes to the link, and its TOKEN_WAIT_MS runs from this post.
+   function postTokenRequest() {
+      var settle = tokenSettle;
+      clearTimeout(tokenTimer);
+      tokenTimer = setTimeout(function () {
+         settle(false);
+      }, TOKEN_WAIT_MS);
+      portPost(link.port, "auth.token.request", undefined, {
+         id: tokenRequestId,
+      });
    }
    // After a 401 to a request that carried `sent`: true when a retry could succeed, never with `sent` itself.
    function refreshToken(sent) {
@@ -893,6 +932,14 @@
       if (m.reply) {
          onPortReply(m);
          return;
+      }
+      // Still answered "unhandled": the seed is for a handler that comes later, not an answer.
+      if (
+         m.type === "givens.set" &&
+         !hasGivensHandler() &&
+         isPlainObject(m.payload && m.payload.givens)
+      ) {
+         seedGivens(m.payload.givens);
       }
       dispatchMessage(
          handlersFor(m.type),
@@ -1295,12 +1342,12 @@
       var helloN = 0; // hellos posted; the page names the newest it has seen
       // The host's end of each hello's channel, by hello number, until its proof arrives.
       var candidates = new Map();
-      // The page's link: the port of the proof that was adopted, the newest hello it has seen, its handles, whether its bind has gone out, and whether it has had the held givens.
+      // The page's link: the port of the proof that was adopted, the newest hello it has seen, whether it takes givens (its
+      // handles have ever listed givens.set), and the last givens it reported.
       var link = null;
-      // The givens the host holds for the page: what it sent with givens.set (merged) and what earlier documents left, apart
-      // from the current document's own latest report, which lies under them until the document has been given the held ones.
-      var heldGivens = null;
-      var docReport = null;
+      // What the host holds for the page, and puts in every bind: its givens.set sends merged, replaced whole by a report
+      // from a link that takes givens. It outlives the document.
+      var heldGivens = {};
       var tokenFlight = null;
       var gone = false;
 
@@ -1362,32 +1409,11 @@
          heldGivens = next;
       }
 
-      // The link's report, which lay under the held givens, becomes part of them.
-      function foldReport() {
-         heldGivens = Object.assign({}, docReport, heldGivens);
-         docReport = null;
-      }
-
-      // The held givens, once per link and only once it handles givens.set (a push sooner would be dropped unheard).
-      function takeGivens() {
-         if (
-            !link ||
-            link.delivered ||
-            link.handles.indexOf("givens.set") === -1
-         ) {
-            return undefined;
-         }
-         link.delivered = true;
-         foldReport();
-         return Object.keys(heldGivens).length > 0 ? heldGivens : undefined;
-      }
-
-      function setHandles(handles) {
-         link.handles = handles;
-         // A bind still waiting takes the givens itself when it is built.
-         if (!link.bound) return;
-         var givens = takeGivens();
-         if (givens) hostPost(link.port, "givens.set", { givens: givens });
+      // A link takes givens once its handles have listed givens.set; what it reported before then becomes held.
+      function noteHandles(handles) {
+         if (link.takes || handles.indexOf("givens.set") === -1) return;
+         link.takes = true;
+         if (link.report) heldGivens = Object.assign({}, link.report);
       }
 
       // One getToken at a time, shared by the bind and the page's auth.token.request. One that has not settled in
@@ -1437,8 +1463,7 @@
             if (gone || link !== forLink) return;
             var state = { kind: "bind" };
             if (token) state.token = String(token);
-            state.givens = takeGivens() || {};
-            forLink.bound = true;
+            state.givens = Object.assign({}, heldGivens);
             hostPost(forLink.port, "hello", state, { id: id, reply: true });
          });
       }
@@ -1471,14 +1496,8 @@
                candidates.delete(num);
             }
          });
-         foldReport();
-         link = {
-            port: port,
-            seen: n,
-            handles: handlesOf(p),
-            bound: false,
-            delivered: false,
-         };
+         link = { port: port, seen: n, takes: false, report: null };
+         noteHandles(handlesOf(p));
          if (link.seen === helloN) flushQueued();
          bindReply(m.id, link);
       }
@@ -1533,12 +1552,11 @@
             m.type === "givens.changed" &&
             isPlainObject(m.payload && m.payload.givens)
          ) {
-            // Until the document has been given the held givens, its report is only its startup defaults, and they lose to them.
-            if (link.delivered)
-               heldGivens = Object.assign({}, m.payload.givens);
-            else docReport = Object.assign({}, m.payload.givens);
+            // A page that never takes givens.set reports only startup defaults, which must not replace what the host holds.
+            link.report = Object.assign({}, m.payload.givens);
+            if (link.takes) heldGivens = Object.assign({}, link.report);
          }
-         if (m.type === "handles.changed") setHandles(handlesOf(m.payload));
+         if (m.type === "handles.changed") noteHandles(handlesOf(m.payload));
          var list = (hostHandlers.get(m.type) || []).slice();
          if (m.type === "auth.token.request" && isRequest && options.getToken) {
             list.unshift(answerTokenRequest);
@@ -1548,7 +1566,8 @@
             m,
             { type: m.type, id: m.id },
             function (payload, extra) {
-               if (!gone) {
+               // A newer proof may have closed this port while the handler ran.
+               if (!gone && link && port === link.port) {
                   hostPost(
                      port,
                      m.type,

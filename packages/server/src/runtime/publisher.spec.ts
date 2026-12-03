@@ -1245,7 +1245,7 @@ describe("givens store", () => {
       expect(plain(page.Publisher.givens)).toEqual({ a: 1 });
    });
 
-   it("answers givens.set unhandled, and keeps the store, until the page has called onGivensChange", async () => {
+   it("answers givens.set unhandled, and keeps it in the seed, whenever the page has no givens handler", async () => {
       const page = await boundPage();
       await page.toPage(
          envelope("givens.set", { id: "r1", payload: { givens: { a: 1 } } }),
@@ -1259,6 +1259,7 @@ describe("givens store", () => {
       expect(plain(page.Publisher.givens)).toEqual({});
 
       const off = page.Publisher.onGivensChange(() => {});
+      expect(plain(page.Publisher.givens)).toEqual({ a: 2 });
       off();
       page.posted.length = 0;
       await page.toPage(
@@ -1267,6 +1268,9 @@ describe("givens store", () => {
       expect(page.posted.find((p) => p.msg.reply)!.msg.error.code).toBe(
          "unhandled",
       );
+      // seeding again, since the last handler went
+      page.Publisher.onGivensChange(() => {});
+      expect(plain(page.Publisher.givens)).toEqual({ a: 3 });
    });
 
    it("does nothing when the givens it is handed are already held", async () => {
@@ -1425,14 +1429,6 @@ describe("bind", () => {
       expect(page.postedOfType("givens.changed")).toEqual([]);
    });
 
-   it("drops the bind's givens when nothing handles givens.set", async () => {
-      const page = boot();
-      const h = page.hello();
-      await page.bind(h, { givens: { a: 1 } });
-      expect(plain(page.Publisher.givens)).toEqual({});
-      expect(page.postedOfType("givens.changed")).toEqual([]);
-   });
-
    it("sets the token before the waiting query goes, and ignores an unusable one", async () => {
       const page = boot();
       const h = page.hello();
@@ -1581,6 +1577,144 @@ describe("bind", () => {
       await page.Publisher.query("m.malloy", "run: x");
       expect(page.fetched[0].init.headers.Authorization).toBe("Bearer tok-1");
       expect(page.clock.pending()).toBe(0);
+   });
+});
+
+describe("the seed", () => {
+   const reports = (page: Boot) =>
+      page.postedOfType("givens.changed").map((p) => p.msg.payload);
+
+   it("holds the bind's givens, and each givens.set, until the first onGivensChange, which applies them at once", async () => {
+      const page = boot();
+      await page.bind(page.hello(), { givens: { a: 1, b: 2 } });
+      await page.toPage(
+         envelope("givens.set", { payload: { givens: { b: 3, c: 4 } } }),
+      );
+      expect(plain(page.Publisher.givens)).toEqual({});
+      const seen: Json[] = [];
+      page.Publisher.onGivensChange((g: Json) => seen.push(plain(g)));
+      expect(plain(page.Publisher.givens)).toEqual({ a: 1, b: 3, c: 4 });
+      expect(seen).toEqual([{ a: 1, b: 3, c: 4 }]);
+   });
+
+   it("is handed to the first Publisher.on('givens.set') in one call, and is not the store", async () => {
+      const page = boot();
+      await page.bind(page.hello(), { givens: { a: 1 } });
+      await page.toPage(
+         envelope("givens.set", { payload: { givens: { b: 2 } } }),
+      );
+      const got: Json[] = [];
+      page.Publisher.on("givens.set", (p: Json, meta: Json) => {
+         got.push({ p: plain(p), meta: plain(meta) });
+      });
+      expect(got).toEqual([
+         {
+            p: { givens: { a: 1, b: 2 } },
+            meta: { type: "givens.set", origin: HOST },
+         },
+      ]);
+      expect(plain(page.Publisher.givens)).toEqual({});
+      expect(reports(page)).toEqual([]);
+   });
+
+   it("carries across a remount: a givens.set from the first host, the second host's bind and sends, a null removing a key", async () => {
+      const page = boot();
+      const first = page.hello();
+      await page.bind(first, {});
+      await page.toPage(
+         envelope("givens.set", {
+            payload: { givens: { region: "EMEA", a: 1 } },
+         }),
+         first,
+      );
+      const second = page.hello({ hostId: "h2" });
+      await page.bind(second, { givens: { b: 2 } });
+      await page.toPage(
+         envelope("givens.set", { payload: { givens: { a: null } } }),
+         second,
+      );
+      page.Publisher.onGivensChange(() => {});
+      expect(plain(page.Publisher.givens)).toEqual({ region: "EMEA", b: 2 });
+   });
+
+   it("loses to a page's own setGivens made before it applies, on the seed's keys only", async () => {
+      const page = boot();
+      await page.bind(page.hello(), { givens: { region: "EMEA" } });
+      page.Publisher.setGivens({ region: "east", year: 2024 });
+      page.Publisher.onGivensChange(() => {});
+      expect(plain(page.Publisher.givens)).toEqual({
+         region: "EMEA",
+         year: 2024,
+      });
+      // after it applies, the page's own sets apply in order
+      page.Publisher.setGivens({ region: "west" });
+      expect(plain(page.Publisher.givens)).toEqual({
+         region: "west",
+         year: 2024,
+      });
+   });
+
+   it("is not reported when applying it leaves the store as the host was told, and reported once when it changes it", async () => {
+      const same = boot();
+      await same.bind(same.hello(), { givens: { a: 1 } });
+      same.posted.length = 0;
+      same.Publisher.onGivensChange(() => {});
+      await flush();
+      expect(plain(same.Publisher.givens)).toEqual({ a: 1 });
+      expect(reports(same)).toEqual([]);
+
+      const differs = boot();
+      await differs.bind(differs.hello(), { givens: { a: 1 } });
+      differs.Publisher.setGivens({ b: 2 });
+      expect(reports(differs)).toEqual([{ givens: { b: 2 } }]);
+      differs.posted.length = 0;
+      differs.Publisher.onGivensChange(() => {});
+      await flush();
+      expect(reports(differs)).toEqual([{ givens: { a: 1, b: 2 } }]);
+   });
+
+   it("tells the host the handles at once, ahead of the givens it reports", async () => {
+      const page = boot();
+      await page.bind(page.hello(), { givens: { a: 1 } });
+      page.Publisher.setGivens({ b: 2 });
+      page.posted.length = 0;
+      page.Publisher.onGivensChange(() => {});
+      expect(page.posted.map((p) => p.msg.type)).toEqual([
+         "handles.changed",
+         "givens.changed",
+      ]);
+      expect(page.posted[0].msg.payload).toEqual({ handles: ["givens.set"] });
+      await flush();
+      expect(page.posted).toHaveLength(2);
+   });
+
+   it("goes to a page's own handler without the page reporting the store, which its handler reports through setGivens", async () => {
+      const silent = boot();
+      await silent.bind(silent.hello(), { givens: { a: 1 } });
+      silent.posted.length = 0;
+      silent.Publisher.on("givens.set", () => {});
+      await flush();
+      expect(reports(silent)).toEqual([]);
+
+      const mirror = boot();
+      await mirror.bind(mirror.hello(), { givens: { a: 1 } });
+      mirror.Publisher.setGivens({ b: 2 });
+      mirror.posted.length = 0;
+      mirror.Publisher.on("givens.set", (p: Json) =>
+         mirror.Publisher.setGivens(p.givens),
+      );
+      await flush();
+      expect(reports(mirror)).toEqual([{ givens: { a: 1, b: 2 } }]);
+   });
+
+   it("is empty for a page that has a handler at the bind, so a later handler applies nothing", async () => {
+      const page = boot();
+      page.Publisher.onGivensChange(() => {});
+      await page.bind(page.hello(), { givens: { a: 1 } });
+      expect(plain(page.Publisher.givens)).toEqual({ a: 1 });
+      page.Publisher.setGivens({ a: 9 });
+      page.Publisher.onGivensChange(() => {});
+      expect(plain(page.Publisher.givens)).toEqual({ a: 9 });
    });
 });
 
@@ -1894,6 +2028,30 @@ describe("the link", () => {
             "Bearer tok-2",
          );
          expect(page.postedOfType("auth.token.request")).toHaveLength(1);
+      });
+
+      it("waits 10 s from its re-post on the new link, not from the first post, when a remount binds late in that wait", async () => {
+         const page = await boundPage();
+         page.replies.push(unauthorized);
+         const query = page.Publisher.query("m.malloy", "run: x");
+         const failed = query.then(
+            () => null,
+            (e: Json) => e,
+         );
+         await flush();
+         expect(page.postedOfType("auth.token.request")).toHaveLength(1);
+         const second = page.hello({ hostId: "h2" });
+         await page.clock.advance(8000);
+         await page.bind(second, {});
+         expect(
+            page.postedOfType("auth.token.request").map((p) => p.port),
+         ).toEqual([1, 2]);
+         let settled = false;
+         void failed.then(() => (settled = true));
+         await page.clock.advance(9999); // 10 s after the first post has passed
+         expect(settled).toBe(false);
+         await page.clock.advance(1);
+         expect(((await failed) as Json).status).toBe(401);
       });
 
       it("is not asked when a 401 during a remount gets a newer token with the bind", async () => {
@@ -3230,7 +3388,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             rowsResult(1),
          );
          const query = page.Publisher.query("m.malloy", "run: x");
-         await settleTasks(); // the 401: its token request waits behind the unanswered proof
+         await settleTasks(); // the 401 waits on the link's bind, then asks
          expect(page.fetched).toHaveLength(2);
          await advanceBoth(page, 9000);
          token.resolve("tok-2");
@@ -3255,7 +3413,7 @@ describe("the page runtime wired to each host, through the fake channel", () => 
             },
          );
          await settleTasks();
-         await advanceBoth(page, 10000); // the bind goes without a token, and releases the held request
+         await advanceBoth(page, 10000); // the bind goes without a token, and the 401 then asks the host
          expect(done).toBe(false);
          await advanceBoth(page, 10000); // the host's answer to the request is an error
          expect(done).toBe(true);

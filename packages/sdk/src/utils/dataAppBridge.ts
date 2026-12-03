@@ -12,8 +12,10 @@
 // fresh MessagePort. All else rides the port. The page keeps one link, to one host, and proves the
 // nonce on the port of its newest hello with the request `hello` { nonce, handles, n }; the host sends
 // nothing on a port until that checks out, so a document that navigated into the frame gets nothing.
-// The one reply to the proof is the bind { kind: "bind", token?, givens }. A later hello the page
-// sees from this host is answered with the event `hello.seen` { n }, which releases the host's sends.
+// The one reply to the proof is the bind { kind: "bind", token?, givens }, whose givens are what the host holds: its
+// givens.set sends merged, replaced whole by a givens.changed from a page that handles givens.set (what a page reported
+// before it did becomes held then). The page applies them when it has a handler for them; the host never pushes them.
+// A later hello the page sees from this host is answered with the event `hello.seen` { n }, which releases the host's sends.
 
 /** Payload of each known event type. */
 export interface PublisherPayloads {
@@ -321,18 +323,18 @@ export function createDataAppBridge(
    let helloN = 0; // hellos posted; the page names the newest it has seen
    // The host's end of each hello's channel, by hello number, until its proof arrives.
    const candidates = new Map<number, MessagePort>();
-   // The page's link: the port of the proof that was adopted, the newest hello it has seen, its handles, whether its bind has gone out, and whether it has had the held givens.
+   // The page's link: the port of the proof that was adopted, the newest hello it has seen, its handles, whether it takes
+   // givens (its handles have ever listed givens.set), and the last givens it reported.
    let link: {
       port: MessagePort;
       seen: number;
       handles: string[];
-      bound: boolean;
-      delivered: boolean;
+      takes: boolean;
+      report: Record<string, unknown> | null;
    } | null = null;
-   // The givens the host holds for the page: what it sent with givens.set (merged) and what earlier documents left, apart
-   // from the current document's own latest report, which lies under them until the document has been given the held ones.
+   // What the host holds for the page, and puts in every bind: its givens.set sends merged, replaced whole by a report
+   // from a link that takes givens. It outlives the document.
    let heldGivens: Record<string, unknown> = {};
-   let docReport: Record<string, unknown> | null = null;
    let tokenFlight: Promise<unknown> | null = null;
    let gone = false;
    let readySettled = false;
@@ -406,28 +408,12 @@ export function createDataAppBridge(
       heldGivens = next;
    }
 
-   // The link's report, which lay under the held givens, becomes part of them.
-   function foldReport() {
-      heldGivens = { ...docReport, ...heldGivens };
-      docReport = null;
-   }
-
-   // The held givens, once per link and only once it handles givens.set (a push sooner would be dropped unheard).
-   function takeGivens(): Record<string, unknown> | undefined {
-      if (!link || link.delivered || !link.handles.includes("givens.set")) {
-         return undefined;
-      }
-      link.delivered = true;
-      foldReport();
-      return Object.keys(heldGivens).length > 0 ? heldGivens : undefined;
-   }
-
-   function setHandles(handles: string[]) {
+   // A link takes givens once its handles have listed givens.set; what it reported before then becomes held.
+   function noteHandles(handles: string[]) {
       link!.handles = handles;
-      // A bind still waiting takes the givens itself when it is built.
-      if (!link!.bound) return;
-      const givens = takeGivens();
-      if (givens) hostPost(link!.port, "givens.set", { givens });
+      if (link!.takes || !handles.includes("givens.set")) return;
+      link!.takes = true;
+      if (link!.report) heldGivens = { ...link!.report };
    }
 
    // One getToken at a time, shared by the bind and the page's auth.token.request. One that has not settled in
@@ -479,8 +465,7 @@ export function createDataAppBridge(
          if (gone || link !== forLink) return;
          const state: Partial<PublisherHelloReply> = { kind: "bind" };
          if (token) state.token = String(token);
-         state.givens = takeGivens() ?? {};
-         forLink.bound = true;
+         state.givens = { ...heldGivens };
          hostPost(forLink.port, "hello", state, { id, reply: true });
       });
    }
@@ -512,14 +497,8 @@ export function createDataAppBridge(
             candidates.delete(num);
          }
       }
-      foldReport();
-      link = {
-         port,
-         seen: n,
-         handles: handlesOf(p),
-         bound: false,
-         delivered: false,
-      };
+      link = { port, seen: n, handles: [], takes: false, report: null };
+      noteHandles(handlesOf(p));
       if (!readySettled) {
          readySettled = true;
          resolveReady({ handles: link.handles.slice() });
@@ -622,19 +601,20 @@ export function createDataAppBridge(
       const isRequest = m.id !== undefined;
       if (m.type === "givens.changed") {
          const report = givensOf(m.payload);
-         // Until the document has been given the held givens, its report is only its startup defaults, and they lose to them.
+         // A page that never takes givens.set reports only startup defaults, which must not replace what the host holds.
          if (report) {
-            if (link.delivered) heldGivens = { ...report };
-            else docReport = { ...report };
+            link.report = { ...report };
+            if (link.takes) heldGivens = { ...report };
          }
       }
-      if (m.type === "handles.changed") setHandles(handlesOf(m.payload));
+      if (m.type === "handles.changed") noteHandles(handlesOf(m.payload));
       const list = (handlers.get(m.type) ?? []).slice();
       if (m.type === "auth.token.request" && isRequest && opts.getToken) {
          list.unshift(answerTokenRequest);
       }
       dispatchMessage(list, m, { type: m.type, id: m.id }, (payload, extra) => {
-         if (!gone) {
+         // A newer proof may have closed this port while the handler ran.
+         if (!gone && link && port === link.port) {
             hostPost(port, m.type, payload, {
                id: m.id,
                reply: true,

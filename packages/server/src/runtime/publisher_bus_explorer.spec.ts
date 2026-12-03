@@ -282,7 +282,7 @@ interface Expectation {
    touched: boolean;
    // The page has a silent handler; what it last was given (a push, or the bind's givens), null when nothing.
    silentGot?: Json | null;
-   // The host hears no report from this document: its store was never set, or its handler took the bind's givens.
+   // The host hears no report from this document: its store was never set, or its handler took the bind's givens and no setGivens followed the bind.
    quiet: boolean;
 }
 
@@ -324,6 +324,8 @@ interface ModelDoc {
    released: boolean;
    helloAt?: number;
    sets: number;
+   // A setGivens made after the bind: a silent handler's page reports from then on.
+   setAfterBind: boolean;
 }
 
 function reference(steps: readonly Step[]): Expectation {
@@ -446,6 +448,7 @@ function reference(steps: readonly Step[]): Expectation {
                startAt: time,
                released: !step.loading,
                sets: 0,
+               setAfterBind: false,
             };
             if (host) {
                host.live = false;
@@ -457,6 +460,7 @@ function reference(steps: readonly Step[]): Expectation {
          }
          case "set":
             doc!.sets++;
+            if (isBound()) doc!.setAfterBind = true;
             doc!.touched = true;
             doc!.store = apply(doc!.store, step.patch);
             if (isBound() && doc!.registered) host!.held = { ...doc!.store };
@@ -579,7 +583,10 @@ function reference(steps: readonly Step[]): Expectation {
       previousStore,
       touched: doc!.touched,
       silentGot: doc!.silent ? doc!.got : undefined,
-      quiet: doc!.silent && Object.keys(host?.bindGivens ?? {}).length > 0,
+      quiet:
+         doc!.silent &&
+         !doc!.setAfterBind &&
+         Object.keys(host?.bindGivens ?? {}).length > 0,
    };
 }
 
@@ -1103,6 +1110,20 @@ const SCENARIOS: Scenario[] = [
          s.bound,
       ],
       store: {},
+   },
+   {
+      id: "custom-handler-set-after-bind",
+      name: "a page whose own givens.set handler took a bind's givens reports the store a later setGivens makes",
+      steps: [
+         s.mount("sync"),
+         s.send({ region: "EMEA" }),
+         s.page(),
+         s.register("silent"),
+         s.bound,
+         s.set({ year: 2024 }),
+         s.settle,
+      ],
+      store: { year: 2024 },
    },
    {
       id: "custom-handler-remount",
