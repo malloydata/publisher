@@ -28,7 +28,12 @@ import type { components } from "../../api";
 import { connectionConfigOf } from "../connection_type";
 import type { ExtractDescribeRequest } from "./describe_request";
 import type { DescribeDeadline } from "./describe_timeout";
-import { type DuckdbType, parseDuckdbType } from "./duckdb_describe";
+import {
+   type DuckdbType,
+   duckdbOriginType,
+   parseDuckdbType,
+} from "./duckdb_describe";
+import { duckdbTypeOf as serializedType } from "./extract_types";
 import { targetFields } from "./extract_findings";
 import type {
    ExtractEdit,
@@ -153,7 +158,7 @@ function mappedType(t: DuckdbType): boolean {
 }
 
 /** `text` when it is a DuckDB type this server maps columns to; throws otherwise. */
-function duckdbTypeOf(text: string): string {
+function relayedDuckdbType(text: string): string {
    let parsed: DuckdbType;
    try {
       parsed = parseDuckdbType(text);
@@ -165,14 +170,22 @@ function duckdbTypeOf(text: string): string {
          `a DuckDB type this server does not map to (${text})`,
       );
    }
-   return text;
+   // The text this server writes for the parsed type, every struct field
+   // name quoted as it needs: never the remote's own text.
+   const written = serializedType(
+      duckdbOriginType(parsed, () => ({ kind: "bytewise" })),
+   );
+   if (written === undefined) {
+      throw new BadAnswer(`a DuckDB type this server cannot write (${text})`);
+   }
+   return written;
 }
 
 function column(v: unknown): ExtractDescribedColumn {
    const c = obj(v, "a column");
    const declared = optStr(c.duckdbType, "a DuckDB type");
    const duckdbType =
-      declared === undefined ? undefined : duckdbTypeOf(declared);
+      declared === undefined ? undefined : relayedDuckdbType(declared);
    return {
       name: str(c.name, "a column name"),
       originType: str(c.originType, "an origin type"),
@@ -302,6 +315,84 @@ export function relayedDescription(answer: unknown): ExtractDescription {
 }
 
 /**
+ * The body of `response`, read as it streams, or undefined once it passes
+ * {@link ANSWER_MAX_BYTES} (and `abort` is called): a longer answer is
+ * never read whole.
+ */
+async function cappedText(
+   response: Response,
+   abort: () => void,
+): Promise<string | undefined> {
+   const reader = response.body?.getReader();
+   if (!reader) return "";
+   const chunks: Uint8Array[] = [];
+   let total = 0;
+   for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > ANSWER_MAX_BYTES) {
+         abort();
+         await reader.cancel().catch(() => undefined);
+         return undefined;
+      }
+      chunks.push(value);
+   }
+   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** A column path's column: `tags[]` and `rec.field` are of `tags` and `rec`. */
+function rootOf(path: string): string {
+   return path.split(/[.[]/)[0];
+}
+
+/**
+ * `d`, when every column, location, notice and edit it names is one of the
+ * columns this server asked about, and every expression an edit sets is a
+ * cast of that column's own Malloy text; throws otherwise. A request with no
+ * columns (a query whose shape this server could not read) admits none.
+ */
+function matchingRequest(
+   d: ExtractDescription,
+   request: ExtractDescribeRequest,
+): ExtractDescription {
+   const asked = new Map(request.columns.map((c) => [c.name, c]));
+   const known = (path: string | undefined, what: string) => {
+      if (path !== undefined && !asked.has(rootOf(path))) {
+         throw new BadAnswer(
+            `${what} ${path} is not a column it was asked about`,
+         );
+      }
+   };
+   for (const c of d.columns) known(c.name, "a column");
+   for (const n of d.notices) known(n.path, "a notice's path");
+   for (const f of d.findings) {
+      known(f.location.column, "a finding's column");
+      for (const x of f.fix) {
+         for (const e of x.edits) {
+            known(e.column, "an edit's column");
+            if (e.kind !== "set_query_column") continue;
+            const col = asked.get(e.column);
+            const code = col?.code ?? e.column;
+            const casts = [code, `(${code})`, e.column].some(
+               (head) =>
+                  e.expression.startsWith(head) &&
+                  /^::"[A-Za-z0-9_(), .]+"$/.test(
+                     e.expression.slice(head.length),
+                  ),
+            );
+            if (!casts) {
+               throw new BadAnswer(
+                  `an edit's expression is not a cast of ${e.column}`,
+               );
+            }
+         }
+      }
+   }
+   return d;
+}
+
+/**
  * `d` with every finding's location, every edit's and every notice's target
  * replaced by what this server sent: the remote describes the query it was
  * asked about, and names nothing else.
@@ -395,9 +486,11 @@ export async function describeThroughProxy(
          headers,
          body: JSON.stringify(request),
          signal: controller.signal,
+         // A redirect would send the request, and the token, elsewhere.
+         redirect: "error",
       });
-      const text = await response.text();
-      if (text.length > ANSWER_MAX_BYTES) {
+      const text = await cappedText(response, () => controller.abort());
+      if (text === undefined) {
          throw new Error(`${redacted(url)} answered more than it may`);
       }
       if (response.status === 404) {
@@ -411,7 +504,10 @@ export async function describeThroughProxy(
          );
       }
       try {
-         return pinnedTo(relayedDescription(JSON.parse(text)), request);
+         return pinnedTo(
+            matchingRequest(relayedDescription(JSON.parse(text)), request),
+            request,
+         );
       } catch (err) {
          throw new Error(
             `${redacted(url)} answered something other than a description: ${err instanceof Error ? err.message : String(err)}`,

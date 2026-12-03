@@ -32,7 +32,12 @@ type Mode =
    | "garbage"
    | "hang"
    | "tampered"
-   | "badtype";
+   | "badtype"
+   | "quotedfield"
+   | "unknowncol"
+   | "badexpr"
+   | "redirect"
+   | "huge";
 
 describe("describeExtractColumns through a publisher proxy", () => {
    let dir: string;
@@ -98,6 +103,73 @@ describe("describeExtractColumns through a publisher proxy", () => {
                });
             }
             if (mode === "hang") await new Promise(() => undefined);
+            if (mode === "redirect") {
+               return new Response(null, {
+                  status: 302,
+                  headers: { location: "http://127.0.0.1:1/elsewhere" },
+               });
+            }
+            if (mode === "huge") {
+               return new Response(
+                  `{"columns":[],"findings":[],"notices":[],"pad":"${"x".repeat(5_000_000)}"}`,
+               );
+            }
+            const fix = (expression: string) => ({
+               columns: [],
+               findings: [
+                  {
+                     code: "extract-type-unmapped",
+                     severity: "error",
+                     location: { column: "m" },
+                     message: "m",
+                     why: "w",
+                     fix: [
+                        {
+                           requiresConfirmation: true,
+                           edits: [
+                              {
+                                 kind: "set_query_column",
+                                 column: "m",
+                                 expression,
+                              },
+                           ],
+                        },
+                     ],
+                  },
+               ],
+               notices: [],
+            });
+            if (mode === "badexpr") {
+               return Response.json(fix("secret_table.col"));
+            }
+            if (mode === "unknowncol") {
+               return Response.json({
+                  columns: [
+                     {
+                        name: "not_asked",
+                        originType: "INT64",
+                        duckdbType: "BIGINT",
+                        strings: [],
+                     },
+                  ],
+                  findings: [],
+                  notices: [],
+               });
+            }
+            if (mode === "quotedfield") {
+               return Response.json({
+                  columns: [
+                     {
+                        name: "m",
+                        originType: "STRUCT",
+                        duckdbType: 'STRUCT("a""; --" INTEGER, b VARCHAR)',
+                        strings: [],
+                     },
+                  ],
+                  findings: [],
+                  notices: [],
+               });
+            }
             if (mode === "badtype") {
                return Response.json({
                   columns: [
@@ -260,6 +332,38 @@ describe("describeExtractColumns through a publisher proxy", () => {
             ),
          }),
       ]);
+   });
+
+   it("writes a relayed type itself, quoting a struct field name that needs it", async () => {
+      mode = "quotedfield";
+      const d = await describeExtractColumns(proxy(), extract, {
+         target: { queryName: "q" },
+      });
+      expect(d.findings).toEqual([]);
+      expect(d.columns[0].duckdbType).toBe(
+         'STRUCT("a""; --" INTEGER, b VARCHAR)',
+      );
+   });
+
+   it("is an unreachable origin when the answer names a column it was not asked about, sets an expression that is not a cast of the column, redirects, or runs long", async () => {
+      for (const [m, says] of [
+         ["unknowncol", /not_asked is not a column it was asked about/],
+         ["badexpr", /not a cast of m/],
+         ["redirect", /could not describe|redirect/i],
+         ["huge", /answered more than it may/],
+      ] as const) {
+         mode = m;
+         const d = await describeExtractColumns(proxy(), extract, {
+            target: { queryName: "q" },
+         });
+         expect(d.columns, m).toEqual([]);
+         expect(d.findings, m).toEqual([
+            expect.objectContaining({
+               code: "extract-origin-unreachable",
+               message: expect.stringMatching(says),
+            }),
+         ]);
+      }
    });
 
    it("relays only a description's documented fields", () => {
