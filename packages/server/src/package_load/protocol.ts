@@ -195,6 +195,13 @@ export interface LoadPackageRequest {
     */
    publishedVersion?: boolean;
    /**
+    * Plan each `publisher` proxy as the host connection it stands for
+    * (`CompiledBuildPlan.proxiedConnections`). Decided on the main thread
+    * by the package load pool for every job that plans (`plansProxiesAsHost`
+    * in service/simulation.ts). Absent: proxies plan as proxies.
+    */
+   planProxiesAsHost?: boolean;
+   /**
     * Plan each `.malloy` model's entities for the main thread to resolve (see
     * SerializedModel.entities). Set by the loads that compute the package's
     * entities: a load that serves it, and the package-scope compile.

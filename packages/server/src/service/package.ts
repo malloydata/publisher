@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import {
+   ALL_PEERS,
+   type DigestPeers,
+   digestSharedConnections,
+   inheritDigestConnections,
+   recordDigestConnections,
+} from "./connection_digest_peers";
+import {
    bigqueryBuildCompareBinary,
    chainBuildStringReads,
    planChainBuildText,
@@ -27,6 +34,10 @@ import {
    readUpstreamSchemas,
    type UpstreamReadFailure,
    withNameProblems,
+   withheldKeysOf,
+   connectionMismatch,
+   connectionsByAddress,
+   withoutWithheldKeys,
 } from "./materialization";
 import {
    type UpstreamSchemaReadings,
@@ -138,7 +149,10 @@ import {
    type ReportDiscoveryDuring,
    type ReportFileStatus,
 } from "../report_metrics";
-import { recordManifestBindDegraded } from "../materialization_metrics";
+import {
+   recordManifestBindDegraded,
+   recordSourceDeclined,
+} from "../materialization_metrics";
 import {
    LOAD_DURATION_BUCKETS_MS,
    recordEntitiesFindings,
@@ -284,7 +298,10 @@ import {
    transientRetryDelayMs,
    UPSTREAM_REREAD_ATTEMPTS,
 } from "./transient_retry";
-import { isTransientDatabaseError } from "../transient_database_errors";
+import {
+   isTransientDatabaseError,
+   refuseTransientlyUnread,
+} from "../transient_database_errors";
 import { redactPgSecrets } from "../pg_helpers";
 import { Model, RENDER_TAG_CHECK_FAILED_CODE, RENDER_TAG_CODE } from "./model";
 import {
@@ -310,6 +327,7 @@ import {
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
+import { plansProxiesAsHost } from "./simulation";
 
 type ApiDatabase = components["schemas"]["Database"];
 type ApiModel = components["schemas"]["Model"];
@@ -813,6 +831,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       { buckets: LOAD_DURATION_BUCKETS_MS },
    );
 
+   /**
+    * A config with no connections of its own (a package constructed without
+    * one): none of its connections can share a digest, which it records so a
+    * bind does not read it as unknown.
+    */
+   private static bareMalloyConfig(): MalloyConfig {
+      const config = new MalloyConfig({ connections: {} });
+      recordDigestConnections(config, []);
+      return config;
+   }
+
    /** The `#@ persist name=` mistakes the raw text of its models shows. */
    private persistNameProblems: PersistNameProblem[] = [];
 
@@ -823,7 +852,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packageMetadata: ApiPackage,
       databases: ApiDatabase[],
       models: Map<string, Model>,
-      malloyConfig: MalloyConfig = new MalloyConfig({ connections: {} }),
+      malloyConfig: MalloyConfig = Package.bareMalloyConfig(),
       /**
        * The policy `models` were hydrated with. Omitted only where `models`
        * are not this package's own hydrations (spec doubles, an empty map).
@@ -1890,13 +1919,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                      ? outcome.buildPlan.packagePlan.plan
                      : null,
                ),
+               withheldKeysOf(
+                  outcome.buildPlan?.ok
+                     ? outcome.buildPlan.packagePlan.addresses
+                     : undefined,
+               ),
+               await digestSharedConnections(malloyConfig),
             ),
          };
       }
       // As Malloy reads it: each entry also under its compiler key.
+      // Never a key sources on two connections share: Malloy would
+      // substitute it for both.
       const buildManifest = compiledFor
          ? underCompilerKeys(
-              { entries: toTableNameManifest(compiledFor.quoted) },
+              {
+                 entries: withoutWithheldKeys(
+                    toTableNameManifest(compiledFor.quoted),
+                    withheldKeysOf(
+                       outcome.buildPlan?.ok
+                          ? outcome.buildPlan.packagePlan.addresses
+                          : undefined,
+                    ),
+                 ),
+              },
               outcome.buildPlan?.ok
                  ? outcome.buildPlan.packagePlan.compilerKeys
                  : undefined,
@@ -2075,6 +2121,13 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The published version this package is, or undefined for a package with none. */
    public getVersionId(): string | undefined {
       return this.packageMetadata.versionId ?? undefined;
+   }
+
+   /** See `BuildPlanPackage.plansProxiesAsHost`. */
+   public plansProxiesAsHost(): boolean {
+      return plansProxiesAsHost({
+         publishedVersion: this.getVersionId() !== undefined,
+      });
    }
 
    /** `getPackageMetadata().scope`, without building the rest of the metadata. */
@@ -3786,7 +3839,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * dialect cannot read or quote is left out (logged at ERROR, that entry
     * alone), so its source answers live: no name is inlined as given.
     */
-   private quoteBoundTableNames(
+   private async quoteBoundTableNames(
       entries: FreshnessManifest,
    ): Promise<FreshnessManifest> {
       return Package.quoteTableNames(
@@ -3794,20 +3847,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          (connectionName) => this.getMalloyConnection(connectionName),
          entries,
          Package.planConnectionsOf(this.buildPlan),
+         this.mz.plan.withheldKeys,
+         await digestSharedConnections(this.malloyConfig),
       );
    }
 
-   /** Each planned source's connection, by its content address. */
+   /** The planned sources' connections, by content address. */
    private static planConnectionsOf(
       plan: BuildPlan | null | undefined,
-   ): Map<string, string> {
-      const out = new Map<string, string>();
-      for (const source of Object.values(plan?.sources ?? {})) {
-         if (source.sourceEntityId && source.connectionName) {
-            out.set(source.sourceEntityId, source.connectionName);
-         }
-      }
-      return out;
+   ): Map<string, Set<string>> {
+      return connectionsByAddress(Object.values(plan?.sources ?? {}));
    }
 
    /** {@link quoteBoundTableNames} for a package not constructed yet. */
@@ -3815,14 +3864,20 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       packageName: string,
       lookupConnection: (connectionName: string) => Promise<Connection>,
       entries: FreshnessManifest,
-      planConnections: ReadonlyMap<string, string> = new Map(),
+      planConnections: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+      /** Keys sources on two connections share (`withheldKeysOf`). */
+      withheld: ReadonlySet<string> = new Set(),
+      /** Connections that may share a digest (connection_digest_peers.ts). */
+      digestShared: DigestPeers = ALL_PEERS,
    ): Promise<FreshnessManifest> {
       const out: FreshnessManifest = {};
       for (const [sourceEntityId, entry] of Object.entries(entries)) {
+         const planned = planConnections.get(sourceEntityId);
          // The entry's own connection, else its plan source's, as the
          // column read finds it (readDatabaseColumns).
          const connectionName =
-            entry.connectionName ?? planConnections.get(sourceEntityId);
+            entry.connectionName ??
+            (planned?.size === 1 ? [...planned][0] : undefined);
          // Never inlined as given: a name with no dialect to quote it in, or
          // one its dialect cannot read or quote, is not bound, and its
          // source answers live.
@@ -3839,6 +3894,30 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                },
             );
          };
+         // Built on another connection than its address's planned sources
+         // are on, or at an address sources on two connections share: no
+         // source here may read it, and Malloy would substitute it by its key
+         // alone. Every manifest a package compiles or serves over is quoted
+         // here first, so none holds it.
+         // With no planned source at its address (no plan, or none there),
+         // nothing says which connection built it: one whose digest another
+         // configured connection may share is never trusted.
+         const mismatch = withheld.has(sourceEntityId)
+            ? "sources on more than one connection share its content address"
+            : planned
+              ? connectionMismatch(entry.connectionName, planned, {
+                   digestShared,
+                })
+              : entry.connectionName !== undefined &&
+                  digestShared.has(entry.connectionName)
+                ? "no planned source is at its address, and another " +
+                  "configured connection may share its connection's digest"
+                : undefined;
+         if (mismatch !== undefined) {
+            recordSourceDeclined("connection_mismatch");
+            leaveOut(`is not this package's table: ${mismatch}`);
+            continue;
+         }
          if (!connectionName) {
             leaveOut(
                "names no connection, and the build plan has no source at its " +
@@ -3955,7 +4034,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    public async reloadAllModels(
       entries: FreshnessManifest,
-      options: { ifChanged?: boolean } = {},
+      options: {
+         ifChanged?: boolean;
+         /**
+          * A manifest bind over a binding that serves: a table at an address
+          * served from a stored table now whose read failed on a transient
+          * database error stops the reload before it changes anything
+          * (TransientTableReadError), so the tables bound before keep
+          * serving instead of answering live.
+          */
+         refuseTransientlyUnread?: ReadonlySet<string>;
+      } = {},
    ): Promise<boolean> {
       const requested = JSON.stringify(entries);
       const compiledFor = Package.compileKeyOf(entries);
@@ -3985,12 +4074,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             last.quotedFrom === requested
                ? last.quoted
                : await this.quoteBoundTableNames(entries);
+         // Each table's columns as its warehouse holds them now.
+         const observed = await this.mz.readDatabaseColumns(quoted);
+         if (options.refuseTransientlyUnread) {
+            refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
+         }
          await this.rereadWithdrawnUpstreams();
          await this.mz.bindCompiled({
             database: quoted,
             databaseAsGiven: true,
-            // Each table's columns as its warehouse holds them now.
-            observed: await this.mz.readDatabaseColumns(quoted),
+            observed,
             // The first bind over a load's models publishes to them, as the
             // reload it stands in for would have.
             ...(last.bound === undefined ? { models: "installed" } : {}),
@@ -4009,9 +4102,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       // Each table's columns as its warehouse holds them now, read once for
       // this bind (one schema read per table), before the models move.
       const observed = await this.mz.readDatabaseColumns(entries);
+      if (options.refuseTransientlyUnread) {
+         refuseTransientlyUnread(observed, options.refuseTransientlyUnread);
+      }
       // As Malloy reads it: each entry also under its compiler key.
       const buildManifest = underCompilerKeys(
-         { entries: toTableNameManifest(entries) },
+         {
+            entries: withoutWithheldKeys(
+               toTableNameManifest(entries),
+               this.mz.plan.withheldKeys,
+            ),
+         },
          this.mz.plan.compilerKeys,
       ).entries;
       const modelPaths = Array.from(this.models.keys());
@@ -5483,6 +5584,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          return setupCrash;
       };
 
+      // Its environment's connections: those that may share a digest.
+      inheritDigestConnections(malloyConfig, getEnvironmentMalloyConfig);
       malloyConfig.wrapConnections(() => ({
          lookupConnection: async (name?: string) => {
             if (!name || name === "duckdb") {

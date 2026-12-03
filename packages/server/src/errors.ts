@@ -193,6 +193,7 @@ export type ErrorReason =
    | "INDEX_SOURCE_UNBUILT"
    // 500: a version's build manifest was fetched or bound and failed; the
    // version keeps serving what it served before (ManifestBindFailedError).
+   // 503 when it failed on a transient database error: retry the same call.
    | "MANIFEST_BIND_FAILED"
    // 400: nothing is at the manifest location a request named; nothing of
    // it was applied, as with MANIFEST_BIND_FAILED.
@@ -1548,6 +1549,49 @@ export class UpstreamContractUnreadError extends Error {
 }
 
 /**
+ * A chained build reads a stored upstream whose manifest entry does not prove
+ * it was built on the connection of the source being compiled: the entry
+ * names no `connectionName` while another configured connection may share
+ * that connection's digest (one fingerprint, two BigQuery connections on one
+ * project, ...), so its content address does not say which connection built
+ * it; or it names another connection. The source fails with SourceFailure
+ * code `upstream_connection_unproven`, `retryable: false`: the same manifest
+ * and references fail the same way until the host sets `connectionName` on
+ * every entry and reference, or gives the connections distinct fingerprints.
+ * `unproven` names the upstreams, by content address.
+ */
+export class UpstreamConnectionUnprovenError extends Error {
+   get kind(): "upstream_connection_unproven" {
+      return "upstream_connection_unproven";
+   }
+
+   /** The SourceFailure `code`. */
+   readonly code = "upstream_connection_unproven";
+
+   constructor(
+      sourceName: string,
+      upstreams: readonly { name: string; detail: string }[],
+      /** The upstreams' content addresses (`sourceEntityId`). */
+      readonly unproven: readonly string[],
+      /**
+       * Every upstream is unproven only because a connection's digest could
+       * not be read (a timeout, an unreachable proxy): a read later may prove
+       * it, so a retry may build.
+       */
+      readonly retryable = false,
+   ) {
+      super(
+         `Failed to materialize source '${sourceName}': ` +
+            upstreams.map((u) => u.detail).join("; ") +
+            `. A build never reads a stored upstream it cannot prove was built ` +
+            `on its own connection; set connectionName on every manifest entry ` +
+            `and build reference.`,
+      );
+      this.name = "UpstreamConnectionUnprovenError";
+   }
+}
+
+/**
  * The config file exists but cannot be read (malformed JSON, a rejected shape,
  * an unset `${VAR}`). Unlike an absent file, which falls back to the bundled
  * default, this must not degrade to serving nothing while reporting healthy.
@@ -1962,6 +2006,11 @@ export class ManifestBindFailedError extends Error {
       cause: unknown,
       readonly applied: boolean,
       readonly problem?: "not_found" | "invalid",
+      /**
+       * It failed on a transient database error (`isTransientDatabaseError`):
+       * 503, since the same manifest may bind in a moment.
+       */
+      readonly transient: boolean = false,
    ) {
       const detail = cause instanceof Error ? cause.message : String(cause);
       super(
@@ -2502,6 +2551,7 @@ interface ErrorByKind {
    schema_incompatible: SchemaIncompatibleError;
    upstream_contract_insufficient: UpstreamContractInsufficientError;
    upstream_contract_unread: UpstreamContractUnreadError;
+   upstream_connection_unproven: UpstreamConnectionUnprovenError;
    publisher_config: PublisherConfigError;
    server_configuration: ServerConfigurationError;
    frozen_config: FrozenConfigError;
@@ -2608,6 +2658,7 @@ const ERROR_CLASSES: {
    schema_incompatible: SchemaIncompatibleError,
    upstream_contract_insufficient: UpstreamContractInsufficientError,
    upstream_contract_unread: UpstreamContractUnreadError,
+   upstream_connection_unproven: UpstreamConnectionUnprovenError,
    publisher_config: PublisherConfigError,
    server_configuration: ServerConfigurationError,
    frozen_config: FrozenConfigError,
@@ -2725,7 +2776,7 @@ export interface ErrorMapping<E> {
    /** The HTTP body also carries the compile problems. */
    problems?: (error: E) => HttpErrorAnswer["json"]["problems"];
    /** Response headers to send with the error (Retry-After on a 503). */
-   headers?: (error: E) => Record<string, string>;
+   headers?: (error: E) => Record<string, string> | undefined;
    mcp: McpAdvice<E>;
    mcpSetup?: McpSetupScope;
 }
@@ -3252,13 +3303,19 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             ? 400
             : error.problem === "invalid"
               ? 422
-              : 500,
+              : error.transient
+                ? 503
+                : 500,
       reason: (error) =>
          error.problem === "not_found"
             ? "MANIFEST_NOT_FOUND"
             : error.problem === "invalid"
               ? "MANIFEST_INVALID"
               : "MANIFEST_BIND_FAILED",
+      // A transient failure's 503 says when to send it again: the database
+      // retries back off from 2 s, so sooner only meets it still busy.
+      headers: (error) =>
+         error.transient ? { "Retry-After": "5" } : undefined,
       // Never raised on an MCP path; internal, so a path in it is redacted.
       mcp: { advice: "internal" },
    },
@@ -3335,6 +3392,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    schema_incompatible: UNHANDLED,
    upstream_contract_insufficient: UNHANDLED,
    upstream_contract_unread: UNHANDLED,
+   upstream_connection_unproven: UNHANDLED,
    publisher_config: UNHANDLED,
    write_verify: UNHANDLED,
    unknown: UNHANDLED,
