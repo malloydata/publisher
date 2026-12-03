@@ -110,7 +110,7 @@ export interface ExtractStringPath {
 }
 
 /** One output column of an extract, described. */
-export interface DescribedExtractColumn {
+export interface ExtractDescribedColumn {
    readonly name: string;
    /** The origin's type, as the origin names it. */
    readonly originType: string;
@@ -125,7 +125,7 @@ export interface DescribedExtractColumn {
 
 /** What the describe says of an extract query: its columns, and its findings. */
 export interface ExtractDescription {
-   readonly columns: readonly DescribedExtractColumn[];
+   readonly columns: readonly ExtractDescribedColumn[];
    readonly findings: readonly ExtractFinding[];
    /** What refuses nothing: each a `warn` package warning at load, never a finding. */
    readonly notices: readonly ExtractNotice[];
@@ -247,7 +247,7 @@ export function judgeExtractColumns(
    const exact = new Set(ctx.exactCompare);
    const findings: ExtractFinding[] = [];
    const notices: ExtractNotice[] = [];
-   const out: DescribedExtractColumn[] = [];
+   const out: ExtractDescribedColumn[] = [];
    const at = (column: string) => ({
       ...(ctx.file !== undefined ? { file: ctx.file } : {}),
       ...targetFields(ctx.target),

@@ -29,7 +29,7 @@ import type {
    BigQueryTableField,
    BigQueryTableResource,
 } from "../bigquery_table_get";
-import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import {
    bqPathSegments,
    canaryPassed,
@@ -223,7 +223,7 @@ function fieldAt(
 export async function describeBigQueryColumns(
    connection: Connection,
    sql: string,
-   shapes: ReadonlyMap<string, ExtractColumnShape>,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
    const io = catalogIO(connection);

@@ -52,8 +52,24 @@ describe("REST route parity with api-doc.yaml", () => {
       .map((route) => `${route.method} ${shape(route.path)}`)
       .sort();
 
+   /**
+    * Operations a contract PR declared ahead of the PR that serves them. Each
+    * is checked not to be served yet, so the entry is removed when its route
+    * lands.
+    */
+   const PENDING: string[] = [];
+
    it("serves exactly the operations the spec declares", () => {
-      expect(served).toEqual(specOperations(apiDoc));
+      expect(served).toEqual(
+         specOperations(apiDoc).filter((op) => !PENDING.includes(op)),
+      );
+   });
+
+   it("serves no pending operation yet (remove it from PENDING when it lands)", () => {
+      for (const op of PENDING) {
+         expect(specOperations(apiDoc)).toContain(op);
+         expect(served).not.toContain(op);
+      }
    });
 
    it("declares the data-app listing exactly once", () => {

@@ -13,18 +13,22 @@
  */
 
 import type {
-   ExtractColumnOrigin,
-   ExtractColumnShape,
+   ExtractColumnRef,
+   ExtractDescribeColumn,
 } from "../governance/ir/extract_query_shape";
 import type { ExtractTarget } from "./extract_findings";
 
-/** A checked describe request. */
-export interface ExtractDescribeBody {
+/**
+ * The route's request, `ExtractDescribeRequest` in the API documents: what a
+ * proxy sends, and, once checked, what the route describes.
+ */
+export interface ExtractDescribeRequest {
    sql: string;
-   columns: ExtractColumnShape[];
+   columns: readonly ExtractDescribeColumn[];
    target?: ExtractTarget;
    file?: string;
-   exactCompare?: string[];
+   exactCompare?: readonly string[];
+   /** Whole milliseconds, at most {@link MAX_TIMEOUT_MS}. */
    timeoutMs?: number;
 }
 
@@ -56,8 +60,8 @@ function target(v: unknown): ExtractTarget {
       : { sourceName };
 }
 
-function origin(v: unknown): ExtractColumnOrigin | undefined {
-   const o = v as Partial<ExtractColumnOrigin> | null | undefined;
+function origin(v: unknown): ExtractColumnRef | undefined {
+   const o = v as Partial<ExtractColumnRef> | null | undefined;
    if (
       o?.kind === "table" &&
       typeof o.tablePath === "string" &&
@@ -71,7 +75,7 @@ function origin(v: unknown): ExtractColumnOrigin | undefined {
    return undefined;
 }
 
-function shape(v: unknown): ExtractColumnShape {
+function shape(v: unknown): ExtractDescribeColumn {
    const s = (v ?? {}) as Record<string, unknown>;
    const projection = origin(s.projection);
    const agg = s.aggregate as { fn?: unknown; operand?: unknown } | undefined;
@@ -89,7 +93,9 @@ function shape(v: unknown): ExtractColumnShape {
 }
 
 /** `body` as a describe request; throws, saying why, when it is not one. */
-export function extractDescribeRequestOf(body: unknown): ExtractDescribeBody {
+export function extractDescribeRequestOf(
+   body: unknown,
+): ExtractDescribeRequest {
    const b = (body ?? {}) as Record<string, unknown>;
    if (typeof b.sql !== "string" || b.sql.trim() === "") {
       throw new Error("sql must be the extract query's SQL");
@@ -122,7 +128,12 @@ export function extractDescribeRequestOf(body: unknown): ExtractDescribeBody {
          ? { exactCompare: b.exactCompare as string[] }
          : {}),
       ...(b.timeoutMs !== undefined
-         ? { timeoutMs: Math.min(b.timeoutMs as number, MAX_TIMEOUT_MS) }
+         ? {
+              timeoutMs: Math.max(
+                 1,
+                 Math.min(Math.floor(b.timeoutMs as number), MAX_TIMEOUT_MS),
+              ),
+           }
          : {}),
    };
 }

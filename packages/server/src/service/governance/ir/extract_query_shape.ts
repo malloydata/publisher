@@ -27,7 +27,7 @@
 import { preparedQueryView, resolveStructRef } from "./prepared_query";
 
 /** A column of a table or of a SQL source, as the origin can describe it. */
-export type ExtractColumnOrigin =
+export type ExtractColumnRef =
    | {
         readonly kind: "table";
         readonly tablePath: string;
@@ -36,19 +36,19 @@ export type ExtractColumnOrigin =
    | { readonly kind: "sql"; readonly sql: string; readonly column: string };
 
 /** One output column of an extract query, as its IR describes it. */
-export interface ExtractColumnShape {
+export interface ExtractDescribeColumn {
    /** The output column's name. */
    readonly name: string;
    /** The Malloy text the column was written as (`amount.sum()`), when recorded. */
    readonly code?: string;
    /** The table or SQL column the output is a plain projection of. */
-   readonly projection?: ExtractColumnOrigin;
+   readonly projection?: ExtractColumnRef;
    /** The aggregate the output computes, when it is one aggregate of one column. */
    readonly aggregate?: {
       /** The compiler's aggregate: `sum`, `min`, `max`, `avg`, `count`, `distinct`. */
       readonly fn: string;
       /** The column aggregated, when it is a plain column. */
-      readonly operand?: ExtractColumnOrigin;
+      readonly operand?: ExtractColumnRef;
    };
 }
 
@@ -97,7 +97,7 @@ function fieldsOf(struct: IrField | undefined): IrField[] {
 function originOf(
    struct: IrField,
    column: string,
-): ExtractColumnOrigin | undefined {
+): ExtractColumnRef | undefined {
    if (struct.type === "table" && typeof struct.tablePath === "string") {
       return { kind: "table", tablePath: struct.tablePath, column };
    }
@@ -137,7 +137,7 @@ function columnAt(
    struct: IrField,
    path: readonly string[],
    hops: number,
-): ExtractColumnOrigin | undefined {
+): ExtractColumnRef | undefined {
    if (hops > MAX_HOPS || path.length === 0) return undefined;
    const [head, ...rest] = path;
    const field = fieldsOf(struct).find((f) => fieldName(f) === head);
@@ -169,7 +169,7 @@ function shapeOfExpression(
    struct: IrField,
    e: unknown,
    hops: number,
-): Pick<ExtractColumnShape, "projection" | "aggregate"> {
+): Pick<ExtractDescribeColumn, "projection" | "aggregate"> {
    if (hops > MAX_HOPS) return {};
    const n = unfiltered(e);
    if (!n) return {};
@@ -194,7 +194,7 @@ function shapeOfPath(
    struct: IrField,
    path: readonly string[],
    hops: number,
-): Pick<ExtractColumnShape, "projection" | "aggregate"> {
+): Pick<ExtractDescribeColumn, "projection" | "aggregate"> {
    if (hops > MAX_HOPS) return {};
    const [head, ...rest] = path;
    const field = fieldsOf(struct).find((f) => fieldName(f) === head);
@@ -266,7 +266,7 @@ function stageColumn(
    index: number,
    name: string,
    hops: number,
-): ExtractColumnShape {
+): ExtractDescribeColumn {
    const field = stageFields(stages[index]).find(
       (f) => queryFieldName(f) === name,
    );
@@ -303,11 +303,11 @@ function stageColumn(
 
 /**
  * Each output column of the last stage of `prepared` (what a query's
- * `getPreparedQuery()` resolved to), by name, as {@link ExtractColumnShape}
+ * `getPreparedQuery()` resolved to), by name, as {@link ExtractDescribeColumn}
  * describes it; empty when its IR has no pipeline this reads (a query over a
  * query source), so every column is then unknown.
  */
-export function extractColumnShapes(prepared: unknown): ExtractColumnShape[] {
+export function extractColumnShapes(prepared: unknown): ExtractDescribeColumn[] {
    const view = preparedQueryView(prepared);
    const source = resolveStructRef(view.structRef, view.modelDef) as
       | IrField

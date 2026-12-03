@@ -26,7 +26,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../materialization/domain/collation";
 import { runAsInternalStatement } from "../duckdb_lockdown";
 import type { DescribeDeadline } from "./describe_timeout";
@@ -319,7 +319,7 @@ export function tableParts(path: string): string[] {
 export async function describeDuckdbColumns(
    connection: Connection,
    sql: string,
-   shapes: ReadonlyMap<string, ExtractColumnShape>,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
    deadline: DescribeDeadline,
 ): Promise<OriginColumn[]> {
    const described = await deadline.bound(

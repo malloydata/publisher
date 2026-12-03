@@ -22,7 +22,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import * as fs from "fs";
-import type { DescribedExtractColumn } from "./extract_types";
+import type { ExtractDescribedColumn } from "./extract_types";
 
 /** A DuckDB identifier, always quoted. */
 function ident(name: string): string {
@@ -36,7 +36,7 @@ function literal(s: string): string {
 
 /** The mapped columns of a describe, refusing a refused one. */
 function mapped(
-   columns: readonly DescribedExtractColumn[],
+   columns: readonly ExtractDescribedColumn[],
 ): { name: string; type: string }[] {
    return columns.map((c) => {
       if (c.duckdbType === undefined) {
@@ -55,7 +55,7 @@ function mapped(
 export async function stageDuckdbExtract(
    origin: Connection,
    sql: string,
-   columns: readonly DescribedExtractColumn[],
+   columns: readonly ExtractDescribedColumn[],
    file: string,
    signal?: AbortSignal,
 ): Promise<number> {
@@ -97,7 +97,7 @@ export async function stageDuckdbExtract(
  */
 export function loadStagedExtractSQL(
    table: string,
-   columns: readonly DescribedExtractColumn[],
+   columns: readonly ExtractDescribedColumn[],
    file: string,
 ): string[] {
    const cols = mapped(columns);

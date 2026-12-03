@@ -380,12 +380,18 @@ describe("a storage destination is not in the namespace a tenant authors in", ()
          // until the package reloaded.
          const copy = shapes.mock.contexts[0] as ServedCopyServe;
          expect(copy.problems().length).toBeGreaterThan(0);
+         expect(copy.isStale()).toBe(false);
          environment.setStorageDestinations([
             ducklakeDestination(DESTINATION_NAME),
             ducklakeDestination(SHARED_NAME),
             ducklakeDestination("added_later"),
          ]);
-         expect(copy.problems()).toEqual([]);
+         // Dropped: no query reuses it, and the package compiles it again.
+         // What it judged stays readable until then, so a verdict never
+         // reads a copy that has not judged.
+         expect(copy.isCurrent()).toBe(false);
+         expect(copy.isStale()).toBe(true);
+         expect(copy.problems().length).toBeGreaterThan(0);
 
          // A reload rebuilds every model, so it has to re-apply the wiring — or
          // serve routing would quietly stop at the first reload.

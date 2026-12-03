@@ -26,7 +26,7 @@
 import type { Connection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { connectionConfigOf } from "../connection_type";
-import type { ExtractColumnShape } from "../governance/ir/extract_query_shape";
+import type { ExtractDescribeRequest } from "./describe_request";
 import type { DescribeDeadline } from "./describe_timeout";
 import type {
    ExtractEdit,
@@ -34,26 +34,15 @@ import type {
    ExtractFindingCode,
    ExtractFix,
    ExtractNotice,
-   ExtractTarget,
 } from "./extract_findings";
 import type {
-   DescribedExtractColumn,
+   ExtractDescribedColumn,
    ExtractDescription,
    ExtractStringPath,
    TextComparison,
 } from "./extract_types";
 
 type ApiConnection = components["schemas"]["Connection"];
-
-/** The body of the remote describe route. */
-export interface ExtractDescribeRequest {
-   sql: string;
-   columns: readonly ExtractColumnShape[];
-   target?: ExtractTarget;
-   file?: string;
-   exactCompare?: readonly string[];
-   timeoutMs?: number;
-}
 
 /** Most bytes of a remote's answer read. */
 const ANSWER_MAX_BYTES = 4_000_000;
@@ -106,11 +95,17 @@ function comparison(v: unknown): TextComparison {
       case "unknown":
          return { kind: c.kind, reason: str(c.reason, "a reason") };
       default:
-         throw new BadAnswer("a comparison of an unknown kind");
+         // An open set: a kind this server does not know reads as unknown.
+         return {
+            kind: "unknown",
+            reason:
+               optStr(c.reason, "a reason") ??
+               "the remote reports a comparison this server does not know",
+         };
    }
 }
 
-function column(v: unknown): DescribedExtractColumn {
+function column(v: unknown): ExtractDescribedColumn {
    const c = obj(v, "a column");
    const duckdbType = optStr(c.duckdbType, "a DuckDB type");
    return {
@@ -216,11 +211,10 @@ function finding(v: unknown): ExtractFinding {
    };
 }
 
-function notice(v: unknown): ExtractNotice {
+/** A notice, or undefined for one whose code this server does not know (an open set). */
+function notice(v: unknown): ExtractNotice | undefined {
    const n = obj(v, "a notice");
-   if (n.code !== "extract-collation-order") {
-      throw new BadAnswer("a notice with an unknown code");
-   }
+   if (n.code !== "extract-collation-order") return undefined;
    return {
       code: "extract-collation-order",
       message: str(n.message, "a message"),
@@ -236,7 +230,9 @@ export function relayedDescription(answer: unknown): ExtractDescription {
    return {
       columns: list(a.columns, "columns").map(column),
       findings: list(a.findings, "findings").map(finding),
-      notices: list(a.notices, "notices").map(notice),
+      notices: list(a.notices, "notices")
+         .map(notice)
+         .filter((n): n is ExtractNotice => n !== undefined),
    };
 }
 
