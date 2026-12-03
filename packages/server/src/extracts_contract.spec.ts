@@ -1394,9 +1394,14 @@ describe("the extracts contract", () => {
       expect(d).not.toContain("pending #2218's shape");
       // SQL, files and relay: one wording, in both specs and the docs.
       const sqlRule =
-         "On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false` and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the database has verified as single is allowed.";
+         "On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false` and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and `DESCRIBE QUERY`. It runs in a read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the database has verified as single is allowed.";
+      // A DuckDB-family connection is refused before anything binds (#2218).
       const fileRule =
-         "a disallowed path answers 400 before any glob runs, so only an allowed path can report that it matches no file. A package-relative file read has no package root on this environment-scoped route, so it is refused";
+         "A DuckDB, DuckLake or MotherDuck connection is refused with a 400 before anything binds, `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`";
+      const duckdbWhy =
+         "DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds";
+      const noColumns =
+         "A describe whose request carries no columns fails closed as `extract-origin-unreachable` too";
       const relayRule =
          "It overwrites every relayed finding's and notice's `location` and target form with the values it sent, relays `message` and `why` as text only, and accepts a `duckdbType` only when it is a type Publisher maps.";
       const failClosed =
@@ -1408,7 +1413,13 @@ describe("the extracts contract", () => {
          (v1Op as { description?: string } | undefined)?.description,
       );
       for (const text of [v0Desc, v1Desc, d]) {
-         for (const rule of [sqlRule, fileRule, relayRule, failClosed]) {
+         for (const rule of [
+            sqlRule,
+            relayRule,
+            failClosed,
+            duckdbWhy,
+            noColumns,
+         ]) {
             expect(text).toContain(rule);
          }
          expect(text).not.toContain("as `sqlSource` checks it");
@@ -1441,18 +1452,30 @@ describe("the extracts contract", () => {
       expect(flat(docs)).not.toContain(
          "the route accepts exactly one SELECT statement",
       );
-      // URL files are refused on the proxy route; an allowlist is owed for later.
-      const urlRule =
-         "A file read by URL is refused on this route too, also as `extract-file-outside-package`: describing it would make the remote fetch a URL its caller chose.";
-      for (const text of [v0Desc, v1Desc, d]) {
-         expect(text).toContain(urlRule);
-         expect(text).not.toContain("a file read by URL is described as usual");
-         expect(text).not.toContain("checked by the dialect's parser");
+      // The refusal, its reason in both specs, and the follow-up owed.
+      for (const text of [v0Desc, v1Desc]) {
+         expect(text).toContain(fileRule);
+         expect(text).not.toContain("lockdown");
+         expect(text).not.toContain("a disallowed path answers 400");
       }
+      expect(d).toContain(
+         "The route refuses a DuckDB, DuckLake or MotherDuck connection with a 400 before anything binds, `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`",
+      );
+      expect(d).toContain("A local DuckDB or DuckLake origin is unchanged.");
+      expect(d).toContain(
+         "`'<connection>' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`",
+      );
+      expect(d).toContain(
+         "later, a per-describe DuckDB instance that replays the connection's attachments with external access off",
+      );
+      expect(v1.ErrorReason.enum).toContain("EXTRACT_DESCRIBE_ORIGIN_REFUSED");
+      expect(flat(v0.Error.properties?.reason?.description)).toContain(
+         "EXTRACT_DESCRIBE_ORIGIN_REFUSED",
+      );
       for (const phrase of [
          "| Postgres | extended-protocol Parse/Describe, in a READ ONLY transaction | same |",
          "| Snowflake | `MULTI_STATEMENT_COUNT=1` | the driver's describe-only mode |",
-         "| DuckDB | Publisher's lockdown parse, then `prepare()`, which refuses more than one statement | the prepared statement's result types, read without executing it |",
+         "**Local DuckDB and DuckLake origins** are described by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it.",
          "| SQL Server | `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs. The route accepts only a batch whose first result set it describes, and refuses one the procedure reports an error for. | `sp_describe_first_result_set` |",
          "| BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |",
          "| Trino | `PREPARE` | `DESCRIBE OUTPUT` |",

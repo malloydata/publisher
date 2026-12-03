@@ -3563,21 +3563,15 @@ paths:
         describe that times out, is the `extract-origin-unreachable` finding inside a 200. On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with
         `multipleStatements: false` and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the
         driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one statement per request and
-        `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a read-only session or transaction wherever
+        `DESCRIBE QUERY`. It runs in a read-only session or transaction wherever
         the dialect offers one. The caller's SQL is never wrapped in DDL and never placed in a multi-statement batch; a
-        subquery wrap inside one statement the database has verified as single is allowed. A DuckDB file read is first held to the connection's file
-        lockdown (its allowed prefixes, and a managed connection's scope): a disallowed path answers 400 before any glob
-        runs, so only an allowed path can report that it matches no file. A package-relative file read has no package
-        root on this environment-scoped route, so it is refused, as `extract-file-outside-package` in the 200. A file
-        read by URL is refused on this route too, also as `extract-file-outside-package`: describing it would make the
-        remote fetch a URL its caller chose. A URL file in an extract's own package, read by its own server, is
-        unchanged. A proxy reads at most 4 MB of the response and relays only its documented
+        subquery wrap inside one statement the database has verified as single is allowed. A DuckDB, DuckLake or MotherDuck connection is refused with a 400 before anything binds, `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: DuckDB reads a file at bind time to learn its columns, so a describe could return what a file holds, and the environment's shared DuckDB instance keeps the paths its setup reads allowed and is locked after that setup, so the route cannot turn file access off for one describe. The message is `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read, and otherwise `'<connection>' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`. Through the proxy, that 400 is `extract-origin-unreachable` locally. A local DuckDB or DuckLake origin is unchanged. A proxy reads at most 4 MB of the response and relays only its documented
         fields, dropping any other. It overwrites every relayed finding's and notice's `location` and target form with
         the values it sent, relays `message` and `why` as text only, and accepts a `duckdbType` only when it is a type
         Publisher maps. An unknown finding code, a severity other than `error`, a fix with no edit, an unknown edit kind,
         a `duckdbType` it does not map, or any malformed field makes the whole describe `extract-origin-unreachable`,
         failing closed. A 404 means the remote predates extracts; that, any other non-2xx, and a timeout are
-        `extract-origin-unreachable` locally."
+        `extract-origin-unreachable` locally. A describe whose request carries no columns fails closed as `extract-origin-unreachable` too: the proxy admits no column, finding or notice it did not ask about, so it can accept none."
       requestBody:
         required: true
         content:
@@ -3596,7 +3590,8 @@ paths:
               $ref: "#/components/headers/RequestId"
         "400":
           $ref: "#/components/responses/BadRequest"
-          description: "The body is malformed, or the SQL in it was refused. `reason`: `INVALID_REQUEST`, `QUERY_REJECTED`."
+          description: "The body is malformed, the SQL in it was refused, or the connection is DuckDB, DuckLake or
+            MotherDuck, which the route never describes. `reason`: `INVALID_REQUEST`, `QUERY_REJECTED`, `EXTRACT_DESCRIBE_ORIGIN_REFUSED`."
         "404":
           $ref: "#/components/responses/NotFound"
           description: "The environment or the connection does not exist. `reason`: `NOT_FOUND`."
@@ -6038,7 +6033,9 @@ components:
         target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
         out. None of the three is retried. In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
         form, and no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
-        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both."
+        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400,
+        also in development) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
+        MotherDuck connection, which it never describes."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6051,6 +6048,7 @@ components:
         - EXTRACT_TIMEZONE_REFUSED
         - EXTRACT_SQL_REFUSED
         - EXTRACT_TARGET_REFUSED
+        - EXTRACT_DESCRIBE_ORIGIN_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
         - READ_ONLY
@@ -6832,7 +6830,7 @@ components:
         ONLY transaction; MySQL with `multipleStatements: false` and prepared-statement metadata; Snowflake with
         `MULTI_STATEMENT_COUNT=1` and the driver's describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately;
         BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`;
-        Databricks by one statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in
+        Databricks by one statement per request and `DESCRIBE QUERY`. It runs in
         a read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped in DDL
         and never placed in a multi-statement batch; a subquery wrap inside one statement the database has verified as
         single is allowed.

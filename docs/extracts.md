@@ -118,7 +118,8 @@ the extract.
 
 An extract reads from every connection type but MotherDuck: Postgres, BigQuery, Snowflake, DuckDB,
 MySQL, SQL Server, Trino, Databricks, a `publisher` proxy (resolved to its remote origin, whose
-describe answers), and DuckLake for a chained extract. Each origin's types and collations are
+describe answers, unless that origin is DuckDB, DuckLake or MotherDuck: below), and DuckLake for a
+chained extract. Each origin's types and collations are
 described from the origin itself at load. A MotherDuck origin is refused
 (`extract-origin-unsupported`).
 
@@ -136,6 +137,13 @@ Origin rules the type mapping and the collation reads carry:
   and the rewrite infers it. Snowflake's punctuation-insensitive `-pi` has no declaration: a
   hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
   rewritten declaration fails the load.
+- **Local DuckDB and DuckLake origins** are described by Publisher's lockdown parse first, then a
+  prepared statement, whose `prepare()` refuses more than one statement and whose result types are
+  read without executing it.
+- **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
+  `**` and `?`, each matched within the package over the package listing, never by the filesystem,
+  so a glob reaches no file outside the package. Any other glob syntax (`[…]`, `{…}`) is refused as
+  `extract-file-outside-package`.
 
 The `publisher` proxy's describe is answered by its remote: v0
 `POST /environments/{environment}/connections/{connection}/extractDescribe` (environment-scoped
@@ -154,13 +162,12 @@ It takes a query slot (503 when none is free).
   | BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |
   | Trino | `PREPARE` | `DESCRIBE OUTPUT` |
   | Databricks | one statement per request | `DESCRIBE QUERY` |
-  | DuckDB | Publisher's lockdown parse, then `prepare()`, which refuses more than one statement | the prepared statement's result types, read without executing it |
 
   On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by
   extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with `multipleStatements: false`
   and prepared-statement metadata; Snowflake with `MULTI_STATEMENT_COUNT=1` and the driver's
   describe-only mode; SQL Server by `sp_describe_first_result_set`, which executes nothing: the batch is only analyzed, so no statement in it runs, and the route accepts only a batch whose first result set it describes, refusing one the procedure reports an error for. On SQL Server the describe's guarantee is that nothing executes, not a single-statement check: the caller's text is never executed, and the build runs Publisher's own compiled statement separately; BigQuery by one query job, described by `dryRun`, and refused unless the dry run's `statistics.query.statementType` is `SELECT` (a `SCRIPT`, DML or DDL is refused); Trino by a prepared statement and `DESCRIBE OUTPUT`; Databricks by one
-  statement per request and `DESCRIBE QUERY`; DuckDB by Publisher's lockdown parse first, then a prepared statement, whose `prepare()` refuses more than one statement and whose result types are read without executing it. It runs in a
+  statement per request and `DESCRIBE QUERY`. It runs in a
   read-only session or transaction wherever the dialect offers one. The caller's SQL is never wrapped
   in DDL and never placed in a multi-statement batch; a subquery wrap inside one statement the
   database has verified as single is allowed. A managed connection's catalog
@@ -170,17 +177,15 @@ It takes a query slot (503 when none is free).
   `pg_attribute.attcollation`. A computed text column's collation cannot be read without executing,
   so it reads as `unknown`, takes `extract-collation-unacknowledged`'s "could not determine" form,
   and the author declares `compare="exact"`.
-- **Files.** A DuckDB file read is first held to the connection's file lockdown (its allowed prefixes, and a
-  managed connection's scope): a disallowed path answers 400 before any glob runs, so only an
-  allowed path can report that it matches no file. A package-relative file read has no package root
-  on this environment-scoped route, so it is refused, as `extract-file-outside-package` in the 200.
-  A file read by URL is refused on this route too, also as `extract-file-outside-package`:
-  describing it would make the remote fetch a URL its caller chose. A URL file in an extract's own
-  package, read by its own server, is unchanged.
-- **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
-  `**` and `?`, each matched within the package over the package listing, never by the filesystem,
-  so a glob reaches no file outside the package. Any other glob syntax (`[…]`, `{…}`) is refused as
-  `extract-file-outside-package`.
+- **DuckDB-family origins are refused.** The route refuses a DuckDB, DuckLake or MotherDuck
+  connection with a 400 before anything binds, `reason` `EXTRACT_DESCRIBE_ORIGIN_REFUSED`: DuckDB reads a file at
+  bind time to learn its columns, so a describe could return what a file holds, and the
+  environment's shared DuckDB instance keeps the paths its setup reads allowed and is locked after
+  that setup, so the route cannot turn file access off for one describe. The message is
+  `<file> reads a file: an extract's origin is never a file read through a publisher proxy` when the SQL's parse finds a file read, and otherwise
+  `'<connection>' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`. Through the proxy, that 400 is
+  `extract-origin-unreachable` locally, so an extract whose proxy reaches a DuckDB-family remote
+  connection is refused. A local DuckDB or DuckLake origin is unchanged.
 
 - **Request** (`ExtractDescribeRequest`): `sql` (required, at most 1,000,000 characters: the extract
   query's SQL as compiled for that connection); `columns` (required, at most 10,000: each `name`,
@@ -194,7 +199,8 @@ It takes a query slot (503 when none is free).
   (`ExtractFinding`, `error` only); and `notices` (each `code`, `extract-collation-order` today,
   `message`, `why`, the target's form and `path`). An origin that cannot be reached, or a describe
   that times out, is the `extract-origin-unreachable` finding inside a 200.
-- **Errors:** 400 for a malformed body, refused SQL or a disallowed file path; 401 (v0); 404 for an
+- **Errors:** 400 for a malformed body, refused SQL, or a DuckDB-family connection (`reason`
+  `EXTRACT_DESCRIBE_ORIGIN_REFUSED`); 401 (v0); 404 for an
   unknown environment or connection; 413 `PAYLOAD_TOO_LARGE` (v1); 424 when the connection is
   unavailable; 429 (v1); 500; 503 when no query slot is free.
 - **The proxy.** A proxy reads at most 4 MB of the response and relays only its documented fields, dropping any
@@ -203,7 +209,10 @@ It takes a query slot (503 when none is free).
   is a type Publisher maps. An unknown finding code, a severity other than `error`, a fix with no
   edit, an unknown edit kind, a `duckdbType` it does not map, or any malformed field makes the
   whole describe `extract-origin-unreachable`, failing closed. A 404 means the remote predates
-  extracts; that, any other non-2xx, and a timeout are `extract-origin-unreachable` locally.
+  extracts; that, any other non-2xx, and a timeout are `extract-origin-unreachable` locally. A
+  describe whose request carries no columns fails closed as `extract-origin-unreachable` too (it
+  sends none when it could not read the query's shape): the proxy admits no column, finding or
+  notice it did not ask about, so it can accept none. That is #2218's limitation today.
 
 ## Rewritten `storage=` declarations
 
@@ -862,8 +871,10 @@ item is owed by the PR or step named.
   and phase 2's describe implementations on every dialect, honouring the SQL rule above (one SELECT
   enforced and described by the database itself, per the table above, in a read-only session or
   transaction where the dialect offers one, never in DDL or a multi-statement batch: Postgres's
-  `CREATE TEMP VIEW … AS <sql>` replaced); the file lockdown's 400 before any glob, and a
-  package-relative or URL file refused on this route; later, URL files through the proxy only by a
+  `CREATE TEMP VIEW … AS <sql>` replaced); the route's 400 `EXTRACT_DESCRIBE_ORIGIN_REFUSED` for a
+  DuckDB, DuckLake or MotherDuck connection, before anything binds; later, a per-describe DuckDB
+  instance that replays the connection's attachments with external access off, so the route can
+  describe a DuckDB-family origin, and with it URL files through the proxy only by a
   per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private
   addresses refused after DNS resolution and on every redirect, with a generic error ("could not read
   <url>") that never echoes the remote's response text; verifying that Malloy's DuckDB dialect reads
