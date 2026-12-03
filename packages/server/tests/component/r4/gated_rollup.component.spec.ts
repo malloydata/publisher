@@ -420,6 +420,33 @@ describe("R4: gated queries on database rollups (G3)", () => {
       }
    });
 
+   it("names no grain for a gated rollup, used or skipped: a gate's fields are grain dimensions", async () => {
+      fixture.setBindings(fixture.bindings);
+      const reports = [];
+      for (const c of cases) {
+         const { path } = await fixture.runAsIs(
+            `run: ${c.source} -> { group_by: category; aggregate: total }`,
+            c.callers[0].givens,
+         );
+         expect(path?.servedBy?.kind).toBe("rollup");
+         reports.push(path);
+      }
+      // Past a gate on an extension of the rolled-up source.
+      reports.push(
+         (
+            await fixture.runAsIs(
+               "run: ext_gated -> { group_by: category; aggregate: total }",
+               { ...EAST.givens, CARRIER: "AA" },
+            )
+         ).path,
+      );
+      const rollups = reports.flatMap((p) =>
+         (p?.considered ?? []).filter((c) => c.kind === "rollup"),
+      );
+      expect(rollups.length).toBeGreaterThan(0);
+      for (const c of rollups) expect(c.grain).toBeUndefined();
+   });
+
    it("redeclares an internal gate field internal on the rollup's variant", async () => {
       await fixture.run({
          name: "internal",

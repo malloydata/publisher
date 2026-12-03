@@ -6,6 +6,7 @@ import {
    FixedConnectionMap,
    InMemoryURLReader,
    Runtime,
+   SingleConnectionRuntime,
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import * as path from "path";
@@ -250,6 +251,42 @@ describe("MALLOY_BARE_KEYWORDS", () => {
       for (const word of lexer) {
          expect(MALLOY_BARE_KEYWORDS.has(word.toLowerCase())).toBe(true);
       }
+   });
+
+   it("quotes every lexer word, and its plural, that Malloy refuses as a bare name", async () => {
+      // The keyword table spells a timeframe once (`MINUTE`), but the lexer
+      // also reads `minutes`, so each word is compiled bare as a column name.
+      const file = path.join(
+         path.dirname(require.resolve("@malloydata/malloy")),
+         "lang/lib/Malloy/keyword-display-names.js",
+      );
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const { KEYWORD_DISPLAY_NAMES } = require(file) as {
+         KEYWORD_DISPLAY_NAMES: Record<string, string>;
+      };
+      const words = Object.values(KEYWORD_DISPLAY_NAMES)
+         .filter((s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s))
+         .map((s) => s.toLowerCase());
+      const connection = new DuckDBConnection("duckdb", ":memory:");
+      const runtime = new SingleConnectionRuntime({ connection });
+      const unquoted: string[] = [];
+      try {
+         for (const word of new Set(words.flatMap((w) => [w, `${w}s`]))) {
+            if (identifier(word).startsWith("`")) continue;
+            try {
+               await runtime
+                  .loadModel(
+                     `source: x is duckdb.sql("select 1 as ${word}") extend { measure: t is ${word}.sum() }`,
+                  )
+                  .getModel();
+            } catch {
+               unquoted.push(word);
+            }
+         }
+      } finally {
+         await connection.close();
+      }
+      expect(unquoted).toEqual([]);
    });
 
    it("MALLOY_STATEMENT_KEYWORDS covers every statement keyword, without its colon", () => {

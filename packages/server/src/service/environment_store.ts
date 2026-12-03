@@ -56,9 +56,14 @@ import {
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
 import {
+   storageDestinationRoot,
    validateConnectionSqlFields,
    validateReservedAttachNames,
 } from "./connection_config";
+import {
+   type HeldDownConnection,
+   heldDownConnections,
+} from "./duckdb_instance_sharing";
 import { deleteUnconfiguredRetrievalRows } from "../storage/duckdb/schema";
 import { extractErrorDataFromError, validateAzureUrl } from "./db_utils";
 import {
@@ -108,6 +113,75 @@ function codesField(message: string): { codes?: string[] } {
 type LoadError = NonNullable<
    components["schemas"]["ServerStatus"]["loadErrors"]
 >[number];
+
+export type UnrecoverableEntry = NonNullable<
+   components["schemas"]["ServerStatus"]["unrecoverable"]
+>[number];
+
+/**
+ * The held-down scopes a live environment owns, by environment, kind and
+ * name, each once: its connection (the scope's root is the environment's
+ * path) or storage destination (the destination root) that its current
+ * config still names, or its package's sandbox (the package's directory,
+ * with the `versionId` of a loaded version). The roots the sharing module
+ * records are mapped here and never leave it. A scope nothing live owns (a
+ * deleted environment, a connection or destination the config no longer
+ * names, a package version not loaded, a connection test's temp root, a
+ * build session's work directory, a connection built outside any scope) is
+ * in neither this list nor the probe; the log names it.
+ */
+export function unrecoverableEntries(
+   held: readonly HeldDownConnection[],
+   environments: Iterable<
+      [
+         string,
+         Pick<
+            Environment,
+            | "getEnvironmentPath"
+            | "hasStorageDestination"
+            | "listApiConnections"
+            | "loadedPackageAt"
+         >,
+      ]
+   >,
+): UnrecoverableEntry[] {
+   const listed = new Map<string, UnrecoverableEntry>();
+   for (const { owner, root, connection } of held) {
+      if (
+         owner !== "environment" &&
+         owner !== "destination" &&
+         owner !== "package"
+      ) {
+         continue;
+      }
+      for (const [environment, loaded] of environments) {
+         const environmentPath = loaded.getEnvironmentPath();
+         let entry: UnrecoverableEntry | undefined;
+         if (
+            owner === "environment" &&
+            root === environmentPath &&
+            loaded.listApiConnections().some((c) => c.name === connection)
+         ) {
+            entry = { environment, kind: "connection", name: connection };
+         } else if (
+            owner === "destination" &&
+            root === storageDestinationRoot(environmentPath) &&
+            loaded.hasStorageDestination(connection)
+         ) {
+            entry = { environment, kind: "destination", name: connection };
+         } else if (owner === "package") {
+            const found = loaded.loadedPackageAt(root);
+            if (found) {
+               entry = { environment, kind: "package", ...found };
+            }
+         }
+         if (!entry) continue;
+         listed.set(JSON.stringify(entry), entry);
+         break;
+      }
+   }
+   return [...listed.values()];
+}
 
 /**
  * One environment's packages under `/status` `loadErrors`.
@@ -2123,6 +2197,10 @@ export class EnvironmentStore
       if (loadErrors.length > 0) {
          status.loadErrors = loadErrors;
       }
+      const unrecoverable = this.getUnrecoverable();
+      if (unrecoverable.length > 0) {
+         status.unrecoverable = unrecoverable;
+      }
       // The one place a /status poller learns the server found no config.
       if (this.unconfiguredNotice && status.environments.length === 0) {
          status.emptyReason = this.unconfiguredNotice;
@@ -2159,6 +2237,16 @@ export class EnvironmentStore
             ? { message: redactStorageUrls(e.message) }
             : {}),
       }));
+   }
+
+   /**
+    * What `/status`, `get_status` and the strict liveness probe all read as
+    * `unrecoverable`, from memory alone: the connections, storage
+    * destinations and package sandboxes of a live environment that no lookup
+    * reopens until a restart ({@link unrecoverableEntries}).
+    */
+   public getUnrecoverable(): UnrecoverableEntry[] {
+      return unrecoverableEntries(heldDownConnections(), this.environments);
    }
 
    /**

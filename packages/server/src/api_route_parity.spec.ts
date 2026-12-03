@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "fs";
 import { resolve } from "path";
+import { parse } from "yaml";
 import type { WatchModeController } from "./controller/watch-mode.controller";
 import { createAdminApp } from "./routes/admin";
 import { buildRouteApp, registeredRoutes } from "./test_helpers/route_app";
@@ -91,4 +92,17 @@ describe("admin route parity with admin-api-doc.yaml", () => {
          );
       }
    });
+});
+
+/** Clients are generated from these files, and nothing else reads the v1 one, so a description that breaks the YAML (a `: ` starting a continuation line) ships a dead contract. */
+describe("the published OpenAPI files parse", () => {
+   it.each(["api-doc.yaml", "api-doc.v1.yaml", "admin-api-doc.yaml"])(
+      "%s is valid YAML with a paths object",
+      (file) => {
+         const doc = parse(readFileSync(resolve(REPO_ROOT, file), "utf8")) as {
+            paths?: unknown;
+         };
+         expect(typeof doc.paths).toBe("object");
+      },
+   );
 });
