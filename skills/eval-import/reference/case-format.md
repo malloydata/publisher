@@ -33,6 +33,23 @@ usually absent at import, and until it exists no golden can reach `verified`;
 `verify_goldens.py --promote` is what takes it there afterwards. `init_truth_package.py` in
 `skill:eval-answer` scaffolds one.
 
+## A set that arrives with keys
+
+Two things must hold before `verify_goldens.py --promote` can verify a key
+with a value:
+
+- **A `rows` or `scalar` key holds the result in the key.** `golden.value`
+  (or, for rows, `golden.path` naming a file under `gold/`) is the truth
+  query's result: the rows, or `{"column": value}` for a scalar. With the
+  query alone and no value, the value check fails with "kind=rows but value
+  is not a list" and the key stays `provisional`.
+- **Both queries read the truth package, over raw sources.**
+  `golden.canonicalQuery` and `golden.verification.verifyQuery` run on the
+  truth package's raw tables, never on the model under test: a key derived
+  through the model would carry the model's flaw. A query someone ran on the
+  model to get the number is provenance, not a key: put it in the case's
+  `sourceNote`.
+
 `conventions` is optional: a list of strings, each defining one term the way
 the business uses it, for a term the question does not define itself. The
 coverage check (`check_coverage.py` in `skill:eval-answer`) shows them to its

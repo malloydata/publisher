@@ -33,6 +33,12 @@ repository.
     R set-rows --from <a set folder>
     R push
 
+A set that arrives with keys needs each `rows` or `scalar` key's value in
+`golden.value` (the truth query's result), and both of its queries written
+against the truth package, before `verify_goldens.py --promote` can verify
+it: `skill:eval-import`, `reference/case-format.md`, "A set that arrives with
+keys".
+
     # 4. the history app, once
     python3 skills/eval-loop/scripts/history_model.py --target <target> \
       --local <work>/<target>-opt/rows --package <work>/<target>-opt \
