@@ -110,7 +110,7 @@ async function kindOf(s: StandIn, projection = false) {
                : { name: "s" },
          ],
       },
-      { query: "q" },
+      { target: { queryName: "q" } },
    );
    return { comparison: d.columns[0]?.strings[0]?.comparison, d };
 }
@@ -134,7 +134,7 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
             referenced: [{ table: "t", type: "TABLE" }],
          }),
          { sql: "SELECT dt, st FROM d.t", columns: [] },
-         { query: "q" },
+         { target: { queryName: "q" } },
       );
       expect(
          d.columns.map((c) => [c.name, c.originType, c.duckdbType]),
@@ -145,7 +145,7 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
       expect(d.findings).toEqual([
          expect.objectContaining({
             code: "extract-type-unmapped",
-            location: { query: "q", column: "st.bn" },
+            location: { queryName: "q", column: "st.bn" },
             fix: [
                {
                   requiresConfirmation: true,
@@ -155,7 +155,7 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
                   edits: [
                      {
                         kind: "set_query_column",
-                        query: "q",
+                        queryName: "q",
                         column: "st_bn",
                         expression: 'st.bn::"NUMERIC"',
                      },
@@ -192,7 +192,7 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
          const d = await describeExtractColumns(
             standIn(s),
             { sql: "SELECT s FROM d.t", columns: [] },
-            { query: "q", timeoutMs: 300 },
+            { target: { queryName: "q" }, timeoutMs: 300 },
          );
          expect(Date.now() - started).toBeLessThan(5_000);
          expect(d.findings).toEqual([
@@ -299,7 +299,7 @@ describe("describeExtractColumns on a BigQuery stand-in", () => {
       const d = await describeExtractColumns(
          { name: "tr", dialectName: "trino" } as unknown as Connection,
          { sql: "SELECT 1", columns: [] },
-         { query: "q" },
+         { target: { queryName: "q" } },
       );
       expect(d.findings.map((f) => f.code)).toEqual([
          "extract-origin-unsupported",

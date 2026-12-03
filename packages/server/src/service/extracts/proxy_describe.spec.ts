@@ -98,7 +98,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
                   origin,
                   { sql: body.sql, columns: body.columns },
                   {
-                     ...(body.query ? { query: body.query } : {}),
+                     ...(body.target ? { target: body.target } : {}),
                      exactCompare: body.exactCompare ?? [],
                   },
                ),
@@ -116,11 +116,11 @@ describe("describeExtractColumns through a publisher proxy", () => {
    it("answers what the remote connection's own describe answers", async () => {
       mode = "describe";
       const direct = await describeExtractColumns(origin, extract, {
-         query: "q",
+         target: { queryName: "q" },
          exactCompare: ["name"],
       });
       const relayed = await describeExtractColumns(proxy(), extract, {
-         query: "q",
+         target: { queryName: "q" },
          exactCompare: ["name"],
       });
       expect(relayed).toEqual(direct);
@@ -141,7 +141,7 @@ describe("describeExtractColumns through a publisher proxy", () => {
       ] as const) {
          mode = m;
          const d = await describeExtractColumns(proxy(), extract, {
-            query: "q",
+            target: { queryName: "q" },
             timeoutMs: 500,
          });
          expect(d.columns).toEqual([]);

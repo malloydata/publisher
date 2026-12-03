@@ -120,7 +120,7 @@ async function describeOn(
       .loadQueryByName(query)
       .getPreparedQuery();
    return describeExtractColumns(connection, extractQueryOf(prepared), {
-      query,
+      target: { queryName: query },
       exactCompare,
    });
 }
@@ -152,8 +152,8 @@ describe("describeExtractColumns on DuckDB", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   it("keeps every type the copy holds as DuckDB spells it, and a NOCASE column's collation", async () => {
-      const d = await describeOn(duck, MODEL(dir), "kept");
+   it("keeps every type the copy holds as DuckDB spells it, and refuses a NOCASE column until it is declared exact", async () => {
+      const d = await describeOn(duck, MODEL(dir), "kept", ["name"]);
       expect(types(d)).toEqual({
          id: "INTEGER",
          big: "HUGEINT",
@@ -168,23 +168,26 @@ describe("describeExtractColumns on DuckDB", () => {
       });
       expect(d.findings).toEqual([]);
       expect(d.notices).toEqual([]);
-      const name = d.columns.find((c) => c.name === "name");
-      expect(name?.collation).toBe("NOCASE");
-      expect(name?.strings).toEqual([
+      expect(d.columns.find((c) => c.name === "name")?.strings).toEqual([
          {
             path: "name",
-            comparison: { kind: "kept", collation: "NOCASE" },
-            acknowledged: false,
+            comparison: {
+               kind: "equality",
+               reason:
+                  "compares under the collation NOCASE, which ignores case",
+            },
+            acknowledged: true,
          },
       ]);
-      expect(
-         d.columns.find((c) => c.name === "note")?.collation,
-      ).toBeUndefined();
-      // Declared exact, the copy drops the collation.
-      const exact = await describeOn(duck, MODEL(dir), "kept", ["name"]);
-      expect(
-         exact.columns.find((c) => c.name === "name")?.collation,
-      ).toBeUndefined();
+      // Undeclared, the NOCASE column is refused: DuckLake, where the copy
+      // lands, cannot hold its collation, so the copy compares it exactly.
+      const refused = await describeOn(duck, MODEL(dir), "kept");
+      expect(refused.findings.map((f) => [f.code, f.location.column])).toEqual([
+         ["extract-collation-unacknowledged", "name"],
+      ]);
+      expect(refused.findings[0].message).toBe(
+         `kept.name compares under the collation NOCASE, which ignores case on duckdb, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare="exact" on name to accept that`,
+      );
    });
 
    it("refuses MAP, UNION, ENUM, BLOB and INTERVAL, each with a cast to VARCHAR", async () => {
@@ -198,7 +201,7 @@ describe("describeExtractColumns on DuckDB", () => {
       ]);
       expect(d.findings[0].fix[0].edits[0]).toEqual({
          kind: "set_query_column",
-         query: "refused",
+         queryName: "refused",
          column: "m",
          expression: 'm::"VARCHAR"',
       });
@@ -214,7 +217,7 @@ describe("describeExtractColumns on DuckDB", () => {
       );
    });
 
-   it("reads a file's text as compared under the instance default", async () => {
+   it("reads a file's text as compared under the instance's default collation", async () => {
       const plain = new DuckDBConnection(
          "duckdb",
          path.join(dir, "plain.duckdb"),
@@ -227,7 +230,12 @@ describe("describeExtractColumns on DuckDB", () => {
          });
          await plain.runSQL("SET default_collation = 'nocase'");
          const nocase = await describeOn(plain, FILE_MODEL(dir), "from_file");
-         expect(nocase.columns[1].collation).toBe("nocase");
+         expect(nocase.findings.map((f) => f.location.column)).toEqual([
+            "label",
+         ]);
+         expect(nocase.findings[0].message).toContain(
+            "compares under the collation nocase, which ignores case",
+         );
       } finally {
          await plain.close();
       }
@@ -242,7 +250,7 @@ describe("describeExtractColumns on DuckDB", () => {
          const d = await describeExtractColumns(
             md,
             { sql: "SELECT 1 AS x", columns: [] },
-            { query: "q" },
+            { target: { queryName: "q" } },
          );
          expect(d.findings).toEqual([
             expect.objectContaining({

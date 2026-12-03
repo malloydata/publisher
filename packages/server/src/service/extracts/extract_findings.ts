@@ -29,24 +29,61 @@ export type ExtractFindingCode =
    /** The origin could not describe the query. */
    | "extract-origin-unreachable"
    /** The origin's dialect has no describe. */
-   | "extract-origin-unsupported";
+   | "extract-origin-unsupported"
+   /** A table read that does not name every part of its name. */
+   | "extract-table-unqualified"
+   /** A file read by a path outside the package. */
+   | "extract-file-outside-package";
 
-/** One edit a fix makes to the model. */
+/**
+ * An extract's target, in the form the plan names it: a named query, a view
+ * of a source, or a query-shaped source.
+ */
+export type ExtractTarget =
+   | { readonly queryName: string }
+   | { readonly sourceName: string; readonly viewName: string }
+   | { readonly sourceName: string };
+
+/** Every field a target's form may carry. */
+interface TargetForm {
+   readonly queryName: string;
+   readonly sourceName: string;
+   readonly viewName: string;
+}
+
+/** A target as messages write it: `q`, `s -> v` or `s`. */
+export function targetText(target: ExtractTarget): string {
+   if ("queryName" in target) return target.queryName;
+   return "viewName" in target
+      ? `${target.sourceName} -> ${target.viewName}`
+      : target.sourceName;
+}
+
+/** A target's form, as a location or an edit carries it. */
+export function targetFields(
+   target: ExtractTarget | undefined,
+): ExtractTarget | Record<string, never> {
+   if (target === undefined) return {};
+   if ("queryName" in target) return { queryName: target.queryName };
+   return "viewName" in target
+      ? { sourceName: target.sourceName, viewName: target.viewName }
+      : { sourceName: target.sourceName };
+}
+
+/** One edit a fix makes to the model, to the target it names. */
 export type ExtractEdit =
-   | {
-        /** Sets the column's output expression in the extract query, adding it if absent. */
+   | ({
+        /** Sets the column's output expression in the target, adding it if absent. */
         readonly kind: "set_query_column";
-        readonly query?: string;
         readonly column: string;
         readonly expression: string;
-     }
-   | {
+     } & Partial<TargetForm>)
+   | ({
         /** Sets `#(column) compare=` on output `column` of the extract query. */
         readonly kind: "set_column_compare";
-        readonly query?: string;
         readonly column: string;
         readonly value: "exact";
-     };
+     } & Partial<TargetForm>);
 
 /** One alternative fix: its edits, applied in order. */
 export interface ExtractFix {
@@ -60,7 +97,9 @@ export interface ExtractFindingLocation {
    readonly file?: string;
    /** 0-based line of the extract query's declaration, when known (the describe does not know it). */
    readonly line?: number;
-   readonly query?: string;
+   readonly queryName?: string;
+   readonly sourceName?: string;
+   readonly viewName?: string;
    /** The output column, or a path into it (`rec.field`, `tags[]`). */
    readonly column?: string;
 }
@@ -87,8 +126,10 @@ export interface ExtractNotice {
    readonly code: "extract-collation-order";
    readonly message: string;
    readonly why: string;
-   /** The extract query, when known. */
-   readonly query?: string;
+   /** The target's form, when known. */
+   readonly queryName?: string;
+   readonly sourceName?: string;
+   readonly viewName?: string;
    /** The output column, or a path into it (`rec.field`, `tags[]`). */
    readonly path: string;
 }
@@ -99,7 +140,7 @@ export interface ExtractNotice {
  * and an array's included.
  */
 export function compareExactFix(
-   query: string | undefined,
+   target: ExtractTarget | undefined,
    column: string,
 ): ExtractFix {
    return {
@@ -108,7 +149,7 @@ export function compareExactFix(
       edits: [
          {
             kind: "set_column_compare",
-            ...(query !== undefined ? { query } : {}),
+            ...targetFields(target),
             column,
             value: "exact",
          },
@@ -118,7 +159,7 @@ export function compareExactFix(
 
 /** The fix that casts output `column` of the extract query. */
 export function castFix(
-   query: string | undefined,
+   target: ExtractTarget | undefined,
    column: string,
    expression: string,
    requiresConfirmation: boolean,
@@ -130,7 +171,7 @@ export function castFix(
       edits: [
          {
             kind: "set_query_column",
-            ...(query !== undefined ? { query } : {}),
+            ...targetFields(target),
             column,
             expression,
          },

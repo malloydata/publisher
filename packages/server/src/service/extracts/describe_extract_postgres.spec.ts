@@ -131,7 +131,7 @@ async function describeQuery(
    const extract = extractQueryOf(prepared);
    const d = await describeExtractColumns(connection, extract, {
       file: "orders.malloy",
-      query,
+      target: { queryName: query },
       exactCompare,
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
    });
@@ -309,7 +309,7 @@ describe.skipIf(!POSTGRES_URL)(
             edits: [
                {
                   kind: "set_query_column",
-                  query: "projection",
+                  queryName: "projection",
                   column: "bare",
                   expression: 'bare::"numeric(38,9)"',
                },
@@ -369,7 +369,7 @@ describe.skipIf(!POSTGRES_URL)(
                code: "extract-type-unmapped",
                location: {
                   file: "orders.malloy",
-                  query: "places",
+                  queryName: "places",
                   column: "a",
                },
                fix: [
@@ -381,7 +381,7 @@ describe.skipIf(!POSTGRES_URL)(
                      edits: [
                         {
                            kind: "set_query_column",
-                           query: "places",
+                           queryName: "places",
                            column: "a",
                            expression: 'a::"text"',
                         },
@@ -403,7 +403,7 @@ describe.skipIf(!POSTGRES_URL)(
                edits: [
                   {
                      kind: "set_query_column",
-                     query: "projection",
+                     queryName: "projection",
                      column: "f4",
                      expression: 'f4::"float8"',
                   },
@@ -418,13 +418,13 @@ describe.skipIf(!POSTGRES_URL)(
          expect(code.fix.map((f) => f.edits[0])).toEqual([
             {
                kind: "set_query_column",
-               query: "projection",
+               queryName: "projection",
                column: "code",
                expression: 'code::"text"',
             },
             {
                kind: "set_column_compare",
-               query: "projection",
+               queryName: "projection",
                column: "code",
                value: "exact",
             },
@@ -469,7 +469,7 @@ query: padded is orders -> { select: code is code::"text" }`;
                   edits: [
                      {
                         kind: "set_query_column",
-                        query: "wide_sums",
+                        queryName: "wide_sums",
                         column,
                         expression,
                      },
@@ -620,7 +620,7 @@ query: padded is orders -> { select: code is code::"text" }`;
                edits: [
                   {
                      kind: "set_column_compare",
-                     query: "projection",
+                     queryName: "projection",
                      column: "tags",
                      value: "exact",
                   },
@@ -640,7 +640,7 @@ query: padded is orders -> { select: code is code::"text" }`;
          expect(strings.plain.kind).toBe("order");
          expect(strings.cplain.kind).toBe("order");
          expect(strings.ciexpr.kind).toBe("equality");
-         expect(d.notices.map((n) => [n.code, n.query, n.path])).toEqual([
+         expect(d.notices.map((n) => [n.code, n.queryName, n.path])).toEqual([
             ["extract-collation-order", "projection", "plain"],
             ["extract-collation-order", "projection", "txts[]"],
             ["extract-collation-order", "projection", "cplain"],
@@ -742,7 +742,7 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
          const d = await describeExtractColumns(
             blackholed,
             extractQueryOf(prepared),
-            { query: "aggregates", timeoutMs: 1500 },
+            { target: { queryName: "aggregates" }, timeoutMs: 1500 },
          );
          expect(Date.now() - started).toBeLessThan(10_000);
          expect(d.findings.map((f) => f.code)).toEqual([
@@ -765,7 +765,7 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
             const d = await describeExtractColumns(
                unreachable,
                extractQueryOf(prepared),
-               { query: "aggregates" },
+               { target: { queryName: "aggregates" } },
             );
             expect(d.columns).toEqual([]);
             expect(d.findings.map((f) => f.code)).toEqual([

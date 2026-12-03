@@ -13,6 +13,14 @@
  *
  * On a host the proxy is the remote connection itself, so a local plan
  * that describes through it describes exactly as the host does.
+ *
+ * TODO(extracts P1): the proxy's dataset identity is still the hash of its
+ * `connectionUri` (P1's `extract_connection_identity.ts`). The design (§7,
+ * Q-N) wants the remote connection's own identity, as the remote's
+ * `connectionIdentityOf` computes it from its full configuration: once P1
+ * merges, carry that identity in this route's answer (or a sibling route)
+ * and hash it in place of the URI, so a local plan's address equals the
+ * host's.
  */
 
 import type { Connection } from "@malloydata/malloy";
@@ -26,6 +34,7 @@ import type {
    ExtractFindingCode,
    ExtractFix,
    ExtractNotice,
+   ExtractTarget,
 } from "./extract_findings";
 import type {
    DescribedExtractColumn,
@@ -40,7 +49,7 @@ type ApiConnection = components["schemas"]["Connection"];
 export interface ExtractDescribeRequest {
    sql: string;
    columns: readonly ExtractColumnShape[];
-   query?: string;
+   target?: ExtractTarget;
    file?: string;
    exactCompare?: readonly string[];
    timeoutMs?: number;
@@ -58,6 +67,8 @@ const FINDING_CODES = new Set<ExtractFindingCode>([
    "extract-collation-unacknowledged",
    "extract-origin-unreachable",
    "extract-origin-unsupported",
+   "extract-table-unqualified",
+   "extract-file-outside-package",
 ]);
 
 class BadAnswer extends Error {}
@@ -89,8 +100,6 @@ function comparison(v: unknown): TextComparison {
    switch (c.kind) {
       case "bytewise":
          return { kind: "bytewise" };
-      case "kept":
-         return { kind: "kept", collation: str(c.collation, "a collation") };
       case "order":
          return { kind: "order", collation: str(c.collation, "a collation") };
       case "equality":
@@ -104,12 +113,10 @@ function comparison(v: unknown): TextComparison {
 function column(v: unknown): DescribedExtractColumn {
    const c = obj(v, "a column");
    const duckdbType = optStr(c.duckdbType, "a DuckDB type");
-   const collation = optStr(c.collation, "a collation");
    return {
       name: str(c.name, "a column name"),
       originType: str(c.originType, "an origin type"),
       ...(duckdbType !== undefined ? { duckdbType } : {}),
-      ...(collation !== undefined ? { collation } : {}),
       strings: list(c.strings, "a column's strings").map(
          (s): ExtractStringPath => {
             const p = obj(s, "a string path");
@@ -126,13 +133,36 @@ function column(v: unknown): DescribedExtractColumn {
    };
 }
 
+/**
+ * The target's form a location, an edit or a notice carries: one of
+ * `queryName`, `sourceName` and `viewName`, or `sourceName`, each checked.
+ */
+function targetForm(
+   o: Record<string, unknown>,
+): Partial<Record<"queryName" | "sourceName" | "viewName", string>> {
+   const queryName = optStr(o.queryName, "a queryName");
+   const sourceName = optStr(o.sourceName, "a sourceName");
+   const viewName = optStr(o.viewName, "a viewName");
+   if (queryName !== undefined && sourceName !== undefined) {
+      throw new BadAnswer("a target named two ways");
+   }
+   if (viewName !== undefined && sourceName === undefined) {
+      throw new BadAnswer("a view with no source");
+   }
+   return {
+      ...(queryName !== undefined ? { queryName } : {}),
+      ...(sourceName !== undefined ? { sourceName } : {}),
+      ...(viewName !== undefined ? { viewName } : {}),
+   };
+}
+
 function edit(v: unknown): ExtractEdit {
    const e = obj(v, "an edit");
-   const query = optStr(e.query, "a query");
+   const target = targetForm(e);
    if (e.kind === "set_query_column") {
       return {
          kind: "set_query_column",
-         ...(query !== undefined ? { query } : {}),
+         ...target,
          column: str(e.column, "a column"),
          expression: str(e.expression, "an expression"),
       };
@@ -140,7 +170,7 @@ function edit(v: unknown): ExtractEdit {
    if (e.kind === "set_column_compare" && e.value === "exact") {
       return {
          kind: "set_column_compare",
-         ...(query !== undefined ? { query } : {}),
+         ...target,
          column: str(e.column, "a column"),
          value: "exact",
       };
@@ -171,14 +201,13 @@ function finding(v: unknown): ExtractFinding {
    if (f.severity !== "error") throw new BadAnswer("a finding not an error");
    const l = obj(f.location, "a location");
    const file = optStr(l.file, "a file");
-   const query = optStr(l.query, "a query");
    const col = optStr(l.column, "a column");
    return {
       code: f.code as ExtractFindingCode,
       severity: "error",
       location: {
          ...(file !== undefined ? { file } : {}),
-         ...(query !== undefined ? { query } : {}),
+         ...targetForm(l),
          ...(col !== undefined ? { column: col } : {}),
       },
       message: str(f.message, "a message"),
@@ -192,12 +221,11 @@ function notice(v: unknown): ExtractNotice {
    if (n.code !== "extract-collation-order") {
       throw new BadAnswer("a notice with an unknown code");
    }
-   const query = optStr(n.query, "a query");
    return {
       code: "extract-collation-order",
       message: str(n.message, "a message"),
       why: str(n.why, "a why"),
-      ...(query !== undefined ? { query } : {}),
+      ...targetForm(n),
       path: str(n.path, "a path"),
    };
 }

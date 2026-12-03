@@ -16,12 +16,13 @@ import type {
    ExtractColumnOrigin,
    ExtractColumnShape,
 } from "../governance/ir/extract_query_shape";
+import type { ExtractTarget } from "./extract_findings";
 
 /** A checked describe request. */
 export interface ExtractDescribeBody {
    sql: string;
    columns: ExtractColumnShape[];
-   query?: string;
+   target?: ExtractTarget;
    file?: string;
    exactCompare?: string[];
    timeoutMs?: number;
@@ -41,6 +42,18 @@ function name(v: unknown, what: string): string {
       throw new Error(`${what} must be a non-empty string`);
    }
    return v;
+}
+
+/** A target in one of the plan's forms. */
+function target(v: unknown): ExtractTarget {
+   const t = (v ?? {}) as Record<string, unknown>;
+   if (t.queryName !== undefined) {
+      return { queryName: name(t.queryName, "target.queryName") };
+   }
+   const sourceName = name(t.sourceName, "target.sourceName or queryName");
+   return t.viewName !== undefined
+      ? { sourceName, viewName: name(t.viewName, "target.viewName") }
+      : { sourceName };
 }
 
 function origin(v: unknown): ExtractColumnOrigin | undefined {
@@ -103,7 +116,7 @@ export function extractDescribeRequestOf(body: unknown): ExtractDescribeBody {
    return {
       sql: b.sql,
       columns: b.columns.map(shape),
-      ...(b.query !== undefined ? { query: name(b.query, "query") } : {}),
+      ...(b.target !== undefined ? { target: target(b.target) } : {}),
       ...(b.file !== undefined ? { file: name(b.file, "file") } : {}),
       ...(b.exactCompare !== undefined
          ? { exactCompare: b.exactCompare as string[] }

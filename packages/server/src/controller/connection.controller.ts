@@ -1099,7 +1099,7 @@ export class ConnectionController {
          malloyConnection,
          { sql: request.sql, columns: request.columns },
          {
-            ...(request.query !== undefined ? { query: request.query } : {}),
+            ...(request.target !== undefined ? { target: request.target } : {}),
             ...(request.file !== undefined ? { file: request.file } : {}),
             exactCompare: request.exactCompare ?? [],
             ...(request.timeoutMs !== undefined

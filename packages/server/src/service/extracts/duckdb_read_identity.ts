@@ -31,6 +31,12 @@ import {
    tableParts,
    URL_SCHEME,
 } from "./duckdb_describe";
+import {
+   type ExtractFinding,
+   type ExtractTarget,
+   targetFields,
+   targetText,
+} from "./extract_findings";
 
 /** One file a read matches: its package-relative path, size and SHA-256. */
 export interface FileDigest {
@@ -217,4 +223,69 @@ export async function duckdbReadIdentity(
    const files: FileDigest[] = [];
    for (const f of matched.sort()) files.push(await digest(root, f, cache));
    return { kind: "file", path: normalized, files };
+}
+
+/** Where a refused read is declared, for its finding. */
+export interface DuckdbReadContext {
+   readonly connectionName: string;
+   readonly target?: ExtractTarget;
+   readonly file?: string;
+}
+
+/**
+ * The finding that refuses a DuckDB read `tablePath`, in the contract's
+ * wording: `extract-file-outside-package` for an absolute path or one that
+ * leaves the package, `extract-table-unqualified` for a table that does not
+ * name its database and schema, and `extract-origin-unreachable` for a path
+ * that matches no file.
+ */
+export function duckdbReadFinding(
+   tablePath: string,
+   refusal: DuckdbReadRefusal,
+   ctx: DuckdbReadContext,
+): ExtractFinding {
+   const q =
+      ctx.target !== undefined ? targetText(ctx.target) : "the extract query";
+   const conn = ctx.connectionName;
+   const location = {
+      ...(ctx.file !== undefined ? { file: ctx.file } : {}),
+      ...targetFields(ctx.target),
+   };
+   switch (refusal.refused) {
+      case "absolute_path":
+      case "outside_package":
+         return {
+            code: "extract-file-outside-package",
+            severity: "error",
+            location,
+            message: `${q} reads the file ${tablePath} on ${conn}, outside the package: an extract reads a file by a path inside the package or by a URL`,
+            why: "an extract's table name hashes a file by its path in the package and its content, which a file outside the package does not have: the same path can hold other data on another server, or tomorrow",
+            fix: [],
+         };
+      case "unqualified_table": {
+         const parts = tableParts(tablePath);
+         const qualified = [
+            ...(parts.length < 3 ? ["<database>"] : []),
+            ...(parts.length < 2 ? ["<schema>"] : []),
+            ...parts,
+         ].join(".");
+         return {
+            code: "extract-table-unqualified",
+            severity: "error",
+            location,
+            message: `${q} reads ${tablePath} on ${conn} without naming its ${refusal.part}: an extract's table name hashes the dataset ${conn} reaches, never a default schema or search path, so name the table in full, as ${conn}.table('${qualified}')`,
+            why: "an extract that read whatever a session default points at could change its rows with no change to its name",
+            fix: [],
+         };
+      }
+      default:
+         return {
+            code: "extract-origin-unreachable",
+            severity: "error",
+            location,
+            message: `${conn} could not describe ${q}: ${tablePath} matches no file in the package`,
+            why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+            fix: [],
+         };
+   }
 }

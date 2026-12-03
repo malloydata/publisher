@@ -12,7 +12,7 @@ import {
 const CTX = {
    connectionName: "pg",
    file: "orders.malloy",
-   query: "orders_extract",
+   target: { queryName: "orders_extract" },
    exactCompare: [] as string[],
 };
 
@@ -97,7 +97,7 @@ describe("judgeExtractColumns", () => {
             message:
                "orders_extract.city orders by en_US on pg; its stored copy compares exactly, in codepoint order",
             why: "equality is unchanged; order_by, min, max and range filters over it can differ",
-            query: "orders_extract",
+            queryName: "orders_extract",
             path: "city",
          },
       ]);
@@ -108,7 +108,7 @@ describe("judgeExtractColumns", () => {
             edits: [
                {
                   kind: "set_column_compare",
-                  query: "orders_extract",
+                  queryName: "orders_extract",
                   column: "name",
                   value: "exact",
                },
@@ -125,7 +125,7 @@ describe("judgeExtractColumns", () => {
       expect(refused.findings[2].fix[0].edits).toEqual([
          {
             kind: "set_column_compare",
-            query: "orders_extract",
+            queryName: "orders_extract",
             column: "tags",
             value: "exact",
          },
@@ -184,19 +184,19 @@ describe("judgeExtractColumns", () => {
       expect(d.findings.map((f) => f.fix[0].edits[0])).toEqual([
          {
             kind: "set_query_column",
-            query: "orders_extract",
+            queryName: "orders_extract",
             column: "a",
             expression: '(amount * 2)::"numeric(38,9)"',
          },
          {
             kind: "set_query_column",
-            query: "orders_extract",
+            queryName: "orders_extract",
             column: "b",
             expression: 'amount.avg()::"numeric(38,9)"',
          },
          {
             kind: "set_query_column",
-            query: "orders_extract",
+            queryName: "orders_extract",
             column: "c",
             expression: 'c::"text"',
          },
@@ -232,7 +232,7 @@ describe("judgeExtractColumns", () => {
             code: "extract-type-unmapped",
             location: {
                file: "orders.malloy",
-               query: "orders_extract",
+               queryName: "orders_extract",
                column: "r.i",
             },
             fix: [
@@ -242,7 +242,7 @@ describe("judgeExtractColumns", () => {
                   edits: [
                      {
                         kind: "set_query_column",
-                        query: "orders_extract",
+                        queryName: "orders_extract",
                         column: "r_i",
                         expression: 'r.i::"text"',
                      },
@@ -289,12 +289,48 @@ describe("judgeExtractColumns", () => {
             code: "extract-type-unmapped",
             location: {
                file: "orders.malloy",
-               query: "orders_extract",
+               queryName: "orders_extract",
                column: "items[].bn",
             },
             why: 'an extract must hold every value exactly; no edit can cast a member inside an array: cast it in the origin\'s SQL (::"NUMERIC"), or leave items out of the query; rounds to 9 decimal places at the origin',
             fix: [],
          }),
       ]);
+   });
+
+   it("names a view's target as sourceName and viewName, and writes it s -> v", () => {
+      const d = judgeExtractColumns(
+         [
+            { name: "name", type: text("equality") },
+            { name: "city", type: text("order") },
+         ],
+         {
+            connectionName: "pg",
+            target: { sourceName: "orders", viewName: "by_name" },
+            exactCompare: [],
+         },
+      );
+      expect(d.findings[0].location).toEqual({
+         sourceName: "orders",
+         viewName: "by_name",
+         column: "name",
+      });
+      expect(d.findings[0].message).toStartWith(
+         "orders -> by_name.name is citext",
+      );
+      expect(d.findings[0].fix[0].edits).toEqual([
+         {
+            kind: "set_column_compare",
+            sourceName: "orders",
+            viewName: "by_name",
+            column: "name",
+            value: "exact",
+         },
+      ]);
+      expect(d.notices[0]).toMatchObject({
+         sourceName: "orders",
+         viewName: "by_name",
+         path: "city",
+      });
    });
 });

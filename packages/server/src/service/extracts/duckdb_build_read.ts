@@ -15,8 +15,9 @@
  * every column's described type, so each value is cast once, from exact
  * text, into the type that holds it.
  *
- * The table is created with the described types and, where the origin's
- * collation is kept, with that `COLLATE`, so a `NOCASE` column stays one.
+ * The table is created with the described types and no `COLLATE`: DuckLake
+ * storage, where extracts land, refuses collations, so the copy compares
+ * every text column exactly.
  */
 
 import type { Connection } from "@malloydata/malloy";
@@ -36,18 +37,14 @@ function literal(s: string): string {
 /** The mapped columns of a describe, refusing a refused one. */
 function mapped(
    columns: readonly DescribedExtractColumn[],
-): { name: string; type: string; collation?: string }[] {
+): { name: string; type: string }[] {
    return columns.map((c) => {
       if (c.duckdbType === undefined) {
          throw new Error(
             `column ${c.name} has no DuckDB type: the extract is refused`,
          );
       }
-      return {
-         name: c.name,
-         type: c.duckdbType,
-         ...(c.collation !== undefined ? { collation: c.collation } : {}),
-      };
+      return { name: c.name, type: c.duckdbType };
    });
 }
 
@@ -104,12 +101,7 @@ export function loadStagedExtractSQL(
    file: string,
 ): string[] {
    const cols = mapped(columns);
-   const ddl = cols
-      .map(
-         (c) =>
-            `${ident(c.name)} ${c.type}${c.collation ? ` COLLATE ${c.collation}` : ""}`,
-      )
-      .join(", ");
+   const ddl = cols.map((c) => `${ident(c.name)} ${c.type}`).join(", ");
    const read = cols
       .map((c) => `${literal(c.name)}: ${literal(c.type)}`)
       .join(", ");

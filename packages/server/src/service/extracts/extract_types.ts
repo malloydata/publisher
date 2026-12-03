@@ -24,18 +24,15 @@ import {
    type ExtractFinding,
    type ExtractNotice,
    type ExtractFix,
+   type ExtractTarget,
+   targetFields,
+   targetText,
 } from "./extract_findings";
 
 /** How a text leaf compares at the origin, as a byte-wise copy changes it. */
 export type TextComparison =
    /** Byte for byte, as DuckDB compares: nothing changes. */
    | { readonly kind: "bytewise" }
-   /**
-    * Compares under `collation`, which the copy keeps: a DuckDB origin's
-    * `NOCASE` column is a DuckDB `NOCASE` column in the copy, so nothing
-    * changes and nothing is inferred.
-    */
-   | { readonly kind: "kept"; readonly collation: string }
    /** Equality unchanged, sort order differs: `collation` orders it at the origin. */
    | { readonly kind: "order"; readonly collation: string }
    /** Equality changes: `reason` says how (a collation, a type). */
@@ -124,12 +121,6 @@ export interface DescribedExtractColumn {
    readonly duckdbType?: string;
    /** Each text leaf of the column and how it compares at the origin. */
    readonly strings: readonly ExtractStringPath[];
-   /**
-    * The collation the copy declares the column with (`NOCASE`), when its
-    * origin's comparison is kept; absent for a column that compares
-    * exactly, and for one declared `#(column) compare="exact"`.
-    */
-   readonly collation?: string;
 }
 
 /** What the describe says of an extract query: its columns, and its findings. */
@@ -145,7 +136,8 @@ export interface ExtractContext {
    /** The origin connection's name, for messages. */
    readonly connectionName: string;
    readonly file?: string;
-   readonly query?: string;
+   /** The extract's target, as the plan names it. */
+   readonly target?: ExtractTarget;
    /** The output columns declared `#(column) compare="exact"`. */
    readonly exactCompare: readonly string[];
 }
@@ -224,7 +216,7 @@ function leavesOf(t: OriginType, path: string, out: Leaf[] = []): Leaf[] {
  * the advice in its `why`. No fix this module returns has empty `edits`.
  */
 function memberFix(
-   query: string | undefined,
+   target: ExtractTarget | undefined,
    column: string,
    path: string,
    fix: OriginCast,
@@ -232,7 +224,7 @@ function memberFix(
    if (path.includes("[]")) return undefined;
    const own = path.replace(/\./g, "_");
    return castFix(
-      query,
+      target,
       own,
       `${path}${fix.cast}`,
       true,
@@ -258,10 +250,10 @@ export function judgeExtractColumns(
    const out: DescribedExtractColumn[] = [];
    const at = (column: string) => ({
       ...(ctx.file !== undefined ? { file: ctx.file } : {}),
-      ...(ctx.query !== undefined ? { query: ctx.query } : {}),
+      ...targetFields(ctx.target),
       column,
    });
-   const where = ctx.query !== undefined ? `${ctx.query}.` : "";
+   const where = ctx.target !== undefined ? `${targetText(ctx.target)}.` : "";
    for (const column of columns) {
       let refused = false;
       const strings: ExtractStringPath[] = [];
@@ -272,14 +264,14 @@ export function judgeExtractColumns(
             refused = true;
             const member =
                t.fix && !top
-                  ? memberFix(ctx.query, column.name, leaf.path, t.fix)
+                  ? memberFix(ctx.target, column.name, leaf.path, t.fix)
                   : undefined;
             const fix: ExtractFix[] = !t.fix
                ? []
                : top
                  ? [
                       castFix(
-                         ctx.query,
+                         ctx.target,
                          column.name,
                          castExpression(column, t.fix.cast),
                          t.fix.changesValues,
@@ -312,7 +304,7 @@ export function judgeExtractColumns(
                fix: top
                   ? [
                        castFix(
-                          ctx.query,
+                          ctx.target,
                           column.name,
                           castExpression(
                              column,
@@ -351,7 +343,7 @@ export function judgeExtractColumns(
                      ...(top && t.textCast
                         ? [
                              castFix(
-                                ctx.query,
+                                ctx.target,
                                 column.name,
                                 castExpression(column, t.textCast.cast),
                                 t.textCast.changesValues,
@@ -359,7 +351,7 @@ export function judgeExtractColumns(
                              ),
                           ]
                         : []),
-                     compareExactFix(ctx.query, column.name),
+                     compareExactFix(ctx.target, column.name),
                   ],
                });
             } else if (c.kind === "order" && !listed) {
@@ -367,24 +359,17 @@ export function judgeExtractColumns(
                   code: "extract-collation-order",
                   message: `${where}${leaf.path} orders by ${c.collation} on ${ctx.connectionName}; its stored copy compares exactly, in codepoint order`,
                   why: "equality is unchanged; order_by, min, max and range filters over it can differ",
-                  ...(ctx.query !== undefined ? { query: ctx.query } : {}),
+                  ...targetFields(ctx.target),
                   path: leaf.path,
                });
             }
          }
       }
       const duckdbType = refused ? undefined : duckdbTypeOf(column.type);
-      const keptCollation =
-         column.type.kind === "scalar" &&
-         column.type.text?.kind === "kept" &&
-         !exact.has(column.name)
-            ? column.type.text.collation
-            : undefined;
       out.push({
          name: column.name,
          originType: column.type.origin,
          ...(duckdbType !== undefined ? { duckdbType } : {}),
-         ...(keptCollation !== undefined ? { collation: keptCollation } : {}),
          strings,
       });
    }

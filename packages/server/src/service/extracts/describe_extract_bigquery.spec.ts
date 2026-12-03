@@ -75,7 +75,7 @@ describe.skipIf(!PROJECT)(
             .getPreparedQuery();
          return describeExtractColumns(bq, extractQueryOf(prepared), {
             file: "plays.malloy",
-            query,
+            target: { queryName: query },
             exactCompare,
          });
       }

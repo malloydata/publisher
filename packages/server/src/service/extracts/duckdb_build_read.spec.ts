@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A DuckDB origin's build read, between two real DuckDB instances: the
- * extract query runs on the origin, its rows are staged as JSON and loaded
- * into the destination with the described types, and every value reads
- * back as the origin holds it (a HUGEINT, a BIGINT past 2^53, a DECIMAL, a
- * nanosecond timestamp, a double, lists, a struct, NULLs), with a `NOCASE`
- * column still comparing case-insensitively.
+ * A DuckDB origin's build read into a DuckLake catalog, where extracts
+ * land: the extract query runs on the origin, its rows are staged as JSON
+ * and loaded into the DuckLake table with the described types, and every
+ * value reads back as the origin holds it (a HUGEINT, a BIGINT past 2^53, a
+ * DECIMAL, a nanosecond timestamp, a double, lists, a struct, NULLs). DuckLake
+ * refuses a COLLATE, so a `NOCASE` origin column, declared exact, compares
+ * exactly in the copy.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -28,6 +29,10 @@ describe("a DuckDB origin's build read", () => {
       dir = fs.mkdtempSync(path.join(os.tmpdir(), "extract-build-"));
       origin = new DuckDBConnection("duckdb", path.join(dir, "origin.duckdb"));
       dest = new DuckDBConnection("dest", path.join(dir, "dest.duckdb"));
+      await dest.runSQL("INSTALL ducklake; LOAD ducklake;");
+      await dest.runSQL(
+         `ATTACH 'ducklake:${path.join(dir, "cat.ducklake")}' AS lake (DATA_PATH '${path.join(dir, "data")}/')`,
+      );
       await origin.runSQL(`CREATE TABLE t (
          id BIGINT, big HUGEINT, amount DECIMAL(38,10), f DOUBLE,
          tsn TIMESTAMP_NS, tstz TIMESTAMPTZ, d DATE, ok BOOLEAN,
@@ -46,7 +51,11 @@ describe("a DuckDB origin's build read", () => {
       fs.rmSync(dir, { recursive: true, force: true });
    });
 
-   it("holds every value exactly, and keeps a NOCASE column's collation", async () => {
+   it("holds every value exactly in DuckLake, where a NOCASE column, declared exact, compares exactly", async () => {
+      // Why a collation cannot be kept: DuckLake storage refuses one.
+      await expect(
+         dest.runSQL("CREATE TABLE lake.main.c (n VARCHAR COLLATE NOCASE)"),
+      ).rejects.toThrow(/Collations are not supported/i);
       const runtime = new SingleConnectionRuntime({
          connection: origin,
       } as never);
@@ -59,7 +68,8 @@ query: q is t -> { select: id, big, amount, f, tsn, tstz, d, ok, tags, rec, name
          .getPreparedQuery();
       const extract = extractQueryOf(prepared);
       const described = await describeExtractColumns(origin, extract, {
-         query: "q",
+         target: { queryName: "q" },
+         exactCompare: ["name"],
       });
       expect(described.findings).toEqual([]);
       const file = path.join(dir, "stage.ndjson");
@@ -71,7 +81,7 @@ query: q is t -> { select: id, big, amount, f, tsn, tstz, d, ok, tags, rec, name
       );
       expect(n).toBe(2);
       for (const statement of loadStagedExtractSQL(
-         "copy",
+         "lake.main.copy",
          described.columns,
          file,
       )) {
@@ -88,14 +98,16 @@ query: q is t -> { select: id, big, amount, f, tsn, tstz, d, ok, tags, rec, name
             )
             .then((r) => r.rows);
       const want = await text(origin, "t");
-      expect(await text(dest, "copy")).toEqual(want);
+      expect(await text(dest, "lake.main.copy")).toEqual(want);
       expect(want[0]).toMatchObject({
          id: "9007199254740993",
          big: "170141183460469231731687303715884105727",
          amount: "1234567890123456789012345678.0123456789",
          tsn: "2026-01-02 03:04:05.123456789",
       });
-      const described2 = await dest.runSQL("DESCRIBE copy", { rowLimit: 100 });
+      const described2 = await dest.runSQL("DESCRIBE lake.main.copy", {
+         rowLimit: 100,
+      });
       expect(
          Object.fromEntries(
             described2.rows.map((r) => [r.column_name, r.column_type]),
@@ -107,10 +119,10 @@ query: q is t -> { select: id, big, amount, f, tsn, tstz, d, ok, tags, rec, name
       );
       const [nocase] = (
          await dest.runSQL(
-            "SELECT count(*)::INTEGER AS n FROM copy WHERE name = 'acme'",
+            "SELECT count(*)::INTEGER AS n FROM lake.main.copy WHERE name = 'acme'",
          )
       ).rows;
-      expect(nocase.n).toBe(1);
+      expect(nocase.n).toBe(0);
    });
 
    it("refuses to stage a refused column", async () => {

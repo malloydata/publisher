@@ -12,15 +12,17 @@
  * `INTERVAL` (`docs/materialization.md`, "Columns with no Malloy basic
  * type").
  *
- * Collation: DuckDB keeps a column's collation in its type, and the copy is
- * DuckDB too, so a `NOCASE` or `NOACCENT` column keeps its collation in the
- * copy and nothing is inferred: the column is described `kept`, with the
- * collation the build declares it with. What decides a column's collation
- * is its own `COLLATE`, else the instance's `default_collation`. A column's
+ * Collation: the copy lands in DuckLake, whose storage refuses collations,
+ * so it compares every text column exactly. A DuckDB column under `NOCASE`,
+ * `NOACCENT` or any other collation therefore compares differently once
+ * extracted, as any origin's case- or accent-insensitive column does, and
+ * needs `#(column) compare="exact"`. What decides a column's collation is
+ * its own `COLLATE`, else the instance's `default_collation`. A column's
  * own is read from its table's definition when the column is a plain
- * projection of a table; any other text column has the instance's default
- * unless a `COLLATE` could reach it (in the query's SQL, or in any table or
- * view the instance holds), when it reads as unknown.
+ * projection of a table, and a file's columns carry none; any other text
+ * column has the instance's default unless a `COLLATE` could reach it (in
+ * the query's SQL, or in any table or view the instance holds), when it
+ * reads as unknown.
  */
 
 import type { Connection } from "@malloydata/malloy";
@@ -252,6 +254,22 @@ export function columnCollationIn(
    return undefined;
 }
 
+/**
+ * How a DuckDB collation changes equality, as a finding's reason says it:
+ * `nocase` ignores case, `noaccent` accents, and any other (an ICU locale,
+ * `nfc`) compares under rules the copy's exact comparison does not keep.
+ */
+export function collationReason(collation: string): string {
+   const parts = collation.toLowerCase().split(".");
+   const ignores = [
+      ...(parts.includes("nocase") ? ["case"] : []),
+      ...(parts.includes("noaccent") ? ["accents"] : []),
+   ];
+   return ignores.length > 0
+      ? `compares under the collation ${collation}, which ignores ${ignores.join(" and ")}`
+      : `compares under the collation ${collation}`;
+}
+
 /** Rows of Publisher's own statement on a DuckDB connection, past its lockdown gate. */
 async function rows(
    connection: Connection,
@@ -347,10 +365,10 @@ export async function describeDuckdbColumns(
       }
       return p;
    };
-   const kept = (collation: string): TextComparison =>
+   const under = (collation: string): TextComparison =>
       /^(binary)?$/i.test(collation)
          ? { kind: "bytewise" }
-         : { kind: "kept", collation };
+         : { kind: "equality", reason: collationReason(collation) };
 
    const out: OriginColumn[] = [];
    for (const row of described) {
@@ -369,9 +387,9 @@ export async function describeDuckdbColumns(
             : undefined;
       if (projection && namesFile(projection.tablePath)) {
          // A file's columns carry no COLLATE: the instance's default applies.
-         comparison = kept(instanceDefault);
+         comparison = under(instanceDefault);
       } else if (definition !== undefined && projection) {
-         comparison = kept(
+         comparison = under(
             columnCollationIn(definition, projection.column) ?? instanceDefault,
          );
       } else if (collateReachable) {
@@ -381,20 +399,11 @@ export async function describeDuckdbColumns(
                "a COLLATE in the query or in a table it may read could apply, and the column is not a plain projection of a table",
          };
       } else {
-         comparison = kept(instanceDefault);
+         comparison = under(instanceDefault);
       }
       out.push({
          name,
-         // A list's or record's member cannot carry a COLLATE in the copy,
-         // so a member under one compares exactly there.
-         type: duckdbOriginType(parsed, (top) =>
-            top || comparison.kind !== "kept"
-               ? comparison
-               : {
-                    kind: "equality",
-                    reason: `compares under ${comparison.collation}, which the copy keeps only on a column of its own, not on a member of a list or record`,
-                 },
-         ),
+         type: duckdbOriginType(parsed, () => comparison),
          ...(shape?.code !== undefined ? { code: shape.code } : {}),
       });
    }

@@ -8,6 +8,7 @@ import * as os from "os";
 import * as path from "path";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import {
+   duckdbReadFinding,
    duckdbReadIdentity,
    type FileDigestCache,
    globRegExp,
@@ -139,6 +140,38 @@ describe("duckdbReadIdentity", () => {
          refused: "unqualified_table",
          part: "database and schema",
       });
+   });
+});
+
+describe("duckdbReadFinding", () => {
+   const ctx = { connectionName: "duckdb", target: { queryName: "q" } };
+
+   it("words a file outside the package and an unqualified table as the contract does", () => {
+      expect(
+         duckdbReadFinding(
+            "/data/x.parquet",
+            { refused: "absolute_path", part: "path inside the package" },
+            ctx,
+         ),
+      ).toEqual({
+         code: "extract-file-outside-package",
+         severity: "error",
+         location: { queryName: "q" },
+         message:
+            "q reads the file /data/x.parquet on duckdb, outside the package: an extract reads a file by a path inside the package or by a URL",
+         why: "an extract's table name hashes a file by its path in the package and its content, which a file outside the package does not have: the same path can hold other data on another server, or tomorrow",
+         fix: [],
+      });
+      const t = duckdbReadFinding(
+         "main.orders",
+         { refused: "unqualified_table", part: "database" },
+         ctx,
+      );
+      expect(t.code).toBe("extract-table-unqualified");
+      expect(t.message).toBe(
+         "q reads main.orders on duckdb without naming its database: an extract's table name hashes the dataset duckdb reaches, never a default schema or search path, so name the table in full, as duckdb.table('<database>.main.orders')",
+      );
+      expect(t.fix).toEqual([]);
    });
 });
 
