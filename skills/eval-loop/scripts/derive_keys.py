@@ -316,7 +316,8 @@ def main(argv: list[str]) -> int:
             timeout=max(60, int(deadline - time.monotonic()) + 120))
         case, outcome = to_case(c, agent_harness.last_json_object(r.text or ""), a.source)
         # What deriving it cost, kept with the case as provenance.
-        case["deriveCostUsd"] = None if r.cost_usd is None else round(r.cost_usd, 4)
+        cost = getattr(r, "cost_usd", None)
+        case["deriveCostUsd"] = round(cost, 4) if isinstance(cost, (int, float)) else None
         return case, outcome
 
     counts: dict[str, int] = {}

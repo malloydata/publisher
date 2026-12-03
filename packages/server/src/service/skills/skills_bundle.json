@@ -359,8 +359,8 @@
                "size": 19338
             },
             "scripts/derive_keys.py": {
-               "digest": "sha256:f7569116fee0b5fcc656d6b535d6da7b5b65ad9f12aa1da8e1da7fc464de3637",
-               "size": 18246
+               "digest": "sha256:daeb323ed4b79e3f49e8ca426a3a2faaeabf3954810ecb65ebf554cec353ac84",
+               "size": 18296
             },
             "scripts/eval.py": {
                "digest": "sha256:cead039527cf8c8887c05c39fddcab0dc5490bcc0c569ae1d8750d3389141d3c",
