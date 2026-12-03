@@ -214,7 +214,11 @@ changes nothing about what ships.
                      on the schedule: newest commit since the last release whose marks pass
                                          │
                                          ▼
-                       tags ──▶ npm @latest ──▶ Docker :latest ──▶ GitHub Release
+                stage: build, pack, check, sign ──▶ draft GitHub Release (nothing public)
+                                         │
+                                         ▼
+                commit: tags ──▶ publish what was staged: npm @latest, Docker :latest,
+                                 the draft published as the GitHub Release
                        (each step marks the commit: publisher/npm, /docker, /release)
 ```
 
@@ -236,18 +240,24 @@ PRs reach `main` through a merge queue, which may land several PRs in one push. 
    starts no run, and `main` never waits for one.
 3. **On its schedule, the release takes the newest commit since the last release that carries both
    marks as successes.** The schedule is the cron in `release.yml`, today once a day at 07:00 UTC.
-   Nothing else depends on it, so releasing more often is a change to that one line. It lists every PR between the last release's tag and that commit. A PR with a
-   changeset is described by it; a PR without one is listed by its title, at the level its title
-   implies, for the packages its paths touch. A line with nothing shipped since its last tag is not
-   released, and with nothing to release, the run ends. If the newest gate run failed, the release
-   takes an earlier commit that passed, a run or a few earlier, so a red run still releases what was
-   green.
-4. **It tags that commit** (`v0.19.4`, and `@malloy-publisher/skills@0.2.3` for an independent
-   package that changed) before anything publishes, then builds that commit with each package's
-   version written in: every workspace package not on npm yet is published with npm trusted
-   publishing and provenance, and the multi-arch Docker image is built, pushed and signed with cosign.
-   It creates the GitHub Release, and adds `Released in v0.19.4` to the release-status comment on
-   every PR the release includes. Each step marks the commit as it finishes: `publisher/npm`,
+   Nothing else depends on it, so releasing more often is a change to that one line. It lists every
+   PR between the last published release and that commit. A PR with a changeset is described by it; a
+   PR without one is listed by its title, at the level its title implies, for the packages its paths
+   touch. A line with nothing shipped since its last release is not released, and with nothing to
+   release, the run ends. If the newest gate run failed, the release takes an earlier commit that
+   passed, a run or a few earlier, so a red run still releases what was green.
+4. **It stages the release, with nothing public yet.** It builds that commit with each package's
+   version written in, checks the packages (the scaffolder's smoke test among them) and packs them
+   into the tarballs npm will get. It builds the multi-arch Docker image, pushes it under a
+   `stage-<version>` tag only, and signs and verifies it with cosign. Then it puts the tarballs, the
+   image's digest, the plan and the notes into a draft GitHub Release. Anything that can fail because
+   of the commit fails here.
+5. **It tags the commit** (`v0.19.4`, and `@malloy-publisher/skills@0.2.3` for an independent
+   package that changed). This is the release's point of no return: the tag claims the version.
+6. **It publishes only what was staged.** The tarballs go to npm with trusted publishing and
+   provenance, the version and floating tags are pointed at the signed image digest, and the draft
+   becomes the GitHub Release. It adds `Released in v0.19.4` to the release-status comment on every
+   PR the release includes. Each step marks the commit as it finishes: `publisher/npm`,
    `publisher/docker`, `publisher/release`. Last, the "Next release" issue is rewritten.
 
 **A commit's marks are its record.** Its commit statuses say which gates it passed, which canary it
@@ -256,18 +266,26 @@ tags reads them again. A mark counts only when the CI evidence App posted it. An
 access can post a status, and a workflow on any branch can post one with its own token, but only
 workflows on `main` can use that App, and it can do nothing else.
 
-**Publishing is idempotent.** Each step skips what already exists: a tag already on the commit, a
-version already on npm, an image already on Docker Hub, a release already created. A run that fails
-partway is recovered with **Re-run failed jobs**. If nobody re-runs it, the next run finds the tag
-without a GitHub Release and finishes that release, at its tagged commit and versions, before
-releasing anything new; it checks the commit's gate marks again first, and only finishes a tag on
-`main`'s own history. Never cut a new version to work around a failure.
+**A failed release either claimed nothing or is finished from its draft.** A run that fails while
+staging (step 4) made nothing public; the next run deletes its draft and stages afresh, from the
+newest passing commit. A run that fails after tagging left a draft that holds everything already
+built and checked, and marks the commit `publisher/release` failed. The next release run finishes
+that release from its draft before anything new, and the steps it repeats skip what already
+exists: a version npm already has with the same contents (by its integrity hash), a tag already on
+the signed digest, a release already published. **Re-run failed jobs** finishes it sooner. Never cut
+a new version to work around a failure.
 
 **One release runs at a time.** A release run that starts while another is going waits for it, then
-finds its tags in place.
+finds what the first one left. The run that plans is the only one reading or changing the drafts and
+tags.
 
-Signing is verified before the release is created. A registry can take a moment to serve a new
-signature, so the verify step retries for about two and a half minutes before it fails.
+**Names only move forward.** npm's `latest`, the Docker `latest` and `0.N` tags and GitHub's latest
+release are moved only to a version newer than every other tag, so a run re-run after a newer
+release publishes its version without moving them back.
+
+Signing is verified when the image is staged, and again before a tag names it. A registry can take
+a moment to serve a new signature, so verifying retries for about two and a half minutes before it
+fails.
 
 ## Breaking changes
 
@@ -395,16 +413,25 @@ The commit's statuses show which gate failed and link its run. Nothing waits on 
 publishing, and the release takes the newest commit that passed. A failure that is the code's fault
 is fixed on `main` like any other, and the gate run its push starts marks the fixed commit.
 
-**A publish failed partway.**
-Re-run the failed jobs; steps that already succeeded skip themselves. A run nobody re-runs is
-finished by the next one, which sees the tag without its GitHub Release. Do not tag, merge or edit
-anything to work around it.
+**A release failed.**
+If it failed before its tag, nothing was claimed: the next run stages again, and nothing needs
+doing. If it failed after its tag, the commit's `publisher/release` mark says so and links the run.
+Re-run the failed jobs, or leave it to the next release run, which finishes it from its draft before
+anything new; steps that already succeeded skip themselves. Do not tag, merge or edit anything to
+work around it.
+
+**A tagged release keeps failing to finish.**
+After a tag, only the registries and GitHub can fail a release, since everything was built and
+checked before it. If one keeps refusing it anyway, run the `Release` workflow with the task
+`abandon` and that tag. It deletes the release's draft and keeps the tag, so the version is never
+reused: the next release takes the version after it, and its notes list the abandoned version's
+changes.
 
 **A release is bad.**
 Fix forward: the fix ships in the next release, and a dispatched `release` ships it as soon as its
 gates pass. Moving `latest` back to an older version takes someone with npm rights acting by hand
 (`npm dist-tag add`); the workflow cannot move a dist-tag. Do not delete the GitHub Release or the
-tag. A deleted GitHub Release is recreated by the next run, which finds its tag unfinished.
+tag: the release stays the record of what shipped.
 
 **A gate keeps failing for reasons that are not the code.**
 Re-run the gate run; the newest mark on a commit wins. A runner outage on macOS or Windows holds

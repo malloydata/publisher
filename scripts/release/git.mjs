@@ -53,18 +53,18 @@ export function commitOf(ref = "HEAD", cwd = process.cwd()) {
 }
 
 /**
- * A line's last release as seen from `ref`: its newest tag, the tagged commit,
- * and the base the next release counts from. Null
- * when the line has no tag. Tags on the commits in `skipSha` are passed over,
- * which is how an unfinished release finds the release before it.
+ * A line's last release as seen from `ref`: its newest tag that `accept` takes,
+ * the tagged commit, and the base the next release counts from. Null when the
+ * line has no such tag. `accept` (every tag by default) is how a release
+ * counts its notes from the last release that finished.
  */
 export function lastRelease(
   line,
-  { ref = "HEAD", skipSha = null, cwd = process.cwd() } = {},
+  { ref = "HEAD", accept = () => true, cwd = process.cwd() } = {},
 ) {
   for (const { tag, version } of releaseTags(line, { cwd })) {
+    if (!accept(tag)) continue;
     const sha = shaOf(tag, cwd);
-    if (sha === skipSha) continue;
     let base;
     try {
       base = git(["merge-base", tag, ref], cwd).trim();

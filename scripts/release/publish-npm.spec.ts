@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { publishTag, resolveWorkspaceRanges } from "./publish-npm.mjs";
+import { resolveWorkspaceRanges } from "./pack-npm.mjs";
+import { publishTag } from "./publish-npm.mjs";
 
 describe("resolveWorkspaceRanges", () => {
   const versions = new Map([["@malloy-publisher/sdk", "0.18.9"]]);

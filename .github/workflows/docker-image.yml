@@ -3,21 +3,35 @@
 
 name: Publish Docker Image to Docker Hub
 
+# Builds the image for each platform, pushes it as a manifest list under
+# `stage_tag`, signs that digest and verifies the signature, and only then
+# points `tags` at it. A failed signature leaves the staging tag alone pointing
+# at unsigned bytes; no version or floating tag ever does. The signed digest is
+# the `digest` output, which a release records in its draft and tags later.
+
 on:
   workflow_call:
     inputs:
       current_version:
-        description: "Version tag for the Docker image (optional, defaults to version from package.json)"
-        required: false
+        description: "The version the image reports, and for a release the tag its examples are pinned to"
+        required: true
         type: string
       ref:
         description: "Git ref to check out (branch, tag, or SHA)"
-        required: false
+        required: true
+        type: string
+      stage_tag:
+        description: "The tag the unsigned manifest list is pushed under, before signing"
+        required: true
         type: string
       tags:
-        description: "Tags besides the version, space-separated (release.yml: `latest 0.19` for a release, `canary` for a canary). Empty: `latest` for a release version, `next` for a prerelease"
+        description: "Tags to point at the signed digest once it verifies, space-separated; empty for none"
         required: false
         type: string
+    outputs:
+      digest:
+        description: "The signed manifest list's digest"
+        value: ${{ jobs.merge.outputs.digest }}
 
 env:
   REGISTRY_IMAGE: ms2data/malloy-publisher
@@ -54,7 +68,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref }}
 
       # A release image serves the examples at its own tag (RELEASING.md); a
       # canary keeps main's, which is what it is built from.
@@ -154,15 +168,18 @@ jobs:
       - build
     environment: release
     # id-token: write lets cosign request a GitHub OIDC token, which Fulcio exchanges
-    # for a short-lived certificate naming this workflow. release.yml's
-    # publish-docker job must grant the same, or this job fails to start.
+    # for a short-lived certificate naming this workflow. The calling job must grant
+    # the same, or this job fails to start.
     permissions:
       contents: read
       id-token: write
+    outputs:
+      digest: ${{ steps.pushed.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
 
       - name: Download digests
         uses: actions/download-artifact@v4
@@ -180,74 +197,14 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Show current version
-        id: version_step
-        env:
-          INPUT_TAGS: ${{ inputs.tags }}
-        run: |
-          if [ -n "${{ inputs.current_version }}" ]; then
-            CURRENT_VERSION="${{ inputs.current_version }}"
-          else
-            CURRENT_VERSION=$(cat packages/sdk/package.json | grep '"version"' | sed 's/.*"version": "\(.*\)".*/\1/')
-          fi
-
-          # Pre-release versions (e.g. 0.0.189-dev, 1.0.0-rc.1) must not update the "latest" tag.
-          if [[ "$CURRENT_VERSION" == *-* ]]; then
-            IS_PRERELEASE=true
-          else
-            IS_PRERELEASE=false
-          fi
-
-          echo "::notice title=Current Version::Publishing SDK version $CURRENT_VERSION (prerelease=$IS_PRERELEASE)"
-          echo "current_version=$CURRENT_VERSION" >> $GITHUB_OUTPUT
-          echo "is_prerelease=$IS_PRERELEASE" >> $GITHUB_OUTPUT
-
-          if [ -n "$INPUT_TAGS" ]; then
-            EXTRA_TAGS="$INPUT_TAGS"
-          elif [ "$IS_PRERELEASE" = "true" ]; then
-            EXTRA_TAGS="next"
-          else
-            EXTRA_TAGS="latest"
-          fi
-          echo "extra_tags=$EXTRA_TAGS" >> $GITHUB_OUTPUT
-          {
-            echo "tag_lines<<TAG_LINES"
-            echo "type=raw,value=$CURRENT_VERSION"
-            for tag in $EXTRA_TAGS; do
-              echo "type=raw,value=$tag"
-            done
-            echo "TAG_LINES"
-          } >> $GITHUB_OUTPUT
-
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.REGISTRY_IMAGE }}
-          tags: ${{ steps.version_step.outputs.tag_lines }}
-
-      - name: Create manifest list and push
+      - name: Create the manifest list under the staging tag
         working-directory: ${{ runner.temp }}/digests
+        env:
+          STAGE_TAG: ${{ inputs.stage_tag }}
         run: |
-          echo "Meta outputs:"
-          echo "JSON: ${{ steps.meta.outputs.json }}"
-          echo "Tags: ${{ steps.meta.outputs.tags }}"
-          echo "Version: ${{ steps.meta.outputs.version }}"
-          echo "Current version: ${{ steps.version_step.outputs.current_version }}"
-
-          if [ -z "${{ steps.meta.outputs.tags }}" ]; then
-            echo "No tags generated, using fallback tags"
-            TAGS="-t ${{ env.REGISTRY_IMAGE }}:${{ steps.version_step.outputs.current_version }}"
-            for tag in ${{ steps.version_step.outputs.extra_tags }}; do
-              TAGS="$TAGS -t ${{ env.REGISTRY_IMAGE }}:$tag"
-            done
-          else
-            TAGS=$(jq -cr '.tags | map("-t " + .) | join(" ")' <<< '${{ steps.meta.outputs.json }}')
-          fi
-
-          docker buildx imagetools create $TAGS \
+          docker buildx imagetools create -t "${REGISTRY_IMAGE}:${STAGE_TAG}" \
             --metadata-file "${{ runner.temp }}/imagetools-metadata.json" \
-            $(printf '${{ env.REGISTRY_IMAGE }}@sha256:%s ' *)
+            $(printf "${REGISTRY_IMAGE}@sha256:%s " *)
 
       # The digest of the manifest list just pushed, read from what `imagetools
       # create` wrote rather than by resolving a tag, which could move between the
@@ -275,57 +232,23 @@ jobs:
       # ran from, and the signature is recorded in the public Rekor log. Signing the
       # manifest list covers the platform images and their SBOM and provenance
       # attestation manifests too, since the list references each of them by digest.
-      # A failure here leaves the tags pushed but unsigned and fails the release
-      # before gh-release; re-running the failed jobs re-pushes the same list and
-      # signs it.
+      # The image is signed by digest, before any version or floating tag names it,
+      # and never re-signed: a second sign would add a second signature.
       - name: Sign image
         env:
           IMAGE: ${{ env.REGISTRY_IMAGE }}@${{ steps.pushed.outputs.digest }}
         run: cosign sign --yes "$IMAGE"
 
       # Verify against the workflow identity a consumer checks, so a signature that
-      # would not verify fails the release instead of shipping. Fulcio puts the
-      # reusable workflow (job_workflow_ref) in the certificate, so the identity
-      # names this file, not release.yml. The ref is matched loosely here and
-      # printed, so the exact identity is visible in the run.
-      #
-      # Docker Hub does not always serve a just-pushed signature at once: the 0.15.0
-      # and 0.16.0 releases both failed here with "no signatures found" two seconds
-      # after "Pushing signature to", and passed on a re-run. So that one error is
-      # retried with backoff (6 attempts, about 2.5 minutes in all). Any other error,
-      # an identity or issuer mismatch included, fails at once, and the image is
-      # never re-signed here: a second sign would add a second signature.
+      # would not verify fails here instead of shipping (scripts/release/verify-image.sh).
       - name: Verify signature
-        env:
-          IMAGE: ${{ env.REGISTRY_IMAGE }}@${{ steps.pushed.outputs.digest }}
-        run: |
-          set -euo pipefail
-          errfile=$(mktemp)
-          attempts=6
-          delay=5
-          for attempt in $(seq 1 "$attempts"); do
-            if verified=$(cosign verify "$IMAGE" \
-              --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/docker-image\.yml@" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              2>"$errfile"); then
-              status=0
-            else
-              status=$?
-            fi
-            cat "$errfile" >&2
-            if [ "$status" -eq 0 ]; then
-              break
-            fi
-            if ! grep -q 'no signatures found' "$errfile" || [ "$attempt" -eq "$attempts" ]; then
-              exit "$status"
-            fi
-            echo "::warning title=Signature not visible yet::attempt ${attempt}/${attempts} found no signature for ${IMAGE}; retrying in ${delay}s"
-            sleep "$delay"
-            delay=$((delay * 2))
-          done
-          identity=$(jq -r '.[0].optional.Subject' <<<"$verified")
-          echo "::notice title=Image signed::${IMAGE} signed by ${identity}"
+        run: scripts/release/verify-image.sh "${REGISTRY_IMAGE}@${{ steps.pushed.outputs.digest }}"
 
-      - name: Inspect image
+      - name: Point the tags at the signed digest
+        if: inputs.tags != ''
+        env:
+          DIGEST: ${{ steps.pushed.outputs.digest }}
+          TAGS: ${{ inputs.tags }}
         run: |
-          docker buildx imagetools inspect ${{ env.REGISTRY_IMAGE }}:${{ steps.meta.outputs.version }}
+          read -ra tags <<<"$TAGS"
+          scripts/release/tag-image.sh "$REGISTRY_IMAGE" "$DIGEST" "${tags[@]}"

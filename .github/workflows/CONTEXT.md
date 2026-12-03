@@ -256,38 +256,52 @@ it is the merge base and not the tag.
   | Event | Jobs |
   |---|---|
   | push to `main` | `canary` (npm canary), `canary-building` and `canary-comment` (the status comment on every PR in the push), `mark-canary` (`publisher/canary`), `preview` (the "Next release" issue) |
-  | schedule (`0 7 * * *` today) | `plan`, `tag`, `publish`, `publish-docker`, `github-release`, `mark-release`, from the marks `release-gates.yml` left |
+  | schedule (`0 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `docker-canary-plan`, `docker-canary` |
-  | `workflow_dispatch` | `release` (the scheduled chain, now) or `docker-canary` |
+  | `workflow_dispatch` | `release` (the scheduled chain, now), `docker-canary`, or `abandon` (delete a tagged release's draft so the next release moves past it) |
 
-The release chain:
+The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
+was staged).
 
 - **`plan`** stops if the "Next release" issue carries `hold-release`. Otherwise
-  `release-candidate.mjs` finishes an unfinished release first (a line's newest tag, on `main`'s
-  own history, whose commit has no GitHub Release), or else takes the newest of `main`'s last
-  200 first-parent commits since its last release whose gate marks are both successes, plans it with
-  `next-release.mjs`, and uploads `plan.json` and `notes.md` as the `release-plan` artifact. It also
-  notes whether the Publisher version's image is already on Docker Hub.
-- **`tag`** reads the commit's gate marks again (for a resumed release too) and creates its tags; an
-  existing tag on the same commit is fine, on another commit fails the job.
-- **`publish`** checks out the planned commit, writes every package's version and the notes, builds,
-  and publishes to npm. It holds no App token.
-- **`publish-docker`** builds, pushes and signs the image of that commit, when the Publisher line is
-  released and its image is not on Docker Hub yet, so a resumed or re-run release never pushes a
-  second image of a version or moves a floating tag back.
-- **`github-release`** creates the GitHub Release for the first released line's tag, adds the
-  released line to each PR's comment, and rewrites the "Next release" issue.
-- **`mark-release`** marks the commit `publisher/npm`, and `publisher/docker` and `publisher/release`
-  for the steps that finished.
+  `release-candidate.mjs` reconciles what the last run left, then plans. A draft release whose tag
+  does not exist is a staging that never reached its tag, and is deleted. A draft whose tag exists is
+  a release tagged but not finished, and is resumed: its plan, notes and tarballs are downloaded
+  from the draft and nothing is staged again. Otherwise it takes the newest of `main`'s last 200
+  first-parent commits since the newest release tag whose gate marks are both successes, and plans it
+  with `next-release.mjs`, counting the notes from the last published release (so an abandoned
+  version's changes are listed) and the version past the newest tag. Only a token that can write
+  contents sees drafts, so this job holds the release App's token; it installs nothing.
+- **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
+  builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
+  them (`pack-npm.mjs`). It holds no key at all.
+- **`stage-docker`** calls `docker-image.yml` with a `stage-<version>` staging tag and no other
+  tags: it builds, pushes, signs and verifies the image, and returns the signed digest.
+- **`stage-draft`** creates the draft GitHub Release with the tarballs, the plan, the notes and the
+  image digest (`image.txt`) as assets.
+- **`tag`** reads the commit's gate marks again and creates its tags; an existing tag on the same
+  commit is fine, on another commit fails the job. Everything that can fail because of the commit
+  has run by now.
+- **`publish-npm`** publishes the staged tarballs (`publish-npm.mjs`). It installs nothing.
+- **`publish-docker`** verifies the staged digest again and points the version tag, and the floating
+  ones `forward.mjs` allows, at it (`tag-image.sh`).
+- **`github-release`** deletes the draft's internal assets (`plan.json`, `notes.md`, `image.txt`;
+  the tarballs stay), publishes the draft, adds the released line to each PR's comment, and
+  rewrites the "Next release" issue.
+- **`mark-release`** marks the commit `publisher/npm` and `publisher/docker` for the steps that
+  finished, and `publisher/release` success, or failure with the run's link when the release is
+  tagged but not finished.
 
 The whole chain runs in one workflow-level `concurrency` group (`release-chain`), so
 a dispatched release waits for a scheduled one instead of racing it. The release's cadence is
 its cron alone: nothing in the chain assumes one run a day, so running it more often, or on each
-gate run's completion (`workflow_run` on `Release gates`), changes only the trigger. Canaries and the scheduled image
-job are outside it, and so are `main`'s gates, which run in `release-gates.yml`.
+gate run's completion (`workflow_run` on `Release gates`), changes only the trigger. Canaries and
+the scheduled image job are outside it, and so are `main`'s gates, which run in
+`release-gates.yml`. `plan` relies on the group: it alone reads and changes the drafts and tags.
 
-**A job that installs dependencies holds no App token.** `canary` and `publish` run `bun install`
-and the build, so they publish through npm's trusted publishing alone; the PR comments, tags,
+**A job that installs dependencies holds no App token.** `canary` and `stage-npm` run `bun install`
+and the build: the canary publishes through npm's trusted publishing alone, and `stage-npm` only
+produces files; the PR comments, tags,
 GitHub Release and marks are written by jobs that check out the scripts and run nothing else. Each
 App token is minted with only the permissions its job needs (`permission-*` inputs of
 `create-github-app-token`).
@@ -298,8 +312,8 @@ A mark is a commit status the CI evidence App posts. `statuses.mjs` reads only t
 status's `creator`, `EVIDENCE_BOT` in `release.yml`), newest per context: anyone with write access
 can post a status under any name, and a workflow on any branch can post one with `GITHUB_TOKEN`.
 Marks are posted from jobs of their own (`release-gates.yml`'s `mark`, `mark-canary`, `mark-release`) in the
-`ci-evidence` environment, which hold no other key. Reading them needs no key: `plan` and `publish`
-read with `GITHUB_TOKEN`.
+`ci-evidence` environment, which hold no other key. Reading them needs no key: `plan` and `tag` read
+them with `GITHUB_TOKEN`.
 
 The gates' `mark` judges a gate by its jobs, not by the called workflow's result: a called workflow
 whose macOS or Windows leg was skipped still reports success, so `publisher/cross-platform` is a
@@ -348,24 +362,31 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
   else; `npm dist-tag add|rm` needs a token, which this repository deliberately does not have. So a
   dist-tag is set only by the publish itself (`--tag`), and any other dist-tag change is a person
   with npm rights acting by hand.
-- **A dist-tag only moves forward.** Canary runs do not wait for one another, so `publish-npm.mjs
-  --forward-only` reads where `canary` points right before publishing, and publishes an older
-  version under the `build` dist-tag instead. Two runs racing through that check can leave `canary`
-  one prerelease behind until the next push. The Docker canary runs one at a time instead
+- **A floating name only moves forward.** Canary runs do not wait for one another, and a release can
+  be re-run after a newer one, so `publish-npm.mjs --forward-only` reads where the dist-tag points
+  right before publishing, and publishes an older version under the `build` dist-tag instead. Two
+  runs racing through that check can leave `canary` one prerelease behind until the next push. The
+  Docker `latest` and `0.N` tags and GitHub's latest release follow `forward.mjs`: only a version
+  newer than every `v` tag moves them. The Docker canary runs one at a time instead
   (`concurrency`, never cancelled).
 - **The tag exists before npm has the version.** The published server fetches its bundled examples
-  at its own tag, so `publish` tags first. That is also why an unfinished release is found by its
-  tag: the tag is the first thing a release makes and the GitHub Release the last.
+  at its own tag, so `tag` runs before `publish-npm`. That is why staging comes first: once the tag
+  claims a version, only the registries and GitHub can fail the release.
+- **npm is asked about contents, not only versions.** `publish-npm.mjs` skips a version npm already
+  has when npm's integrity for it matches the staged tarball, which finishes a release whose publish
+  npm took though the run saw it fail. Different contents fail the run: a person decides.
 - **A release's push to a tag starts nothing.** Tags are created through the API by the App, and
   `release.yml` has no tag trigger, so tagging never starts a second run.
 - **A GitHub Release is found by listing, not by tag.** The skills and scaffolder tags contain a
-  `/`, so `release-candidate.mjs` lists the newest releases instead of looking one up by tag name.
+  `/`, and drafts cannot be looked up by tag, so `release-candidate.mjs` lists every release.
 
 ### Docker image signing
 
-`docker-image.yml`'s `merge` job signs the published manifest list with cosign, keyless, after
-`imagetools create` pushes it, then verifies the signature before the job ends. Things that are not
-obvious from the YAML:
+`docker-image.yml`'s `merge` job pushes the manifest list under a staging tag (`stage-<version>` for
+a release, the exact version for a canary), signs it with cosign, keyless, and verifies the signature.
+Only then does any other tag name it: the caller's `tags` (`canary`), or for a release the
+`publish-docker` job after the release is tagged. `tag-image.sh` reads each tag back and fails if it
+names any other digest. Things that are not obvious from the YAML:
 
 - **The digest comes from `imagetools create --metadata-file`, not from a tag.** A signature binds to
   one digest; resolving `:latest` or the version tag afterwards would sign whatever the tag points at
@@ -381,10 +402,9 @@ obvious from the YAML:
 - **One signature covers the attestations.** The manifest list references each platform image and
   its BuildKit SBOM and provenance attestation manifests by digest, so signing the list binds all of
   them. The attestations themselves are not separately signed.
-- **A signing failure fails the release after the image tags are already pushed.** The image is
-  public but unsigned, and `github-release` does not run. Re-run the failed jobs: `imagetools create` re-pushes
-  the same list from the same platform digests and the signing steps run again. A Sigstore outage
-  (Fulcio or Rekor) shows up here the same way.
+- **A signing failure leaves only the staging tag.** The staging tag names unsigned bytes; no
+  version or floating tag does, and a release has not tagged anything yet. The next release run
+  stages again. A Sigstore outage (Fulcio or Rekor) shows up here the same way.
 - **The verify retries "no signatures found", and only that.** Docker Hub can take a moment to
   serve a signature it just accepted (0.15.0 and 0.16.0 both failed verify two seconds after the
   push, and passed on a re-run), so the verify step retries that one error with backoff, 6 attempts

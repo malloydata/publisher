@@ -88,20 +88,27 @@ on an older line upgrade to get it.
 
 ## Recover a failed run
 
-Re-run the failed jobs. Every publish step skips what already exists. Never cut a new version, edit
-versions, or re-tag to work around a failure.
+A release stages everything in a draft GitHub Release (built, packed, checked, signed), then tags,
+then publishes only what it staged. Never cut a new version, edit versions, or re-tag to work around
+a failure.
 
-- npm can lag a publish by minutes in either direction; `publish-npm.mjs` asks npm before publishing,
-  so a re-run is safe whatever a read said.
-- A run nobody re-ran is finished by the next release run: it finds the tag without a GitHub Release
-  and completes that release before anything new.
+- Failed before its tag: nothing was claimed. The next run deletes the draft and stages again.
+- Failed after its tag: the commit's `publisher/release` mark is a failure linking the run. Re-run
+  the failed jobs, or leave it: the next release run finishes it from its draft before anything new.
+  Every publish step skips what already exists.
+- npm can lag a publish by minutes in either direction; `publish-npm.mjs` compares npm's integrity
+  for the version with the staged tarball, so a re-run is safe whatever a read said, and a publish
+  npm took though the run saw it fail counts as done.
+- A tagged release that keeps failing to finish: run the `Release` workflow with task `abandon` and
+  the tag. Its draft is deleted and the tag kept; the next release takes the next version and lists
+  the abandoned one's changes.
 - A gate failing holds nothing: the release takes the newest commit that passed. Fix the cause on
   `main`; the gate run the fix's push starts marks it. To gate a commit now, run `release-gates.yml`
   by hand.
 - npm's trusted publishing cannot move a dist-tag. Moving `latest` back after a bad release is a
   person with npm rights acting by hand; otherwise fix forward.
-- Never delete a GitHub Release or a release tag: the next run treats a tag without a Release as
-  unfinished and recreates it.
+- Never delete a published GitHub Release or a release tag: a tag claims its version for good, and
+  the release is the record of what shipped.
 
 ## Check your work
 

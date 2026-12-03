@@ -53,11 +53,12 @@ export async function enableAutoMerge(nodeId, mergeMethod) {
   );
 }
 
-export async function request(method, path, body) {
+/** A REST call, with the workflow's token unless `options.token` names another. */
+export async function request(method, path, body, options = {}) {
   const response = await fetch(`${API}${path}`, {
     method,
     headers: {
-      authorization: `Bearer ${token()}`,
+      authorization: `Bearer ${options.token ?? token()}`,
       accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28",
       ...(body ? { "content-type": "application/json" } : {}),

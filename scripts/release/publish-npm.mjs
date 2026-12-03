@@ -2,30 +2,31 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Publish built workspace packages to npm, idempotently.
+// Publish packed tarballs to npm, idempotently.
 //
-//   node scripts/release/publish-npm.mjs --tag <dist-tag> [--forward-only] <dir>...
+//   node scripts/release/publish-npm.mjs --tag <dist-tag> [--forward-only] <tarball>...
 //
-// Each package is published at the version its package.json declares. A
-// version already on npm is skipped, so re-running a failed release finishes
-// it instead of failing on what already shipped. Before publishing, each
-// `workspace:*` dependency is rewritten to `^` the version that workspace
-// declares in this same checkout (npm does not understand the protocol).
+// Each tarball (from pack-npm.mjs) is published as it is. A version npm already
+// has is skipped when npm's integrity for it matches the tarball's, so
+// re-running or resuming a release finishes it, including after a publish that
+// npm accepted but the run saw fail. A version npm has with different contents
+// fails the run: that is a real conflict for a person.
 //
 // A dist-tag is only ever set by the publish itself: trusted publishing
 // authenticates `npm publish` and nothing else, so `npm dist-tag add` is not
 // available here. With --forward-only, a version older than what <dist-tag>
-// already names is published under the `build` tag instead, so a prerelease
-// run that finishes after a newer one leaves the tag alone. The check runs
-// right before each publish; two runs racing through it can leave the tag one
-// prerelease behind, which the next push's prerelease corrects. Prints the
-// published "name@version"s.
+// already names is published under the `build` tag instead, so a run that
+// finishes after a newer one leaves the tag alone. The check runs right before
+// each publish; two runs racing through it can leave the tag one version
+// behind, which the next publish corrects. Prints the published
+// "name@version"s.
 //
 // Authentication is npm trusted publishing (OIDC) from the calling workflow;
 // there is no npm token.
 
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareVersions } from "./plan.mjs";
@@ -38,39 +39,12 @@ function npm(args, options = {}) {
   });
 }
 
-function isPublished(name, version) {
-  try {
-    return npm(["view", `${name}@${version}`, "version"]).trim() === version;
-  } catch (error) {
-    if (String(error.stderr).includes("E404")) return false;
-    throw new Error(
-      `could not ask npm about ${name}@${version}: ${error.stderr}`,
-    );
-  }
-}
-
 function distTag(name, tag) {
   try {
     return JSON.parse(npm(["view", name, "dist-tags", "--json"]))[tag] ?? null;
   } catch {
     return null;
   }
-}
-
-/** The version every workspace package declares, by name. */
-function workspaceVersions(root) {
-  const versions = new Map();
-  for (const dir of readdirSync(path.join(root, "packages"))) {
-    try {
-      const pkg = JSON.parse(
-        readFileSync(path.join(root, "packages", dir, "package.json"), "utf8"),
-      );
-      versions.set(pkg.name, pkg.version);
-    } catch {
-      // not a package directory
-    }
-  }
-  return versions;
 }
 
 /**
@@ -82,13 +56,41 @@ export function publishTag(tag, version, current) {
   return current && compareVersions(version, current) <= 0 ? "build" : tag;
 }
 
-/** Rewrite `workspace:` ranges in a package.json text to `^<version>`. */
-export function resolveWorkspaceRanges(text, versions) {
-  return text.replace(/"(@[^"]+)": "workspace:[^"]*"/g, (whole, name) => {
-    const version = versions.get(name);
-    if (!version) throw new Error(`no workspace declares ${name}`);
-    return `"${name}": "^${version}"`;
-  });
+/** A file's npm integrity string (sha512, base64), as npm reports it. */
+export function integrityOf(bytes) {
+  return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+}
+
+/** The name and version a tarball's package.json declares. */
+function manifestOf(tarball) {
+  return JSON.parse(
+    execFileSync("tar", ["-xzOf", tarball, "package/package.json"], {
+      encoding: "utf8",
+    }),
+  );
+}
+
+/**
+ * npm's integrity for a published version, or null when npm does not have it.
+ * npm's reads can lag a publish, so after a publish attempt this asks a few
+ * times before believing a "not found".
+ */
+function publishedIntegrity(name, version, attempts = 1) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return (
+        npm(["view", `${name}@${version}`, "dist.integrity"]).trim() || null
+      );
+    } catch (error) {
+      if (!String(error.stderr).includes("E404")) {
+        throw new Error(
+          `could not ask npm about ${name}@${version}: ${error.stderr}`,
+        );
+      }
+      if (attempt >= attempts) return null;
+      execFileSync("sleep", [String(5 * attempt)]);
+    }
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -99,24 +101,31 @@ function main(args) {
   const tagIndex = args.indexOf("--tag");
   const tag = tagIndex === -1 ? null : args[tagIndex + 1];
   const forwardOnly = args.includes("--forward-only");
-  const dirs = args.filter(
+  const tarballs = args.filter(
     (arg, i) => !arg.startsWith("--") && i !== tagIndex + 1,
   );
 
-  if (!tag || dirs.length === 0) {
+  if (!tag || tarballs.length === 0) {
     console.error(
-      "usage: publish-npm.mjs --tag <dist-tag> [--forward-only] <dir>...",
+      "usage: publish-npm.mjs --tag <dist-tag> [--forward-only] <tarball>...",
     );
     process.exit(1);
   }
 
-  const versions = workspaceVersions(process.cwd());
-  for (const dir of dirs) {
-    const file = path.join(dir, "package.json");
-    const before = readFileSync(file, "utf8");
-    const { name, version } = JSON.parse(before);
+  for (const tarball of tarballs) {
+    const { name, version } = manifestOf(tarball);
+    const ours = integrityOf(readFileSync(tarball));
+    const check = (attempts) => {
+      const theirs = publishedIntegrity(name, version, attempts);
+      if (theirs && theirs !== ours) {
+        throw new Error(
+          `${name}@${version} is on npm with different contents (${theirs}, this tarball ${ours}); a person has to decide`,
+        );
+      }
+      return Boolean(theirs);
+    };
 
-    if (isPublished(name, version)) {
+    if (check(1)) {
       console.error(`${name}@${version} is already on npm; skipping it`);
       continue;
     }
@@ -130,15 +139,28 @@ function main(args) {
         `${name}'s ${tag} already names a newer version; publishing ${version} under ${target}`,
       );
     }
-    writeFileSync(file, resolveWorkspaceRanges(before, versions));
     try {
-      npm(["publish", "--access", "public", "--tag", target], {
-        cwd: dir,
-        stdio: "inherit",
-        env: { ...process.env, NODE_AUTH_TOKEN: "" },
-      });
-    } finally {
-      writeFileSync(file, before);
+      npm(
+        [
+          "publish",
+          path.resolve(tarball),
+          "--access",
+          "public",
+          "--tag",
+          target,
+        ],
+        {
+          stdio: "inherit",
+          env: { ...process.env, NODE_AUTH_TOKEN: "" },
+        },
+      );
+    } catch (error) {
+      // npm may have taken the publish and failed to say so; it refuses a
+      // second publish of a version it has.
+      if (!check(4)) throw error;
+      console.error(
+        `${name}@${version} reached npm though the publish reported an error`,
+      );
     }
     console.log(`${name}@${version}`);
   }
