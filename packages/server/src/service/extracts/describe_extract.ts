@@ -51,6 +51,12 @@ export type {
    ExtractFindingCode,
    ExtractFix,
    ExtractNotice,
+   ExtractTarget,
+} from "./extract_findings";
+import {
+   type ExtractTarget,
+   targetFields,
+   targetText,
 } from "./extract_findings";
 
 /** An extract query, compiled against its origin connection. */
@@ -65,8 +71,8 @@ export interface ExtractQuery {
 export interface DescribeExtractOptions {
    /** The model file declaring the extract, for findings. */
    readonly file?: string;
-   /** The extract query's name, for findings and fixes. */
-   readonly query?: string;
+   /** The extract's target, as the plan names it, for findings and fixes. */
+   readonly target?: ExtractTarget;
    /**
     * The output columns declared `#(column) compare="exact"` (the plan's
     * `exactCompare`): each accepts that the stored copy compares its text
@@ -153,12 +159,12 @@ export async function describeExtractColumns(
    const ctx = {
       connectionName: connection.name,
       ...(options.file !== undefined ? { file: options.file } : {}),
-      ...(options.query !== undefined ? { query: options.query } : {}),
+      ...(options.target !== undefined ? { target: options.target } : {}),
       exactCompare: options.exactCompare ?? [],
    };
    const location = {
       ...(options.file !== undefined ? { file: options.file } : {}),
-      ...(options.query !== undefined ? { query: options.query } : {}),
+      ...targetFields(options.target),
    };
    const shapes = new Map(query.columns.map((c) => [c.name, c]));
    const dialect = connection.dialectName;
@@ -197,7 +203,7 @@ export async function describeExtractColumns(
                   code: "extract-origin-unsupported",
                   severity: "error",
                   location,
-                  message: `${connection.name} is a ${dialect} connection; an extract reads from Postgres or BigQuery`,
+                  message: `${connection.name} is a ${dialect} connection, which an extract cannot read from`,
                   why: "an extract's columns are described from its origin, which this dialect cannot do yet",
                   fix: [],
                },
@@ -213,7 +219,7 @@ export async function describeExtractColumns(
                code: "extract-origin-unreachable",
                severity: "error",
                location,
-               message: `${connection.name} could not describe ${options.query ?? "the extract query"}: ${err instanceof Error ? err.message : String(err)}`,
+               message: `${connection.name} could not describe ${options.target !== undefined ? targetText(options.target) : "the extract query"}: ${err instanceof Error ? err.message : String(err)}`,
                why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
                fix: [],
             },
