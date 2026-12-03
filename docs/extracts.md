@@ -309,12 +309,14 @@ table's (the dialect rules, the merge key, a list watermark only on co-extracted
   head, so inside the commit's transaction the build checks that the base table's latest snapshot
   equals `base.entry.extract.snapshot` (for a full base, the snapshot that created the table), and
   otherwise fails in `failures`, after which the host reseeds with a full generation. So the next
-  build after a rollback is a full reseed, and of two incremental builds on one base only the first
-  commits.
+  build after a rollback is a full reseed. Two incremental builds on one base must never both
+  commit.
 - The delta is the rows at or past a high-water mark Publisher derives from the data,
   `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, less `lookback=`, on every
-  origin; the echoed `watermark` is informational and never read. A chained extract's delta is its
-  upstream's change between the snapshots it read.
+  origin; the echoed `watermark` is informational and never read. A chained extract's delta works
+  the same way: the mark is derived at the base snapshot, and the delta reads the upstream's rows at
+  or past it, less `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
+  generation read is still recorded in `extract.upstreams` (`target`, `generation`).
 
 The manifest entry carries `extract.snapshot` (required on an incremental generation, absent on a
 full one), `extract.watermark`, and, for a chained extract, `extract.upstreams` (each upstream's
@@ -332,7 +334,8 @@ generation it reads instead. They carry a snapshot and a generation, which `refe
 and `upstreamTables` (v1) cannot hold, so they are a second way to pass upstreams, for extracts
 only.
 
-Each is checked. A 400 answers a `base.entry` whose `extract.generation` is not `base.generation`,
+Each is checked. A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
+`InvalidRequestDetails` naming the field) answers a `base.entry` whose `extract.generation` is not `base.generation`,
 whose `extract.address` or `extract.target` is not this version's plan's, whose table name does not
 follow the name rule for that generation and its `base`, or whose destination is not the one over
 the target's catalog; and an `upstreams` entry whose `extract.target` is not one this extract reads,
@@ -624,8 +627,13 @@ item is owed by the PR or step named.
   checks (generation, address, target, name, destination; an upstream's target and plan address)
   and their `failures` checks (the snapshot exists on the table); the head-equality check inside the
   commit's transaction, a failed one reseeding with a full generation; the delta's high-water mark
-  derived as `max(<watermark column>)` at the base snapshot, the echoed `watermark` informational;
-  and writing `extract.base` on an incremental entry;
+  derived as `max(<watermark column>)` at the base snapshot, the echoed `watermark` informational,
+  and a chained delta reading its upstream's rows at or past that mark, less `lookback=`, with no
+  echoed upstream snapshot trusted; proving on the pinned engine, with a concurrency test, that two
+  incremental builds on one base never both commit, and, if DuckLake does not reject the second
+  commit, forcing a conflict (touching a per-table marker DuckLake does conflict on) or serializing
+  builds per address; the entry checks' 400 reasons (v0 `BUILD_INSTRUCTIONS_INVALID`, v1
+  `INVALID_REQUEST` naming the field); and writing `extract.base` on an incremental entry;
   incremental extracts from the start: `extract.mode` and
   `extract.base`, snapshot generations bound `AT (VERSION => …)`, the delta on every origin,
   `snapshot`, `watermark` and `upstreams` on the manifest entry, `snapshot` on `/status` and the

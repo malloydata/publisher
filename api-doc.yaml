@@ -15137,14 +15137,19 @@ components:
         equals `base.entry.extract.snapshot` (for a full base, the snapshot
         that created the table), and otherwise fails, reported in
         `failures`; the host then reseeds with a full generation. So the next
-        build after a rollback to an older generation is a full reseed, and
-        of two incremental builds on one base only the first commits. The
-        delta starts from a high-water mark Publisher derives from the data,
+        build after a rollback to an older generation is a full reseed. Two
+        incremental builds on one base must never both commit. The delta
+        starts from a high-water mark Publisher derives from the data,
         `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
-        never from the echoed `watermark`, which is informational.
+        never from the echoed `watermark`, which is informational; a
+        chained extract's delta likewise reads its upstream's rows at or past
+        that mark, less `lookback=`, and trusts no echoed upstream snapshot
+        for where to start.
 
 
-        Each echoed entry is checked. A `400` answers: `base.entry` whose
+        Each echoed entry is checked. A `400` (v0 `reason`
+        `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its
+        `InvalidRequestDetails` naming the field) answers: `base.entry` whose
         `extract.generation` is not `base.generation`, whose `extract.address`
         or `extract.target` is not this version's plan's, whose table name
         does not follow the name rule for that generation and its `base`, or

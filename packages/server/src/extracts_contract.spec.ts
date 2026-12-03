@@ -1134,9 +1134,10 @@ describe("the extracts contract", () => {
             "so they are a second way to pass upstreams, for extracts only",
             "An incremental build always extends the table's head",
             "inside the commit's transaction the build checks that the base table's latest snapshot equals `base.entry.extract.snapshot` (for a full base, the snapshot that created the table)",
-            "So the next build after a rollback to an older generation is a full reseed, and of two incremental builds on one base only the first commits.",
+            "So the next build after a rollback to an older generation is a full reseed. Two incremental builds on one base must never both commit.",
+            "a chained extract's delta likewise reads its upstream's rows at or past that mark, less `lookback=`, and trusts no echoed upstream snapshot for where to start",
             "`max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, never from the echoed `watermark`, which is informational",
-            "A `400` answers: `base.entry` whose `extract.generation` is not `base.generation`, whose `extract.address` or `extract.target` is not this version's plan's",
+            "A `400` (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field) answers: `base.entry` whose `extract.generation` is not `base.generation`, whose `extract.address` or `extract.target` is not this version's plan's",
             "an `upstreams` entry whose `extract.target` is not one this extract reads, whose `extract.address` is not that upstream's plan address in this version",
             "A `failures` entry answers what only the catalog can tell: a `base.entry` snapshot that does not exist on that table, and a head that is not that snapshot.",
          ]) {
@@ -1165,6 +1166,24 @@ describe("the extracts contract", () => {
          "the head-equality check inside the commit's transaction",
       );
       expect(d).not.toContain("a URL, by ETag");
+      expect(d).not.toContain("only the first commits");
+      expect(d).toContain(
+         "the delta reads the upstream's rows at or past it, less `lookback=`. No echoed upstream snapshot decides where it starts",
+      );
+      expect(d).toContain(
+         "proving on the pinned engine, with a concurrency test, that two incremental builds on one base never both commit",
+      );
+      expect(d).toContain(
+         "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",
+      );
+      // upstreams on the manifest entry stay {target, generation}.
+      for (const schemas of [v0, v1]) {
+         expect(
+            keys(
+               schemas.ExtractManifestFields.properties?.upstreams?.items ?? {},
+            ),
+         ).toEqual(sorted(["target", "generation"]));
+      }
    });
 
    it("docs/extracts.md words every finding code with its class", () => {
