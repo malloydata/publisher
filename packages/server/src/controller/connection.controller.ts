@@ -66,6 +66,7 @@ import {
    type ExtractDescription,
 } from "../service/extracts/describe_extract";
 import { extractDescribeRequestOf } from "../service/extracts/describe_request";
+import { duckdbFileReadIn } from "../service/extracts/duckdb_describe";
 import {
    meterStatement,
    responseBytes,
@@ -1095,6 +1096,17 @@ export class ConnectionController {
          environmentName,
          connectionName,
       );
+      // DuckDB reads a file at bind to learn its columns, so a describe of
+      // SQL that reads one would relay what it holds: refused through a
+      // proxy, before anything binds.
+      if (malloyConnection.dialectName === "duckdb") {
+         const file = await duckdbFileReadIn(request.sql);
+         if (file !== undefined) {
+            throw new BadRequestError(
+               `${file} reads a file: an extract's origin is never a file read through a publisher proxy`,
+            );
+         }
+      }
       return describeExtractColumns(
          malloyConnection,
          { sql: request.sql, columns: request.columns },

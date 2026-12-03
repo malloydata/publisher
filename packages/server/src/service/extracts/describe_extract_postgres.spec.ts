@@ -413,10 +413,12 @@ describe.skipIf(!POSTGRES_URL)(
          ]);
       });
 
-      it('offers char(n) a cast to text first, then compare="exact"', async () => {
+      it('offers char(n) one fix: the cast to text and compare="exact" together', async () => {
          const d = await describeQuery(reader, MODEL, "projection");
          const [code] = findingsAt(d, "code");
-         expect(code.fix.map((f) => f.edits[0])).toEqual([
+         expect(code.fix).toHaveLength(1);
+         expect(code.fix[0].requiresConfirmation).toBe(true);
+         expect(code.fix[0].edits).toEqual([
             {
                kind: "set_query_column",
                queryName: "projection",
@@ -794,7 +796,9 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
          const owner = pgConnection(urlFor(POSTGRES_URL as string, DB));
          await admin(urlFor(POSTGRES_URL as string, DB), (c) =>
             c.query(
-               "CREATE TABLE IF NOT EXISTS victim (v int); TRUNCATE victim; INSERT INTO victim VALUES (1)",
+               "CREATE TABLE IF NOT EXISTS victim (v int); TRUNCATE victim; INSERT INTO victim VALUES (1); " +
+                  "CREATE OR REPLACE FUNCTION boom_i() RETURNS int IMMUTABLE LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'immutable ran'; END $$; " +
+                  "CREATE OR REPLACE FUNCTION boom_s() RETURNS int STABLE LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stable ran'; END $$",
             ),
          );
          const attempts: [string, string, boolean][] = [
@@ -830,7 +834,27 @@ query: fixed is orders -> { group_by: account_id; aggregate: ${fixed.join(", ")}
                false,
             ],
             ["an INSERT", "INSERT INTO victim VALUES (2) RETURNING v", false],
-            ["a locking SELECT", "SELECT * FROM victim FOR UPDATE", false],
+            // Described, never run: the lock, and the read-only transaction
+            // the build reads in, are for execution.
+            ["a locking SELECT", "SELECT * FROM victim FOR UPDATE", true],
+            // Planning would fold an IMMUTABLE call and evaluate a STABLE one;
+            // Parse and Describe do neither.
+            ["an IMMUTABLE function that raises", "SELECT boom_i() AS a", true],
+            [
+               "a STABLE function that raises, in WHERE",
+               "SELECT v AS a FROM victim WHERE v = boom_s()",
+               true,
+            ],
+            [
+               "a STABLE function that raises, in LIMIT",
+               "SELECT v AS a FROM victim LIMIT boom_s()",
+               true,
+            ],
+            [
+               "a cast error that would carry a table's rows",
+               "SELECT table_to_xml('victim', true, false, '')::text::int AS a",
+               true,
+            ],
          ];
          try {
             for (const [what, sql, harmless] of attempts) {

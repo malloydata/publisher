@@ -21,7 +21,11 @@ import {
    type ExtractDescription,
    extractQueryOf,
 } from "./describe_extract";
-import { columnCollationIn, parseDuckdbType } from "./duckdb_describe";
+import {
+   columnCollationIn,
+   duckdbFileReadIn,
+   parseDuckdbType,
+} from "./duckdb_describe";
 
 describe("parseDuckdbType", () => {
    it("reads nested, parameterized and multi-word types", () => {
@@ -284,6 +288,52 @@ describe("describeExtractColumns on DuckDB", () => {
          const left = await duck.runSQL("SELECT v FROM victim ORDER BY v");
          expect(left.rows, what).toEqual([{ v: 1 }]);
       }
+   });
+
+   it("evaluates no function of the caller's text: a raising call, a macro, a failing constant cast, a file read", async () => {
+      const secret = path.join(dir, "secret.txt");
+      fs.writeFileSync(secret, "s3cr3t");
+      await duck.runSQL("CREATE OR REPLACE MACRO boom() AS error('macro ran')");
+      for (const sql of [
+         "SELECT error('ran') AS a",
+         "SELECT 1 AS a WHERE error('ran in where') IS NULL",
+         "SELECT boom() AS a",
+         "SELECT 'abc'::INTEGER AS a",
+         "SELECT 1 AS a LIMIT error('ran in limit')::INTEGER",
+         `SELECT (SELECT content FROM read_text('${secret}'))::INTEGER AS a`,
+      ]) {
+         const d = await describeExtractColumns(
+            duck,
+            { sql, columns: [] },
+            { target: { queryName: "q" } },
+         );
+         expect(d.findings, sql).toEqual([]);
+         expect(
+            d.columns.map((c) => c.name),
+            sql,
+         ).toEqual(["a"]);
+         expect(JSON.stringify(d), sql).not.toContain("s3cr3t");
+      }
+   });
+
+   it("names the file a query reads, by DuckDB's parse, for the proxy route to refuse", async () => {
+      expect(await duckdbFileReadIn("SELECT * FROM read_csv('/x/y.csv')")).toBe(
+         "the table function read_csv",
+      );
+      expect(await duckdbFileReadIn("SELECT * FROM 'data/x.parquet'")).toBe(
+         "data/x.parquet",
+      );
+      expect(
+         await duckdbFileReadIn(
+            "SELECT (SELECT content FROM read_text('/etc/hosts')) AS a",
+         ),
+      ).toBe("the table function read_text");
+      expect(
+         await duckdbFileReadIn(
+            "WITH w AS (SELECT * FROM glob('*')) SELECT * FROM w",
+         ),
+      ).toBe("the table function glob");
+      expect(await duckdbFileReadIn("SELECT id FROM main.t")).toBeUndefined();
    });
 
    it("refuses MotherDuck, whose organization it cannot tell", async () => {

@@ -29,7 +29,7 @@ import type { Connection } from "@malloydata/malloy";
 import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../materialization/domain/collation";
 import { runAsInternalStatement } from "../duckdb_lockdown";
-import { assertSingleSelect } from "../single_select";
+import { assertSingleSelect, serializeSQL } from "../single_select";
 import type { DescribeDeadline } from "./describe_timeout";
 import type { OriginColumn, OriginType, TextComparison } from "./extract_types";
 
@@ -302,6 +302,46 @@ export async function assertDuckdbOneSelect(
          `the extract query is not one SELECT: ${err instanceof Error ? err.message : String(err)}`,
       );
    }
+}
+
+/**
+ * The first file `sql` reads, by DuckDB's own parse: a table function
+ * (`read_csv`, `read_parquet`, `read_text`, `glob`, …), which reads at bind
+ * to learn its columns, or a table named by a file path (`FROM 'x.csv'`);
+ * undefined when it reads none, or does not parse (the describe then
+ * refuses it).
+ */
+export async function duckdbFileReadIn(
+   sql: string,
+): Promise<string | undefined> {
+   const parsed = await serializeSQL(sql);
+   let found: string | undefined;
+   const walk = (node: unknown, depth: number): void => {
+      if (found !== undefined || depth > 10_000) return;
+      if (Array.isArray(node)) {
+         for (const n of node) walk(n, depth + 1);
+         return;
+      }
+      if (node === null || typeof node !== "object") return;
+      const n = node as Record<string, unknown>;
+      if (n.type === "TABLE_FUNCTION") {
+         const fn = (n.function as { function_name?: unknown } | undefined)
+            ?.function_name;
+         found = `the table function ${String(fn)}`;
+         return;
+      }
+      if (
+         n.type === "BASE_TABLE" &&
+         typeof n.table_name === "string" &&
+         namesFile(n.table_name)
+      ) {
+         found = n.table_name;
+         return;
+      }
+      for (const v of Object.values(n)) walk(v, depth + 1);
+   };
+   walk(parsed.statements, 0);
+   return found;
 }
 
 /** A SQL string literal. */
