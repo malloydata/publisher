@@ -1,0 +1,36 @@
+# Review the set
+
+Read `concepts.md` first, and its "Set states".
+
+**Goal:** store a person's decisions about the set: which goldens that need
+review they accept or reject, and which questions to stop or start
+measuring. The person decides. You store what they said, and you never read
+a golden to help them decide (the blind rule).
+
+Before step 1, your host's setup has pulled the set into `<set>`
+(`pull_set.py`), and `R` defined. This workflow measures nothing.
+
+1. `R begin --task review-set --target <target>`.
+2. **Get the decisions from the instruction**, each by its question id. The
+   app's "Keys to review" page in `<target>-opt` lists the goldens that
+   wait, without their values. The person reads a golden's value themselves,
+   in `<target>-opt`'s `goldens` source. If the instruction names a question
+   by its text and not its id, or a decision is not clear, ask: the app
+   shows each question's id. Do not open `<set>/cases.jsonl` to look one up.
+3. Store them, in one command:
+
+       R review --reviewer <who decided> [--accept <qids>] [--reject <qids>] \
+         [--retire <qids>] [--select <qids>]
+
+   It refuses a question the set does not hold, and a golden that is not
+   waiting for a review, and says which. Tell the person; do not work
+   around it.
+4. `R end`. Load every CSV `R` printed (your host's setup says how;
+   locally, `R push`).
+5. Pull the set again and read the counts `pull_set.py` prints: they show
+   the decisions took effect.
+6. Rebuild the app (`build-history-app.md`, "Rebuild the app"), so its
+   review page shows what still waits.
+
+**Reply:** each decision stored, each one refused and why, and the counts
+after the pull.

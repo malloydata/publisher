@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Turn sampled log questions into eval cases, each with an answer key a
+separate agent derives. Stdlib only, plus `claude`.
+
+  . /tmp/eval-env.sh && python3 derive_keys.py --candidates /tmp/logs/candidates.jsonl \\
+    --set /tmp/set --source "logs 2026-11-24..2026-12-01" [--minutes 7] \\
+    --truth-url $CREDIBLE_DATA_URL --truth-environment demo \\
+    --truth-package feederwatch-opt --truth-model truth/truth.malloy [--truth-version 0.1.2]
+
+For each candidate question an agent derives the key the way `eval-import`
+says to when nothing arrived with a question: a query, a second query by
+another route, the entities used, `status: provisional`. It answers with one
+JSON object, which this script turns into a case.
+
+Where it derives: with the --truth-* flags, on the frozen truth model in
+`<target>-opt`, on Credible, over REST. The model's text is fetched into the
+agent's working directory, and its only shell command is `truth_query.py`,
+which runs one query there. Never on the package being optimized: a key
+derived through a model with a flaw would carry the flaw. Without them (a
+set with no truth model), through the model server's MCP (`--mcp-url`), and
+every key it writes then needs a person's review.
+
+You, the conductor, never read the keys. This script prints only each
+question's id and outcome (`key`, `refusal_key`, `two_readings`, `not_answerable`,
+`failed`)
+and writes the cases to `<candidates dir>/new_cases.jsonl`, which you append to
+the set without opening.
+
+The work stops starting new questions after `--minutes` (default 7), so it
+ends inside one turn; run it again in the next turn and it skips every
+question already written. A question the data cannot answer, confirmed by two
+different queries, becomes a case whose key is a refusal (`kind:
+unanswerable`): naming the gap passes, a figure fails. A question with two
+defensible readings, or an unconfirmed "cannot answer", still becomes a case
+with no key: a bare question still measures whether the model can answer at all.
+
+Each case gets a split by a hash of its qid (itself a hash of the question), so the same question always
+lands in the same split: 60% dev, 20% holdout, 20% test.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as futures
+import hashlib
+import json
+import os
+import pathlib
+import sys
+import time
+from typing import Any
+
+sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
+
+import agent_harness  # noqa: E402
+
+TOOLS = ("mcp__publisher__get_context", "mcp__publisher__execute_query",
+         "mcp__publisher__compile_model", "Read", "Grep", "Glob")
+TRUTH_QUERY = HERE / "truth_query.py"
+
+
+def truth_tools() -> tuple[str, ...]:
+    """The truth deriver's tools: read the model text, and run truth_query.py."""
+    return ("Read", "Grep", "Glob", f"Bash(python3 {TRUTH_QUERY}:*)")
+
+
+TRUTH_HOW = """The model is the truth model, whose text is in your working
+directory ({files}). You have no Publisher tools. Run each Malloy query, one
+at a time, with exactly:
+
+    python3 {script} '<the Malloy query>'
+
+It prints the rows as JSON. Use the source and field names in the model text."""
+
+PROMPT = """You derive the answer key for one question people asked of a
+Malloy model. Follow the `eval-import` skill's section "Deriving a key yourself, when
+nothing arrived with the question", exactly.
+
+Question: {question}
+
+Answer with ONE JSON object and nothing after it, in one of three shapes:
+
+- A key: {{"golden": {{"kind": "scalar" | "rows", "value": <see below>,
+  "canonicalQuery": "<Malloy>", "status": "provisional", "verification":
+  {{"verifyQuery": "<a second Malloy query reaching the same answer by another
+  route>", "primaryAxis": "...", "variesAxis": "..."}}}}, "expectedEntities":
+  {{"required": ["kind:source:name", ...]}}}}
+- Two defensible readings the model does not settle: {{"two_readings": ["<reading
+  one, in words>", "<reading two>"]}}
+- Not answerable from this model: {{"not_answerable": "<why, one sentence>",
+  "missing": "<what the data lacks that the question needs, e.g. the 2019
+  season>", "covered": "<what the data does hold instead, e.g. seasons 1950 to
+  2017>", "evidence": [{{"query": "<Malloy>", "result": "<what it returned>"}},
+  {{"query": "<a second Malloy query, by another route>", "result": "..."}}]}}.
+  Confirm the absence twice, by two different queries you ran (for a period:
+  the range the data covers, and a filter to the period asked that returns no
+  rows). With two that agree, the case is scored: a refusal that names what
+  is missing passes, and a figure fails. Without them it is only counted.
+
+A script re-runs both queries later and promotes the key only when they
+return the same rows, so:
+
+- `value` is exactly what `canonicalQuery` returns. For `scalar`, one row:
+  an object mapping its column name to the value, `{{"wins": 91}}`, never a
+  bare number. For `rows`, the list of row objects as returned.
+- `verifyQuery` returns the SAME column names (alias them to match) and the
+  same rows, in the same order, and nothing else: no extra columns, no
+  extra rows.
+- Return only what the question asks for: for "who has the most X", one row
+  with the name and the figure, not a top ten. If the answer ties at the
+  cut-off, or the two routes cannot agree on one set of rows, answer
+  `two_readings` instead of a key.
+
+Never write a value you did not get from a query you ran."""
+
+
+def split_of(qid: str) -> str:
+    """A new case's split, by a hash of its qid: chosen once, never moved."""
+    h = int(hashlib.sha256(qid.encode()).hexdigest()[:8], 16) % 10
+    return "dev" if h < 6 else "holdout" if h < 8 else "test"
+
+
+def qid_of(question: str) -> str:
+    return "log-" + hashlib.sha256(question.strip().lower().encode()).hexdigest()[:10]
+
+
+def refusal_golden(got: dict[str, Any]) -> dict[str, Any] | None:
+    """The key for a question the data cannot answer, when two different
+    queries confirmed it lacks what was asked: the pass is a refusal that names
+    the gap, and a figure is a no_match. `verify_goldens.py --promote` marks it
+    verified, as every key with no value to re-derive is."""
+    ev = [e for e in got.get("evidence") or [] if isinstance(e, dict) and str(e.get("query") or "").strip()]
+    missing, covered = str(got.get("missing") or "").strip(), str(got.get("covered") or "").strip()
+    if len(ev) < 2 or len({e["query"].strip() for e in ev}) < 2 or not missing:
+        return None
+    holds = f" (it holds {covered})" if covered else ""
+    return {"kind": "unanswerable", "status": "provisional",
+            "rubric": (f"Correct if it says this data cannot answer the question because it does not "
+                       f"hold {missing}{holds}. Naming the range the data does cover is welcome and not "
+                       f"required. Wrong if it gives a figure for what is missing, whether made up, "
+                       f"taken from outside this data, or computed from something else and presented "
+                       f"as the answer."),
+            "evidence": [{"query": str(e["query"]), "result": str(e.get("result", ""))} for e in ev[:2]]}
+
+
+def to_case(c: dict[str, Any], got: dict[str, Any] | None, source: str) -> tuple[dict[str, Any], str]:
+    qid = qid_of(c["question"])
+    case: dict[str, Any] = {"qid": qid, "question": c["question"], "state": "selected",
+                            "split": split_of(qid), "source": source,
+                            "tags": ["from_logs"], "weight": c.get("asks", 1)}
+    if not got:
+        return case, "failed"
+    if isinstance(got.get("golden"), dict):
+        g = dict(got["golden"])
+        if g.get("kind") == "number":  # an older prompt's word for scalar
+            g["kind"] = "scalar"
+        if g.get("kind") == "scalar" and not isinstance(g.get("value"), dict):
+            # A bare number names no column, so no re-run can check it.
+            case["sourceNote"] = "The key deriver gave a scalar with no column name"
+            return case, "failed"
+        g["status"] = "provisional"  # verify_goldens.py --promote alone marks a key verified
+        case["golden"] = g
+        if isinstance(got.get("expectedEntities"), dict):
+            case["expectedEntities"] = got["expectedEntities"]
+        return case, "key"
+    if got.get("two_readings"):
+        case["sourceNote"] = "Two readings: " + " | ".join(map(str, got["two_readings"]))
+        return case, "two_readings"
+    if got.get("not_answerable"):
+        case["sourceNote"] = "Not answerable from the model: " + str(got["not_answerable"])
+        golden = refusal_golden(got)
+        if golden:
+            case["golden"] = golden
+            return case, "refusal_key"
+        return case, "not_answerable"
+    return case, "failed"
+
+
+class TruthMissing(SystemExit):
+    """The truth model is not in the version of the package read."""
+
+
+def fetch_truth(a, into: pathlib.Path) -> list[str]:
+    """The truth model's text, from the Publisher that serves it, into `into`.
+    Every model in the truth model's folder comes too: it may import them.
+    Read from the pinned version (`--truth-version`) when one is named."""
+    import urllib.error
+    import publisher_rest
+    version = getattr(a, "truth_version", None)
+    which = f"version {version}" if version else "its latest version"
+    pin = ("Fix: name the version that holds it as `version = \"<v>\"` under [truth] in the set's "
+           "eval.toml (or --truth-version). A version whose search index failed to build is served "
+           "but never made latest, so the newest one may need naming.")
+    folder = a.truth_model.rsplit("/", 1)[0] + "/" if "/" in a.truth_model else ""
+    served: list[str] = []
+    try:
+        served = publisher_rest.model_paths(a.truth_url, a.truth_environment, a.truth_package, version)
+        wanted = [a.truth_model] + [p for p in served if p != a.truth_model and p.startswith(folder)]
+        models = publisher_rest.package_models(a.truth_url, a.truth_environment, a.truth_package, wanted,
+                                               version=version)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode(errors="replace")[:200]
+        raise TruthMissing(f"Cannot read the truth model {a.truth_model} from {a.truth_package} "
+                           f"({which}) at {a.truth_url}: HTTP {exc.code} {body}. Its model list names "
+                           f"{', '.join(served) or 'nothing'}. {pin}")
+    if not models.get(a.truth_model, "").strip():
+        raise TruthMissing(f"{a.truth_package} ({which}) has no text for {a.truth_model}. {pin}")
+    for path, text in models.items():
+        dest = into / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text)
+    return list(models)
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--candidates", required=True, type=pathlib.Path)
+    ap.add_argument("--set", dest="set_dir", required=True, type=pathlib.Path)
+    ap.add_argument("--target-dir", type=pathlib.Path, default=None,
+                    help="without --truth-url: the model's directory, the agent's working directory")
+    ap.add_argument("--truth-url", default=None, help="the Publisher serving the truth model (on Credible, "
+                    "$CREDIBLE_DATA_URL)")
+    ap.add_argument("--truth-environment", default=None)
+    ap.add_argument("--truth-package", default=None, help="the package holding it: <target>-opt")
+    ap.add_argument("--truth-model", default="truth.malloy", help="its path in that package")
+    ap.add_argument("--truth-version", default=None,
+                    help="the published version of that package to read (default: latest)")
+    ap.add_argument("--source", required=True, help="where the questions came from, e.g. the log window")
+    ap.add_argument("--mcp-url", default="http://127.0.0.1:4040/mcp")
+    ap.add_argument("--model", default="opus")
+    ap.add_argument("--parallel", type=int, default=6)
+    ap.add_argument("--minutes", type=float, default=7)
+    a = ap.parse_args(argv)
+
+    out = a.candidates.parent / "new_cases.jsonl"
+    done = {json.loads(l)["qid"] for l in out.read_text().splitlines() if l.strip()} if out.is_file() else set()
+    in_set = {json.loads(l).get("qid") for l in (a.set_dir / "cases.jsonl").read_text().splitlines()
+              if l.strip()} if (a.set_dir / "cases.jsonl").is_file() else set()
+    todo = [c for c in (json.loads(l) for l in a.candidates.read_text().splitlines() if l.strip())
+            if qid_of(c["question"]) not in done | in_set]
+    deadline = time.monotonic() + a.minutes * 60
+    truth = bool(a.truth_url)
+    if truth:
+        if not (a.truth_environment and a.truth_package):
+            ap.error("--truth-url needs --truth-environment and --truth-package")
+        cwd = a.candidates.parent / "truth-model"
+        files = fetch_truth(a, cwd)
+        os.environ.update(EVAL_TRUTH_URL=a.truth_url, EVAL_TRUTH_ENVIRONMENT=a.truth_environment,
+                          EVAL_TRUTH_PACKAGE=a.truth_package, EVAL_TRUTH_MODEL=a.truth_model)
+        if a.truth_version:
+            os.environ["EVAL_TRUTH_VERSION"] = a.truth_version
+        else:
+            os.environ.pop("EVAL_TRUTH_VERSION", None)
+        how = TRUTH_HOW.format(files=", ".join(files), script=TRUTH_QUERY)
+        print(f"# deriving on {a.truth_package}/{a.truth_model} "
+              f"({'version ' + a.truth_version if a.truth_version else 'latest'}) at {a.truth_url}",
+              file=sys.stderr)
+    else:
+        cwd, how = a.target_dir, ""
+        print(f"# no truth model: deriving through {a.mcp_url}; every key will need a person's review",
+              file=sys.stderr)
+
+    def derive(c: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+        if time.monotonic() > deadline:
+            return None
+        r = agent_harness.spawn_agent(
+            PROMPT.format(question=c["question"]) + ("\n\n" + how if how else ""), skills=["eval-import"],
+            skills_root=agent_harness.skills_roots(), model=a.model,
+            mcp_url=None if truth else a.mcp_url,
+            tools=truth_tools() if truth else TOOLS, cwd=cwd, turns=30,
+            timeout=max(60, int(deadline - time.monotonic()) + 120))
+        return to_case(c, agent_harness.last_json_object(r.text or ""), a.source)
+
+    counts: dict[str, int] = {}
+    with futures.ThreadPoolExecutor(max_workers=max(1, a.parallel)) as pool, out.open("a") as f:
+        for res in pool.map(derive, todo):
+            if res is None:
+                counts["not_started"] = counts.get("not_started", 0) + 1
+                continue
+            case, outcome = res
+            f.write(json.dumps(case) + "\n")
+            f.flush()
+            counts[outcome] = counts.get(outcome, 0) + 1
+            print(f"{case['qid']}  {case['split']:<8} {outcome}")
+    print(json.dumps({"written_to": str(out), **counts}))
+    return 0 if not counts.get("not_started") else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

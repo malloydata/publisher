@@ -40,6 +40,7 @@ Exit 0 when the measurement ran, whatever it found. A low score is the result,
 not a failure. Exit 1 if it could not run.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import concurrent.futures as futures

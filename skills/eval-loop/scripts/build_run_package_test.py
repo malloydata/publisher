@@ -33,7 +33,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = HERE / "build_run_package.py"
 sys.path.insert(0, str(HERE))
 import build_run_package  # noqa: E402
-MALLOY = (HERE.parent / "templates" / "eval-run-package" / "eval_run.malloy")
+MALLOY = (HERE.parent / "templates" / "eval-run-package" / "eval_run.malloy.tmpl")
 
 # `source: <name> is duckdb.table('data/<file>.csv')` then an `include { ... }`
 # block of `public: <column>` lines, up to the closing brace.

@@ -25,6 +25,7 @@ A case that already has `searchTargets` is left alone unless `--replace`.
 Writing changes `datasetSha`, so bump `datasetVersion` in set.json after it.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json

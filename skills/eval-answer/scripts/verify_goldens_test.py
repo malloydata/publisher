@@ -265,8 +265,17 @@ class ExitCodes(unittest.TestCase):
         # lint, and the early return skipped all of them on exactly the set
         # whose names nobody had verified.
         model = self.audit_set("measure:other_package:creative_name")
-        p = self.run_it("--set", str(self.tmp), "--model", str(model))
+        p = self.run_it("--set", str(self.tmp), "--model", str(model), "--show-values")
         self.assertIn("creative_name", p.stdout)
+
+    def test_a_finding_is_named_by_its_question_only_unless_a_person_asks(self):
+        # What this prints is read by the agent that edits the model, and a
+        # finding's text can quote a golden. Without --show-values: the place.
+        model = self.audit_set("measure:other_package:creative_name")
+        p = self.run_it("--set", str(self.tmp), "--model", str(model))
+        self.assertNotIn("creative_name", p.stdout + p.stderr)
+        self.assertIn("1 finding(s) besides value drift", p.stdout)
+        self.assertIn("--show-values", p.stdout)
 
     def test_a_finding_without_a_truth_package_exits_1_not_3(self):
         # A finding outranks a skip: 3 tells the caller there is nothing here
@@ -1625,6 +1634,29 @@ class HostedTruth(unittest.TestCase):
                                  "--truth-organization", "o", "--environment", "e"])
         self.assertIsNone(seen["publisher"])
         self.assertEqual(seen["hosted"]["mcp_url"], "u")
+
+    def test_the_truth_version_in_eval_toml_reaches_every_truth_query(self):
+        # `<target>-opt`'s latest can lack the truth model; [truth] version
+        # pins the one that has it, for the value check and the second route.
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "set.json").write_text('{"name": "s", "truthPackage": "t-opt"}')
+        (tmp / "eval.toml").write_text(
+            '[truth]\nenvironment = "demo"\npublisher = "https://d"\nversion = "0.1.2"\n')
+        seen = {}
+        with unittest.mock.patch.object(
+                verify_goldens, "verify",
+                side_effect=lambda *a, **k: seen.update(k) or {"findings": [], "drifted": []}):
+            verify_goldens.main(["--set", str(tmp)])
+        self.assertEqual(seen["truth_version"], "0.1.2")
+        a = argparse.Namespace(publisher="https://d", environment="demo", truth_package="t-opt",
+                               truth_model="truth/truth.malloy", rewrite=False, hosted=None,
+                               truth_version="0.1.2", set_dir=tmp)
+        with unittest.mock.patch.object(verify_goldens, "try_query",
+                                        return_value=([{"n": 1}], None)) as tq:
+            verify_goldens.check_value({"qid": "q1", "golden": {
+                "kind": "scalar", "value": {"n": 1}, "canonicalQuery": "run: t -> {}"}}, a)
+        self.assertEqual(tq.call_args.kwargs["version"], "0.1.2")
 
 if __name__ == "__main__":
     unittest.main()

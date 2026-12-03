@@ -75,7 +75,9 @@ class Options(unittest.TestCase):
         # times a day to keep data within six hours.
         self.assertEqual((opt["build_ms"], opt["refreshes_per_day"], opt["staleness_hours"]),
                          (200, 4, 6.0))
-        self.assertEqual(opt["net_ms_per_day"], 4350 - 800)
+        # Build time is a limit, never netted against the time saved.
+        self.assertNotIn("net_ms_per_day", opt)
+        self.assertEqual(opt["build_ms_per_day"], 800)
         base, _ = sim.score(ROWS, [], OBJ, "baseline")
         self.assertLess(opt["usd_per_day"], base["usd_per_day"])
         self.assertEqual(opt["usd_per_day"],
@@ -98,7 +100,8 @@ class Options(unittest.TestCase):
              "measures": ["total_sales"], "tier": "estimate"}
         opt, _ = sim.score(ROWS, [t], {**OBJ, "max_build_ms_per_day": 100.0}, "x")
         self.assertFalse(opt["feasible"])
-        self.assertIn("over max_build_ms_per_day", opt["why_not"])
+        self.assertIn("its builds take 800 ms of warehouse time a day (200 ms a refresh, 4 a day), over the "
+                      "daily build budget of 100 ms (max_build_ms_per_day)", opt["why_not"])
 
     def test_options_rank_feasible_first_then_by_the_objective(self):
         opts, _ = sim.options(ROWS, sim.proposed_tables(ROWS), OBJ, candidate=False)
@@ -111,6 +114,161 @@ class Options(unittest.TestCase):
     def test_p95_counts_each_query_as_often_as_it_ran(self):
         self.assertEqual(sim.rules.weighted_percentile([(10, 99), (1000, 1)], 0.95), 10)
         self.assertEqual(sim.rules.weighted_percentile([(10, 90), (1000, 10)], 0.95), 1000)
+
+
+LATENCY = {**OBJ, "objective": "latency", "max_staleness_hours": 24.0,
+           "max_build_ms_per_day": 3_600_000.0, "slow_query_ms": 1000.0, "latency_band": 0.2,
+           "usd_per_compute_hour": None}
+
+
+def copy_of(source, rows):
+    return {"kind": "materialized", "source": source, "name": f"copy of {source}", "grain": [],
+            "measures": [], "tier": "estimate", "rows": rows}
+
+
+class LatencyGoal(unittest.TestCase):
+    """The default goal: lower each query's latency with answers unchanged.
+    Build time is a limit (a daily budget), never netted against the time a
+    replay saved, and a workload's counts never decide go or no-go."""
+
+    # Each query ran once in the week, as in a demo: 4.8 s saved a day in all.
+    SLOW = [row("q1", ["category"], ["total_sales"], 2600),
+            row("q2", ["brand"], ["total_sales"], 2400),
+            row("q3", ["region"], ["order_item_count"], 300)]
+
+    def test_a_long_daily_build_that_cuts_each_querys_latency_is_chosen(self):
+        # One build takes 11.7 s a day to save 4.8 s on queries that ran
+        # once: rejected when build time was netted against query time.
+        t = {"kind": "rollup", "source": "order_items", "grain": ["brand", "category", "region"],
+             "measures": ["order_item_count", "total_sales"], "tier": "estimate", "build_ms": 11_700.0}
+        picked, how = sim.choose(self.SLOW, [t], LATENCY)
+        self.assertEqual(picked, [t], how)
+        opt, _ = sim.score(self.SLOW, picked, LATENCY, "fastest")
+        self.assertTrue(opt["feasible"], opt["why_not"])
+        self.assertGreater(opt["build_ms_per_day"], opt["saved_ms_per_day"])
+        self.assertEqual((opt["p50_before_ms"], opt["p50_after_ms"]), (2400, 10.0))
+        self.assertEqual((opt["p95_before_ms"], opt["p95_after_ms"]), (2600, 10.0))
+        self.assertEqual((opt["slow_share_before"], opt["slow_share_after"]), (0.6667, 0.0))
+        self.assertEqual((opt["build_ms"], opt["refreshes_per_day"], opt["max_build_ms_per_day"]),
+                         (11_700.0, 1, 3_600_000.0))
+        self.assertEqual(opt["faster_queries"], 3)
+
+    def test_how_often_a_query_ran_does_not_decide_whether_it_is_chosen(self):
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "estimate", "build_ms": 600_000.0}
+        for count in (1, 1000):
+            rows = [{**self.SLOW[0], "count": count}, *self.SLOW[1:]]
+            self.assertEqual(sim.choose(rows, [t], LATENCY)[0], [t], count)
+
+    def test_builds_over_the_daily_budget_are_refused_with_the_reason(self):
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "estimate", "build_ms": 200_000.0}
+        hourly = {**LATENCY, "max_staleness_hours": 1.0}
+        opt, _ = sim.score(self.SLOW, [t], hourly, "x")
+        self.assertFalse(opt["feasible"])
+        self.assertEqual(opt["why_not"],
+                         "its builds take 80 min of warehouse time a day (3.33 min a refresh, 24 a day), "
+                         "over the daily build budget of 60 min (max_build_ms_per_day)")
+        picked, how = sim.choose(self.SLOW, [t], hourly)
+        self.assertEqual(picked, [])
+        # The same table refreshed daily fits the budget and is chosen.
+        self.assertEqual(sim.choose(self.SLOW, [t], LATENCY)[0], [t])
+
+    def test_a_table_that_moves_no_query_past_the_noise_is_not_built(self):
+        fast = [row("q", ["category"], ["total_sales"], 11)]
+        t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "estimate"}
+        self.assertEqual(sim.choose(fast, [t], LATENCY)[0], [])
+
+    def test_between_equally_fast_sets_the_one_with_fewer_tables_wins(self):
+        a = {"kind": "rollup", "source": "order_items", "grain": ["brand", "category", "region"],
+             "measures": ["order_item_count", "total_sales"], "tier": "estimate", "rows": 10}
+        b = {"kind": "rollup", "source": "order_items", "grain": ["category"],
+             "measures": ["total_sales"], "tier": "estimate", "rows": 10}
+        self.assertEqual(sim.choose(self.SLOW, [b, a], LATENCY)[0], [a])
+
+    def test_the_report_states_the_goal_and_each_querys_forecast(self):
+        tables = sim.proposed_tables(self.SLOW)
+        opts, preds = sim.options(self.SLOW, tables, LATENCY, candidate=False)
+        self.assertEqual([o["option"] for o in opts if o.get("how_found")], ["fastest"])
+        said = sim.report({"objective": LATENCY, "options": opts, "predictions": preds,
+                           "assumptions": [], "label": "s"})
+        self.assertIn("goal: lower the latency of each query, with every answer unchanged: the share of "
+                      "runs over 1 s, then the p95, then the p50. Limits, not costs to net against the "
+                      "time saved: tables refresh daily, and a day's builds take at most 60 min of "
+                      "warehouse time", said)
+        self.assertIn("fastest, query by query", said)
+        self.assertIn("q1", said.split("fastest, query by query")[1])
+
+
+class StoredSources(unittest.TestCase):
+    """A stored copy of a source: the model's shape unchanged, only where the
+    data is read from. Scored from its rows and a measured read speed."""
+
+    def distinct(self, qid, ms, source="order_items"):
+        return {**row(qid, ["category"], ["buyers"], ms, source=source), "distinct_count": True,
+                "unmergeable": ["buyers is a distinct count (count(x))"]}
+
+    def test_every_source_with_a_live_query_gets_a_stored_copy_candidate(self):
+        tables = sim.proposed_tables([self.distinct("d", 2000)])
+        self.assertEqual([(t["kind"], t["source"]) for t in tables], [("materialized", "order_items")])
+
+    def test_a_small_copy_answers_distinct_counts_no_rollup_can_and_is_chosen(self):
+        rows = [self.distinct("d1", 2000), self.distinct("d2", 3000)]
+        copy = copy_of("order_items", 400_000)
+        self.assertEqual(sim.choose(rows, [copy], LATENCY)[0], [copy])
+        opt, preds = sim.score(rows, [copy], LATENCY, "x")
+        self.assertEqual((opt["covered"], opt["p95_after_ms"]), (2, 10.0))
+        self.assertEqual({p["method"] for p in preds}, {"small table (400,000 rows)"})
+
+    def test_a_large_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
+        plain = row("sum", ["category"], ["total_sales"], 3000)
+        copy = copy_of("order_items", 64_000_000)
+        f = sim.costmodel.read_forecast(copy, plain, LATENCY)
+        # 64 million rows at 64 million rows a second, plus a table read.
+        self.assertEqual((f["ms"], f["low"], f["high"]), (1010.0, 252.5, 4040.0))
+        self.assertEqual(f["method"], "stored copy, from its size: 64,000,000 rows at 64,000,000 rows a "
+                                      "second, measured on Credible dev")
+        self.assertEqual(sim.choose([plain], [copy], LATENCY)[0], [copy])
+        # A distinct count reads far slower: forecast slower than live, so not chosen.
+        d = self.distinct("d", 3000)
+        slow = sim.costmodel.read_forecast(copy, d, LATENCY)
+        self.assertGreater(slow["ms"], 3000)
+        self.assertIn("(a distinct count)", slow["method"])
+        self.assertEqual(sim.choose([d], [copy], LATENCY)[0], [])
+        # A speed measured on this target replaces the default.
+        fast = {**LATENCY, "stored_distinct_rows_per_second": 640_000_000.0}
+        self.assertEqual(sim.costmodel.read_forecast(copy, d, fast)["ms"], 110.0)
+        self.assertEqual(sim.choose([d], [copy], fast)[0], [copy])
+
+    def test_a_copy_whose_rows_nobody_counted_is_shown_but_not_chosen(self):
+        plain = row("sum", ["category"], ["total_sales"], 3000)
+        copy = {**copy_of("order_items", None)}
+        self.assertIn("rows unknown", sim.costmodel.read_forecast(copy, plain, LATENCY)["method"])
+        self.assertEqual(sim.choose([plain], [copy], LATENCY)[0], [])
+
+    def test_a_query_through_a_join_needs_the_joined_source_stored_too(self):
+        q = row("by_user", ["users.country"], ["total_sales"], 3000)
+        obj = {**LATENCY, "join_aliases": {"order_items": {"users": "people"}}}
+        items, people = copy_of("order_items", 1000), copy_of("people", 1000)
+        opt, preds = sim.score([q], [items], obj, "x")
+        self.assertEqual(opt["covered"], 0)
+        self.assertEqual(preds[0]["why_not"], "JOIN_NOT_STORED: the query reads people through a join, "
+                                              "and this option does not store it")
+        # The smallest set that moves the query is both sources.
+        self.assertEqual(sim.choose([q], [items, people], obj)[0], [items, people])
+        # A source read only through a join gets a stored-copy candidate of its own.
+        self.assertEqual([t["source"] for t in sim.proposed_tables([q], obj) if t["kind"] == "materialized"],
+                         ["order_items", "people"])
+
+    def test_join_names_are_read_from_the_model(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "m.malloy").write_text(
+            "source: people is c.table('p') extend {}\n"
+            "source: base is c.table('o') extend { join_one: users is people on user_id = users.id }\n"
+            "source: order_items is base extend { join_one: products with product_id }\n")
+        self.assertEqual(sim.join_aliases(d)["order_items"], {"users": "people", "products": "products"})
+        shutil.rmtree(d)
 
 
 class StoredJoins(unittest.TestCase):
@@ -434,7 +592,7 @@ class Main(unittest.TestCase):
         (self.set / "set.json").write_text('{"name": "s"}')
         (self.set / "eval.toml").write_text(
             f'[paths]\nworkdir = "{self.root / "w"}"\n[model]\npackage = "p"\nenvironment = "e"\n'
-            f'[performance]\nmax_staleness_hours = 6\n')
+            f'[performance]\nobjective = "weighted_ms"\nmax_staleness_hours = 6\n')
         run = self.root / "w" / "runs" / "perf-01"
         run.mkdir(parents=True)
         (run / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ROWS))
@@ -450,7 +608,8 @@ class Main(unittest.TestCase):
         self.assertEqual(got["tier"], "estimate")
         self.assertTrue(any("table_read_ms" in a for a in got["assumptions"]))
         self.assertTrue((d / "options.csv").read_text().startswith("option,kind,source,grain"))
-        self.assertIn("objective: lower weighted_ms, data at most 6 h old", out.getvalue())
+        self.assertIn("objective: lower weighted_ms, data at most 6 h old, builds at most 3.6e+06 ms a day",
+                      out.getvalue())
 
     def test_the_options_app_is_a_package_over_the_simulation_with_yes_no_flags(self):
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
@@ -484,10 +643,10 @@ class Main(unittest.TestCase):
 
     def test_a_bad_objective_names_the_fix(self):
         (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
-                                            + 'objective = "fastest"\n')
+                                            .replace('"weighted_ms"', '"fastest"'))
         with self.assertRaises(SystemExit) as e:
             sim.main(["--set", str(self.set), "--from", "perf-01"])
-        self.assertIn('Fix: objective = "weighted_ms"', str(e.exception))
+        self.assertIn('Fix: objective = "latency"', str(e.exception))
 
 
 class Calibrate(unittest.TestCase):

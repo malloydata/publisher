@@ -24,6 +24,7 @@ Load the tables, then publish that package into an environment of its own: the
 tables hold verdicts, production answers and the answer key.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json
@@ -84,7 +85,7 @@ def write_hosted(opt: pathlib.Path, database: str) -> pathlib.Path:
     pkg = opt.parent / f"{opt.name}-hosted"
     shutil.rmtree(pkg, ignore_errors=True)
     shutil.copytree(TEMPLATE / "public", pkg / "public")
-    src = opt / "publisher.json" if (opt / "publisher.json").is_file() else TEMPLATE / "publisher.json"
+    src = opt / "publisher.json" if (opt / "publisher.json").is_file() else TEMPLATE / "publisher.json.tmpl"
     meta = json.loads(src.read_text())
     meta["name"] = f"{opt.name}-hosted"
     meta["description"] = ("How the served package does in production and what the optimization loop "
@@ -93,7 +94,7 @@ def write_hosted(opt: pathlib.Path, database: str) -> pathlib.Path:
     (pkg / "publisher.json").write_text(json.dumps(meta, indent=1) + "\n")
     for m in MODELS:
         # Rendered first: the template's reads are placeholders until then.
-        (pkg / m).write_text(hosted_model(render((TEMPLATE / m).read_text()), database))
+        (pkg / m).write_text(hosted_model(render((TEMPLATE / f"{m}.tmpl").read_text()), database))
     return pkg
 
 

@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Build a run's set directory from the stored eval set. Stdlib only.
+
+  # hosted, or on a laptop with CREDIBLE_TOKEN=$(cred token):
+  python3 pull_set.py --target feederwatch --out /tmp/set \
+    --credible $CREDIBLE_DATA_URL --environment demo
+  # offline, from stored CSVs (a laptop's record.py output, or a migration):
+  python3 pull_set.py --target feederwatch --out /tmp/set --csv <dir>
+  # a workflow run's stored answer rows, for `R begin --resume ... --rows`:
+  python3 pull_set.py --target feederwatch --credible ... --environment demo \
+    --answers <W> --rows-out /tmp/rows
+
+The questions and goldens live in the environment's `credible` database
+(record.py's `case`, `golden`, `review` and `set_meta` tables), and Malloy is
+the only way in: this reads them through `<target>-opt`'s model
+(`history.malloy`: the sources `questions`, `goldens`, `golden_reviews`,
+`set_meta`), over REST, with `Authorization: Bearer $CREDIBLE_TOKEN`.
+`<target>-opt` is never served to an answerer; only modelers can read it.
+
+Then it adds this run's own rows (`--local`, default /tmp/opt when it is
+there): until storage can append, `-opt`'s published model names only the
+tables it knew when it was last merged, so a question this run just stored
+is in the local CSVs and not yet in the model. Local rows are read last and
+win a tie.
+
+It writes the set in the shape every eval script reads: `cases.jsonl`,
+`gold/<qid>.json`, `set.json` and `slices.json` (set_store.write_set: the
+highest revision per qid, the first split, only `selected` cases, a key that
+needs review not scored). `eval.toml` in `--out` is kept. It prints counts
+only; no golden value is printed.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import pathlib
+import re
+import sys
+from typing import Any, Callable
+
+sys.dont_write_bytecode = True  # a package draft refuses binary files such as __pycache__
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
+
+import set_store  # noqa: E402
+from record import PREFIX, columns, slug  # noqa: E402
+
+# The stored table each source of `-opt`'s model reads, and the column a page
+# of rows is ordered and cut by.
+SOURCES = {"case": ("questions", "qid"), "golden": ("goldens", "qid"), "review": ("golden_reviews", "key"),
+           "set_meta": ("set_meta", "key")}
+PAGE = 500  # under the server's default row limit (1000)
+SAFE = re.compile(r"^[A-Za-z0-9_.:|-]{1,200}$")
+
+
+def literal(v: str) -> str:
+    if not SAFE.match(v):
+        raise SystemExit(f"Invalid name {v!r}: expected letters, digits and _ . : | -.")
+    return f"'{v}'"
+
+
+def paged(run: Callable[[str], list[dict]], source: str, where: str, by: str) -> list[dict]:
+    """Every row of one source, PAGE rows a query, ordered and cut by `by`."""
+    out: list[dict] = []
+    last = None
+    while True:
+        cond = where + (f" and {by} > {literal(last)}" if last is not None else "")
+        rows = run(f"run: {source} -> {{ select: *; where: {cond}; order_by: {by}; limit: {PAGE} }}")
+        out += rows
+        if len(rows) < PAGE:
+            return out
+        last = str(rows[-1][by])
+
+
+def from_model(run: Callable[[str], list[dict]], target: str) -> dict[str, list[dict]]:
+    where = f"target = {literal(target)}"
+    return {t: paged(run, src, where, by) for t, (src, by) in SOURCES.items()}
+
+
+def rest_runner(url: str, environment: str, package: str, model: str,
+                version: str | None = None) -> Callable[[str], list[dict]]:
+    import urllib.error
+    import publisher_rest
+
+    def run(malloy: str) -> list[dict]:
+        try:
+            return publisher_rest.query(url, environment, package, model, malloy, version=version)
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode(errors="replace")[:300]
+            which = f"version {version}" if version else "its latest version"
+            source = malloy.split("->", 1)[0].replace("run:", "").strip()
+            raise SystemExit(
+                f"Cannot read {source} from {package}/{model} ({which}): HTTP {exc.code} {body}\n"
+                f"Fix: when that version's model has no {source} source, name the version that has "
+                f"one, once, as `version = \"<v>\"` under [truth] in the set's eval.toml (or "
+                f"--version). A version whose search index failed to build is served but never made "
+                f"latest, so the newest model can sit behind an older one.") from None
+    return run
+
+
+def from_csv(dirs: list[pathlib.Path], tables=SOURCES) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {t: [] for t in tables}
+    for d in dirs:
+        for t in tables:
+            for f in sorted(d.glob(f"{PREFIX}{t}__*.csv")):
+                with f.open(newline="") as fh:
+                    out[t] += list(csv.DictReader(fh))
+    return out
+
+
+def merge(*parts: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {t: [] for t in SOURCES}
+    for p in parts:
+        for t, rows in p.items():
+            out.setdefault(t, []).extend(rows)
+    return out
+
+
+def cell(v: Any) -> Any:
+    return "true" if v is True else "false" if v is False else v
+
+
+def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, rows_out: pathlib.Path) -> int:
+    """A workflow run's stored answer rows, as record.py's CSVs, one per run."""
+    rows = paged(run, "answers", f"target = {literal(target)} and workflow_run_id = {literal(workflow)}", "key")
+    by_run: dict[str, list[dict]] = {}
+    for r in rows:
+        by_run.setdefault(str(r.get("run_id")), []).append(r)
+    rows_out.mkdir(parents=True, exist_ok=True)
+    for run_id, rs in by_run.items():
+        name = f"{PREFIX}answer__{slug(run_id)}.csv"  # the name record.stored_summary looks for
+        with (rows_out / name).open("w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=columns("answer"), extrasaction="ignore")
+            w.writeheader()
+            for r in rs:
+                w.writerow({k: cell(v) for k, v in r.items()})
+    return len(rows)
+
+
+def eval_toml_version(set_dir: pathlib.Path) -> str | None:
+    """[truth] version from the set's eval.toml: the one place the pinned
+    <target>-opt version is written, so the set, the truth model and the
+    stored answers are all read from the same version."""
+    try:
+        import config
+        v = config.load(set_dir).get("truth", "version")
+    except Exception:  # noqa: BLE001 -- no eval.toml, or one without [truth]
+        return None
+    return str(v) if v else None
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--target", required=True)
+    ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("/tmp/set"))
+    ap.add_argument("--credible", default=None, help="the data plane: $CREDIBLE_DATA_URL")
+    ap.add_argument("--environment", default=None, help="the Credible environment")
+    ap.add_argument("--package", default=None, help="default <target>-opt")
+    ap.add_argument("--model", default="history.malloy")
+    # A version whose search index failed to build is served but never made
+    # latest, so the newest -opt model can sit behind an older latest. Name it.
+    ap.add_argument("--version", default=None,
+                    help="the <target>-opt version to read (default: [truth] version in "
+                         "<out>/eval.toml, else its latest)")
+    ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
+                    help="offline: a folder of stored CSVs (repeatable)")
+    ap.add_argument("--local", type=pathlib.Path, default=pathlib.Path("/tmp/opt"),
+                    help="this run's CSVs, read last; skipped when the folder is not there")
+    ap.add_argument("--answers", default=None, metavar="WORKFLOW",
+                    help="instead of the set: this workflow run's stored answer rows")
+    ap.add_argument("--rows-out", type=pathlib.Path, default=pathlib.Path("/tmp/rows"))
+    a = ap.parse_args(argv)
+    if bool(a.credible) == bool(a.csv):
+        ap.error("name one place to read from: --credible URL --environment E, or --csv DIR")
+    if a.credible and not a.environment:
+        ap.error("--credible needs --environment")
+    version = a.version or eval_toml_version(a.out)
+    run = rest_runner(a.credible, a.environment, a.package or f"{a.target}-opt", a.model,
+                      version) if a.credible else None
+    if a.answers:
+        if not run:
+            ap.error("--answers reads through -opt's model: pass --credible (or a local Publisher's URL)")
+        n = write_answers(run, a.target, a.answers, a.rows_out)
+        print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest"}))
+        return 0
+    stored = from_model(run, a.target) if run else from_csv(a.csv)
+    local = from_csv([a.local]) if a.local and a.local.is_dir() else {}
+    counts = set_store.write_set(a.target, merge(stored, local), a.out)
+    counts["local_rows"] = sum(len(v) for v in local.values())
+    if a.credible:
+        counts["version"] = version or "latest"
+    print(json.dumps({"set": str(a.out), **counts}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -29,6 +29,7 @@ are left out. Identical queries (same text, model and givens) are counted
 once with their total. A summary goes to stderr.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json

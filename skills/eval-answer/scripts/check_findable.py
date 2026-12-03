@@ -58,6 +58,7 @@ EXIT CODES
      so no id was checked. Re-run once the index is ready.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json

@@ -31,6 +31,7 @@ replay's `latencyBand`, else 0.2). Run it on two replays of one version to see
 how far timings move with nothing changed.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json

@@ -203,6 +203,18 @@ def credible_usd(obj: dict[str, Any], read_ms: float, write_ms: float,
 # ------------------------------------------------------------------ read forecast
 
 SMALL_TABLE_ROWS = 1_000_000
+# How fast Credible reads a stored copy of a source too large to call small,
+# in rows a second, measured warm on Credible dev (FeederWatch, a stored copy
+# of 45 million rows, November 2026). A plain aggregate answered in 0.2 to
+# 0.7 s: 45 million rows in 0.7 s, the slow end. A distinct count over 4
+# million rows or more took 18 to 29 s: 4 million rows in 18 s. Both are
+# rounded down. `[performance] stored_scan_rows_per_second` and
+# `stored_distinct_rows_per_second` replace them once a build is measured.
+STORED_SCAN_ROWS_PER_SECOND = 64_000_000
+STORED_DISTINCT_ROWS_PER_SECOND = 220_000
+# A fit of a large table's read time on its size missed by this factor when
+# each measured query was held out, so the estimate's band is this wide.
+STORED_READ_ERROR = 4.0
 
 
 def read_forecast(table: dict[str, Any], row: dict[str, Any],
@@ -216,12 +228,16 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
        or counted). Measured on Credible dev, such tables answer in tens of ms
        to about 150 ms whatever the query: `table_read_ms`, inside
        `table_read_band`.
-    3. `unmeasured large table`: anything else. A large table's read time
-       turns on its layout and the query's work (a distinct count over
-       millions of rows took 18-29 s where the same table answered a
-       filtered query in 0.3 s), which no fit of logical features predicted
-       within 4x. So the forecast is the live time, no gain, with a band from
-       the small-table time to 30 times live: build it on a draft and measure.
+    3. `stored copy, from its size`: a stored copy of a source (not a
+       rollup) whose rows are known. Publisher cannot simulate this read: its
+       dry run says whether the table would build and serve, and how large it
+       would be, never how long a query on it takes. So the time is the
+       table's rows over a measured read speed (`stored_read_ms`), with a band
+       of 4 times either way, the error that estimate had when it was checked.
+    4. `unmeasured large table`: anything else (a large rollup, or a stored
+       copy whose rows nobody counted). The forecast is the live time, no
+       gain, with a band from the small-table time to 30 times live: count
+       its rows (`simulate --count-rows`), or build it and measure.
     """
     m = next((m for m in measurements(obj, row) if measured_here(m, table)), None)
     if m:
@@ -238,12 +254,39 @@ def read_forecast(table: dict[str, Any], row: dict[str, Any],
         # one at a fine grain can be as large as its source.
         return {"ms": base, "low": lo, "high": hi * 3,
                 "method": "rollup, rows not counted: assumed small"}
+    est = stored_read_ms(table, row, obj)
+    if est is not None:
+        ms, how = est
+        return {"ms": ms, "low": min(ms, max(lo, ms / STORED_READ_ERROR)), "high": ms * STORED_READ_ERROR,
+                "method": how}
     # "Today" includes the runs the warehouse's cache answers, so no gain is
     # today's time, not the uncached one.
     live = row.get("today_ms", row["median_ms"])
     return {"ms": live, "low": min(lo, live), "high": live * 30,
             "method": "unmeasured large table: no gain assumed until a build is measured"
                       + ("" if rows is not None else " (rows unknown)")}
+
+
+def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
+                   obj: dict[str, Any]) -> tuple[float, str] | None:
+    """About how long `row`'s query takes on a stored copy of its source, from
+    the copy's size and a measured read speed, and how that was worked out.
+    None when the table is not a stored copy or its rows are not known.
+
+    The copy holds the source's rows, so the query reads at most all of them:
+    rows over `stored_scan_rows_per_second`, or over
+    `stored_distinct_rows_per_second` when the query counts distinct values
+    (`row["distinct_count"]`), which Credible dev measured far slower. Added
+    to `table_read_ms`, the time any table read takes."""
+    if table.get("kind") != "materialized" or table.get("rows") is None:
+        return None
+    distinct = bool(row.get("distinct_count"))
+    key = "stored_distinct_rows_per_second" if distinct else "stored_scan_rows_per_second"
+    speed = obj.get(key) or (STORED_DISTINCT_ROWS_PER_SECOND if distinct else STORED_SCAN_ROWS_PER_SECOND)
+    ms = round(obj["table_read_ms"] + table["rows"] / speed * 1000, 1)
+    return ms, (f"stored copy, from its size: {table['rows']:,.0f} rows at {speed:,.0f} rows a second"
+                + (" (a distinct count)" if distinct else "")
+                + (f", {key} in eval.toml" if obj.get(key) else ", measured on Credible dev"))
 
 
 def measurements(obj: dict[str, Any], row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -306,12 +349,15 @@ def within_budget(usd: float | None, obj: dict[str, Any], baseline_usd: float | 
 
 
 def unmeasured_large(table: dict[str, Any], rows: list[dict[str, Any]], obj: dict[str, Any]) -> bool:
-    """Would every query this table answers be forecast without a measurement
-    of a large table? Such a table is shown as an option but never chosen by
+    """Would every query this table answers be forecast with nothing to go
+    on: a large rollup, or a stored copy whose rows are not known, that no
+    replay measured? Such a table is shown as an option but never chosen by
     the search: its read time is a guess with a band up to 30 times live."""
     small = obj.get("small_table_rows") or SMALL_TABLE_ROWS
     if table.get("kind") == "rollup" and (table.get("rows") is None or table["rows"] <= small):
         return False
     if table.get("rows") is not None and table["rows"] <= small:
         return False
+    if table.get("kind") == "materialized" and table.get("rows") is not None:
+        return False    # forecast from its size and a measured read speed
     return not any(measured_here(m, table) for r in rows for m in measurements(obj, r))

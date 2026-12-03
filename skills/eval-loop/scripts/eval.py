@@ -44,6 +44,7 @@ There is no default verb and no sequencing. Each step is a separate command
 the caller chooses to run.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import pathlib
 import sys

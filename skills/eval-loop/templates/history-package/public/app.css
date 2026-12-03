@@ -1,0 +1,126 @@
+/* The optimize history app's own forms, on the kit's tokens: never a colour of its own. */
+
+/* Facts under a page's title: label and value pairs in one ruled row. */
+.facts { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 14px 0 0; padding: 0; }
+.facts div { min-width: 0; }
+.facts dt { font-size: 12px; color: var(--faint); margin: 0; }
+.facts dd { margin: 2px 0 0; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.asked { margin: 12px 0 0; padding-left: 12px; border-left: 2px solid var(--rule-strong); color: var(--body); max-width: 80ch; }
+
+/* The story of a run or a candidate: sentences written from its rows. */
+.story { margin: 0; padding: 0; list-style: none; max-width: 86ch; }
+.story li { padding: 7px 0; border-bottom: 1px solid var(--rule); color: var(--body); font-size: 14.5px; line-height: 1.5; }
+.story li:last-child { border-bottom: 0; }
+.story strong { color: var(--ink); font-weight: 500; }
+.tone-good { color: var(--good); } .tone-bad { color: var(--bad); } .tone-watch { color: var(--watch); } .tone-quiet { color: var(--muted); }
+.missing { color: var(--faint); font-size: 13px; }
+
+/* A run's timeline. A stage is a workflow starting; every other row is something it did. */
+.timeline { margin: 0; padding: 0; list-style: none; }
+.timeline li { display: grid; grid-template-columns: 9ch 1fr auto; gap: 4px 14px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.timeline--dated li { grid-template-columns: 15ch 1fr auto; }
+.timeline li.is-stage { border-bottom-color: var(--rule-strong); padding-top: 18px; }
+.timeline li.is-stage .timeline__label { font-weight: 500; color: var(--ink); }
+.timeline__at { font: 12px var(--mono); color: var(--faint); white-space: nowrap; }
+.timeline__label { color: var(--body); min-width: 0; overflow-wrap: anywhere; }
+.timeline__label a { color: var(--ink); font-weight: 500; }
+.timeline__detail { color: var(--muted); }
+.timeline__status { font-size: 12.5px; text-align: right; max-width: 34ch; }
+
+/* Chips that filter the table under them. */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; align-items: center; }
+.chips__label { font-size: 12px; color: var(--faint); margin-right: 4px; }
+.chip { height: 28px; padding: 0 11px; border-radius: 14px; border: 1px solid var(--rule-strong); background: transparent; color: var(--body); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+.chip:hover { background: var(--hover); color: var(--ink); }
+.chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.chip span { font-weight: 400; opacity: 0.75; margin-left: 5px; font-variant-numeric: tabular-nums; }
+
+/* A pass rate with its 95% range: a mark on a 0 to 100% track, the range as a bar behind it. */
+.rates { display: grid; gap: 10px 22px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.rate__name { font-size: 12px; color: var(--faint); }
+.rate__value { font-size: 15px; color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+.rate__value span { color: var(--muted); font-weight: 400; font-size: 13px; }
+.rate__track { position: relative; height: 10px; margin: 7px 0 2px; background: var(--hover); border-radius: 5px; }
+.rate__range { position: absolute; top: 2px; bottom: 2px; background: var(--cmp-bar); border-radius: 3px; }
+.rate__mark { position: absolute; top: -2px; width: 3px; height: 14px; margin-left: -1px; background: var(--accent); border-radius: 2px; }
+
+/* The lead: two figures side by side, each over its trend. */
+.lead2 { display: grid; gap: 28px 40px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.lead2__say { margin: 8px 0 12px; color: var(--body); max-width: 60ch; }
+.lead2 .figure { --figure-size: 52px; }
+.lead2__none { color: var(--muted); margin: 12px 0; max-width: 52ch; }
+
+/* Lists of links with a value at the right. */
+.rows { margin: 0; padding: 0; list-style: none; }
+.rows li { display: flex; justify-content: space-between; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
+.rows li:last-child { border-bottom: 0; }
+.rows a { color: var(--ink); font-weight: 500; text-decoration: none; }
+.rows a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.rows span { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+
+/* Text an agent wrote: an answer, a query, a summary. */
+.text { margin: 6px 0 0; padding: 12px 14px; background: var(--hover); border-radius: 6px; font: 13px/1.55 var(--mono); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 420px; overflow: auto; }
+.text--prose { font-family: inherit; font-size: 14.5px; }
+.part { margin: 18px 0 0; }
+.part h3 { margin: 0; font-size: 13px; font-weight: 500; color: var(--muted); }
+.verdict { font-size: 22px; font-weight: 500; margin: 4px 0 0; }
+.entities { margin: 6px 0 0; padding: 0; list-style: none; font: 13px var(--mono); }
+.entities li { padding: 3px 0; }
+
+/* Tables. The kit's table gives a right-aligned cell no padding on its right and a left-aligned cell none on its
+   left, so a number ran into the words of the next column ("5.82 s" + "up to 7.60 s", "Median" + "Noise band").
+   Every cell and header of every table now keeps a gap on its right, whichever way it is aligned; text wraps
+   instead of being cut; and a table wider than its block scrolls inside its own box, never the page. */
+.block, .block__body { min-width: 0; }
+.dt__scroll { max-width: 100%; overflow-x: auto; }
+.dt th, .dt td, .dt td.num { padding-left: 0; padding-right: 22px; }
+.dt th button, .dt th.num button { padding-left: 0; padding-right: 0; text-align: inherit; }
+.dt th:last-child, .dt td:last-child { padding-right: 0; }
+.dt th { white-space: normal; vertical-align: bottom; min-width: 9ch; }
+.dt td { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word; max-width: 46ch; vertical-align: top; }
+.dt td.num { white-space: nowrap; }
+.dt td:first-child { min-width: 22ch; max-width: 64ch; }
+.dt--plain th span { display: block; padding: 6px 0 8px; }
+.dt--plain td:first-child { min-width: 14ch; }
+.part .dt--plain th:first-child { width: 56%; }
+.dt__bar { flex-wrap: wrap; }
+.more-rows { margin: 10px 0 0; }
+
+/* A bar beside a number in a cell: a share of the time, or a noise band on one shared scale. */
+.withbar { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+.bar { position: relative; display: inline-block; width: 72px; height: 6px; background: var(--hover); border-radius: 3px; flex: none; }
+.bar i { position: absolute; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
+.bar--band i { background: var(--cmp-bar); }
+
+/* The spread of query times: one row a bin, fastest first. */
+.hist { margin: 4px 0 0; padding: 0; list-style: none; max-width: 640px; }
+.hist li { display: grid; grid-template-columns: 13ch 1fr 12ch; gap: 12px; align-items: center; padding: 5px 0; font-size: 13.5px; }
+.hist .bar { width: 100%; height: 14px; border-radius: 3px; }
+.hist__label { color: var(--body); }
+.hist__n { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* A key: the right answer and the two queries that derived it, side by side. */
+.pair { display: grid; gap: 14px 24px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); margin-top: 6px; }
+.pair > div { min-width: 0; }
+.pair h4, .key h4 { margin: 0; font-size: 13px; font-weight: 500; color: var(--ink); }
+.more { margin: 14px 0 0; }
+.more > summary { cursor: pointer; color: var(--ink); font-size: 13.5px; font-weight: 500; }
+.more[open] > summary { margin-bottom: 6px; }
+.more .key + .key { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--rule); }
+.part h3 a { color: var(--ink); }
+.built { margin: 22px 0 0; padding: 10px 14px; border-left: 2px solid var(--accent); background: var(--hover); color: var(--body); font-size: 14px; max-width: 86ch; }
+.built a { color: var(--ink); font-weight: 500; }
+
+/* Moving to another page puts the reader at its top. Opened on its own, the kit scrolls the window to 0. In a
+   console's frame the window cannot scroll (the frame is as tall as its content), so the kit asks the host to bring
+   the app's top into view. With no margin the host puts the app's header at the very top of its scroller: the page
+   jumps on every click, and a host with a bar fixed over its content hides the header under it. With this margin
+   the host does not move when the header is already in view, and leaves room above it when it does. */
+#app { scroll-margin-top: 96px; }
+
+/* The glossary. */
+.glossary { margin: 20px 0 40px; max-width: 86ch; }
+.glossary div { padding: 12px 0; border-bottom: 1px solid var(--rule); display: grid; grid-template-columns: minmax(120px, 22ch) 1fr; gap: 6px 20px; }
+.glossary dt { color: var(--ink); font-weight: 500; }
+.glossary dd { margin: 0; color: var(--body); line-height: 1.5; }
+@media (max-width: 560px) { .glossary div { grid-template-columns: 1fr; } .timeline li { grid-template-columns: 1fr; } .timeline__status { text-align: left; } }

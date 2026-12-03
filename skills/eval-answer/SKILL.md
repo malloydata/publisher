@@ -67,8 +67,8 @@ Capturing only the ad-hoc form recorded an attempt that did query as
 `submitted: false` when there is no final query. That is not a wrong answer, and
 it is not by itself a reason to withhold a verdict. No verdict can be issued
 (`verdict: null`, with the reason) when the attempt produced neither a query nor
-any answer text, when the golden is missing, provisional, invalid, or ambiguous,
-or when a verified golden that holds a value has no local artifact to compare.
+any answer text, when the golden is missing, provisional, invalid, ambiguous,
+or needs review (its two derivations disagreed, until a person accepts it), or when a verified golden that holds a value has no local artifact to compare.
 A `criteria` golden holds no value and needs no artifact: its clauses are the
 whole comparison, and withholding a verdict for a missing artifact there drops
 a scorable case out of the pass rate. An attempt that

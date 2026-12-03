@@ -24,6 +24,7 @@ fixed for -- a report whose two tables disagreed about how many failures there
 were.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import csv
@@ -555,8 +556,9 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
     write_csv(data / "cluster_members.csv", member_rows, ["cluster_id", "qid"])
 
     for name in ("publisher.json", "eval_run.malloy", "run_report.malloy"):
-        if (TEMPLATE / name).exists():
-            shutil.copy(TEMPLATE / name, out / name)
+        src = TEMPLATE / f"{name}.tmpl"
+        if src.exists():
+            shutil.copy(src, out / name)
     stamp_version(out / "publisher.json")
     if (TEMPLATE / "public").exists():
         shutil.copytree(TEMPLATE / "public", out / "public", dirs_exist_ok=True)

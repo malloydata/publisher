@@ -99,7 +99,7 @@ def build(run_dirs: list[pathlib.Path], out: pathlib.Path) -> dict[str, int]:
     write_csv(data / "timings.csv", timings, TIMING_COLUMNS)
     write_csv(data / "comparisons.csv", comparisons, COMPARISON_COLUMNS)
     for name in ("publisher.json", "speed_run.malloy", "speed_report.malloy"):
-        shutil.copy(TEMPLATE / name, out / name)
+        shutil.copy(TEMPLATE / f"{name}.tmpl", out / name)
     stamp_version(out / "publisher.json")   # a rebuild publishes as a new version
     shutil.copytree(TEMPLATE / "public", out / "public", dirs_exist_ok=True)
     return {"replays": len(runs), "timings": len(timings), "comparisons": len(comparisons)}

@@ -39,6 +39,7 @@ EXIT CODES
   2  usage error (argparse), or the set is unreadable
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import hashlib
@@ -460,7 +461,16 @@ def main() -> int:
                     help="write questionSha where absent; never overwrites an "
                          "existing stamp. Rewrites the cases file as one "
                          "compact JSON object per line")
+    ap.add_argument("--show-values", action="store_true",
+                    help="for a person: print each review item and finding in full. "
+                         "Without it only where each is (file and line) is printed: "
+                         "an item can quote a golden's value or a rubric's figure, and "
+                         "an agent that edits the model reads this output")
     a = ap.parse_args()
+
+    def shown(item: str) -> str:
+        # "cases.jsonl:3: qid ...": keep the place, drop what it says.
+        return item if a.show_values else ": ".join(item.split(": ", 2)[:1]) + ": (details with --show-values)"
 
     cases_path = a.set_dir / a.cases
     if not cases_path.exists():
@@ -509,13 +519,13 @@ def main() -> int:
     if review:
         print("\nREVIEW (not failures):")
         for item in review[:20]:
-            print(f"  {item}")
+            print(f"  {shown(item)}")
         if len(review) > 20:
             print(f"  ... and {len(review) - 20} more")
     if findings:
         print("\nFINDINGS:", file=sys.stderr)
         for item in findings:
-            print(f"  {item}", file=sys.stderr)
+            print(f"  {shown(item)}", file=sys.stderr)
         return 1
     return 0
 

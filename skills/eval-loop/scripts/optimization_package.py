@@ -296,8 +296,13 @@ def install(package: pathlib.Path, prices: dict[str, Any]) -> pathlib.Path:
     for src in TEMPLATE.rglob("*"):
         if src.is_file() and "__pycache__" not in src.parts:
             dst = package / src.relative_to(TEMPLATE)
+            # Template models and manifests end in `.tmpl`, so the package that
+            # ships them neither compiles their placeholders nor is read as
+            # several packages by git-backed publishing.
+            if dst.name.endswith(".tmpl"):
+                dst = dst.with_name(dst.name[:-len(".tmpl")])
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if src.suffix == ".malloy":
+            if src.name.endswith(".malloy.tmpl"):
                 dst.write_text(render(src.read_text()))
             else:
                 dst.write_bytes(src.read_bytes())

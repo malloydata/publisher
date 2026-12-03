@@ -65,15 +65,25 @@ class Report(unittest.TestCase):
             problems, _ = check_set.report(a_set(MODEL, [{"question": "no qid"}]), workload_only=True)
             self.assertTrue(problems)
 
+    def test_a_latency_run_needs_no_quality_set(self):
+        # A latency workflow pulls no set: its folder holds only eval.toml.
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "eval.toml").write_text('[model]\nenvironment = "box"\npackage = "p"\n'
+                                     'publisher = "http://localhost:4000"\n')
+        with mock.patch.object(check_set.serve, "listening", return_value=False):
+            problems, _ = check_set.report(d, workload_only=True)
+            self.assertEqual(problems, [])
+            problems, _ = check_set.report(d)
+        self.assertTrue(any("no set.json" in p for p in problems))
+
     def test_an_empty_set_waits_for_its_questions(self):
-        # A set filled from the logs can be committed with an empty
-        # cases.jsonl and filled after this check, so the check must pass.
+        # A set filled from the logs is committed with an empty cases.jsonl
+        # and filled after this check, so the check must pass.
         problems, notes = self.report(a_set(MODEL, []))
         self.assertEqual(problems, [])
         self.assertIn("no cases yet: add questions first", "\n".join(notes))
         problems, _ = self.report(a_set(MODEL, None))
         self.assertIn("no cases.jsonl", "\n".join(problems))
-
     def test_every_gap_is_named_at_once(self):
         # No cases.jsonl, no [model] environment, a truth package named in
         # set.json with no [truth]: three scripts used to find these one by one.
@@ -94,6 +104,16 @@ class Report(unittest.TestCase):
         text = "\n".join(notes)
         self.assertIn("no [model] repo: runs record no model git sha", text)
         self.assertIn("runs score against the keys as stored", text)
+
+    def test_a_truth_model_served_over_rest_needs_no_local_package(self):
+        # The agent computer: keys are derived and verified on `<target>-opt`'s
+        # truth/ on Credible, so there is no /tmp/set/truth-package to find.
+        d = a_set('[model]\nenvironment = "box"\npackage = "p"\npublisher = "http://localhost:4000"\n'
+                  '[truth]\nenvironment = "demo"\npublisher = "https://data.example"\nversion = "0.1.2"\n',
+                  [CASE], truth="p-opt")
+        problems, notes = self.report(d)
+        self.assertEqual(problems, [])
+        self.assertTrue(any("p-opt at https://data.example (version 0.1.2)" in n for n in notes), notes)
 
     def test_a_truth_ref_that_leaves_the_package_is_a_problem(self):
         d = a_set(MODEL + '[truth]\npackage_dir = "../truth"\n', [CASE], truth="t",

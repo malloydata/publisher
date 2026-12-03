@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""An eval set as stored rows, and back. Stdlib only.
+
+A target's questions and goldens are data in the environment's `credible`
+database, in the tables `record.py`'s SCHEMA declares: `case`, `golden`,
+`review`, `case_ask` and `set_meta`. The scripts that run an eval read a set
+directory (`cases.jsonl`, `gold/<qid>.json`, `set.json`, `slices.json`). This
+module turns one into the other, so the scripts stay as they are:
+
+  rows_from_set(set_dir, target, ...)   a set directory -> rows to store
+  latest(rows)                          the highest revision per key
+  write_set(rows, set_dir)              stored rows -> a set directory
+
+Rules, each defined here once:
+
+- A row is never changed. A change is a new row with a higher `revision`;
+  readers take the highest revision per key.
+- A case's split is chosen once and never moves: a later revision keeps the
+  split of the first.
+- Only cases whose state is `selected` are measured. A `retired` case is
+  kept and not measured. `record.py review` is the only writer of a change
+  of state, as a new case revision.
+- A golden is stored `verified`, `provisional` or `needs_review`
+  (GOLDEN_STATUSES). A run scores it by its effective status
+  (`effective_status`): `verified`; or `needs_review` with an `accept` review
+  of that same revision, which reads as `verified`. `needs_review` with no
+  review is not scored; a `reject` reads as `invalid`, which is not scored
+  either. `invalid` is never stored: the stored row keeps `needs_review`.
+  `record.py review` is the only writer of a review.
+
+`pull_set.py` reads the rows through `<target>-opt`'s Malloy model and calls
+`write_set`; `record.py` calls `rows_from_set` to store new cases.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import pathlib
+from typing import Any, Iterable
+
+# The case fields that have a column of their own. Every other field of a case
+# is kept whole in `extra_json`, so a set goes in and comes out the same.
+CASE_COLUMNS = {"qid": "qid", "question": "question", "questionSha": "question_sha",
+                "split": "split", "state": "state", "source": "source"}
+# Never stored on the case: the golden has its own table, and the revisions
+# are columns.
+CASE_SKIP = {"golden", "goldenRevision", "caseRevision"}
+# The derivation record's fields that have a column of their own, or are the
+# golden's own queries. The rest (truthRows, verifyRows) is `record_json`.
+RECORD_SKIP = {"qid", "truthQuery", "verifyQuery", "agreement", "derivedAt", "truthPackage"}
+CASE_STATES = ("selected", "retired")
+GOLDEN_STATUSES = ("verified", "provisional", "needs_review")
+REVIEW_DECISIONS = ("accept", "reject")
+# What a review makes of a golden that needs one: read, never stored.
+REVIEWED_STATUS = {"accept": "verified", "reject": "invalid"}
+# The cases a run does not measure, without their goldens: `<set>/NOT_SELECTED`.
+NOT_SELECTED = "not_selected.jsonl"
+
+
+def dumps(v: Any) -> str:
+    return "" if v is None else json.dumps(v, ensure_ascii=False, sort_keys=True)
+
+
+def loads(v: Any) -> Any:
+    if v in (None, ""):
+        return None
+    return json.loads(v) if isinstance(v, str) else v
+
+
+def revision(r: dict) -> int:
+    try:
+        return int(r.get("revision") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def truthy(v: Any) -> bool | None:
+    if v in (None, ""):
+        return None
+    if isinstance(v, bool):
+        return v
+    return str(v).lower() == "true"
+
+
+def read_jsonl(path: pathlib.Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+
+
+# ---------------------------------------------------------------- set -> rows
+
+def case_row(c: dict, target: str, wf: str, at: str, state: str | None = None) -> dict:
+    row = {col: c.get(field) for field, col in CASE_COLUMNS.items()}
+    row["state"] = state or c.get("state") or "selected"
+    extra = {k: v for k, v in c.items() if k not in CASE_COLUMNS and k not in CASE_SKIP}
+    return {**row, "target": target, "workflow_run_id": wf, "at": at,
+            "revision": int(c.get("caseRevision") or 1), "extra_json": dumps(extra) if extra else ""}
+
+
+def golden_row(c: dict, record: dict | None, target: str, wf: str, at: str,
+               status: str | None = None) -> dict | None:
+    g = c.get("golden")
+    if not isinstance(g, dict):
+        return None
+    ver = dict(g.get("verification") or {})
+    verify_query = ver.pop("verifyQuery", None)
+    rest = {k: v for k, v in g.items() if k not in ("kind", "status", "value", "canonicalQuery", "verification")}
+    if ver:
+        rest["verification"] = ver
+    rec = record or {}
+    agreement = rec.get("agreement") or {}
+    rows = {k: v for k, v in rec.items() if k not in RECORD_SKIP}
+    st = status or g.get("status") or "provisional"
+    if st not in GOLDEN_STATUSES:
+        raise ValueError(f"Invalid golden status on '{c.get('qid')}': expected one of "
+                         f"{', '.join(GOLDEN_STATUSES)}, got {st!r}. Fix: map it before storing.")
+    return {"target": target, "qid": c["qid"], "revision": int(c.get("goldenRevision") or 1),
+            "workflow_run_id": wf, "at": at, "kind": g.get("kind") or "", "status": st,
+            "value_json": dumps(g["value"]) if "value" in g else "",
+            "canonical_query": g.get("canonicalQuery") or "", "verify_query": verify_query or "",
+            "agree": agreement.get("agree") if agreement else None,
+            "agreement_note": agreement.get("note") or "", "derived_at": rec.get("derivedAt") or "",
+            # A key derived from live data is true as of the moment it was derived.
+            "data_as_of": rec.get("dataAsOf") or rec.get("derivedAt") or "", "truth_package": rec.get("truthPackage") or "",
+            "golden_json": dumps(rest) if rest else "", "record_json": dumps(rows) if record else ""}
+
+
+def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
+                  only: Iterable[str] | None = None, statuses: dict[str, str] | None = None,
+                  meta: bool = True) -> dict[str, list[dict]]:
+    """Rows for every case in the set (or `only` these qids). `statuses` maps
+    a qid to the golden status to store, over the one the case carries."""
+    keep = set(only) if only is not None else None
+    out: dict[str, list[dict]] = {"case": [], "golden": [], "set_meta": []}
+    for c in read_jsonl(set_dir / "cases.jsonl"):
+        if keep is not None and c.get("qid") not in keep:
+            continue
+        out["case"].append(case_row(c, target, wf, at))
+        rec_path = set_dir / "gold" / f"{c['qid']}.json"
+        rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
+        g = golden_row(c, rec, target, wf, at, (statuses or {}).get(c["qid"]))
+        if g:
+            out["golden"].append(g)
+    sj = set_dir / "set.json"
+    if meta and sj.is_file():
+        out["set_meta"].append({"target": target, "revision": 1, "workflow_run_id": wf, "at": at,
+                                "set_json": dumps(json.loads(sj.read_text()))})
+    return out
+
+
+# ---------------------------------------------------------------- rows -> set
+
+def latest(rows: Iterable[dict], keys: tuple[str, ...] = ("target", "qid")) -> dict[tuple, dict]:
+    """The highest revision per key. On a tie the later row wins, so a run's
+    own rows, read last, win over the same revision read from storage."""
+    out: dict[tuple, dict] = {}
+    for r in rows:
+        k = tuple(str(r.get(c) or "") for c in keys)
+        if k not in out or revision(r) >= revision(out[k]):
+            out[k] = r
+    return out
+
+
+def first_split(rows: Iterable[dict]) -> dict[tuple, str]:
+    """The split of each case's lowest revision: a split never moves."""
+    first: dict[tuple, dict] = {}
+    for r in rows:
+        k = (str(r.get("target") or ""), str(r.get("qid") or ""))
+        if r.get("split") and (k not in first or revision(r) < revision(first[k])):
+            first[k] = r
+    return {k: r["split"] for k, r in first.items()}
+
+
+def effective_status(g: dict, reviews: Iterable[dict]) -> str:
+    """The status a run scores a golden by (module docstring)."""
+    st = g.get("status") or "provisional"
+    if st != "needs_review":
+        return st
+    mine = [r for r in reviews if r.get("qid") == g.get("qid") and revision(r) == revision(g)
+            and str(r.get("target") or "") == str(g.get("target") or "")]
+    if not mine:
+        return "needs_review"
+    last = max(mine, key=lambda r: str(r.get("at") or ""))
+    return REVIEWED_STATUS.get(str(last.get("decision")), "needs_review")
+
+
+def to_case(c: dict, g: dict | None, reviews: list[dict], split: str | None) -> dict:
+    case: dict[str, Any] = {"qid": c["qid"], "question": c.get("question") or ""}
+    if c.get("question_sha"):
+        case["questionSha"] = c["question_sha"]
+    case["split"] = split or c.get("split") or ""
+    for field in ("state", "source"):
+        if c.get(field):
+            case[field] = c[field]
+    case.update(loads(c.get("extra_json")) or {})
+    case["caseRevision"] = revision(c)
+    if g:
+        golden = {"kind": g.get("kind") or None, "status": effective_status(g, reviews)}
+        golden.update(loads(g.get("golden_json")) or {})
+        if g.get("value_json") not in (None, ""):
+            golden["value"] = loads(g["value_json"])
+        if g.get("canonical_query"):
+            golden["canonicalQuery"] = g["canonical_query"]
+        if g.get("verify_query"):
+            golden["verification"] = {**(golden.get("verification") or {}), "verifyQuery": g["verify_query"]}
+        case["golden"] = {k: v for k, v in golden.items() if v is not None}
+        case["goldenRevision"] = revision(g)
+    return case
+
+
+def record_of(g: dict) -> dict | None:
+    if g.get("record_json") in (None, ""):
+        return None
+    rec = {"qid": g["qid"]}
+    if g.get("canonical_query"):
+        rec["truthQuery"] = g["canonical_query"]
+    if g.get("verify_query"):
+        rec["verifyQuery"] = g["verify_query"]
+    rec.update(loads(g["record_json"]) or {})
+    agree = truthy(g.get("agree"))
+    if agree is not None or g.get("agreement_note"):
+        rec["agreement"] = {"agree": agree, "note": g.get("agreement_note") or ""}
+    if g.get("derived_at"):
+        rec["derivedAt"] = g["derived_at"]
+    if g.get("truth_package"):
+        rec["truthPackage"] = g["truth_package"]
+    return rec
+
+
+def halves(qids: list[str]) -> dict[str, dict[str, list[str]]]:
+    """Two slices, dealt by a hash of the qid, so a run can answer one half a turn."""
+    order = sorted(qids, key=lambda q: hashlib.sha256(q.encode()).hexdigest())
+    return {"half-a": {"qids": order[0::2]}, "half-b": {"qids": order[1::2]}}
+
+
+def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -> dict[str, int]:
+    """Write the selected cases of `target` as a set directory, and the others
+    to NOT_SELECTED with no golden: `sample_logs.py` reads them so a retired
+    question is not sampled again, and `record.py review --select` brings one
+    back. Files the stored rows do not hold (eval.toml) are left alone.
+    Returns counts only: no golden value is printed by any caller."""
+    mine = {t: [r for r in rs if str(r.get("target") or "") == target] for t, rs in rows.items()}
+    meta = latest(mine.get("set_meta", []), ("target",))
+    if not meta:
+        raise SystemExit(f"No set_meta row for {target}: the set has no set.json in storage. "
+                         f"Fix: store one first (record.py set-rows --from <a set directory>).")
+    cases = latest(mine.get("case", []))
+    splits = first_split(mine.get("case", []))
+    goldens = latest(mine.get("golden", []))
+    reviews = mine.get("review", [])
+    set_dir.mkdir(parents=True, exist_ok=True)
+    gold = set_dir / "gold"
+    if gold.is_dir():
+        for f in gold.glob("*.json"):
+            f.unlink()
+    gold.mkdir(exist_ok=True)
+    counts = {"cases": 0, "goldens": 0, "not_selected": 0}
+    out, rest = [], []
+    for k in sorted(cases, key=lambda k: k[1]):
+        c = cases[k]
+        if (c.get("state") or "selected") != "selected":
+            counts["not_selected"] += 1
+            rest.append(to_case(c, None, [], splits.get(k)))
+            continue
+        g = goldens.get(k)
+        case = to_case(c, g, reviews, splits.get(k))
+        out.append(case)
+        counts["cases"] += 1
+        if g:
+            counts["goldens"] += 1
+            st = case["golden"]["status"]
+            counts[st] = counts.get(st, 0) + 1
+            rec = record_of(g)
+            if rec:
+                (gold / f"{c['qid']}.json").write_text(json.dumps(rec, indent=1, ensure_ascii=False) + "\n")
+    (set_dir / "cases.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in out))
+    (set_dir / NOT_SELECTED).write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in rest))
+    (set_dir / "set.json").write_text(json.dumps(loads(next(iter(meta.values()))["set_json"]), indent=2,
+                                                 ensure_ascii=False) + "\n")
+    (set_dir / "slices.json").write_text(json.dumps(halves([c["qid"] for c in out]), indent=1) + "\n")
+    return counts

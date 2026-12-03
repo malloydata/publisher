@@ -25,6 +25,7 @@ Every script that runs a subset of a set (`run_baseline.py`,
 feeds the qids into the filter it already had (`--only` or `--targets`).
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json

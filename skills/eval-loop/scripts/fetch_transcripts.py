@@ -58,6 +58,7 @@ different flags, not a different file. `log_transcript.py` holds the
 row-to-transcript rules and no host knowledge at all.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import datetime

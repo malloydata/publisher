@@ -5,6 +5,12 @@ An attempt is contaminated if the host-side tool-use log touched an eval path,
 gold artifact, or the model file under test, or if the answerer reported more
 MCP calls than the host observed as tool uses.
 
+With a target package (`--target-package`), also when a tool call names a
+package other than the target (an MCP call's `packageName`, `package`, or a
+`scopes` entry), names `<target>-opt` anywhere, or names a stored table
+(`STORED_TABLE`) anywhere. `<target>-opt` holds the goldens, and only its
+model reads the stored tables: an answerer that reached either may have read the key.
+
   python check_contamination.py --log tool_uses.json [options]
 
 All path matching is PLAIN SUBSTRING containment against the flattened tool
@@ -29,10 +35,12 @@ The log is a JSON object:
 `reportedCalls` may also be passed as --reported-calls.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json
 import os
+import re
 import sys
 from typing import Any
 
@@ -60,6 +68,49 @@ HOST_FILE_TOOLS = (
     "shell",
     "bash",
 )
+
+
+# A table the optimize loop stores, in either form record.py loads one: a
+# batch as its own table, `opt_<table>__<batch>`, or the keyed table every
+# batch is appended to, `opt.<table>`. The one definition: record.py reads it
+# for its own guard on the served model. The `__` keeps a column such as
+# `opt_in` from matching, and the keyed form does not match a path that only
+# ends in `opt.` (`users.opt.name`, `feederwatch-opt.md`).
+STORED_TABLE = re.compile(r"(?<![a-z0-9_.-])opt(?:_[a-z0-9_]*?__[a-z0-9_]+|\.[a-z_][a-z0-9_]*)", re.IGNORECASE)
+PACKAGE_KEYS = ("packageName", "package", "package_name")
+
+
+def _packages_named(value: Any) -> list[str]:
+    """Every package an MCP tool input names, at any depth (a `scopes` list
+    holds objects that each name one)."""
+    out: list[str] = []
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k in PACKAGE_KEYS and isinstance(v, str) and v.strip():
+                out.append(v.strip())
+            else:
+                out.extend(_packages_named(v))
+    elif isinstance(value, list):
+        for v in value:
+            out.extend(_packages_named(v))
+    return out
+
+
+def package_breaches(entry: dict[str, Any], target: str) -> list[str]:
+    """Why one tool call reached past the target, if it did."""
+    name = _tool_name(entry)
+    raw = entry.get("input") or entry.get("arguments") or entry.get("args") or {}
+    hay = _haystack(entry)
+    out = []
+    for pkg in dict.fromkeys(_packages_named(raw)):
+        if pkg != target:
+            out.append(f"{name} named package {pkg}, not {target}")
+    if f"{target}-opt".lower() in hay and not any(f"{target}-opt" in r for r in out):
+        out.append(f"{name} named {target}-opt")
+    tables = sorted(set(STORED_TABLE.findall(hay)))
+    if tables:
+        out.append(f"{name} named the stored table {tables[0]}")
+    return out
 
 
 def _tool_name(entry: dict[str, Any]) -> str:
@@ -120,6 +171,7 @@ def check(
     eval_paths: list[str] | None = None,
     model_path: str | None = None,
     reported_calls: int | None = None,
+    target_package: str | None = None,
 ) -> dict[str, Any]:
     uses = log.get("toolUses") or log.get("tool_uses") or []
     if not isinstance(uses, list):
@@ -154,6 +206,8 @@ def check(
             hits.extend(_matches(hay, model_needles))
         if hits:
             reasons.append(f"{name} touched {hits[0]}")
+        if target_package:
+            reasons.extend(package_breaches(entry, target_package))
 
     host_uses = len(uses)
     reported = reported_calls
@@ -192,6 +246,8 @@ def main() -> None:
     )
     ap.add_argument("--model-path", default=None)
     ap.add_argument("--reported-calls", type=int, default=None)
+    ap.add_argument("--target-package", default=None,
+                    help="void a call that names another package, <target>-opt or a stored table")
     args = ap.parse_args()
     try:
         with open(args.log) as f:
@@ -202,6 +258,7 @@ def main() -> None:
             eval_paths=args.eval_paths,
             model_path=args.model_path,
             reported_calls=args.reported_calls,
+            target_package=args.target_package,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"harness error: {type(exc).__name__}: {exc}", file=sys.stderr)

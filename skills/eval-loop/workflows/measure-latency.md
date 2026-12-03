@@ -1,0 +1,64 @@
+# Measure latency
+
+Read `concepts.md` first.
+
+**Goal:** how long each of the target's queries takes, cold: the typical
+query (p50), the slowest 5% (p95) and the share over 1 second, each query
+counted as often as it runs, with each query's noise band.
+
+## The workload
+
+A workload is the list of queries to time, each with a count. Choose it
+before measuring, and say which and why:
+
+- **From the logs** (the default when the logs hold at least 5 distinct
+  queries for the window): every query that ran without error in the window.
+  Nothing is sampled: every run counts, and identical queries are one line
+  with their count. Your host's setup has the logs query. Then:
+
+      python3 <eval-loop>/scripts/logs_rows.py <logs>/queries.json > <logs>/queries.jsonl
+      python3 <eval-loop>/scripts/workload_from_logs.py --package <target> \
+        --rows <logs>/queries.jsonl > <logs>/workload.jsonl
+
+  The window is chosen as in `sample-logs` step 2.
+- **A written workload**: `workload.jsonl` in `<target>-opt`, written by a
+  person. Read its `workloadNote` in `set.json`; it may say the counts mean
+  something else. It is not part of `<set>`: pass it with `R measure
+  --workload <file>`. A hosted run cannot read it, because `<target>-opt` is
+  not mounted while measuring; there, use the logs.
+- **Synthesized**, when there are no logs and no written workload: the
+  model's named views and queries, each with count 1. Say it is synthetic:
+  it says nothing about real traffic.
+
+Queries are replayed cold (no result cache), one at a time, 3 times each.
+Cold times the warehouse rather than the cache; one at a time keeps runs
+comparable. Both understate what users feel under load; say so when it
+matters.
+
+## Steps
+
+1. `R begin --task measure-latency --target <target>`.
+2. Choose the workload (above).
+3. `R measure [--workload <file>]`. If the instruction names a published
+   candidate to confirm, `R measure --confirm <candidate>`: this replay is its
+   measured effect, compared with its baseline. Same answers is judged on
+   the same data (`concepts.md`): a query whose rows differ on a source
+   whose row count is the same in both replays changed its answer, and `R`
+   records the candidate as refused (`answers_changed`). One whose source's
+   count moved is reported as data moved, undecided: replay the baseline
+   (the version before the candidate) and the candidate at the same time,
+   right after a refresh, and compare those. A workload's counts of 1 are a
+   demo's: never read the measured saving as "not worth the build".
+4. **Decide whether the number stands.** Queries that failed or could not be
+   replayed make the total smaller than it should be: say how many, and leave
+   them out of any comparison.
+5. `R end`.
+6. **Rebuild the history app:** "Rebuild the app" in `build-history-app.md`,
+   in its own pull request. Never merge it.
+
+**Reply:** first, this run's page in the history app. Then the workload and
+why, queries timed and failed, the p50, the p95 and the share over 1 second
+against the baseline when there is one (within noise or not), and for a
+confirm: each query's measured time against its prediction, each build's
+time against the budget, and whether every answer held, with any query
+whose data moved.

@@ -14,6 +14,7 @@ Exit 0 when nothing blocks a run (notes may remain), 1 when something does,
 2 on a usage error.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json
@@ -54,10 +55,10 @@ def check_cases(cfg: config.Config, workload_only: bool = False) -> tuple[list[s
                 f"(skill:eval-import, then `import_cases.py --set "
                 f"{cfg.set_dir} --stamp`)"], []
     if not path.read_text().strip():
-        # A set filled from the logs can start empty and be filled by a later
-        # step, so a check before that step must pass.
-        return [], ["no cases yet: add questions first (skill:eval-import, or a "
-                    "log pull); measuring an empty set scores nothing"]
+        # A set filled from the logs starts empty and is filled by a later
+        # step (the sample-logs workflow), so a check before that step must pass.
+        return [], ["no cases yet: add questions first (skill:eval-import, or the "
+                    "sample-logs workflow); measuring an empty set scores nothing"]
     cases, problems = import_cases.read_cases(path)
     for n, case in enumerate(cases, start=1):
         found, _ = import_cases.check_case(case, f"cases.jsonl:{n}")
@@ -119,6 +120,15 @@ def check_truth(cfg: config.Config) -> tuple[list[str], list[str]]:
                         f"{cfg.file_hint} has no [truth] section. Fix: add "
                         f"`[truth]` and `package_dir = \"<path>\"` under it")
         return problems, []
+    served_at = cfg.get("truth", "publisher")
+    if served_at and cfg.get("truth", "package_dir") is None:
+        # Served by someone else, over REST: on Credible, `<target>-opt`'s
+        # truth/ on the data plane. Keys are derived and verified there, so
+        # there is no local truth package to check.
+        version = cfg.get("truth", "version")
+        return [], [f"truth: {name} at {served_at} ({'version ' + str(version) if version else 'latest'}), "
+                    f"model {cfg.set_meta.get('truthModel') or 'truth.malloy'}; keys are derived and "
+                    f"verified there, over REST"]
     leak = serve.truth_inside_model(cfg)
     if leak:
         problems.append(leak)
@@ -188,7 +198,7 @@ def report(set_dir: pathlib.Path, workload_only: bool = False) -> tuple[list[str
     except json.JSONDecodeError as e:
         return [f"{set_dir / 'set.json'} is not valid JSON: {e}"], []
     problems, notes = [], []
-    if not (set_dir / "set.json").exists():
+    if not (set_dir / "set.json").exists() and not workload_only:
         problems.append(f"no set.json in {set_dir}. Fix: see {GUIDE}")
     if cfg.path is None:
         problems.append(f"no eval.toml in {set_dir}, so every command needs its "

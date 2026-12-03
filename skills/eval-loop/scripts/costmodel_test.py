@@ -100,9 +100,24 @@ class Forecast(unittest.TestCase):
         self.assertEqual((f["ms"], f["low"], f["high"]), (50.0, 36.0, 150.0))
 
     def test_an_unmeasured_large_table_is_forecast_no_faster_than_live(self):
+        # A large rollup, or a stored copy whose rows nobody counted.
+        for t in ({"kind": "rollup", "rows": 45e6}, {"kind": "materialized"}):
+            f = cm.read_forecast(t, self.ROW, self.OBJ)
+            self.assertEqual((f["ms"], f["high"]), (900.0, 900.0 * 30))
+            self.assertIn("no gain assumed", f["method"])
+
+    def test_a_large_stored_copy_is_forecast_from_its_rows_and_a_measured_read_speed(self):
+        # 45 million rows at 64 million rows a second, plus one table read:
+        # the 0.7 s Credible dev measured on such a copy.
         f = cm.read_forecast({"kind": "materialized", "rows": 45e6}, self.ROW, self.OBJ)
-        self.assertEqual((f["ms"], f["high"]), (900.0, 900.0 * 30))
-        self.assertIn("no gain assumed", f["method"])
+        self.assertEqual(f["ms"], round(self.OBJ["table_read_ms"] + 45e6 / 64e6 * 1000, 1))
+        self.assertEqual((f["low"], f["high"]), (f["ms"] / 4, f["ms"] * 4))
+        # A distinct count over the same copy: minutes, not under a second.
+        d = cm.read_forecast({"kind": "materialized", "rows": 45e6}, {**self.ROW, "distinct_count": True},
+                             self.OBJ)
+        self.assertGreater(d["ms"], 60_000)
+        self.assertFalse(cm.unmeasured_large({"kind": "materialized", "rows": 45e6}, [self.ROW], self.OBJ))
+        self.assertTrue(cm.unmeasured_large({"kind": "materialized"}, [self.ROW], self.OBJ))
 
 
 class Unmeasured(unittest.TestCase):

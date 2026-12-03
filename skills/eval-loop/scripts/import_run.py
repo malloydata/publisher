@@ -28,6 +28,7 @@ three files above. A run that is already here with the same record is left
 alone; one with a different record under the same name is refused.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import csv

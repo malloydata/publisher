@@ -308,13 +308,22 @@ says how it was made (`method`) and how wide it is (`low_ms` to `high_ms`):
 - **A small table** (at most `small_table_rows`, a million by default):
   `table_read_ms`, within `table_read_band`. On Credible dev, tables of 2,000
   to 4 million rows answered in 36 to 149 ms whatever the query.
-- **A large table, unmeasured**: its live time, no gain, with a band up to 30
-  times that. A stored copy of a 45-million-row table answered most queries
-  in 0.2 to 0.7 s warm, but a distinct count of checklists or sites over 4
-  million rows or more took 18 to 29 s on every call. Bytes read, rows in the
-  query's scope and its measures, fitted on 16 such queries, missed by a
-  factor of 4 when each was held out. So build it on a draft and measure;
-  until then the solver does not pick it on a guess.
+- **A stored copy of a source, larger than that, unmeasured**: its rows over
+  a measured read speed, within 4 times either way. A stored copy of a
+  45-million-row table answered most queries in 0.2 to 0.7 s warm, but a
+  distinct count of checklists or sites over 4 million rows or more took 18
+  to 29 s on every call. So the estimate uses two speeds, rounded down from
+  those: 64 million rows a second for a plain aggregate
+  (`stored_scan_rows_per_second`) and 220,000 for a distinct count
+  (`stored_distinct_rows_per_second`). They come from one table on one
+  environment, and a fit on 16 such queries missed by a factor of 4 when
+  each was held out, which is the band. Replace both with what this
+  target's own confirm replay measures. Publisher cannot make this forecast:
+  its dry run says whether a stored source would build and serve and how
+  large it would be, not how long a query on it takes.
+- **Any other large table, unmeasured** (a large rollup, or a stored copy
+  whose rows were not counted): its live time, no gain, with a band up to 30
+  times that. The solver does not pick it on a guess.
 
 Count a candidate's rows before trusting "small" (`simulate --count-rows`:
 one one-row query per candidate on the live source, which scans about what the
@@ -353,11 +362,19 @@ answers costs nothing on Credible. `cache_hit_rate = { dashboard = 0.2 }`
 says what share of a tag's runs the warehouse's result cache answers: free,
 in `cache_ms`.
 
-**The budget.** Speed is the goal; cost is the limit. Say the limit as a share
-of today's cost, `max_cost_vs_baseline = 1.1` (110%), or as dollars,
-`max_usd_per_day`. With neither set, `simulate` shows the fastest option at
-100%, 110% and 150% of today's cost, and the cheapest, which can cost less
-than today: let the person pick from those.
+**The goal and its limits.** By default (`objective = "latency"`) the goal is
+each query's latency: the share of runs over `slow_query_ms`, then the p95,
+then the p50, with every answer unchanged. Build time is a limit and is
+never netted against the time saved: tables refresh every
+`max_staleness_hours` (24 by default, 1 for hourly) and a day's builds must
+fit `max_build_ms_per_day` (one hour by default). A demo workload runs each
+query once where a customer runs it a thousand times, so "the build takes
+longer than it saved" is not a reason to reject. `simulate` then offers one
+pick, `fastest`. Dollars are an optional further limit: a share of today's
+cost, `max_cost_vs_baseline = 1.1` (110%), or `max_usd_per_day`. Under
+`objective = "weighted_ms"` or `"p95_ms"` with prices set and no dollar
+limit, `simulate` also shows the fastest option at 100%, 110% and 150% of
+today's cost, and the cheapest, for a person who asked for a cost goal.
 
 **Model changes.** By default `simulate` picks only annotations on the model as
 it is (rollups, stored copies): a new source the queries are rewritten to read

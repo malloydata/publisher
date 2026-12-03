@@ -604,7 +604,7 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
                                      NOT_RETURNED, REFUSAL, UNMEASURED)
         here = os.path.dirname(os.path.abspath(__file__))
         tpl = os.path.join(here, "..", "..", "eval-loop", "templates",
-                           "eval-run-package", "eval_run.malloy")
+                           "eval-run-package", "eval_run.malloy.tmpl")
         with open(tpl) as fh:
             literals = set(re.findall(r"where_to_fix = '([^']+)'", fh.read()))
         emitted = {t[2] for t in (DELIVERED, MODEL, NEVER_ASKED, NOT_RETURNED,
@@ -613,8 +613,12 @@ class LabelsMatchTheRunPackage(unittest.TestCase):
 
     def package_file(self, *parts):
         here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "..", "..", "eval-loop", "templates",
-                               "eval-run-package", *parts)) as fh:
+        path = os.path.join(here, "..", "..", "eval-loop", "templates",
+                            "eval-run-package", *parts)
+        # Template models and manifests end in `.tmpl`, so nothing serves them.
+        if not os.path.exists(path):
+            path += ".tmpl"
+        with open(path) as fh:
             return fh.read()
 
     def notebook_text(self):

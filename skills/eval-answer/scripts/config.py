@@ -69,8 +69,13 @@ SCHEMA: dict[str, dict[str, Any]] = {
               # publishes each edit as the version publisher.json names,
               # false installs it in place. Unset, the server's default (on).
               "versioning": bool},
+    # `version`: the published version of the truth package to read (on
+    # Credible, `<target>-opt`). Unset, `latest`. Name it when the newest
+    # version is not latest: a version whose search index failed to build is
+    # served but never made latest. Every read of `<target>-opt` takes it:
+    # the truth model, its queries, the set and the stored answers.
     "truth": {"environment": str, "port": int, "mcp_port": int,
-              "publisher": str, "package_dir": "path"},
+              "publisher": str, "package_dir": "path", "version": str},
     # `publisher_version`: the npm release `eval.py serve` runs through npx
     # when there is no built clone. Pin it: a run records which server answered.
     "paths": {"publisher_dir": "path", "skills_root": "path", "workdir": "path",
@@ -81,11 +86,18 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # How a query replay times queries (eval-loop's query_replay.py), and the
     # speed objective a simulation scores options against (simulate.py).
     # `budget_ms` marks a query slow; unset, a replay only reports times.
-    # `objective` is the number to lower: `weighted_ms` (each query's time by
-    # how often it ran) or `p95_ms`. The `max_*` keys are limits an option must
+    # `objective` is what to lower: `latency` (the default: the share of
+    # queries over `slow_query_ms`, then the p95, then the p50, each query
+    # counted as often as it runs), `weighted_ms` (each query's time by how
+    # often it ran) or `p95_ms`. The `max_*` keys are limits an option must
     # meet; the `usd_*` keys are prices, which turn build time and bytes into
-    # money; `table_read_ms` is the time assumed for a query a table answers
-    # before one is built and measured.
+    # money; `table_read_ms` is the time assumed for a query a small table
+    # answers before one is built and measured.
+    #
+    # Build time is a limit, never netted against query time: tables refresh
+    # every `max_staleness_hours` (24, daily, by default; 1 is hourly) and all
+    # the builds of a day must fit `max_build_ms_per_day` (one hour of
+    # warehouse time by default).
     "performance": {"budget_ms": "count", "repeats": "count", "latency_band": "fraction",
                     "objective": str, "max_staleness_hours": "positive",
                     "max_build_ms_per_day": "positive", "max_usd_per_day": "positive",
@@ -100,6 +112,15 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     "credible_usd_per_compute_hour": "positive",
                     "credible_usd_per_gb_month": "positive",
                     "max_query_ms": "positive",
+                    # A query slower than this is one a person waits for: the
+                    # default objective lowers the share of them first.
+                    "slow_query_ms": "positive",
+                    # How fast a stored copy of a source is read, in rows a
+                    # second, for a table too large to assume small and not
+                    # yet measured: a plain aggregate, and a distinct count.
+                    # The defaults are what Credible dev measured (costmodel.py).
+                    "stored_scan_rows_per_second": "positive",
+                    "stored_distinct_rows_per_second": "positive",
                     # Each source's table size in bytes, from the warehouse
                     # (`bq show --format=json` numBytes on BigQuery). A stored
                     # copy's build reads all of it, and stores about as much.
@@ -136,6 +157,11 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # tables, both models and both apps live; the environments whose traffic is
     # the loop's own and never production (ingest_logs.py); and how many
     # production turns a night's judging samples (judge_sample.py).
+    # Where the target is published on Credible: its data plane address and
+    # environment. With it, record.py checks before a baseline that the
+    # served model is the published version (a chat takes over any open
+    # draft), and pull_set.py reads the set from `<target>-opt` there.
+    "credible": {"data_url": str, "environment": str},
     "optimization": {"package_dir": "path", "production_environment": str,
                      "exclude_environments": "names", "judge_sample": "count"},
 }
@@ -148,7 +174,11 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("truth", "environment"): "truth",
     ("performance", "repeats"): 5,
     ("performance", "latency_band"): 0.2,
-    ("performance", "objective"): "weighted_ms",
+    ("performance", "objective"): "latency",
+    ("performance", "slow_query_ms"): 1000.0,
+    # Daily refresh, and an hour of warehouse time a day to build in.
+    ("performance", "max_staleness_hours"): 24.0,
+    ("performance", "max_build_ms_per_day"): 3_600_000.0,
     ("performance", "table_read_ms"): 10.0,
     ("performance", "table_storage"): "warehouse",
     ("optimization", "judge_sample"): 25,

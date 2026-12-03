@@ -107,8 +107,9 @@ none of these arrive with a golden, which is fine: bare questions are a
 coverage measurement. One kind gets a key from the data itself: a question
 about something the data does not hold (a season after its last one). Once two
 different queries confirm the gap, the key is `kind: unanswerable`, with a
-rubric naming what is missing and both queries kept as its evidence, and the
-question is scored like any other. Where the log also holds the query the agent ran, that
+rubric naming what is missing and both queries kept as its evidence;
+`derive_keys.py` in `skill:eval-loop` writes it that way, and the question is
+scored like any other. Where the log also holds the query the agent ran, that
 is NOT a golden. It is what an unevaluated agent did, and importing it as a
 key scores the model against its own past behavior.
 

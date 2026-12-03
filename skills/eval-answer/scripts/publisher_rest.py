@@ -62,12 +62,13 @@ SCALAR_KEYS = ("number_value", "string_value", "boolean_value", "date_value",
 
 
 def auth_headers() -> dict[str, str]:
-    """A bearer token for a hosted Publisher, from EVAL_PUBLISHER_TOKEN.
+    """A bearer token for a hosted Publisher, from EVAL_PUBLISHER_TOKEN, else
+    CREDIBLE_TOKEN (what the agent computer exports for Credible's data plane).
 
-    A local Publisher takes none, so the variable is unset there. A hosted one
+    A local Publisher takes none, so both are unset there. A hosted one
     (a Credible environment's data plane) answers 401 without it. The token is
     read from the environment and never printed or written."""
-    tok = os.environ.get("EVAL_PUBLISHER_TOKEN")
+    tok = os.environ.get("EVAL_PUBLISHER_TOKEN") or os.environ.get("CREDIBLE_TOKEN")
     return {"Authorization": f"Bearer {tok}"} if tok else {}
 
 
@@ -117,17 +118,19 @@ def rows_from_result(body: Any) -> list[dict[str, Any]]:
 
 
 def query(base: str, environment: str, package: str, model: str, malloy: str,
-          timeout: int = 180, givens: dict[str, Any] | None = None
-          ) -> list[dict[str, Any]]:
+          timeout: int = 180, givens: dict[str, Any] | None = None,
+          version: str | None = None) -> list[dict[str, Any]]:
     """Run a Malloy query. Raises on transport, HTTP or parse failure.
 
     `givens` are the model's runtime parameters, sent as the request's own
-    `givens` field. A query written against a given and run without it returns
+    `givens` field. `version` pins a published package version. A query written against a given and run without it returns
     unfiltered rows, so a caller re-running someone else's query passes theirs.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
     if givens:
         body["givens"] = givens
+    if version:
+        body["versionId"] = version
     req = urllib.request.Request(
         _query_url(base, environment, package, model),
         data=json.dumps(body).encode(),
@@ -138,7 +141,8 @@ def query(base: str, environment: str, package: str, model: str, malloy: str,
 
 def try_query(base: str, environment: str, package: str, model: str,
               malloy: str, timeout: int = 120,
-              givens: dict[str, Any] | None = None
+              givens: dict[str, Any] | None = None,
+              version: str | None = None
               ) -> tuple[list[dict[str, Any]], str | None]:
     """Run a Malloy query. Returns (rows, error); never raises.
 
@@ -147,7 +151,7 @@ def try_query(base: str, environment: str, package: str, model: str,
     """
     try:
         return query(base, environment, package, model, malloy,
-                     timeout=timeout, givens=givens), None
+                     timeout=timeout, givens=givens, version=version), None
     except urllib.error.HTTPError as exc:
         return [], f"HTTP {exc.code}: {exc.read().decode()[:300]}"
     except Exception as exc:                        # noqa: BLE001
@@ -338,6 +342,41 @@ def get_json(base: str, path: str, timeout: int = 30) -> Any:
             f"{base.rstrip('/')}/{path.lstrip('/')}", headers=auth_headers()),
                                 timeout=timeout) as resp:
         return json.loads(resp.read())
+
+
+def package_names(base: str, environment: str) -> list[str]:
+    """Every package a Publisher serves in an environment."""
+    root = f"api/v0/environments/{urllib.parse.quote(environment)}/packages"
+    return [p["name"] for p in get_json(base, root) or [] if isinstance(p, dict) and p.get("name")]
+
+
+def version_query(version: str | None) -> str:
+    """`?versionId=<v>` for a pinned published version; "" for `latest`."""
+    return f"?versionId={urllib.parse.quote(version)}" if version else ""
+
+
+def model_paths(base: str, environment: str, package: str,
+                version: str | None = None) -> list[str]:
+    """The path of every model a Publisher serves for a package (of the
+    published `version` when one is named, else of `latest`)."""
+    root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+            f"{urllib.parse.quote(package)}/models")
+    return [m["path"] for m in get_json(base, root + version_query(version)) or []
+            if isinstance(m, dict) and m.get("path")]
+
+
+def package_models(base: str, environment: str, package: str,
+                   paths: list[str] | None = None,
+                   version: str | None = None) -> dict[str, str]:
+    """A package's models as a Publisher serves them: path -> text. Every
+    model, or only `paths`; of the published `version` when one is named."""
+    root = (f"api/v0/environments/{urllib.parse.quote(environment)}/packages/"
+            f"{urllib.parse.quote(package)}/models")
+    out = {}
+    for path in model_paths(base, environment, package, version) if paths is None else paths:
+        d = get_json(base, f"{root}/{urllib.parse.quote(path, safe='')}{version_query(version)}")
+        out[path] = (d or {}).get("sourceText") or ""
+    return out
 
 
 def served_package_dir(base: str, environment: str,

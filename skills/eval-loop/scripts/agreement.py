@@ -19,6 +19,7 @@ whose single verdict could not be quoted.
 Exits 0. A run directory with no ledger is named and skipped.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json

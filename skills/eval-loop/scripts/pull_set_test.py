@@ -1,0 +1,160 @@
+"""pull_set.py: the set comes through -opt's Malloy model, page by page, and
+this run's own rows are added on top.
+
+  cd skills/eval-loop/scripts && python3 -m unittest pull_set_test
+"""
+import csv
+import io
+import json
+import pathlib
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import pull_set  # noqa: E402
+import record  # noqa: E402
+import set_store_test  # noqa: E402
+
+
+class FakeModel:
+    """`-opt`'s model over REST: answers `run: <source> -> { select: * ... }`
+    from rows, honouring the where, order_by and limit pull_set writes."""
+
+    def __init__(self, rows: dict[str, list[dict]]):
+        self.rows = rows
+        self.queries: list[str] = []
+
+    def __call__(self, malloy: str) -> list[dict]:
+        self.queries.append(malloy)
+        source = re.match(r"run: (\w+) ->", malloy)[1]
+        table = {s: t for t, (s, _) in pull_set.SOURCES.items()}.get(source, source)
+        out = [r for r in self.rows.get(table, [])]
+        for col, val in re.findall(r"(\w+) = '([^']*)'", malloy):
+            out = [r for r in out if str(r.get(col)) == val]
+        after = re.search(r"(\w+) > '([^']*)'", malloy)
+        by = re.search(r"order_by: (\w+)", malloy)[1]
+        if after:
+            out = [r for r in out if str(r[after[1]]) > after[2]]
+        out.sort(key=lambda r: str(r[by]))
+        return out[:int(re.search(r"limit: (\d+)", malloy)[1])]
+
+
+class PullTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        set_store_test.make_set(self.tmp / "src")
+        self.stored = record.SCHEMA and pull_set.set_store.rows_from_set(self.tmp / "src", "t", "w", "x")
+        for t, rs in self.stored.items():
+            for r in rs:
+                record.check_row(t, r)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def main(self, *argv):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = pull_set.main(list(argv))
+        return rc, json.loads(out.getvalue().splitlines()[-1])
+
+    def cases(self, d="set"):
+        return {json.loads(l)["qid"]: json.loads(l) for l in (self.tmp / d / "cases.jsonl").read_text().splitlines()}
+
+    def test_through_the_model_with_this_runs_rows_on_top(self):
+        model = FakeModel(self.stored)
+        local = self.tmp / "opt"
+        # This run stored a new case and a new revision of a key, not yet in
+        # the published model.
+        new = {"case": [{"target": "t", "qid": "t-new", "revision": 1, "question": "New?", "split": "test",
+                         "state": "selected"}],
+               "golden": [{"target": "t", "qid": "t-rows", "revision": 1, "kind": "rows", "status": "verified",
+                           "value_json": json.dumps([{"a": 9}])}]}
+        for t, rs in new.items():
+            record.write(local, t, "w_k1", rs)
+        with mock.patch.object(pull_set, "rest_runner", lambda *a: model), redirect_stdout(io.StringIO()):
+            rc, counts = self.main("--target", "t", "--out", str(self.tmp / "set"), "--credible", "https://d",
+                                   "--environment", "demo", "--local", str(local))
+        self.assertEqual(rc, 0)
+        cases = self.cases()
+        self.assertIn("t-new", cases)
+        self.assertEqual(cases["t-rows"]["golden"]["value"], [{"a": 9}])  # local wins the tie
+        self.assertEqual((counts["cases"], counts["local_rows"]), (5, 2))
+        self.assertTrue(all("where: target = 't'" in q for q in model.queries))
+        self.assertNotIn("[{", json.dumps(counts))  # counts only: no golden value printed
+
+    def test_pages_until_a_short_page(self):
+        many = [{"target": "t", "qid": f"q{i:04d}", "revision": 1, "question": "q", "split": "dev",
+                 "state": "selected"} for i in range(1203)]
+        model = FakeModel({**self.stored, "case": many})
+        rows = pull_set.from_model(model, "t")
+        self.assertEqual(len(rows["case"]), 1203)
+        self.assertEqual(len([q for q in model.queries if q.startswith("run: questions")]), 3)
+
+    def test_offline_from_csv(self):
+        d = self.tmp / "csv"
+        for t, rs in self.stored.items():
+            record.write(d, t, "t_seed", rs)
+        with redirect_stdout(io.StringIO()):
+            rc, counts = self.main("--target", "t", "--out", str(self.tmp / "set"), "--csv", str(d),
+                                   "--local", str(self.tmp / "none"))
+        self.assertEqual((rc, counts["cases"], counts["goldens"]), (0, 4, 3))
+        self.assertEqual(self.cases()["t-scalar"]["golden"]["value"], {"n": 3})
+
+    def test_a_name_that_could_break_the_query_is_refused(self):
+        with self.assertRaises(SystemExit):
+            pull_set.from_model(FakeModel({}), "t' or 1=1 --")
+
+    def test_answers_come_back_as_record_csvs(self):
+        answers = [{"key": f"r1|q{i}|0", "run_id": "q-w-1a", "workflow_run_id": "w", "target": "t", "qid": f"q{i}",
+                    "attempt": 0, "split": "dev", "verdict": "match", "passed": True, "doubted": False,
+                    "no_golden": False} for i in range(3)]
+        model = FakeModel({"answers": answers})
+        n = pull_set.write_answers(model, "t", "w", self.tmp / "rows")
+        self.assertEqual(n, 3)
+        with (self.tmp / "rows" / "opt_answer__q_w_1a.csv").open() as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(list(rows[0]), record.columns("answer"))
+        self.assertEqual(rows[0]["passed"], "true")
+        q = record.stored_summary(self.tmp / "rows", "q-w-1a")
+        self.assertEqual((q["passed"], q["scored"]), (3, 3))
+
+    def test_the_eval_toml_version_pins_every_read(self):
+        out = self.tmp / "set"
+        out.mkdir()
+        (out / "eval.toml").write_text('[truth]\nenvironment = "demo"\npublisher = "https://d"\n'
+                                       'version = "0.1.2"\n')
+        made = []
+
+        def runner(url, env, pkg, model, version=None):
+            made.append((pkg, model, version))
+            return FakeModel(self.stored)
+        with mock.patch.object(pull_set, "rest_runner", runner), redirect_stdout(io.StringIO()):
+            rc, counts = self.main("--target", "t", "--out", str(out), "--credible", "https://d",
+                                   "--environment", "demo", "--local", str(self.tmp / "none"))
+        self.assertEqual((rc, made, counts["version"]), (0, [("t-opt", "history.malloy", "0.1.2")], "0.1.2"))
+        with mock.patch.object(pull_set, "rest_runner", runner), redirect_stdout(io.StringIO()):
+            self.main("--target", "t", "--out", str(out), "--credible", "https://d", "--environment", "demo",
+                      "--answers", "w", "--rows-out", str(self.tmp / "rows"))
+        self.assertEqual(made[-1][2], "0.1.2")  # the stored answers come from the same version
+
+    def test_a_version_without_the_source_says_how_to_pin_one(self):
+        import urllib.error
+        import publisher_rest
+
+        def boom(*a, **k):
+            raise urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b'{"message":"No source questions"}'))
+        with mock.patch.object(publisher_rest, "query", boom), self.assertRaises(SystemExit) as e:
+            pull_set.rest_runner("https://d", "demo", "t-opt", "history.malloy")("run: questions -> {}")
+        self.assertIn("its latest version", str(e.exception))
+        self.assertIn("version = ", str(e.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

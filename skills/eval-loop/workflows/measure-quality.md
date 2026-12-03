@@ -1,0 +1,39 @@
+# Measure quality
+
+Read `concepts.md` first.
+
+**Goal:** a VALID check of the target's quality, per split.
+
+Before step 1, your host's setup has pulled the set into `<set>` with its
+`eval.toml` (`pull_set.py`), and `R` defined. After `sample-logs`, pull it
+again: the new questions are in this run's rows.
+
+1. Unless the instruction says to use the set as it is, run `sample-logs`
+   first, inside this workflow run. It adds the questions people asked since
+   the last sample.
+2. `R begin --task measure-quality --target <target>` (or, after
+   `sample-logs`, inside the same workflow run).
+3. `R measure`, then `R measure` again: run a and run b. Each takes most of a
+   turn. When one exits 3, it continues next turn: run the same command again.
+   `R measure` first checks what the model server serves, and refuses a
+   server that also serves another package with models, a target model that
+   names a stored table, or a draft that is not the published version (its
+   Fix line says what to do). If a check cannot be finished, `R check
+   --abandon` drops it and the next `R measure` starts a new one.
+4. `R check`. It classifies the flips and tests validity.
+5. **Decide whether the number stands.** INVALID: say which test failed and
+   who fixes it (the flip table in `concepts.md`). Do not report an INVALID
+   check as the target's quality. Many flips do not make a check INVALID:
+   report their share and its range. `model_ambiguous` flips are model gaps
+   worth naming; list them by question id.
+6. `R end`.
+7. **Rebuild the history app:** "Rebuild the app" in `build-history-app.md`,
+   in its own pull request. Never merge it.
+
+**Reply:** first, this run's page in the history app. Then the
+recently-asked headline of this check (its row of `recently_asked ->
+by_check`, run when you rebuild the app; `concepts.md`, "Recently asked"),
+or, with no asks in its window, say the number is the test split. Then
+passed of scored per split from the check with the 95% ranges, VALID or the
+test that failed, the questions with no verdict and why, and the flips by
+class.

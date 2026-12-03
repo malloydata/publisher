@@ -47,6 +47,7 @@ OUTPUT, in <workdir>/runs/<label>/ unless --out says otherwise:
   summary.json   pooled means, and the same means per case tag
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import hashlib

@@ -56,6 +56,7 @@ Token counts and cost come off the result event and land on the attempt. The
 schema counts calls but not tokens, and the product claim is about both.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import concurrent.futures as futures
@@ -662,7 +663,7 @@ def isolation_breaches(events: list[dict[str, Any]],
 
 
 def path_breaches(events: list[dict[str, Any]],
-                  set_dir: pathlib.Path) -> list[str]:
+                  set_dir: pathlib.Path, package: str | None = None) -> list[str]:
     """Host tool uses that touched the eval set or a gold path.
 
     `isolation_breaches` checks what the answerer was GRANTED; this checks
@@ -680,7 +681,10 @@ def path_breaches(events: list[dict[str, Any]],
                 uses.append({"name": c["name"], "input": c.get("input") or {}})
     # Absolute, always: passed `--set .`, a relative path becomes the needle "."
     # and matches every tool input, voiding every verdict in the run.
-    r = path_check({"tool_uses": uses}, eval_paths=[str(set_dir.resolve())])
+    # With the package under test named, a call that names another package,
+    # `<package>-opt` (where the goldens live) or a stored table voids
+    # the attempt too.
+    r = path_check({"tool_uses": uses}, eval_paths=[str(set_dir.resolve())], target_package=package)
     return list(r["reasons"])
 
 
@@ -2684,7 +2688,7 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
         # session where nothing was breached and nothing was checked.
         "breaches": ([] if not host_log else
                      isolation_breaches(events, answer_tools(a))
-                     + path_breaches(events, a.set_dir)
+                     + path_breaches(events, a.set_dir, getattr(a, "package", None))
                      + [f"invoked a skill outside the manifest: {sk}"
                         for sk in sorted(set(foreign_skills))]),
         "transcriptPath": str((d / "answerer.jsonl").relative_to(art.parent)),
@@ -3354,7 +3358,10 @@ def case_model_src(a, case: dict[str, Any], default: str) -> str:
 # The statuses a set may stamp on a golden (eval-import's `STATUSES`). Only
 # `verified` is an answer key; the other three each say, in their own way, that
 # nobody has established what the right answer is.
-GOLDEN_UNSCORABLE = ("provisional", "invalid", "ambiguous")
+# `needs_review`: a key whose two derivations disagreed on the truth model, or
+# that no truth model checked; a person's accepting review makes it verified
+# (eval-loop's set_store.py). Until then it is not scored.
+GOLDEN_UNSCORABLE = ("provisional", "invalid", "ambiguous", "needs_review")
 
 # What `gold_status` is documented to hold (ledger-schema.md). The case file's
 # `golden.status` is a DIFFERENT vocabulary that happens to share two values;
@@ -3395,6 +3402,26 @@ def golden_refusal(golden: dict[str, Any] | None) -> str | None:
         # entirely rather than counting it as undecided.
         return "golden_verified_wrong"
     return None
+
+
+def skip_unscorable(cases: list[dict[str, Any]]
+                    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """(the cases to answer, {qid: why} for the ones left out).
+
+    A case whose key cannot be scored takes no verdict whatever the answer
+    says, so answering it spends an answerer for nothing: one such question
+    was answered 13 times in a night. Why is `golden_refusal`'s word:
+    `golden_missing`, `golden_provisional`, `golden_needs_review`, ...
+
+    When EVERY case is unscorable none is left out. That is a set being
+    bootstrapped, which a run may answer to help derive its keys, or one
+    `unscorable_preflight` refuses; it is not a run with a few gaps.
+    """
+    why_not = {c["qid"]: golden_refusal(c.get("golden")) for c in cases}
+    unscorable = {q: why for q, why in why_not.items() if why}
+    if not unscorable or len(unscorable) == len(cases):
+        return cases, {}
+    return [c for c in cases if c["qid"] not in unscorable], unscorable
 
 
 def rows_golden_problems(cases: list[dict[str, Any]],
@@ -4160,6 +4187,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--only", default=None, help="comma-separated qids")
+    ap.add_argument("--include-unscorable", action="store_true",
+                    help="also answer the cases whose key cannot be scored (no golden, "
+                         "or one that is provisional, invalid, ambiguous or waiting for "
+                         "review). By default they are skipped and counted: no answer "
+                         "to one can take a verdict, so answering it buys nothing")
     slices.add_arguments(ap)
     ap.add_argument("--phase", default="baseline")
     ap.add_argument("--no-judge", action="store_true")
@@ -4335,6 +4367,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  rebuild: {len(have)} of {len(cases)} cases have a transcript "
                   f"here; the other {len(missing_t)} were not part of this run")
         cases = [c for c in cases if c["qid"] in have]
+    skipped_unscorable: dict[str, str] = {}
+    if not a.rebuild and not a.include_unscorable:
+        cases, skipped_unscorable = skip_unscorable(cases)
+        if skipped_unscorable:
+            by_why: dict[str, int] = {}
+            for why in skipped_unscorable.values():
+                by_why[why] = by_why.get(why, 0) + 1
+            ids = sorted(skipped_unscorable)
+            print(f"  skipped {len(ids)} case(s) whose key cannot be scored ("
+                  + ", ".join(f"{n} {why.removeprefix('golden_')}" for why, n in sorted(by_why.items()))
+                  + f"): {', '.join(ids[:8])}{' ...' if len(ids) > 8 else ''}. "
+                  f"{len(cases)} case(s) will be answered. --include-unscorable answers them too.")
     # `is not None`: see diagnose.py's select_cases. 0 means zero cases,
     # not every case -- this one spawns a fresh answerer per case, so the
     # fail-open reading was the most expensive of the three.
@@ -4670,6 +4714,9 @@ def main(argv: list[str] | None = None) -> int:
         evalConfig=cfg.summary(),
         predictionsReExecuted=reexec,
         goldenCheck=golden_check,
+        # The cases this run did not answer because their key cannot be
+        # scored, with why: qid -> golden_<status>.
+        skippedUnscorable=skipped_unscorable,
         # The names themselves, not only a count: each one depresses recall on
         # every case that lists it, and a reader of run.json otherwise has no
         # way to tell a stale set from a model that really is missing them.

@@ -39,6 +39,7 @@ step's agent runs it after each edit to probe what it wrote. It prints the
 package's `sourceContentSha`, which changes when the served content did.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import datetime

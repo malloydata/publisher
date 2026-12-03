@@ -23,7 +23,7 @@ class Columns(unittest.TestCase):
     def test_no_template_spells_a_column_list_by_hand(self):
         # Every CSV a model reads comes from {{read:<table>}}, rendered from
         # the one definition: a hand-written list would be a second copy.
-        for model in sorted(op.TEMPLATE.glob("*.malloy")):
+        for model in sorted(op.TEMPLATE.glob("*.malloy.tmpl")):
             with self.subTest(model=model.name):
                 self.assertNotIn("read_csv(", model.read_text())
 

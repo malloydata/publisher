@@ -42,6 +42,7 @@ writing the issue" -- and a diagnosis that cannot run a query is guessing at
 exactly the point the skill says not to. It still may not edit.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import concurrent.futures as futures

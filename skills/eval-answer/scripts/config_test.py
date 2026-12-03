@@ -123,7 +123,12 @@ class Performance(unittest.TestCase):
     def test_the_objective_defaults_and_takes_limits_and_prices(self):
         cfg = config.load(make_set({}))
         self.assertEqual((cfg.get("performance", "objective"),
-                          cfg.get("performance", "table_read_ms")), ("weighted_ms", 10.0))
+                          cfg.get("performance", "table_read_ms")), ("latency", 10.0))
+        # Build cost is a limit with a default: a daily refresh, and an hour
+        # of warehouse time a day to build in. A second is a slow query.
+        self.assertEqual((cfg.get("performance", "max_staleness_hours"),
+                          cfg.get("performance", "max_build_ms_per_day"),
+                          cfg.get("performance", "slow_query_ms")), (24.0, 3_600_000.0, 1000.0))
         cfg = config.load(make_set({"eval.toml": "[performance]\nobjective = \"p95_ms\"\n"
                                                  "max_staleness_hours = 24\n"
                                                  "usd_per_compute_hour = 2.5\n"}))

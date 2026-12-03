@@ -294,7 +294,7 @@ extend {
     # percent
     mean_precision is avg(precision::number)
     #(doc) Attempts that received every entity they needed.
-    complete_retrievals is count() { where: recall >= 1.0 }
+    complete_retrievals is count() { where: recall::number >= 1.0 }
     #(doc) Share of scored attempts that received everything. Retrieval's own headline.
     # percent
     complete_rate is complete_retrievals / scored_count

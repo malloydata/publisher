@@ -810,13 +810,29 @@ class GoldenStatusGate(unittest.TestCase):
         v = self.judge({"status": "provisional", "value": 1})
         self.assertEqual(v["reason"], "golden_provisional")
 
-    def test_the_refusals_are_exactly_the_documented_four(self):
+    def test_the_refusals_are_exactly_the_documented_five(self):
         # Pinned against the contract's own sentence rather than restated.
         skill = (pathlib.Path(rb.__file__).parent.parent.parent
                  / "eval-answer" / "SKILL.md").read_text()
-        self.assertIn("missing, provisional, invalid, or ambiguous", skill)
+        self.assertIn("missing, provisional, invalid, ambiguous,\nor needs review", skill)
         self.assertEqual(rb.GOLDEN_UNSCORABLE,
-                         ("provisional", "invalid", "ambiguous"))
+                         ("provisional", "invalid", "ambiguous", "needs_review"))
+
+    def test_a_call_past_the_package_voids_the_attempt(self):
+        import tempfile
+        events = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "mcp__publisher__get_context",
+             "input": {"scopes": [{"environment": "box", "package": "feederwatch"}]}},
+            {"type": "tool_use", "name": "mcp__publisher__execute_query",
+             "input": {"packageName": "feederwatch-opt", "query": "run: goldens -> {select: *}"}}]}}]
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.assertEqual(rb.path_breaches(events, d, "feederwatch"),
+                         ["mcp__publisher__execute_query named package feederwatch-opt, not feederwatch"])
+        self.assertEqual(rb.path_breaches(events, d), [])
+
+    def test_a_key_that_needs_review_is_not_scored(self):
+        self.assertEqual(rb.golden_refusal({"kind": "scalar", "value": {"n": 1}, "status": "needs_review"}),
+                         "golden_needs_review")
 
 
 class GoldenForJudge(unittest.TestCase):
@@ -1158,6 +1174,45 @@ class UnscorablePreflight(unittest.TestCase):
                        {"status": "verified", "value": 2}), "s")
         self.assertEqual(len(unscorable), 2)
         self.assertEqual(derivable, ["q1"])
+
+
+class UnscorableCasesAreNotAnswered(unittest.TestCase):
+    """A case whose key cannot be scored is left out of a run, and counted.
+
+    No answer to it can take a verdict, so answering it only spends an
+    answerer: a provisional question was answered 13 times in one night.
+    """
+
+    def cases(self, *goldens):
+        return [{"qid": f"q{i}", "golden": g}
+                for i, g in enumerate(goldens, 1)]
+
+    def test_each_kind_of_unscorable_key_is_left_out_with_its_reason(self):
+        ok = {"status": "verified", "value": 1}
+        kept, skipped = rb.skip_unscorable(self.cases(
+            ok, {"status": "provisional", "value": 2}, {"status": "needs_review", "value": 3}, None,
+            {"status": "invalid", "value": 4}, ok))
+        self.assertEqual([c["qid"] for c in kept], ["q1", "q6"])
+        self.assertEqual(skipped, {"q2": "golden_provisional", "q3": "golden_needs_review",
+                                   "q4": "golden_missing", "q5": "golden_invalid"})
+
+    def test_a_scorable_set_is_answered_whole(self):
+        ok = {"status": "verified", "value": 1}
+        cases = self.cases(ok, {"kind": "unanswerable", "status": "verified"}, {"value": 2})
+        self.assertEqual(rb.skip_unscorable(cases), (cases, {}))
+
+    def test_a_set_with_no_scorable_case_is_left_whole(self):
+        # A set being bootstrapped is answered so its keys can be derived, and
+        # a set of wholly underived keys is refused by the preflight: neither
+        # is a run with a few gaps.
+        cases = self.cases(None, {"status": "provisional", "value": 1})
+        self.assertEqual(rb.skip_unscorable(cases), (cases, {}))
+
+    def test_the_run_says_how_many_it_skipped_and_a_flag_asks_for_them(self):
+        src = pathlib.Path(rb.__file__).read_text()
+        self.assertIn("--include-unscorable", src)
+        self.assertIn("skippedUnscorable=skipped_unscorable", src)
+        self.assertIn("case(s) whose key cannot be scored", src)
 
 
 class GoldenCheckDoesNotClaimZero(unittest.TestCase):

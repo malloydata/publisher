@@ -22,6 +22,7 @@ ever did that, and 23 run directories exist in the flat shape, so the flat
 shape is the contract and the draft was the bug.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import hashlib
 import json
@@ -236,6 +237,8 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # before this, and is not the same field: it was never
                 # populated by this harness.
                 "maxTurns", "answererTimeout",
+                # The questions left out because their key cannot be scored.
+                "skippedUnscorable",
                 # How many attempts never reached a verdict for a reason that
                 # is the HARNESS's, not the model's. Both leave the denominator
                 # and both suppress the pass rate (`incomplete` below).

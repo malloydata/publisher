@@ -17,6 +17,7 @@ edited, so two people building from the same runs get the same page. The version
 `eval.py versions` prints, so the page and the terminal cannot disagree.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import pathlib

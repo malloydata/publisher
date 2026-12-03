@@ -83,6 +83,7 @@ all-noise. Retrieval cannot fail when there is nothing to find, and the proxy
 entities such a case attracts are expected rather than wrong.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json

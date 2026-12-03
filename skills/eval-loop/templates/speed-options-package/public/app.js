@@ -19,13 +19,13 @@ async function load() {
       ...lines.filter((l) => l.kind === "assumption").map((l) => el("li", null, l.text)));
     const opts = await Publisher.query(MODEL, `run: options -> {
       select: option, kind, source, grain, measures, tier, covered, objective_before, objective_after,
-        net_ms_per_day, build_ms_per_day, staleness_hours, usd_per_day, meets_objective, why_not
+        saved_ms_per_day, build_ms_per_day, staleness_hours, usd_per_day, meets_objective, why_not
       order_by: meets_objective desc, objective_after
     }`);
     const host = document.getElementById("options");
     const max = Math.max(1, ...opts.flatMap((o) => [Number(o.objective_before) || 0, Number(o.objective_after) || 0]));
     const head = el("div", "opt head");
-    head.append(el("div", null, "Option"), el("div", null, "Objective"), el("div", "num", "Net saved / day"),
+    head.append(el("div", null, "Option"), el("div", null, "Objective"), el("div", "num", "Saved / day"),
                 el("div", "num", "Build / day"), el("div", "num", "Data age"));
     host.replaceChildren(head, ...opts.map((o) => optionRow(o, max)));
   } catch (e) {
@@ -51,7 +51,7 @@ function optionRow(o, max) {
     bars.append(b);
   }
   const usd = o.usd_per_day == null || o.usd_per_day === "" ? "" : ` · $${Number(o.usd_per_day).toFixed(3)}/day`;
-  row.append(name, bars, el("div", "num", `${num(o.net_ms_per_day, " ms")}${usd}`),
+  row.append(name, bars, el("div", "num", `${num(o.saved_ms_per_day, " ms")}${usd}`),
              el("div", "num", num(o.build_ms_per_day, " ms")), el("div", "num", `${o.staleness_hours} h`));
   const toggle = async () => {
     const open = row.getAttribute("aria-expanded") === "true";

@@ -364,6 +364,49 @@ class Compare(unittest.TestCase):
         self.assertIn("BLOCKED", "\n".join(qr.fmt_compare(c, "x", "y")))
 
 
+class SameData(unittest.TestCase):
+    """Same answers is judged on the same data: a stored copy holds its
+    source as of its build, so rows that differ because the source moved
+    since the baseline are not a changed answer."""
+
+    def test_a_changed_answer_on_data_that_did_not_move_blocks(self):
+        old = [result("a", 2000, "s1", source="orders")]
+        new = [result("a", 100, "s2", source="orders")]
+        c = qr.compare(old, new, band=0.2, moved=qr.data_moved({"orders": 500}, {"orders": 500}))
+        self.assertEqual((c["rows_changed"], c["data_moved"], c["blocked"]), (["a"], [], True))
+
+    def test_other_rows_on_a_source_whose_data_moved_do_not_block_and_are_named(self):
+        old = [result("a", 2000, "s1", source="orders"), result("b", 2000, "s1", source="users")]
+        new = [result("a", 100, "s2", source="orders"), result("b", 100, "s2", source="users")]
+        moved = qr.data_moved({"orders": 500, "users": 9}, {"orders": 520, "users": 9})
+        self.assertEqual(moved, {"orders": [500, 520]})
+        c = qr.compare(old, new, band=0.2, moved=moved)
+        # orders moved: undecided, still timed. users did not: its changed answer blocks.
+        self.assertEqual((c["data_moved"], c["rows_changed"], c["blocked"]), (["a"], ["b"], True))
+        self.assertEqual([e["qid"] for e in c["faster"]], ["a"])
+        said = "\n".join(qr.fmt_compare(c, "x", "y"))
+        self.assertIn("orders held 500 rows then and 520 now", said)
+        self.assertIn("not a changed answer, and not a confirmed one", said)
+
+    def test_a_source_that_could_not_be_counted_is_not_assumed_to_have_moved(self):
+        self.assertEqual(qr.data_moved({"orders": None}, {"orders": 520}), {})
+        self.assertEqual(qr.data_moved(None, {"orders": 520}), {})
+
+    def test_each_source_is_counted_once_as_the_replay_read_it(self):
+        a = unittest.mock.Mock(publisher="http://h", environment="e", package="p", timeout=5)
+        rows = [{"qid": "q1", "source": "orders", "modelPath": "m.malloy", "error": None},
+                {"qid": "q2", "source": "orders", "modelPath": "m.malloy", "error": None},
+                {"qid": "q3", "source": "users", "modelPath": "u.malloy", "error": "HTTP 500"}]
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query",
+                                        return_value={"rows": [{"rows__": 42}], "error": None}) as tq:
+            self.assertEqual(qr.source_rows(a, rows, "1.0.0"), {"orders": 42})
+        self.assertEqual(tq.call_count, 1)
+        self.assertEqual(tq.call_args.args[4], "run: orders -> { aggregate: rows__ is count() }")
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query",
+                                        return_value={"rows": [], "error": "HTTP 403"}):
+            self.assertEqual(qr.source_rows(a, rows, None), {"orders": None})
+
+
 class StubPublisher(http.server.BaseHTTPRequestHandler):
     bodies: list = []
     rows = [{"category": "a", "n": 1}]

@@ -62,6 +62,7 @@ never touched, and no watch mode or restart is needed. The routine's improve
 mode runs this way.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json
@@ -367,7 +368,9 @@ def verify_goldens(a: argparse.Namespace, d: pathlib.Path,
     # getattr: older callers and the tests build this Namespace by hand.
     if getattr(a, "definitions", None):
         cmd += ["--definitions", str(a.definitions)]
-    cmd += ["--model", str(model)]
+    # Findings in full: this output is parsed here and saved under artifacts/,
+    # which the agent that edits the model never opens. It is not printed.
+    cmd += ["--model", str(model), "--show-values"]
     # The isolation guard needs to know what is under test; without it the
     # guard reads `set.json`'s `targetPackage`, which nothing writes.
     if a.package:
@@ -936,8 +939,10 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
                 print(f"    verify_goldens DID NOT RUN ({aud.get('why')}); this "
                       f"cluster is unverified, not clean")
             for x in g:
-                print(f"    {x.get('qid')}: {x.get('entity')} "
-                      f"{x.get('stored')} -> {x.get('rederived')}")
+                # The stored and re-derived values are a golden's: they stay in
+                # the cluster's artifacts and are never printed.
+                print(f"    {x.get('qid')}: {x.get('entity')} no longer re-derives to its "
+                      f"stored value")
         return 2
     if a.isolate and edited:
         print(f"\nEach edit is a patch under {art}/clusters/<issue_id>/"

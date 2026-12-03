@@ -74,6 +74,7 @@ OUTPUT, in <workdir>/runs/<label>/ unless --out says otherwise:
   summary.json   p50, p95, total, slow queries, per source, and the comparison
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import hashlib
@@ -94,6 +95,7 @@ import rules  # noqa: E402
 import slices  # noqa: E402
 import run_baseline as rb  # noqa: E402
 from flip_table import verdicts  # noqa: E402
+import publisher_rest  # noqa: E402
 from publisher_rest import (materialization_state, package_version,  # noqa: E402
                             package_versions, timed_query)
 
@@ -489,19 +491,64 @@ def fmt_build(b: dict[str, Any] | None, before: dict[str, Any] | None = None) ->
 
 # --------------------------------------------------------------------------- comparison
 
+def source_rows(a: argparse.Namespace, rows: list[dict[str, Any]],
+                version: str | None) -> dict[str, int | None]:
+    """How many rows each source the replay read holds, as this replay's
+    queries saw it: one `count()` per source. A stored copy of a source
+    answers it from its table, so the count is the data as of its build; a
+    live source answers from the data now. Two replays whose counts differ
+    read different data (`data_moved`). None for a source that could not be
+    counted (a given it requires, a refusal): nothing is assumed about it."""
+    model_of: dict[str, str] = {}
+    for r in rows:
+        src = r.get("source")
+        if src and r.get("modelPath") and not r.get("error"):
+            model_of.setdefault(src, r["modelPath"])
+    out: dict[str, int | None] = {}
+    for src, model in sorted(model_of.items()):
+        got = publisher_rest.timed_query(a.publisher, a.environment, a.package, model,
+                                         f"run: {src} -> {{ aggregate: rows__ is count() }}",
+                                         timeout=a.timeout, version=version)
+        first = (got.get("rows") or [None])[0]
+        n = first.get("rows__") if isinstance(first, dict) and not got.get("error") else None
+        out[src] = int(n) if isinstance(n, (int, float)) else None
+    return out
+
+
+def data_moved(before: dict[str, Any] | None, after: dict[str, Any] | None) -> dict[str, list[int]]:
+    """The sources whose row count differs between two replays, each with
+    its count then and now. A source either replay could not count is not
+    here: with nothing known, a changed answer still blocks."""
+    out = {}
+    for src, n in (after or {}).items():
+        was = (before or {}).get(src)
+        if n is not None and was is not None and n != was:
+            out[src] = [was, n]
+    return out
+
+
 def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
-            min_delta_ms: float = DEFAULT_MIN_DELTA_MS) -> dict[str, Any]:
+            min_delta_ms: float = DEFAULT_MIN_DELTA_MS,
+            moved: dict[str, list[int]] | None = None) -> dict[str, Any]:
     """Query-by-query comparison of two replays.
 
     Only a query with the same text and givens in both is compared. Rows first:
     a query whose rows changed, or that ran before and errors now, blocks. Speed
     second, only over queries whose rows held: faster or slower when the median
     moved by more than `band` of the old median AND by more than `min_delta_ms`.
+
+    `moved` names the sources whose data differs between the two replays
+    (data_moved). A stored table holds its source as of its build, so on such
+    a source different rows say the data moved, not that the answer changed:
+    the query is listed under `data_moved`, does not block, and is still
+    timed. It is undecided, not passed: replay both on the same data to settle.
     """
     A = {r["qid"]: r for r in old}
     B = {r["qid"]: r for r in new}
+    moved = moved or {}
     out: dict[str, Any] = {"compared": 0, "rows_changed": [], "broke": [], "fixed": [],
-                           "query_changed": [], "unstable": [], "not_timed": [], "faster": [],
+                           "query_changed": [], "unstable": [], "not_timed": [],
+                           "data_moved": [], "moved_sources": moved, "faster": [],
                            "slower": [],
                            "within_band": 0, "band": band, "min_delta_ms": min_delta_ms}
     tot_a = tot_b = 0.0
@@ -522,9 +569,11 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
         if a["rows_sha"] != b["rows_sha"]:
             if a.get("unstable_rows") or b.get("unstable_rows"):
                 out["unstable"].append(qid)
-            else:
+                continue
+            if (b.get("source") or a.get("source")) not in moved:
                 out["rows_changed"].append(qid)
-            continue
+                continue
+            out["data_moved"].append(qid)
         if a.get("table_time") is False or b.get("table_time") is False:
             # A table that was routed to but timed on live: its speed was
             # never measured, so it is neither faster nor slower.
@@ -563,6 +612,13 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
         lines.append("  Judge each changed query against its golden before accepting anything.")
     for q in c["unstable"]:
         lines.append(f"  rows differ, but the query is not deterministic: {q}")
+    if c.get("data_moved"):
+        said = "; ".join(f"{s} held {n[0]:,} rows then and {n[1]:,} now"
+                         for s, n in sorted((c.get("moved_sources") or {}).items()))
+        lines.append(f"  rows differ on {len(c['data_moved'])} queries whose source's data moved between "
+                     f"the two replays ({said}): not a changed answer, and not a confirmed one. A stored "
+                     f"table holds its source as of its build. To settle, replay the baseline and this "
+                     f"model at the same time, right after a refresh: {', '.join(c['data_moved'])}")
     if c["query_changed"]:
         lines.append(f"  not compared, query text changed: {', '.join(c['query_changed'])}")
     if c.get("not_timed"):
@@ -705,14 +761,20 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     # the record the next replay compared with, and every query read as fixed.
     status = "aborted" if summary["errors"] == summary["queries"] else "complete"
     summary["build"] = build_summary(mat.get("builds"))
+    # What each source held when this replay read it: a later replay compares
+    # answers only where both read the same data.
+    summary["source_rows"] = source_rows(a, rows, vid)
     if a.baseline:
         base_rows = ledger.read_jsonl(a.baseline / "results.jsonl")
-        summary["compare"] = {"baseline": a.baseline.name,
-                              **compare(base_rows, rows, a.band, a.min_delta_ms)}
         try:
-            before = json.loads((a.baseline / "summary.json").read_text()).get("build")
+            base_summary = json.loads((a.baseline / "summary.json").read_text())
         except (OSError, ValueError):
-            before = None
+            base_summary = {}
+        summary["compare"] = {"baseline": a.baseline.name,
+                              **compare(base_rows, rows, a.band, a.min_delta_ms,
+                                        data_moved(base_summary.get("source_rows"),
+                                                   summary["source_rows"]))}
+        before = base_summary.get("build")
         summary["compare"]["build_before"] = before
         try:
             was = json.loads((a.baseline / "run.json").read_text())

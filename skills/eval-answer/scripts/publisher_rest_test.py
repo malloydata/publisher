@@ -305,8 +305,18 @@ class Auth(unittest.TestCase):
         from unittest import mock
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("EVAL_PUBLISHER_TOKEN", None)
+            os.environ.pop("CREDIBLE_TOKEN", None)
             self.assertEqual(publisher_rest.auth_headers(), {})
         with mock.patch.dict(os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}):
+            self.assertEqual(publisher_rest.auth_headers(), {"Authorization": "Bearer t0k"})
+
+    def test_the_agent_computers_credible_token_is_used_when_no_other_is_set(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"CREDIBLE_TOKEN": "box"}, clear=False):
+            os.environ.pop("EVAL_PUBLISHER_TOKEN", None)
+            self.assertEqual(publisher_rest.auth_headers(), {"Authorization": "Bearer box"})
+        with mock.patch.dict(os.environ, {"CREDIBLE_TOKEN": "box", "EVAL_PUBLISHER_TOKEN": "t0k"}):
             self.assertEqual(publisher_rest.auth_headers(), {"Authorization": "Bearer t0k"})
 
 

@@ -1,0 +1,158 @@
+"""set_store.py: a set goes into rows and comes back the same, and the
+revision, split, selection and review rules hold.
+
+  cd skills/eval-loop/scripts && python3 -m unittest set_store_test
+"""
+import json
+import pathlib
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import set_store  # noqa: E402
+
+CASES = [
+    {"qid": "t-scalar", "question": "How many?", "questionSha": "s1", "split": "dev", "state": "selected",
+     "source": "authored", "tags": ["count"], "paraphrases": ["how many"], "goldenRevision": 2,
+     "golden": {"kind": "scalar", "value": {"n": 3}, "status": "verified", "canonicalQuery": "run: a",
+                "mustState": "3", "verification": {"verifyQuery": "run: b", "primaryAxis": "x", "variesAxis": "y"},
+                "verifiedBy": "verify_goldens.py --promote"}},
+    {"qid": "t-rows", "question": "Which?", "split": "holdout", "weight": 2,
+     "expectedEntities": {"required": ["dimension:s:x"]},
+     "golden": {"kind": "rows", "value": [{"a": 1}, {"a": 2}], "status": "provisional", "canonicalQuery": "run: c"}},
+    {"qid": "t-gap", "question": "In 2030?", "split": "test", "sourceNote": "not answerable",
+     "golden": {"kind": "unanswerable", "status": "verified", "rubric": "says no",
+                "evidence": [{"query": "q1", "result": "r"}, {"query": "q2", "result": "r"}]}},
+    {"qid": "t-bare", "question": "Best?", "split": "dev", "sourceNote": "two readings"},
+]
+RECORD = {"qid": "t-scalar", "truthQuery": "run: a", "verifyQuery": "run: b", "truthRows": [{"n": 3}],
+          "verifyRows": [{"n": 3}], "agreement": {"agree": True, "note": "same"},
+          "derivedAt": "2026-12-01T00:00:00Z", "truthPackage": "t-opt"}
+
+
+def make_set(d: pathlib.Path) -> None:
+    (d / "gold").mkdir(parents=True)
+    (d / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in CASES))
+    (d / "gold" / "t-scalar.json").write_text(json.dumps(RECORD))
+    (d / "set.json").write_text(json.dumps({"name": "t-quality", "targetPackage": "t", "conventions": ["c"]}))
+
+
+class RoundTrip(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_set_comes_back_the_same(self):
+        make_set(self.tmp / "a")
+        rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
+        self.assertEqual((len(rows["case"]), len(rows["golden"]), len(rows["set_meta"])), (4, 3, 1))
+        counts = set_store.write_set("t", rows, self.tmp / "b")
+        self.assertEqual((counts["cases"], counts["goldens"]), (4, 3))
+        back = {json.loads(l)["qid"]: json.loads(l) for l in (self.tmp / "b" / "cases.jsonl").read_text().splitlines()}
+        for c in CASES:
+            got = dict(back[c["qid"]])
+            got.pop("caseRevision")
+            if "goldenRevision" not in c:
+                got.pop("goldenRevision", None)
+            if "state" not in c:
+                self.assertEqual(got.pop("state"), "selected")
+            self.assertEqual(got, c)
+        self.assertEqual(json.loads((self.tmp / "b" / "gold" / "t-scalar.json").read_text()), RECORD)
+        self.assertFalse((self.tmp / "b" / "gold" / "t-rows.json").exists())
+        self.assertEqual(json.loads((self.tmp / "b" / "set.json").read_text())["conventions"], ["c"])
+        sl = json.loads((self.tmp / "b" / "slices.json").read_text())
+        self.assertEqual(sorted(sl["half-a"]["qids"] + sl["half-b"]["qids"]), sorted(c["qid"] for c in CASES))
+
+    def test_eval_toml_is_kept(self):
+        make_set(self.tmp / "a")
+        (self.tmp / "b").mkdir()
+        (self.tmp / "b" / "eval.toml").write_text("[model]\n")
+        set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "x"), self.tmp / "b")
+        self.assertEqual((self.tmp / "b" / "eval.toml").read_text(), "[model]\n")
+
+    def test_an_unknown_golden_status_is_refused(self):
+        with self.assertRaises(ValueError):
+            set_store.golden_row({"qid": "x", "golden": {"status": "suspect"}}, None, "t", "w", "x")
+
+    def test_no_set_meta_is_refused_with_a_fix(self):
+        with self.assertRaises(SystemExit) as e:
+            set_store.write_set("t", {"case": [], "golden": [], "set_meta": []}, self.tmp / "b")
+        self.assertIn("Fix:", str(e.exception))
+
+
+class Rules(unittest.TestCase):
+    def rows(self):
+        meta = [{"target": "t", "revision": 1, "set_json": json.dumps({"name": "n"})}]
+        return {"set_meta": meta, "case": [], "golden": [], "review": []}
+
+    def case(self, qid, rev, **kw):
+        return {"target": "t", "qid": qid, "revision": rev, "question": f"{qid} r{rev}", "split": "dev",
+                "state": "selected", **kw}
+
+    def golden(self, qid, rev, status, value):
+        return {"target": "t", "qid": qid, "revision": rev, "kind": "scalar", "status": status,
+                "value_json": json.dumps(value)}
+
+    def written(self, rows):
+        d = pathlib.Path(tempfile.mkdtemp())
+        counts = set_store.write_set("t", rows, d)
+        cases = {json.loads(l)["qid"]: json.loads(l) for l in (d / "cases.jsonl").read_text().splitlines()}
+        shutil.rmtree(d)
+        return counts, cases
+
+    def test_the_highest_revision_wins_in_any_order(self):
+        r = self.rows()
+        r["case"] = [self.case("a", 2), self.case("a", 1), self.case("a", 3), self.case("a", 1)]
+        r["golden"] = [self.golden("a", 2, "verified", {"n": 2}), self.golden("a", 1, "verified", {"n": 1})]
+        _, cases = self.written(r)
+        self.assertEqual(cases["a"]["question"], "a r3")
+        self.assertEqual((cases["a"]["golden"]["value"], cases["a"]["goldenRevision"]), ({"n": 2}, 2))
+
+    def test_a_split_never_moves(self):
+        r = self.rows()
+        r["case"] = [self.case("a", 2, split="test"), self.case("a", 1, split="holdout")]
+        _, cases = self.written(r)
+        self.assertEqual(cases["a"]["split"], "holdout")
+
+    def test_only_selected_cases_are_written(self):
+        r = self.rows()
+        r["case"] = [self.case("a", 1), self.case("b", 1, state="candidate"), self.case("c", 1),
+                     self.case("c", 2, state="retired")]
+        counts, cases = self.written(r)
+        self.assertEqual((set(cases), counts["not_selected"]), ({"a"}, 2))
+
+    def test_another_targets_rows_are_not_read(self):
+        r = self.rows()
+        r["case"] = [self.case("a", 1), {**self.case("b", 1), "target": "other"}]
+        _, cases = self.written(r)
+        self.assertEqual(set(cases), {"a"})
+
+    def test_a_key_that_needs_review_is_scored_only_after_an_accept(self):
+        r = self.rows()
+        r["case"] = [self.case(q, 1) for q in "abcd"]
+        r["golden"] = [self.golden("a", 1, "needs_review", 1), self.golden("b", 1, "needs_review", 1),
+                       self.golden("c", 2, "needs_review", 1), self.golden("d", 1, "needs_review", 1)]
+        r["review"] = [{"target": "t", "qid": "b", "revision": 1, "decision": "accept", "at": "1"},
+                       # an accept of an older revision does not carry to a new one
+                       {"target": "t", "qid": "c", "revision": 1, "decision": "accept", "at": "1"},
+                       {"target": "t", "qid": "d", "revision": 1, "decision": "accept", "at": "1"},
+                       {"target": "t", "qid": "d", "revision": 1, "decision": "reject", "at": "2"}]
+        counts, cases = self.written(r)
+        self.assertEqual({q: c["golden"]["status"] for q, c in cases.items()},
+                         {"a": "needs_review", "b": "verified", "c": "needs_review", "d": "invalid"})
+        self.assertEqual((counts["needs_review"], counts["verified"], counts["invalid"]), (2, 1, 1))
+
+    def test_a_tie_goes_to_the_row_read_last(self):
+        self.assertEqual(set_store.latest([{"target": "t", "qid": "a", "revision": 1, "v": "stored"},
+                                           {"target": "t", "qid": "a", "revision": 1, "v": "local"}])
+                         [("t", "a")]["v"], "local")
+
+
+if __name__ == "__main__":
+    unittest.main()

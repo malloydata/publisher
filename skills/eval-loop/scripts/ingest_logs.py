@@ -42,6 +42,7 @@ is where the next pull starts. A summary of what was added and left out goes
 to stdout.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import csv

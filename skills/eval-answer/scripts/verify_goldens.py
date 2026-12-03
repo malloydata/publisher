@@ -136,6 +136,7 @@ and the only thing it settles is the exit code and the promotion basis -- never 
 golden's value, which it does not touch.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import hashlib
@@ -272,7 +273,8 @@ def check_value(case: dict[str, Any], a: argparse.Namespace
                                        a.truth_model, q)
     else:
         rows, err = try_query(a.publisher, a.environment, a.truth_package,
-                              a.truth_model, q)
+                              a.truth_model, q,
+                              version=getattr(a, "truth_version", None))
     if err:
         if "not queryable" in err:
             # The single most likely state of a set authored before its truth
@@ -722,7 +724,8 @@ def second_derivation(case: dict[str, Any], a: argparse.Namespace,
     if getattr(a, "hosted", None):
         rows, err = hosted_truth_query(a.hosted, a.truth_package, a.truth_model, q)
     else:
-        rows, err = try_query(a.publisher, a.environment, a.truth_package, a.truth_model, q)
+        rows, err = try_query(a.publisher, a.environment, a.truth_package, a.truth_model, q,
+                              version=getattr(a, "truth_version", None))
     if err:
         return f"the second derivation (verifyQuery) failed: {err[:160]}"
     try:
@@ -1414,6 +1417,28 @@ def unknown_name_findings(cases: list[dict[str, Any]], text: str) -> list[str]:
 
 # ---------------------------------------------------------------- driver
 
+def where_only(item: str) -> str:
+    """The part of a finding that names where it is (a question id, or a file
+    and line), without what it says. A finding's text can quote a golden's
+    value, a rubric's figure or a derivation's rows. What this script prints
+    is read by the agent that edits the model, which must never see one
+    (eval-loop's concepts.md, the blind rule), so without --show-values only
+    the place is printed."""
+    return item.split(": ", 1)[0][:80]
+
+
+def print_places(items: list[str], show_values: bool, indent: str = "  ") -> None:
+    """Each item in full for a person (`show_values`); else each place once."""
+    if show_values:
+        for item in items:
+            print(f"{indent}{item}")
+        return
+    places = list(dict.fromkeys(where_only(i) for i in items))
+    print(f"{indent}{', '.join(places[:40])}{' ...' if len(places) > 40 else ''}")
+    print(f"{indent}(what each says can quote an answer key, so it is not printed here: "
+          f"a person reads it with --show-values)")
+
+
 def verify(set_dir: pathlib.Path, publisher: str, environment: str,
            *, qids: set[str] | None = None, model: pathlib.Path | None = None,
            refresh: bool = False, promote: bool = False,
@@ -1424,7 +1449,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
            definitions: pathlib.Path | None = None,
            verify_figures_flag: bool = False,
            figure_model: str = "sonnet",
-           hosted: dict[str, Any] | None = None) -> dict[str, Any]:
+           hosted: dict[str, Any] | None = None,
+           truth_version: str | None = None,
+           show_values: bool = False) -> dict[str, Any]:
     """Run every check. Returns a summary; `drifted` is the count that should
     stop a run.
 
@@ -1441,7 +1468,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         truth_model=meta.get("truthModel", "truth.malloy"),
         rewrite=bool(meta.get("truthTableRewrite", False)),
         verify_figures=verify_figures_flag, figure_model=figure_model,
-        set_dir=set_dir, hosted=hosted)
+        set_dir=set_dir, hosted=hosted, truth_version=truth_version)
     # Only the value check needs a truth server. Without one it does not happen,
     # and `skipped` carries that all the way out to the exit code -- but every
     # audit below still runs. Returning here skipped four checks that need no
@@ -1597,7 +1624,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         status, detail, rows = check_value(c, a)
         tally[status] = tally.get(status, 0) + 1
         if not quiet:
-            print(f"  {status.upper():7s} {c['qid']:34s} {detail}")
+            # The detail can hold the golden's value beside what the truth
+            # model returned: for a person only.
+            print(f"  {status.upper():7s} {c['qid']:34s} {detail}" if show_values
+                  else f"  {status.upper():7s} {c['qid']}")
         # Promotion rides on the value check because it IS the evidence: a
         # golden re-derived cleanly from the truth package this run, with a
         # second derivation beside it, has met the standard the schema states.
@@ -1697,8 +1727,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                  f"derivation; the record says so on each" if attested else ""))
     if promotion_notes and not quiet:
         print(f"\n  {len(promotion_notes)} golden(s) not promoted:")
-        for n in promotion_notes:
-            print(f"    {n}")
+        print_places(promotion_notes, show_values, indent="    ")
 
     # The receipt is the deliverable. A verdict with no query behind it swaps
     # an unchecked figure for an asserted one, and the mistake this exists to
@@ -1710,6 +1739,9 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         for r in figure_receipts:
             mark = {"confirmed": "ok", "contradicted": "WRONG"}.get(
                 r.get("verdict"), "?")
+            if not show_values:
+                print(f"    [{mark}] {r['qid']} {r['field']}")
+                continue
             print(f"    [{mark}] {r['qid']} {r['field']}: {r['figure']}"
                   f" -- computed {r.get('computed')!r}")
             if r.get("query"):
@@ -1727,8 +1759,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
         soft = [f for f in other if f.startswith("review ")]
         if hard:
             print(f"\n{len(hard)} finding(s) besides value drift:")
-            for f in hard:
-                print(f"  {f}")
+            print_places(hard, show_values)
         figs = [f for f in soft if "rubric asserts" in f]
         rest = [f for f in soft if "rubric asserts" not in f]
         for group, head in ((figs, "rubric figure(s) to review (not failures; a "
@@ -1738,8 +1769,7 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
                 continue
             shown = group if verbose else group[:5]
             print(f"\n{len(group)} {head}:")
-            for f in shown:
-                print(f"  {f[len('review '):]}")
+            print_places([f[len('review '):] for f in shown], show_values)
             if len(group) > len(shown):
                 print(f"  ... and {len(group) - len(shown)} more (--verbose prints all)")
     # ONE shape, both paths. Two shapes is what produced the bug: a caller had
@@ -1793,6 +1823,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--truth-organization", default=None,
                     help="with --truth-mcp-url: the organization publishing "
                          "the truth package")
+    ap.add_argument("--truth-version", default=None,
+                    help="the published version of the truth package to read. "
+                         "Default: [truth] version in eval.toml, else latest")
     ap.add_argument("--qid", action="append", help="verify only these cases")
     ap.add_argument("--cases", default="cases.jsonl",
                     help="case file to verify, relative to the set dir")
@@ -1830,6 +1863,12 @@ def main(argv: list[str] | None = None) -> int:
                          "a person stood behind it rather than a second query")
     ap.add_argument("--verbose", action="store_true",
                     help="print every rubric-figure review item, not the first five")
+    ap.add_argument("--show-values", action="store_true",
+                    help="for a person: print each finding in full, with the golden "
+                         "values, rows and rubric figures it quotes. Without it only "
+                         "statuses, counts and question ids are printed, because an "
+                         "agent that edits the model reads this output and must never "
+                         "see an answer key")
     ap.add_argument("--target-package",
                     help="the package under test, for the isolation guard. "
                          "Default: [model] package in eval.toml, then set.json's "
@@ -1855,6 +1894,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.publisher:
             args.environment = cfg.need(args.environment, "truth",
                                         "environment", "--environment")
+            # The pinned version of the truth package, from [truth] version.
+            args.truth_version = args.truth_version or cfg.get("truth", "version")
     except config.ConfigError as e:
         print(e, file=sys.stderr)
         return CANNOT_RUN
@@ -1881,7 +1922,8 @@ def main(argv: list[str] | None = None) -> int:
                attest=args.attest, verbose=args.verbose,
                definitions=args.definitions,
                verify_figures_flag=args.verify_figures,
-               figure_model=args.figure_model, hosted=hosted)
+               figure_model=args.figure_model, hosted=hosted,
+               truth_version=args.truth_version, show_values=args.show_values)
     if r.get("skipped"):
         print(f"\n{r['skipped']}")
     # Drift and findings both fail: a golden that cannot be re-derived is a
