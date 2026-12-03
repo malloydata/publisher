@@ -363,6 +363,16 @@ describe.skipIf(!url)("extract builds", () => {
       expect(first.entry.extract?.snapshot).toBeUndefined();
       expect(Date.parse(first.entry.dataAsOf!)).not.toBeNaN();
       expect(await idsAt(`${p.address}__g1`)).toEqual([1, 2]);
+      // Every column, at the snapshot its build tagged, as its readers pin it.
+      const tagged = await lake([
+         `SELECT snapshot_id FROM credible.snapshots() WHERE commit_extra_info LIKE '%${p.address}%'`,
+      ]);
+      expect(tagged).toHaveLength(1);
+      expect(
+         await lake([
+            `SELECT list(amount::VARCHAR ORDER BY id) AS a FROM credible.extracts.${p.address}__g1 AT (VERSION => ${Number(tagged[0].snapshot_id)})`,
+         ]),
+      ).toEqual([{ a: ["1.10", "2.20"] }]);
       await origin.runSQL(
          "INSERT INTO public.full VALUES (3, '2026-01-03', 3.30)",
       );

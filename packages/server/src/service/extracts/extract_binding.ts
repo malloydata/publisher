@@ -51,6 +51,7 @@
  */
 
 import {
+   PersistSource,
    Runtime,
    type Connection,
    type FetchSchemaOptions,
@@ -108,6 +109,7 @@ import {
 } from "./extract_columns";
 import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
+import { identifier } from "../malloy_text";
 import {
    pinSnapshots,
    taggedSnapshots,
@@ -2086,8 +2088,11 @@ export class ExtractBinder {
             compiled = undefined;
          }
          if (!compiled && !refusal) continue;
-         const sql = compiled?.sql ?? "";
-         const lower = sql.toLowerCase();
+         const sql = compiled
+            ? await this.buildSqlOf(d, scan).catch(() => undefined)
+            : "";
+         if (sql === undefined && !refusal) continue;
+         const lower = (sql ?? "").toLowerCase();
          const upstreams = all.filter(
             (u) =>
                u.target !== target &&
@@ -2117,7 +2122,7 @@ export class ExtractBinder {
             ...(destination ? { destination: { ...destination } } : {}),
             originConnection,
             originDialect: origin?.dialectName ?? "",
-            sql,
+            sql: sql ?? "",
             columns: (compiled?.fields ?? []).flatMap((f) =>
                "name" in f && typeof f.name === "string"
                   ? [{ name: f.name, type: String(f.type) }]
@@ -2190,4 +2195,37 @@ export class ExtractBinder {
          fields: prepared.resultExplore.structDef.fields,
       };
    }
+
+   /**
+    * The SQL an extract's build runs: the query's bare `SELECT`, the rows
+    * its table holds, compiled as Malloy compiles a persisted query's
+    * (`PersistSource`), never the SQL a query runs to answer a caller,
+    * which a dialect may wrap in a final stage (Postgres returns each row
+    * as one JSON column) and may bound by a default row limit.
+    */
+   private async buildSqlOf(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+   ): Promise<string> {
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async () => {
+               throw new Error("an extract query compiles from its own text");
+            },
+         },
+         connections: this.connectionsFor(scan),
+      });
+      const model = await runtime
+         .loadModel(
+            `${d.compileText}\nsource: ${EXTRACT_BUILD_SOURCE} is ${identifier(d.queryName)}\n`,
+         )
+         .getModel();
+      return new PersistSource(
+         model.getExploreByName(EXTRACT_BUILD_SOURCE),
+         model,
+      ).getSQL();
+   }
 }
+
+/** The source an extract's build SQL is compiled from, over its query. */
+const EXTRACT_BUILD_SOURCE = "__publisher_extract_build";

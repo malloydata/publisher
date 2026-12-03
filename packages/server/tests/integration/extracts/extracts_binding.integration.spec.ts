@@ -626,14 +626,17 @@ describe.skipIf(!url)("extracts, bound at load", () => {
             "run: kept -> { aggregate: c is count() }",
          );
          expect([kept.status, rows(kept)]).toEqual([200, [{ c: 2 }]]);
-         // The join through the reader fails closed, never the decoy.
-         expectNotBuilt(
-            await run(
-               "served",
-               "served.malloy",
-               "run: kept_x -> { group_by: o.name; aggregate: n }",
-            ),
+         // The standalone run built the extract's first generation too
+         // (phase 3), so the join through the reader answers from it, never
+         // from the decoy in main.
+         const joined = await run(
+            "served",
+            "served.malloy",
+            "run: kept_x -> { group_by: o.name; aggregate: n }",
          );
+         expect(joined.status).toBe(200);
+         expect(JSON.stringify(joined.body)).not.toContain("DECOY");
+         expect(rows(joined).map((r) => r.name)).toContain("Acme");
       });
 
       it("reads its targets again on a reload after an edit: a new target never resolves to the database's own table", async () => {
