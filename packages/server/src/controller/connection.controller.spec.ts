@@ -741,7 +741,8 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
          "env",
          "conn",
          "SELECT a FROM t",
-         "",
+         // A caller-sent onRunStats must not reach the driver.
+         JSON.stringify({ onRunStats: "x" }),
          undefined,
          undefined,
          undefined,
@@ -751,7 +752,7 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
          runStats?: { queryCostBytes?: number };
       };
       expect(parsed.runStats).toEqual({ queryCostBytes: 1234 });
-      // The driver is handed the callback itself, whatever a caller sent.
+      // The driver is handed the server's callback, not the caller's value.
       expect(
          typeof (seenOptions.value as { onRunStats?: unknown } | undefined)
             ?.onRunStats,
