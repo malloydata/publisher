@@ -48,7 +48,7 @@ export class StoreTooNewError extends Error {
       super(
          `PUBLISHER_STORE_TOO_NEW: publisher.db was migrated by a newer release ` +
             `(${unknown.map((row) => migrationLabel({ id: row.version, name: row.name })).join(", ")}) ` +
-            `that this release cannot read. Run that release or a newer one; publisher.db was not changed.`,
+            `that this release cannot read; publisher.db is unchanged. See docs/migrations.md#rolling-back-a-release`,
       );
       this.name = "StoreTooNewError";
    }
@@ -64,11 +64,8 @@ export class StoreMigrationChangedError extends Error {
    readonly code = "PUBLISHER_STORE_MIGRATION_CHANGED";
    constructor(readonly changed: string[]) {
       super(
-         `PUBLISHER_STORE_MIGRATION_CHANGED: publisher.db applied ${changed.join("; ")}. ` +
-            `A migration that had been applied was changed afterwards, so its new form would never run on this store. ` +
-            `Run the release that migrated the store, or restore a backup of publisher.db; a fix belongs in a new migration. ` +
-            `If the change was deliberate and the store is known to match, see docs/migrations.md#repairing-a-checksum. ` +
-            `--initialize-storage rebuilds the store from the config and discards what was created through the API. publisher.db was not changed.`,
+         `PUBLISHER_STORE_MIGRATION_CHANGED: publisher.db applied ${changed.join("; ")}; publisher.db is unchanged. ` +
+            `See docs/migrations.md#when-a-shipped-migration-is-edited-anyway`,
       );
       this.name = "StoreMigrationChangedError";
    }
@@ -85,8 +82,7 @@ export class StoreSchemaMismatchError extends Error {
    constructor(readonly differences: string[]) {
       super(
          `PUBLISHER_STORE_SCHEMA_MISMATCH: publisher.db does not match the schema this release's migrations declare: ` +
-            `${differences.join("; ")}. Restore a backup of publisher.db, or start with --initialize-storage, ` +
-            `which rebuilds the store from the config and discards what was created through the API.`,
+            `${differences.join("; ")}. See docs/migrations.md#what-a-boot-does`,
       );
       this.name = "StoreSchemaMismatchError";
    }
