@@ -114,6 +114,7 @@ import {
 } from "../domain/table_plans";
 import {
    materializeRefusalFinding,
+   inlineColumnLiveFinding,
    pairFullRefreshFinding,
    extensionRefusal,
    extensionFullRefreshFinding,
@@ -835,6 +836,12 @@ async function collectGeneratedMaterialize(
             pairFullRefreshFinding(plan, plan.pairFullRefresh, args.modelPath),
          );
       }
+      const inlineLive = inlineColumnLiveFinding(
+         plan,
+         authorDef.contents ?? {},
+         args.modelPath,
+      );
+      if (inlineLive) addAnnotationFinding(parts, inlineLive);
       const reseeds = extensionFullRefreshFinding(plan, args.modelPath);
       if (reseeds) addAnnotationFinding(parts, reseeds);
       const keeps = extensionKeepsMovedRowsFinding(plan, args.modelPath);

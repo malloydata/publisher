@@ -67,6 +67,7 @@ import { hiddenAccess } from "../../governance/ir/compiled_model";
 import {
    describeKeyType,
    keyTypeProblem,
+   nativeBigintCast,
    type KeySide,
    type KeyType,
 } from "../../governance/ir/key_type";
@@ -162,6 +163,12 @@ const PLANNED_KEYS = ["inline"] as const;
  * not honoured: the table is rebuilt in full on every refresh, and served.
  */
 const MATERIALIZE_PAIR_FULL_REFRESH_CODE = "materialize-pair-full-refresh";
+/**
+ * The code of the warning on an inlined join_one whose joined source holds a
+ * column live types as warehouse-native or JSON: the served copy leaves it
+ * out of the join's record, so a query reading it answers live.
+ */
+const MATERIALIZE_INLINE_COLUMN_LIVE_CODE = "materialize-inline-column-live";
 /**
  * The code on the warning for an incremental extension that rebuilds in full
  * whenever its parent's table changes ({@link extensionFullRefreshFinding}).
@@ -781,7 +788,7 @@ function inlinedPathOf(
          map,
       );
       if (bound) return { reason: bound };
-      const typed = keyTypeRefusal(entry, next, true);
+      const typed = keyTypeRefusal(entry, next, true, dialect);
       if (typed) return { reason: typed };
       path.push(next);
    }
@@ -862,11 +869,13 @@ function inlineRefusal(
       map,
    );
    if (bound) return bound;
-   if (join.relationship !== "one") return keyTypeRefusal(name, join, false);
+   if (join.relationship !== "one") {
+      return keyTypeRefusal(name, join, false, dialect);
+   }
    const typed =
       join.keyColumn !== undefined
-         ? keyTypeRefusal(name, join, false)
-         : compositeKeyRefusal(name, join);
+         ? keyTypeRefusal(name, join, false, dialect)
+         : compositeKeyRefusal(name, join, dialect);
    if (typed) return typed;
    return (
       unprovenGroupingRefusal(name, join, dialect) ??
@@ -1140,6 +1149,7 @@ function keyShapeRefusal(name: string, join: SourceJoin): string | undefined {
 function compositeKeyRefusal(
    name: string,
    join: SourceJoin,
+   dialect: unknown,
 ): string | undefined {
    if (!("components" in join.keyComponents)) return undefined;
    const several = keyColumnsOf(join.keyComponents.components).length > 1;
@@ -1154,7 +1164,7 @@ function compositeKeyRefusal(
             "the expression as a dimension of this source and compare to that"
          );
       }
-      const typed = keyTypeRefusal(name, join, false, c);
+      const typed = keyTypeRefusal(name, join, false, dialect, c);
       if (typed) return typed;
    }
    return undefined;
@@ -1178,6 +1188,7 @@ function keyTypeRefusal(
    entry: string,
    join: SourceJoin,
    hop: boolean,
+   dialect: unknown,
    component?: {
       column: string;
       joined: KeyType | undefined;
@@ -1221,11 +1232,107 @@ function keyTypeRefusal(
            ? `two rows of ${name} its uniqueness check tells apart can match one source row`
            : `one row of ${name} can match two rows its pair table keeps apart`)
       : `so its ${one ? "uniqueness check" : "pair table"} cannot prove the two compare in one type`;
+   const ownSide = hop ? "the joined source before it" : "this source";
+   const advice =
+      "noWidth" in problem && problem.noWidth
+         ? noWidthAdvice(problem.noWidth, {
+              key,
+              keyColumn,
+              join,
+              label,
+              ownSide,
+              joined: sides.joined,
+              joining: type,
+              dialect,
+           })
+         : `Compare ${key} to a field of exactly its type, such as a dimension ` +
+           `of ${ownSide} that casts to it`;
    return (
       `${named} ${hop ? "has a condition that compares" : "whose condition compares"} ` +
       `${key} (${joinedType}) to ${other}, ${why}; the join answers live. ` +
-      `Compare ${key} to a field of exactly its type, such as a dimension ` +
-      `${hop ? "of the joined source before it" : "of this source"} that casts to it, to inline it`
+      `${advice}, to inline it`
+   );
+}
+
+/**
+ * The advice for a key equality whose number side records no width: which
+ * side, and the native cast (in the dialect's own type name) that records
+ * one. A `::number` cast never does, so it is never the advice. The joined
+ * side's width is declared in the joined source, which is where it is said.
+ * The cast is a bigint whatever the other side's integer width (the wider
+ * of the two). When the other side is not an integer, no cast of this side
+ * matches it: a string says to compare like with like, and a fractional
+ * number, which no key is proven on, to key on integers or strings.
+ */
+function noWidthAdvice(
+   noWidth: readonly ("joined" | "joining")[],
+   at: {
+      key: string;
+      keyColumn: string;
+      join: SourceJoin;
+      label: KeySide["label"];
+      ownSide: string;
+      joined: KeyType | undefined;
+      joining: KeyType | undefined;
+      dialect: unknown;
+   },
+): string {
+   const never = "which a `::number` cast never does";
+   const cast = `\`::"${nativeBigintCast(at.dialect)}"\``;
+   const joinedSource = quotedName(
+      splitSourceID(at.join.sourceID ?? "")?.name ?? at.join.name,
+   );
+   const declare = `declare ${quotedName(at.keyColumn)} in ${joinedSource}`;
+   const fractional = (name: string, t: KeyType) =>
+      `, and ${name} is fractional (${describeKeyType(t)}), which no key is ` +
+      "proven on: key the join on integer or string columns";
+   if (noWidth.includes("joined") && noWidth.includes("joining")) {
+      return (
+         `Neither side records a number width, ${never}: ${declare}, and ` +
+         `compare ${at.key} to a dimension of ${at.ownSide}, each through the ` +
+         `same native cast, such as ${cast}`
+      );
+   }
+   const otherName =
+      "field" in at.label
+         ? quotedName(at.label.field)
+         : "cast" in at.label
+           ? "the cast"
+           : "the expression";
+   if (noWidth.includes("joined")) {
+      const head = `The joined side ${at.key} records no number width, ${never}`;
+      const other = at.joining;
+      if (other && other.type !== "number") {
+         return (
+            `${head}, and ${otherName} is a ${other.type}: compare it to a ` +
+            `number instead, declaring ${quotedName(at.keyColumn)} in ` +
+            `${joinedSource} and a dimension of ${at.ownSide} each through the ` +
+            `same native integer cast, such as ${cast}`
+         );
+      }
+      if (other?.numberType === "float") {
+         return head + fractional(otherName, other);
+      }
+      return `${head}: ${declare} through a native integer cast, ${cast}`;
+   }
+   const head =
+      ("field" in at.label
+         ? otherName
+         : otherName.charAt(0).toUpperCase() + otherName.slice(1)) +
+      ` records no number width, ${never}`;
+   const joined = at.joined;
+   if (joined && joined.type !== "number") {
+      return (
+         `${head}, and ${at.key} is a ${joined.type}: compare ${at.key} to a ` +
+         `${joined.type} dimension of ${at.ownSide}`
+      );
+   }
+   if (joined?.numberType === "float") {
+      return head + fractional(at.key, joined);
+   }
+   return (
+      `${head}: compare ${at.key} to a dimension of ${at.ownSide} through a ` +
+      `native integer cast, ${cast}`
    );
 }
 
@@ -3285,6 +3392,66 @@ export function pairFullRefreshFinding(
          `#(materialize) on source "${plan.sourceName}" declares ` +
          `refresh="incremental", but its pair table is rebuilt in full on ` +
          `every refresh: ${reason}.`,
+      subject: plan.sourceName,
+      model,
+   };
+}
+
+/**
+ * An inlined join_one whose stored columns include one live types as
+ * warehouse-native or JSON, as a package warning: it builds and serves, but
+ * no stored declaration reads that column back as live's, so the served
+ * copy leaves it out of the join's record and only a query reading it
+ * answers live; a source whose own field (a measure, say) reads it cannot
+ * compile its copy without it, so that source answers live as a whole
+ * (the `unservable` tier: well-formed, not honoured here).
+ * Undefined when there is none. `contents` is the author's compiled model's.
+ */
+export function inlineColumnLiveFinding(
+   plan: Pick<MaterializePlan, "sourceName" | "sourceID" | "columns">,
+   contents: Readonly<Record<string, unknown>>,
+   model: string,
+): PackageAnnotationFinding | undefined {
+   const joined = plan.columns.filter(
+      (c) => c.join !== undefined && c.path === undefined,
+   );
+   if (joined.length === 0) return undefined;
+   const joins = SourceMap.of({ contents }).joinsOf(plan.sourceID);
+   const named: string[] = [];
+   for (const c of joined) {
+      const join = joins.find(
+         (j) => j.name === c.join && j.relationship === "one",
+      );
+      if (!join) continue;
+      const type = joinedColumnType(join, c.dimension);
+      if (type !== "sql native" && type !== "json") continue;
+      const field = join.fields.find((raw) => {
+         const f = raw as FieldLike;
+         return (typeof f.as === "string" ? f.as : f.name) === c.dimension;
+      }) as { accessModifier?: unknown; rawType?: unknown } | undefined;
+      const raw = field?.rawType;
+      named.push(
+         c.access !== undefined || field?.accessModifier !== undefined
+            ? "a hidden column"
+            : `${quotedName(`${c.join}.${c.dimension}`)} (${
+                 typeof raw === "string" ? raw : type
+              })`,
+      );
+   }
+   if (named.length === 0) return undefined;
+   return {
+      route: MATERIALIZE_ROUTE,
+      tier: "unservable",
+      code: MATERIALIZE_INLINE_COLUMN_LIVE_CODE,
+      message:
+         `#(materialize) on source "${plan.sourceName}" stores ${named.join(", ")} ` +
+         "of an inlined join, whose type no stored column reads back as live " +
+         "answers it, so a query that reads " +
+         (named.length === 1 ? "it" : "one of them") +
+         " is answered live, or every query on the source when one of its " +
+         "own fields reads " +
+         (named.length === 1 ? "it" : "one") +
+         "; other queries are answered from its table.",
       subject: plan.sourceName,
       model,
    };

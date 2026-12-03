@@ -53,7 +53,10 @@ import {
    type StorageTable,
 } from "./materialization/serve/query_path";
 import type { BuildManifest } from "./materialization/domain/types";
-import type { RollupVariantServe } from "./materialization/serve/rollup_variants";
+import {
+   liveEntryPointGates,
+   type RollupVariantServe,
+} from "./materialization/serve/rollup_variants";
 import type { PersistedViewServe } from "./materialization/serve/view_variants";
 import {
    type Answer,
@@ -389,8 +392,18 @@ export async function queryPathFor(
          ...planned,
          bound: pinned.snapshot.entries,
       };
+      // Past an entry point with a gate, no rollup names its grain: a gate's
+      // fields are grain dimensions, and the report never names what a gate
+      // reads. A gated base's rollups carry none already.
+      const entryGated =
+         struct !== undefined &&
+         liveEntryPointGates(struct, modelDef) !== undefined;
       const variantRollups = host.rollupVariants.hasRollups()
-         ? host.rollupVariants.rollups()
+         ? host.rollupVariants
+              .rollups()
+              .map(({ grain, ...r }) =>
+                 entryGated || grain === undefined ? r : { ...r, grain },
+              )
          : [];
       // The persisted view or named query the query calls, if any: its table
       // is the first candidate (R1), whatever the router decided about it.

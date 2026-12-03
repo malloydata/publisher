@@ -3,7 +3,7 @@
   "refused": [],
   "gate": [
     "m.malloy: #(rollup) on measure \"avg_amount\" of source \"orders\": its partials cannot be merged (`avg`). Store sum, count, min and max measures, and derive the rest from them. [rollup-not-mergeable]",
-    "m.malloy: #(rollup) on measure \"customers\" of source \"orders\": its partials cannot be merged (a distinct count (`count(x)`)). Store sum, count, min and max measures, and derive the rest from them. [rollup-not-mergeable]"
+    "m.malloy: #(rollup) on measure \"customers\" of source \"orders\": it counts the distinct values of `customer_id` (`count(customer_id)`), which its grain [category] does not store, so its partials cannot be merged. Put `customer_id` in the grain to store it. [rollup-not-mergeable]"
   ],
   "findings": [
     {
@@ -16,7 +16,7 @@
       "code": "rollup-not-mergeable",
       "subject": "orders.customers",
       "tier": "malformed",
-      "message": "#(rollup) on measure \"customers\" of source \"orders\": its partials cannot be merged (a distinct count (`count(x)`)). Store sum, count, min and max measures, and derive the rest from them"
+      "message": "#(rollup) on measure \"customers\" of source \"orders\": it counts the distinct values of `customer_id` (`count(customer_id)`), which its grain [category] does not store, so its partials cannot be merged. Put `customer_id` in the grain to store it"
     }
   ]
 }

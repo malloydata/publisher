@@ -73,6 +73,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "orders_rollup",
             "tableId": "b6534da2ba5d208bc5b68eb2c803c48c2b7b07e91c58e988059c3ddd45063463"
           }
         ],
@@ -155,6 +156,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "orders_rollup_x",
             "tableId": "45a4da84fffc90542390bef0d62f1c943d873438f24950c85b63b050632755bd"
           }
         ],
@@ -241,6 +243,7 @@
             "kind": "materialized",
             "origin": "persist",
             "outcome": "used",
+            "sourceName": "orders_base",
             "tableId": "97cee6ed0a8888fb660e2e917f3c4f607e64b96bf1a7a16fb0fa46ef2a3c72ef"
           }
         ],

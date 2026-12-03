@@ -114,6 +114,71 @@ describe("compactQueryPath", () => {
       ).toEqual({ reason: "GRAIN_TOO_COARSE", message: grain.detail });
    });
 
+   it("names a rollup missing a measure before one not built or stale, which say nothing of its grain", () => {
+      const rollup = (
+         tableId: string,
+         reason: "NOT_BUILT" | "STALE" | "MISSING_FIELD" | "GRAIN_TOO_COARSE",
+      ) => ({
+         tableId,
+         kind: "rollup" as const,
+         outcome: "skipped" as const,
+         reason,
+         detail: `${reason} detail`,
+      });
+      expect(
+         compactQueryPath(
+            report({
+               considered: [
+                  rollup("r0", "GRAIN_TOO_COARSE"),
+                  rollup("r1", "NOT_BUILT"),
+                  rollup("r2", "STALE"),
+                  rollup("r3", "MISSING_FIELD"),
+               ],
+            }),
+         ).firstSkip,
+      ).toEqual({ reason: "MISSING_FIELD", message: "MISSING_FIELD detail" });
+      // With no MISSING_FIELD, the first other skip, before GRAIN_TOO_COARSE.
+      expect(
+         compactQueryPath(
+            report({
+               considered: [
+                  rollup("r0", "GRAIN_TOO_COARSE"),
+                  rollup("r1", "STALE"),
+                  rollup("r2", "NOT_BUILT"),
+               ],
+            }),
+         ).firstSkip?.reason,
+      ).toBe("STALE");
+   });
+
+   it("names a rollup whose grain covers the query before rollups too coarse for it", () => {
+      // Four rollups of one source: three too coarse, the one at the
+      // query's grain skipped for the measure it lacks, listed last.
+      const coarse = (tableId: string) => ({
+         tableId,
+         kind: "rollup" as const,
+         outcome: "skipped" as const,
+         reason: "GRAIN_TOO_COARSE" as const,
+         detail:
+            "the query reads `rider_type`, which the rollup's grain does not keep",
+      });
+      const missing = {
+         tableId: "r4",
+         kind: "rollup" as const,
+         outcome: "skipped" as const,
+         reason: "MISSING_FIELD" as const,
+         detail:
+            "the query aggregates `avg_ride_minutes`, which the rollup does not store",
+      };
+      expect(
+         compactQueryPath(
+            report({
+               considered: [coarse("r1"), coarse("r2"), coarse("r3"), missing],
+            }),
+         ).firstSkip,
+      ).toEqual({ reason: "MISSING_FIELD", message: missing.detail });
+   });
+
    it("reads a NOT_SERVED skip's message off REST's warning for that table, with its code", () => {
       const compact = compactQueryPath(
          report({

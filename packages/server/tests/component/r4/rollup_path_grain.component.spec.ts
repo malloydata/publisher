@@ -10,9 +10,10 @@
  *  - through a join_one: the path, an alias of it, a filter on it, a
  *    coarser query and a zoned query are served; another field of the join
  *    is not;
- *  - a joined dimension the author annotated is not returned from the
- *    rollup as a column of its own (its record field cannot carry the
- *    notes), but a field over it is;
+ *  - a joined dimension the author annotated is returned from the rollup
+ *    as a column of its own with live's notes, in a query or a nest; a
+ *    view read by name, compiled before the notes reach the record,
+ *    answers live;
  *  - through a join_many: a query that groups by the path is served, with
  *    the symmetric-aggregate partials live computes, a base row with several
  *    joined rows sharing a value and one with none (the `null` group)
@@ -26,6 +27,8 @@ import { strictRowDifference } from "../../../src/test_helpers/conformance/answe
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
+   columnsNamed,
+   expectLiveColumn,
    DESTINATION,
    disposeScenarios,
    rowDifference,
@@ -61,7 +64,7 @@ function reproModel(
 ): string {
    return `##! experimental { persistence }
 source: accounts is duckdb.sql("""select * from (values ${options.accountRows ?? "(1,'EU','SE'),(2,'EU','DE'),(3,'NA','US')"}) t(account_id, region, country)""") extend {
-  primary_key: account_id${options.accountsDoc ? "\n  #(doc) The sales region the account belongs to.\n  dimension: sales_region is region" : ""}
+  primary_key: account_id${options.accountsDoc ? '\n  #(doc) The sales region the account belongs to.\n  # label="Sales region"\n  dimension: sales_region is region' : ""}
 }
 source: subs is duckdb.sql("""select * from (values (10,1,DATE '2026-01-01',100.0),(11,1,DATE '2026-02-01',120.0),(12,2,DATE '2026-01-01',50.0),(13,3,DATE '2026-02-01',80.0),(14,3,DATE '2026-02-01',20.0),(15,7,DATE '2026-01-01',5.0)) t(sub_id, account_id, period, amount)""") extend {
   primary_key: sub_id
@@ -192,52 +195,78 @@ describe("R4 #2048: a grain dimension that is exactly a path serves the path", (
    }
 });
 
-describe("R4 #2048: an annotated joined dimension", () => {
-   let restore: () => void;
-   let fixture: R4Fixture;
-   beforeAll(async () => {
-      restore = installSettings(SETTINGS).restore;
-      fixture = await buildScenario({
-         files: {
-            "m.malloy": reproModel(
-               `  dimension: period_month is period.month
-  #(rollup) grain=["account.sales_region", "period_month"]
-  measure: mrr is amount.sum()`,
-               { accountsDoc: true },
-            ),
-         },
-         seedSql: [],
-         preaggregate: true,
+for (const [label, placement] of PLACEMENTS)
+   describe(`R4 #2048: an annotated joined dimension [${label}]`, () => {
+      let restore: () => void;
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         restore = installSettings(SETTINGS).restore;
+         fixture = await buildScenario({
+            files: {
+               "m.malloy": reproModel(
+                  `  dimension: period_month is period.month
+  #(rollup) grain=["account.sales_region", "period_month"]${placement}
+  measure: mrr is amount.sum()
+  view: by_sales_region is { group_by: account.sales_region; aggregate: mrr }`,
+                  { accountsDoc: true },
+               ),
+            },
+            seedSql: [],
+            preaggregate: true,
+         });
       });
-   });
-   afterAll(async () => {
-      restore();
-      await disposeScenarios();
-   });
-   it("returned as its own column: answered live, since the record cannot carry its notes", async () => {
-      expectLive(
-         await fixture.run({
-            name: "annotated column",
-            malloy:
-               "run: subs -> { group_by: account.sales_region; aggregate: mrr }",
-         }),
-      );
-   });
-   for (const [name, malloy] of [
-      [
-         "under another name",
-         "run: subs -> { group_by: r is account.sales_region; aggregate: mrr }",
-      ],
-      [
-         "as a filter",
-         "run: subs -> { where: account.sales_region = 'EU'; aggregate: mrr }",
-      ],
-   ] as const) {
-      it(`${name}: served from the rollup, equal to live`, async () => {
-         expectRollup(await fixture.run({ name, malloy }));
+      afterAll(async () => {
+         restore();
+         await disposeScenarios();
       });
-   }
-});
+      for (const [name, malloy] of [
+         [
+            "returned as its own column",
+            "run: subs -> { group_by: account.sales_region; aggregate: mrr }",
+         ],
+         [
+            "returned in a nest",
+            "run: subs -> { group_by: period_month; nest: by_r is { group_by: account.sales_region; aggregate: mrr } }",
+         ],
+      ] as const) {
+         it(`${name}: served from the rollup, with live's schema and notes`, async () => {
+            const run = await fixture.run({ name, malloy });
+            expectRollup(run);
+            expectLiveColumn(run, "sales_region");
+            // Live's column carries the notes, so the equality compares them.
+            const text = JSON.stringify(
+               columnsNamed(run.liveSchema, "sales_region"),
+            );
+            expect(text).toContain("The sales region the account belongs to.");
+            expect(text).toContain('label=\\"Sales region\\"');
+         });
+      }
+      for (const [name, malloy] of [
+         [
+            "under another name",
+            "run: subs -> { group_by: r is account.sales_region; aggregate: mrr }",
+         ],
+         [
+            "as a filter",
+            "run: subs -> { where: account.sales_region = 'EU'; aggregate: mrr }",
+         ],
+      ] as const) {
+         it(`${name}: served from the rollup, equal to live`, async () => {
+            expectRollup(await fixture.run({ name, malloy }));
+         });
+      }
+      for (const [name, malloy] of [
+         ["in a view read by name", "run: subs -> by_sales_region"],
+         [
+            "in a view nested by name",
+            "run: subs -> { group_by: period_month; nest: by_sales_region }",
+         ],
+      ] as const) {
+         it(`${name}: answered live, since the view compiled before the notes reached the record`, async () => {
+            expectLive(await fixture.run({ name, malloy }));
+         });
+      }
+   });
 
 /**
  * Sub 10 has items of two skus; sub 11 has two items of one sku (several
@@ -510,10 +539,9 @@ ${grain}
  * path, under a source's `#(carries)`. Governance reads the compile of
  * record, so a rollup answer's access record names live's classes, and the
  * ceiling refuses a query past it with live's error, whichever route the
- * rollup could take. `group_by: account.region` itself answers live: its
- * result column would carry the class live's does, which the record's field
- * cannot (`MISSING_FIELD`); an alias of the path, which carries none live, is
- * served.
+ * rollup could take. `group_by: account.region` itself is served too: the
+ * record's field is given the joined field's notes before the query
+ * compiles, so its result column carries the class live's does.
  */
 const classedModel = (
    carries: string,
@@ -549,7 +577,7 @@ for (const [label, grain, cases] of [
          [
             "the path",
             "run: subs -> { group_by: account.region; aggregate: mrr }",
-            "live",
+            "rollup",
          ],
          [
             "an alias of the path",

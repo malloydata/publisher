@@ -10,6 +10,7 @@ import type {
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { afterEach, describe, expect, it } from "bun:test";
 import * as net from "net";
+import * as util from "util";
 import sinon from "sinon";
 
 import {
@@ -18,6 +19,9 @@ import {
    ConnectionFailedError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    internalErrorToHttpError,
    InvalidArgumentError,
    PackageNotFoundError,
@@ -534,6 +538,70 @@ describe("ConnectionController.getConnectionQueryData pool exhaustion", () => {
       const error = exhausted();
       const runSQL = sinon.stub().rejects(error);
       const { controller } = buildController(runSQL);
+
+      const thrown = await controller
+         .getConnectionQueryData(
+            "env",
+            "conn",
+            "SELECT 1",
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         )
+         .catch((e: unknown) => e);
+
+      expect(thrown).toBe(error);
+   });
+
+   it("passes a DuckDBInstanceReplacingError from runSQL through unwrapped", async () => {
+      const error = new DuckDBInstanceReplacingError();
+      const runSQL = sinon.stub().rejects(error);
+      const { controller } = buildController(runSQL);
+
+      const thrown = await controller
+         .getConnectionQueryData(
+            "env",
+            "conn",
+            "SELECT 1",
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         )
+         .catch((e: unknown) => e);
+
+      expect(thrown).toBe(error);
+   });
+
+   it("passes a DuckDBInstanceReplacingError from runSQLStream through unwrapped", async () => {
+      const error = new DuckDBInstanceReplacingError();
+      const fakeConnection = {
+         canStream(): true {
+            return true;
+         },
+         // eslint-disable-next-line require-yield -- the stream fails before its first row
+         async *runSQLStream(): AsyncIterableIterator<QueryRecord> {
+            throw error;
+         },
+      } as unknown as Connection;
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            assertCanAdmitQuery: sinon.stub().returns(undefined),
+            getApiConnection: unmanagedConnection,
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      sinon
+         .stub(
+            controller as unknown as {
+               getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+            },
+            "getMalloyConnection",
+         )
+         .resolves(fakeConnection);
 
       const thrown = await controller
          .getConnectionQueryData(
@@ -1810,6 +1878,138 @@ describe("ConnectionController getConnectionSqlSource error mapping", () => {
       await expect(getSqlSource(controller)).rejects.toThrow(
          "plain string failure",
       );
+   });
+});
+
+/**
+ * A refusal the connection raises on purpose, with a message written for the
+ * caller (an instance being replaced, a pool with no free session), is the
+ * answer on the table and SQL-source routes too, not a generic 502, and its
+ * cause chain, which can hold a DuckDB message, is never logged.
+ */
+describe("ConnectionController table and SQL-source routes pass a refusal through", () => {
+   afterEach(() => sinon.restore());
+
+   const refusals: Array<[string, () => Error]> = [
+      [
+         "DuckDBInstanceReplacingError",
+         () =>
+            new DuckDBInstanceReplacingError({
+               cause: new Error("INTERNAL Error: a quoted 'value'"),
+            }),
+      ],
+      [
+         "DuckDBInstanceUnrecoverableError",
+         () => new DuckDBInstanceUnrecoverableError(),
+      ],
+      [
+         "DuckLakeCatalogUnavailableError",
+         () => new DuckLakeCatalogUnavailableError("lake"),
+      ],
+      [
+         "ConnectionPoolExhaustedError",
+         () => new ConnectionPoolExhaustedError("no free database session"),
+      ],
+   ];
+
+   /** A lookup that throws `outcome`, or returns it as text, as BigQuery, Postgres, Databricks and SQL Server do. */
+   function buildController(outcome: Error | string): ConnectionController {
+      const lookup = () =>
+         typeof outcome === "string"
+            ? sinon.stub().resolves(outcome)
+            : sinon.stub().rejects(outcome);
+      const fakeConnection = {
+         fetchTableSchema: lookup(),
+         fetchSelectSchema: lookup(),
+      } as unknown as Connection;
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            getApiConnection: sinon
+               .stub()
+               .returns({ name: "warehouse", type: "duckdb" }),
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      sinon
+         .stub(
+            controller as unknown as {
+               getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+            },
+            "getMalloyConnection",
+         )
+         .resolves(fakeConnection);
+      return controller;
+   }
+
+   it.each(refusals)(
+      "getTable answers %s unchanged and logs nothing at error",
+      async (_name, make) => {
+         const error = make();
+         const logError = sinon.stub(logger, "error");
+         const thrown = await buildController(error)
+            .getTable("env", "warehouse", "main", "main.orders")
+            .catch((e: unknown) => e);
+         expect(thrown).toBe(error);
+         expect(logError.called).toBe(false);
+      },
+   );
+
+   it.each(refusals)(
+      "getConnectionSqlSource answers %s unchanged",
+      async (_name, make) => {
+         const error = make();
+         const thrown = await buildController(error)
+            .getConnectionSqlSource("env", "warehouse", "SELECT 1")
+            .catch((e: unknown) => e);
+         expect(thrown).toBe(error);
+      },
+   );
+
+   it.each(refusals)(
+      "neither route logs the cause's DuckDB text for %s",
+      async (_name, make) => {
+         const spies = (["error", "warn", "info", "debug"] as const).map(
+            (level) => sinon.stub(logger, level),
+         );
+         const controller = buildController(make());
+         await controller
+            .getTable("env", "warehouse", "main", "main.orders")
+            .catch(() => undefined);
+         await controller
+            .getConnectionSqlSource("env", "warehouse", "SELECT 1")
+            .catch(() => undefined);
+         expect(
+            util.inspect(
+               spies.map((spy) => spy.getCalls().map((call) => call.args)),
+               { depth: null },
+            ),
+         ).not.toContain("a quoted 'value'");
+      },
+   );
+
+   it("getTable still classifies a failure the driver returned as text, and logs it at error", async () => {
+      const logError = sinon.stub(logger, "error");
+      const unreachable = await buildController(
+         "connect ECONNREFUSED 10.0.0.1:5432",
+      )
+         .getTable("env", "warehouse", "main", "main.orders")
+         .catch((e: unknown) => e);
+      expect(unreachable).toBeInstanceOf(ConnectionFailedError);
+      expect(
+         internalErrorToHttpError(unreachable as Error, { log: false }),
+      ).toMatchObject({ status: 502, json: { reason: "CONNECTION_FAILED" } });
+
+      const other = await buildController(
+         "Error fetching schema for main.orders: some driver failure",
+      )
+         .getTable("env", "warehouse", "main", "main.orders")
+         .catch((e: unknown) => e);
+      expect(other).toBeInstanceOf(ConnectionError);
+      expect(logError.calledOnce).toBe(true);
+      expect((logError.firstCall.args as unknown[])[1]).toMatchObject({
+         tableKey: expect.anything(),
+         tablePath: "main.orders",
+      });
    });
 });
 

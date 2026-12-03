@@ -249,13 +249,24 @@ source: shown is ${ROWS} extend {
    it("GET …/build-plan and GET …/embedding-index read the loaded package", async () => {
       const plan = await get(pkgUrl("shop", "/build-plan"));
       expect(plan.status).toBe(200);
-      // The package declares no persist source: an empty plan.
+      // The package declares no persist source: an empty plan, its one
+      // #(index) dimension listed as reading no planned table.
       expect(plan.json).toEqual({
          graphs: [],
          sources: {},
          refusedSources: {},
          omittedSources: [],
          omittedFiles: [],
+         indexes: [
+            {
+               modelPath: "orders.malloy",
+               sourceName: "orders",
+               fieldName: "region_label",
+               sqlHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+               requiredFilterDimensions: ["channel"],
+               readsSourceEntityIds: [],
+            },
+         ],
       });
 
       const index = await get(pkgUrl("shop", "/embedding-index"));
